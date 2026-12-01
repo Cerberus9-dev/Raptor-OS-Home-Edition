@@ -1,4 +1,4 @@
-name: Build Raptor OS ISO
+name: Build Raptor OS ISOs
 
 on:
   workflow_dispatch:
@@ -9,9 +9,27 @@ permissions:
 
 jobs:
   build-iso:
-    name: Build Raptor OS Home Edition ISO
+    name: Build Raptor OS ISO (${{ matrix.label }})
     runs-on: ubuntu-latest
     timeout-minutes: 240
+    strategy:
+      fail-fast: false
+      matrix:
+        # One matrix entry per image: the installer ISO wraps the signed image
+        # published by the matching update workflow.
+        include:
+          - variant: plasma
+            label: Plasma
+            image: raptor-os
+            iso: raptor-os-home-edition.iso
+          - variant: xfce
+            label: Xfce
+            image: raptor-os-xfce
+            iso: raptor-os-xfce-edition.iso
+    env:
+      VARIANT: ${{ matrix.variant }}
+      IMAGE: ${{ matrix.image }}
+      KS_FILE: raptor-ks-${{ matrix.variant }}.cfg
 
     steps:
       - name: Checkout repository
@@ -40,14 +58,14 @@ jobs:
       - name: Verify and pin the published Raptor image
         id: image
         env:
-          IMAGE_REF: ghcr.io/cerberus9-dev/raptor-os:latest
+          IMAGE_REF: ghcr.io/cerberus9-dev/${{ matrix.image }}:latest
         run: |
           set -euo pipefail
-          cosign verify --key cosign.pub "$IMAGE_REF" > verified-signatures.json
-          DIGEST="$(jq -r '.[0].critical.image.docker-manifest-digest' verified-signatures.json)"
+          cosign verify --key cosign.pub "$IMAGE_REF" > "verified-signatures-$VARIANT.json"
+          DIGEST="$(jq -r '.[0].critical.image.docker-manifest-digest' "verified-signatures-$VARIANT.json")"
           if ! [[ "$DIGEST" =~ ^sha256:[0-9a-f]{64}$ ]]; then
-            echo "::error::Cosign verification did not return a valid image digest."
-            cat verified-signatures.json
+            echo "::error::Cosign verification did not return a valid image digest for $IMAGE_REF."
+            cat "verified-signatures-$VARIANT.json"
             exit 1
           fi
           echo "Verified image: $IMAGE_REF@$DIGEST"
@@ -72,39 +90,43 @@ jobs:
           IMAGE_DIGEST: ${{ steps.image.outputs.digest }}
         run: |
           set -euo pipefail
-          cat > raptor-ks.cfg <<EOF
-          # Raptor OS Home Edition — interactive installation.
+          cat > "$KS_FILE" <<EOF
+          # Raptor OS Home Edition ($VARIANT) — interactive installation.
           # No clearpart, autopart, or disk-selection directives are supplied:
           # Anaconda leaves target disk selection and partitioning to the user.
           graphical
           lang en_US.UTF-8
           keyboard us
-          ostreecontainer --url=ghcr.io/cerberus9-dev/raptor-os@${IMAGE_DIGEST} --transport=registry
+          ostreecontainer --url=ghcr.io/cerberus9-dev/${IMAGE}@${IMAGE_DIGEST} --transport=registry
           EOF
-          cat raptor-ks.cfg
+          cat "$KS_FILE"
 
       - name: Remaster Fedora Kinoite ISO with mkksiso
         env:
-          ISO_NAME: Fedora-Kinoite-ostree-x86_64-44-1.7.iso
+          BASE_ISO: Fedora-Kinoite-ostree-x86_64-44-1.7.iso
+          OUT_PATH: output/${{ matrix.iso }}
         run: |
           set -euo pipefail
           docker run --rm --privileged \
-            -e ISO_NAME="$ISO_NAME" \
+            -e BASE_ISO="$BASE_ISO" \
+            -e KS_FILE="$KS_FILE" \
+            -e OUT_PATH="$OUT_PATH" \
             -v "$PWD:/work" \
             -w /work \
             quay.io/fedora/fedora:44 \
             bash -lc '
               set -euo pipefail
               dnf install -y lorax xorriso isomd5sum
-              ksvalidator -v F44 raptor-ks.cfg
-              mkksiso --ks raptor-ks.cfg "$ISO_NAME" output/raptor-os-home-edition.iso
-              xorriso -indev output/raptor-os-home-edition.iso -toc
+              ksvalidator -v F44 "$KS_FILE"
+              mkksiso --ks "$KS_FILE" "$BASE_ISO" "$OUT_PATH"
+              xorriso -indev "$OUT_PATH" -toc
             '
 
       - name: Verify ISO output and create checksum
+        env:
+          ISO: output/${{ matrix.iso }}
         run: |
           set -euo pipefail
-          ISO=output/raptor-os-home-edition.iso
           test -s "$ISO"
           SIZE="$(stat -c '%s' "$ISO")"
           if [ "$SIZE" -lt 1073741824 ]; then
@@ -112,17 +134,17 @@ jobs:
             exit 1
           fi
           sha256sum "$ISO" | tee "$ISO.sha256"
-          printf '%s\n' "${{ steps.image.outputs.digest }}" > output/raptor-os-image-digest.txt
-          ls -lh "$ISO" "$ISO.sha256" output/raptor-os-image-digest.txt
+          printf '%s\n' "${{ steps.image.outputs.digest }}" > "output/raptor-os-${VARIANT}-image-digest.txt"
+          ls -lh "$ISO" "$ISO.sha256" "output/raptor-os-${VARIANT}-image-digest.txt"
 
       - name: Upload ISO, checksum and image digest
         uses: actions/upload-artifact@v4
         with:
-          name: raptor-os-home-iso-${{ github.run_number }}
+          name: raptor-os-${{ matrix.variant }}-iso-${{ github.run_number }}
           path: |
-            output/raptor-os-home-edition.iso
-            output/raptor-os-home-edition.iso.sha256
-            output/raptor-os-image-digest.txt
+            output/${{ matrix.iso }}
+            output/${{ matrix.iso }}.sha256
+            output/raptor-os-${{ matrix.variant }}-image-digest.txt
           if-no-files-found: error
           retention-days: 7
           compression-level: 0
