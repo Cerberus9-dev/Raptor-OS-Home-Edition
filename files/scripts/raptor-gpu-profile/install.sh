@@ -348,8 +348,8 @@ ENVEOF
     ;;
 esac
 
-# CPU policy is managed exclusively by power-profiles-daemon so KDE's
-# battery slider remains authoritative. GPU profile changes must not write CPU policy.
+# CPU policy is managed exclusively by power-profiles-daemon so it remains
+# the single authority on CPU policy. GPU profile changes must not write CPU policy.
 
 # ── Apply env vars to any already-running user sessions ──────────────────────
 ENVFILE=/etc/environment.d/raptor-gpu.conf

@@ -15,7 +15,7 @@
 # what's already there" free option — both need a Flathub download. "Skip"
 # is a fully valid choice; not everyone wants a Discord client at all.
 #
-# Runs as part of raptor-firstboot.service (user service) after Plasma is up.
+# Runs as part of raptor-firstboot.service (user service) once the desktop session is up.
 # Stamp: ~/.local/share/raptor/chat-choice-done
 
 set -euo pipefail
@@ -63,7 +63,7 @@ check_network() {
     if ! curl --silent --max-time 5 --head https://flathub.org >/dev/null 2>&1; then
         zenity --error \
             --title="No Internet Connection" \
-            --text="Raptor OS needs an internet connection to download a chat client.\n\nNo chat client was installed, and this will be offered again next time you log in — nothing was recorded, so nothing is missed.\n\nYou can also install one any time from Discover or Flatpak." \
+            --text="Raptor OS needs an internet connection to download a chat client.\n\nNo chat client was installed, and this will be offered again next time you log in — nothing was recorded, so nothing is missed.\n\nYou can also install one any time from Flatpak." \
             --width=400 2>/dev/null || true
         return 1
     fi
@@ -156,7 +156,7 @@ CHOICE=$(
         TRUE  "Discord" "Official client · broad compatibility (~150 MB)" \
         FALSE "Vesktop" "Vencord built in · plugins and themes (~100 MB)" \
         FALSE "Equibop" "Equicord built in · Linux-focused features (~166 MB)" \
-        FALSE "GoofCord" "Privacy-focused · plugins/themes and Wayland screen share (~120 MiB)" \
+        FALSE "GoofCord" "Privacy-focused · plugins/themes and screen share (~120 MiB)" \
         --width=560 --height=340 \
         --ok-label="Confirm" \
         --cancel-label="Skip — Install Neither" \
