@@ -438,37 +438,49 @@ def scan_gallery_images():
     return unique
 
 
-def apply_lockscreen_wallpaper(image_path):
-    """Set the Plasma lock-screen image without changing the desktop wallpaper."""
+def apply_lockscreen_wallpaper(image_path, fill_mode=2):
+    """Set the lock-screen image without changing the desktop wallpaper.
+
+    On Plasma this writes the KDE lock-screen config (kscreenlockerrc) and
+    leaves the desktop alone. On Xfce there is no separate lock-screen
+    image: xfce4-screensaver shows the desktop wallpaper, so the closest
+    meaningful action is to set the desktop wallpaper (which is what the
+    lock screen then shows) and say so plainly.
+    """
     path = Path(image_path).expanduser()
     if not path.is_file() or path.suffix.lower() not in IMAGE_EXTS:
         return False, "Choose an existing supported image file"
     writer = shutil.which("kwriteconfig6")
-    if not writer:
-        return False, "KDE configuration utility kwriteconfig6 is unavailable"
-    base = [
-        writer, "--file", "kscreenlockerrc",
-        "--group", "Greeter", "--group", "Wallpaper",
-        "--group", "org.kde.image", "--group", "General",
-    ]
-    try:
-        plugin = subprocess.run(
-            [writer, "--file", "kscreenlockerrc", "--group", "Greeter",
-             "--key", "WallpaperPlugin", "org.kde.image"],
-            capture_output=True, text=True, timeout=10,
-        )
-        if plugin.returncode != 0:
-            return False, plugin.stderr.strip() or "Could not configure the lock-screen image plugin"
-        for key in ("Image", "PreviewImage"):
-            result = subprocess.run(
-                base + ["--key", key, str(path)],
+    if writer:
+        base = [
+            writer, "--file", "kscreenlockerrc",
+            "--group", "Greeter", "--group", "Wallpaper",
+            "--group", "org.kde.image", "--group", "General",
+        ]
+        try:
+            plugin = subprocess.run(
+                [writer, "--file", "kscreenlockerrc", "--group", "Greeter",
+                 "--key", "WallpaperPlugin", "org.kde.image"],
                 capture_output=True, text=True, timeout=10,
             )
-            if result.returncode != 0:
-                return False, result.stderr.strip() or f"Could not save lock-screen {key}"
-        return True, "Lock-screen wallpaper saved. Lock the screen again to see the change."
-    except (OSError, subprocess.TimeoutExpired) as exc:
-        return False, f"Could not update lock-screen settings: {exc}"
+            if plugin.returncode != 0:
+                return False, plugin.stderr.strip() or "Could not configure the lock-screen image plugin"
+            for key in ("Image", "PreviewImage"):
+                result = subprocess.run(
+                    base + ["--key", key, str(path)],
+                    capture_output=True, text=True, timeout=10,
+                )
+                if result.returncode != 0:
+                    return False, result.stderr.strip() or f"Could not save lock-screen {key}"
+            return True, "Lock-screen wallpaper saved. Lock the screen again to see the change."
+        except (OSError, subprocess.TimeoutExpired) as exc:
+            return False, f"Could not update lock-screen settings: {exc}"
+    if shutil.which("xfconf-query"):
+        ok, _msg = apply_wallpaper(image_path, fill_mode)
+        if ok:
+            return True, "On Xfce the lock screen shows the desktop wallpaper, so the wallpaper was set — lock the screen to see it."
+        return False, "Could not set the wallpaper on Xfce"
+    return False, "KDE configuration utility kwriteconfig6 is unavailable"
 
 
 def apply_wallpaper(image_path, fill_mode):
@@ -747,7 +759,10 @@ class RaptorWallpaperWindow(Adw.ApplicationWindow):
 
         self.lock_btn = Gtk.Button(label="Apply to Lock Screen")
         self.lock_btn.add_css_class("pill")
-        self.lock_btn.set_tooltip_text("Use the selected image for the KDE lock screen without changing the desktop wallpaper")
+        if shutil.which("kwriteconfig6"):
+            self.lock_btn.set_tooltip_text("Use the selected image for the KDE lock screen without changing the desktop wallpaper")
+        else:
+            self.lock_btn.set_tooltip_text("On Xfce the lock screen shows the desktop wallpaper, so this sets the desktop wallpaper too")
         self.lock_btn.connect("clicked", self._on_lock_clicked)
         btn_box.append(self.lock_btn)
 
@@ -905,7 +920,7 @@ class RaptorWallpaperWindow(Adw.ApplicationWindow):
         self.spinner.start()
 
         def worker():
-            ok, msg = apply_lockscreen_wallpaper(selected_path)
+            ok, msg = apply_lockscreen_wallpaper(selected_path, self._fill_mode)
             GLib.idle_add(self._on_lock_done, ok, msg)
 
         threading.Thread(target=worker, daemon=True).start()
