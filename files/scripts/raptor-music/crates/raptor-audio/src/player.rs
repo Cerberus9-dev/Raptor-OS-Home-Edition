@@ -165,7 +165,7 @@ fn download_youtube_audio(video_id: &str) -> Result<tempfile::NamedTempFile, Str
     {
         return Err("YouTube returned an invalid video ID".into());
     }
-    let url = crate::adapters::youtube::YouTubeAdapter::direct_audio_url(video_id)
+    let url = crate::adapters::YouTubeAdapter::direct_audio_url(video_id)
         .map_err(|error| format!("YouTube audio is unavailable: {error}"))?;
     download_direct_audio_url(&url, "youtube-audio-", ".m4a")
 }
@@ -180,7 +180,7 @@ fn download_soundcloud_audio(permalink_url: &str) -> Result<tempfile::NamedTempF
     if parsed.scheme() != "https" || parsed.host_str() != Some("soundcloud.com") {
         return Err("SoundCloud playback must start from a soundcloud.com track link".into());
     }
-    let url = crate::adapters::soundcloud::SoundCloudAdapter::direct_audio_url(permalink_url)
+    let url = crate::adapters::SoundCloudAdapter::direct_audio_url(permalink_url)
         .map_err(|error| format!("SoundCloud audio is unavailable: {error}"))?;
     if url.contains(".m3u8") {
         download_via_ytdlp_to_temp(permalink_url, "soundcloud-audio-", ".m4a")
