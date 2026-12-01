@@ -86,7 +86,7 @@ cat > /usr/share/applications/raptor-shroudly.desktop <<'DESKTOP'
 [Desktop Entry]
 Version=1.0
 Type=Application
-Name=Shroudly
+Name=Raptor Shroudly
 GenericName=Network privacy & DPI bypass
 Comment=Raptor OS edition of Shroudly — open blocked sites and apps. Built on the original Shroudly engine with Raptor branding and integration.
 Exec=/usr/bin/raptor-shroudly %U

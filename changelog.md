@@ -4,22 +4,47 @@
 
 Changes made after v3.0.0 will be recorded here.
 
+### Raptor Cortex
+- Fans are easier to find now. The Fans row moved from the Graphics page to Overview, next to the CPU temperature, and Cortex looks harder before giving up: after hwmon and nvidia-smi it also checks thermal cooling devices, the ThinkPad fan file, and `sensors` if it's installed. A cooling-device level is shown as a level, never dressed up as an RPM, and a "Processor" cooling device isn't reported as a fan — that's CPU throttling, not a fan. When nothing turns up, the empty message says what was actually checked and which tools are missing instead of just saying no sensor was found. `lm_sensors` still needs adding to the image for the `sensors` fallback to work. Still read-only throughout: Cortex doesn't touch fan speeds or curves.
+- The three boost buttons finally do the same thing. Quick Optimize, One-Click Boost, and Pre-Game Boost all run the one-tap boost now, and the old duplicate Quick Optimize handler that nothing called is gone. The manual memory switches live under Advanced Options and still drive the manual run, while the service list on the Games page is what 1-tap pauses — change it once and every boost picks it up. There's a collapsed "What 1-tap does" section on the Optimize page spelling out the saved defaults, and an off-by-default switch to clear the shader cache as part of a boost. After a boost, the result reads like a short report: mode, GPU profile, how many services were paused, memory freed, and CPU/GPU temperatures and fans before and after, with a note that everything restores when the game exits.
+
 ### GameMode desktop behavior
 - Added GameMode hooks that suppress notification popups and reduce KDE animation duration while a game session is active, then restore the previous user settings when the session ends.
 
 ### Raptor Update Manager
 - Changed system update detection to use rpm-ostree's cached local status instead of resolving and downloading an OCI image on every manual check.
 - Run system and user Flatpak update checks concurrently with bounded timeouts.
-- Removed the pre-update confirmation step. Choosing Update & Reboot starts the update, and a successfully staged system update triggers an immediate reboot. Flatpak-only updates do not reboot.
+- The app opens again. A missing variable was crashing it before the window ever appeared, and that's fixed.
+- Update checks are honest now. If the background timer never ran and there's no saved state, the app checks for itself instead of reporting everything's up to date on empty data — and if a check fails, it says so rather than pretending nothing's new.
+- The confirmation before updating is back, and a staged update waits 30 seconds with a working Cancel button instead of rebooting on the spot. A failed reboot leaves a Retry button instead of a dead end, and the button turns into Reboot Now after you cancel a countdown.
+- Flatpak results are reported per scope now, so a broken system update can't hide behind a successful user one, and the confirmation dialog says what it's actually about — app-only updates don't mention a reboot that isn't coming.
+- Nothing in the app tells you to run a terminal command anymore. Errors come with a retry in the app.
 
 ### Raptor Music provider integration
 - Added local provider preferences for Apple Music and Jamendo catalogue discovery. Both are off by default and can be enabled independently in Settings; disabled catalogues are skipped instead of contacted on every search.
 - Added Bandcamp track search through the public autocomplete endpoint used by Bandcamp's website. The endpoint is undocumented and may change; playback uses the official embedded player rather than extracting protected media URLs.
-- Added an in-app WebKit player window for YouTube's official embedded player, including playback controls. YouTube catalogue search requires `RAPTOR_YOUTUBE_API_KEY`.
-- Removed the redirect-URI/PKCE setup dependency from OAuth refresh grants. Spotify search now loads a valid access token and refreshes expired credentials through the provider token endpoint; secrets remain in the OS credential store.
+- Added an in-app WebKit player window for YouTube's official embedded player, including playback controls. YouTube search and playback are keyless now, through yt-dlp — no API key to set up.
+- Search checks every source at once now — Spotify, YouTube, SoundCloud, Audius, and Bandcamp — and mixes the results together, so tiny artists, mid-size indie acts, and the big names all show up side by side. The same song from two places collapses into one row, and a track that only exists on one source is never dropped. When a source fails, the app says which one failed instead of pretending nothing exists.
+- No ads, no tracking, nothing about your listening leaves the machine.
+- Spotify works without a developer app now. Search uses the same public session the web player hands out to logged-out visitors, and signing in uses the web player's own public client, so your library and playlists sync without registering anything. Tokens stay in the OS credential store.
 - Changed Rodio's HTTPS response handling from a full-track RAM vector to 64 KiB disk-backed copying into an unnamed temporary file. This bounds RAM use but still downloads the file before decoding.
 - Added schema migration 4 and normalized `UnifiedTrack` persistence. Online discovery state and queue playback resolution now use the normalized model; a compatibility conversion remains at the CPAL engine boundary.
 - Added provider adapter, embedded-player, normalized persistence, and migration regression checks. CI and published-image verification are required before merge.
+
+### Raptor Wallpaper
+- The app opens again. A bad method call was killing the window before it ever appeared, and that's fixed.
+- Fill, Fit, Center, and Tile were applying the wrong modes — the numbers were mixed up — so those are corrected now, and old saved settings are migrated automatically.
+- Wallpapers show up in Plasma's own picker now, and there's a small desktop widget you can add whose right-click menu opens the picker or jumps to the next or a random wallpaper. Thumbnails load in the background instead of freezing the window.
+
+### DrKonqi
+- The crash popup is properly off now. The old way of disabling it never actually worked — it wrote a config file Plasma ignores and masked a service that doesn't exist. The image now masks the real crash handler service instead, and the dead code is gone. Crash reports are still collected in the background; only the popup is gone.
+
+### Raptor Shroudly
+- The app now calls itself Raptor Shroudly everywhere you can see it — window title, tray, menus, and the app launcher. Nothing under the hood moved: your settings, the updater, and the original credits and design are all untouched, because this is a port and it should stay honest about that.
+
+### Raptor Tasks
+- One bad task no longer wipes the whole list — broken entries are skipped with a note, and the good ones stay. Deleting a task now has an Undo button, and a failed save no longer leaves the checkbox lying about the state.
+- Newest tasks show up first, filters and window size are remembered, and clicking a row toggles it done instead of popping open the editor.
 
 
 ## [v3.0.0] - 2026-11-12

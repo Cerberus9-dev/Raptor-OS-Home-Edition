@@ -2,12 +2,14 @@
 set -e
 
 # =============================================================================
-# Raptor Cortex v4.2 — system performance and hardware controls
+# Raptor Cortex v4.3 — system performance and hardware controls
 # • CPU/GPU telemetry and power-profile controls
 # • Pressure-aware memory reclaim
 # • Optional Game Mode suspend/resume
 # • PCIe and NVMe power settings where supported
 # • KDE Powerdevil and power-profiles-daemon retain CPU policy
+# • Read-only fan readings with thermal, ThinkPad and sensors fallbacks
+# • One-tap boost with a before/after summary
 # =============================================================================
 
 # ── Custom icon ───────────────────────────────────────────────────────────────
@@ -870,13 +872,14 @@ systemctl --global enable raptor-cortex-mode.service 2>/dev/null || true
 # ── Python GUI ────────────────────────────────────────────────────────────────
 cat << 'PYEOF' > /usr/bin/raptor-cortex
 #!/usr/bin/env python3
-"""Raptor Cortex v4.2 — Unified memory & performance management for Raptor OS"""
+"""Raptor Cortex v4.3 — Unified memory & performance management for Raptor OS"""
 
 import gi
 gi.require_version("Gtk", "4.0")
 gi.require_version("Adw", "1")
 from gi.repository import Gtk, Adw, GLib
 
+import shutil
 import subprocess
 import threading
 import os
@@ -1431,17 +1434,173 @@ def get_gpu_summary():
     return " · ".join(parts)
 
 
-def get_fan_info(hwmon_root="/sys/class/hwmon"):
-    """Return read-only fan telemetry from hwmon and NVIDIA's driver interface.
+def _read_int_file(path):
+    """Return an integer read from a sysfs/proc file, or None."""
+    try:
+        with open(path, encoding="utf-8") as f:
+            return int(f.read().strip())
+    except (OSError, ValueError):
+        return None
 
-    RPM is preferred. If a driver exposes only a standard 0-255 PWM duty value,
-    report that explicitly as duty (not RPM). This function never writes controls.
+
+def _get_thermal_fan_info(thermal_root="/sys/class/thermal"):
+    """Read fan-type thermal cooling devices (read-only).
+
+    Returns (fans, devices_seen, fan_devices). Only devices whose type
+    mentions a fan are reported — a "Processor" cooling device is CPU
+    throttling, not a fan, so it is counted in devices_seen but never
+    shown as one. cur_state/max_state is a cooling level, not a speed,
+    so it is labelled as a level and never as RPM. See the kernel's
+    Generic Thermal Sysfs documentation: cooling_device type,
+    cur_state and max_state under /sys/class/thermal/cooling_device*.
     """
     fans = []
+    devices_seen = 0
+    fan_devices = 0
+    try:
+        entries = sorted(os.listdir(thermal_root))
+    except OSError:
+        return fans, devices_seen, fan_devices
+    for ent in entries:
+        if not re.fullmatch(r"cooling_device\d+", ent):
+            continue
+        d = os.path.join(thermal_root, ent)
+        try:
+            with open(os.path.join(d, "type"), encoding="utf-8") as f:
+                cdev_type = f.read().strip()
+        except OSError:
+            continue
+        devices_seen += 1
+        if "fan" not in cdev_type.lower():
+            continue
+        cur = _read_int_file(os.path.join(d, "cur_state"))
+        max_state = _read_int_file(os.path.join(d, "max_state"))
+        if cur is None or max_state is None or max_state <= 0:
+            continue
+        fan_devices += 1
+        name = cdev_type if cdev_type.lower() != "fan" else "Thermal fan"
+        fans.append((name, f"level {cur}/{max_state} (cooling level, not RPM)"))
+    return fans, devices_seen, fan_devices
+
+
+def _get_ibm_fan_info(ibm_fan_path="/proc/acpi/ibm/fan"):
+    """Read a ThinkPad fan through thinkpad-acpi (read-only).
+
+    /proc/acpi/ibm/fan reports lines like "status: enabled",
+    "level: auto" and "speed: 4219" (RPM). This only reads the file —
+    writing a level or speed there would change the fan, and Cortex
+    never does that. Returns (fans, present).
+    """
+    fans = []
+    present = False
+    try:
+        with open(ibm_fan_path, encoding="utf-8") as f:
+            fields = {}
+            for line in f:
+                if ":" in line:
+                    key, _, value = line.partition(":")
+                    fields[key.strip().lower()] = value.strip()
+    except OSError:
+        return fans, present
+    present = True
+    speed = None
+    try:
+        speed = int(fields.get("speed", ""))
+    except ValueError:
+        speed = None
+    if speed is None:
+        return fans, present
+    level = fields.get("level", "")
+    suffix = f" (level {level})" if level else ""
+    if speed > 0:
+        fans.append(("ThinkPad fan", f"{speed} RPM{suffix}"))
+    else:
+        fans.append(("ThinkPad fan", f"Stopped / idle{suffix}"))
+    return fans, present
+
+
+def _get_sensors_fan_info():
+    """Last-resort fan readings from `sensors -j` (lm_sensors), read-only.
+
+    Only used when nothing else found a fan, and only if the command is
+    installed — Cortex never runs sensors-detect or writes any config.
+    lm-sensors can print ERROR lines into its stdout when a subfeature
+    cannot be read, which makes the JSON invalid, so those lines are
+    stripped before parsing and a failed parse just means no readings.
+    Returns (fans, sensors_found).
+    """
+    fans = []
+    if shutil.which("sensors") is None:
+        return fans, False
+    try:
+        r = subprocess.run(["sensors", "-j"], capture_output=True,
+                           text=True, timeout=5)
+    except (OSError, subprocess.TimeoutExpired):
+        return fans, True
+    text = "\n".join(line for line in r.stdout.splitlines()
+                     if not line.lstrip().startswith("ERROR"))
+    try:
+        data = json.loads(text)
+    except ValueError:
+        start = text.find("{")
+        end = text.rfind("}")
+        if start < 0 or end <= start:
+            return fans, True
+        try:
+            data = json.loads(text[start:end + 1])
+        except ValueError:
+            return fans, True
+    if not isinstance(data, dict):
+        return fans, True
+    for chip in sorted(data):
+        features = data[chip]
+        if not isinstance(features, dict):
+            continue
+        for feature in sorted(features):
+            values = features[feature]
+            if not isinstance(values, dict):
+                continue
+            for key, value in sorted(values.items()):
+                if not re.fullmatch(r"fan\d+_input", key):
+                    continue
+                try:
+                    rpm = float(value)
+                except (TypeError, ValueError):
+                    continue
+                if rpm < 0:
+                    continue
+                shown = int(rpm) if float(rpm).is_integer() else rpm
+                fans.append((f"{chip} {feature}",
+                             f"{shown} RPM" if rpm > 0 else "Stopped / idle"))
+    return fans, True
+
+
+def get_fan_info_detailed(hwmon_root="/sys/class/hwmon",
+                          thermal_root="/sys/class/thermal",
+                          ibm_fan_path="/proc/acpi/ibm/fan"):
+    """Return (fans, diagnostics) for read-only fan telemetry.
+
+    Sources are tried in order and each later one is only a fallback:
+    hwmon RPM, then hwmon PWM duty, then nvidia-smi (also when an hwmon
+    NVIDIA fan reads 0, since some drivers report a stopped fan while
+    the card is actually spinning), then thermal cooling devices, then
+    the ThinkPad fan file, then `sensors -j`. Nothing here writes
+    anything — fan speed and curves stay with the kernel and firmware.
+    """
+    fans = []
+    diag = {
+        "hwmon_chips": 0,
+        "thermal_devices": 0,
+        "thermal_fans": 0,
+        "ibm_fan": False,
+        "nvidia_smi_found": shutil.which("nvidia-smi") is not None,
+        "sensors_found": False,
+    }
     try:
         hwmons = sorted(os.listdir(hwmon_root))
     except OSError:
         hwmons = []
+    diag["hwmon_chips"] = len(hwmons)
 
     for hw in hwmons:
         d = os.path.join(hwmon_root, hw)
@@ -1499,7 +1658,11 @@ def get_fan_info(hwmon_root="/sys/class/hwmon"):
             name = f"{chip} {label} PWM" if label else f"{chip} fan{idx} PWM"
             fans.append((name, f"{round(duty * 100 / 255)}% PWM duty"))
 
-    if not any("nvidia" in n.lower() for n, _ in fans):
+    # A live NVIDIA fan reading from hwmon is trusted; a stopped one is
+    # not — ask the driver directly before giving up on the GPU fan.
+    nvidia_live = any("nvidia" in n.lower() and t != "Stopped / idle"
+                      for n, t in fans)
+    if not nvidia_live:
         try:
             r = subprocess.run(
                 ["nvidia-smi", "--query-gpu=fan.speed", "--format=csv,noheader,nounits"],
@@ -1512,9 +1675,143 @@ def get_fan_info(hwmon_root="/sys/class/hwmon"):
                         if 0 <= speed <= 100:
                             shown = int(speed) if speed.is_integer() else speed
                             fans.append((f"NVIDIA GPU {i}", f"{shown}%"))
+                if any(n.startswith("NVIDIA GPU") for n, _ in fans):
+                    # The driver disagrees with hwmon's stopped reading;
+                    # keep the live value and drop the stale one.
+                    fans = [(n, t) for n, t in fans
+                            if not ("nvidia" in n.lower()
+                                   and t == "Stopped / idle")]
         except (OSError, subprocess.TimeoutExpired, ValueError):
             pass
+
+    if not fans:
+        thermal_fans, devices_seen, fan_devices = _get_thermal_fan_info(thermal_root)
+        diag["thermal_devices"] = devices_seen
+        diag["thermal_fans"] = fan_devices
+        fans.extend(thermal_fans)
+
+    if not fans:
+        ibm_fans, ibm_present = _get_ibm_fan_info(ibm_fan_path)
+        diag["ibm_fan"] = ibm_present
+        fans.extend(ibm_fans)
+
+    if not fans:
+        sensors_fans, sensors_found = _get_sensors_fan_info()
+        diag["sensors_found"] = sensors_found
+        fans.extend(sensors_fans)
+
+    return fans, diag
+
+
+def get_fan_info(hwmon_root="/sys/class/hwmon"):
+    """Return read-only fan telemetry from hwmon and NVIDIA's driver interface.
+
+    RPM is preferred. If a driver exposes only a standard 0-255 PWM duty value,
+    report that explicitly as duty (not RPM). This function never writes controls.
+    See get_fan_info_detailed() for the full fallback chain and diagnostics.
+    """
+    fans, _diag = get_fan_info_detailed(hwmon_root=hwmon_root)
     return fans
+
+
+def describe_fan_absence(diag):
+    """Explain, in plain terms, what was checked when no fan was found.
+
+    Names the sources that came up empty and the tools that were not
+    installed, so the message is a diagnosis rather than a dead end.
+    """
+    checked = [f"{diag.get('hwmon_chips', 0)} hwmon chip(s)"]
+    if diag.get("thermal_devices"):
+        checked.append(f"{diag['thermal_devices']} thermal cooling device(s)")
+    if diag.get("ibm_fan"):
+        checked.append("the ThinkPad fan file (no speed in it)")
+    missing = []
+    if not diag.get("nvidia_smi_found"):
+        missing.append("nvidia-smi is not installed")
+    if not diag.get("sensors_found"):
+        missing.append("`sensors` is not installed (lm_sensors)")
+    checked_text = " and ".join(checked)
+    if missing:
+        return (f"No readable fan sensor — checked {checked_text}; "
+                f"{' and '.join(missing)}, so there was nothing else to ask. "
+                f"Fan control stays with the firmware.")
+    return (f"No readable fan sensor — checked {checked_text} and found "
+            f"nothing the firmware or driver exposes.")
+
+
+def _snapshot_telemetry():
+    """Capture CPU/GPU temperature and the fan line for a before/after pair.
+
+    Runs in a worker thread (get_fan_info can spawn nvidia-smi/sensors),
+    never on the UI thread.
+    """
+    fans = get_fan_info()
+    return {
+        "cpu": get_cpu_temp(),
+        "gpu": get_gpu_temp(),
+        "fans": "; ".join(f"{n}: {t}" for n, t in fans) if fans else "no fan sensor",
+    }
+
+
+def _fmt_temp(temp):
+    return f"{temp} °C" if temp is not None else "n/a"
+
+
+def _format_temp_delta(label, before, after):
+    """One 'CPU 48 → 52 °C' style fragment, or None when both are unknown."""
+    if before is None and after is None:
+        return None
+    return f"{label} {_fmt_temp(before)} → {_fmt_temp(after)}"
+
+
+def format_boost_summary(gpu_profile, paused, freed, before, after, shader_freed=0):
+    """Build the one-line boost summary: mode, GPU, paused, freed, temps.
+
+    Returns (title, subtitle). `paused` is the number of services actually
+    suspended, or None when it could not be counted — the summary says so
+    rather than guessing. `before`/`after` are _snapshot_telemetry() dicts.
+    """
+    mode_label = PERFORMANCE_MODES["performance"][0]
+    gpu_labels = {key: title for key, title, _sub in GPU_PROFILES}
+    gpu_label = gpu_labels.get(gpu_profile, gpu_profile or "auto")
+    title_parts = [mode_label, f"GPU {gpu_label}"]
+    if paused is None:
+        title_parts.append("services paused")
+    else:
+        title_parts.append(f"{paused} service{'s' if paused != 1 else ''} paused")
+    title_parts.append(f"{fmt_mb(freed)} freed")
+    if shader_freed > 0:
+        title_parts.append(f"shader cache {fmt_mb(shader_freed)} cleared")
+    title = " · ".join(title_parts)
+
+    subtitle_parts = []
+    if before is not None and after is not None:
+        for label, key in (("CPU", "cpu"), ("GPU", "gpu")):
+            fragment = _format_temp_delta(label, before.get(key), after.get(key))
+            if fragment:
+                subtitle_parts.append(fragment)
+        before_fans = before.get("fans", "no fan sensor")
+        after_fans = after.get("fans", "no fan sensor")
+        if before_fans == after_fans:
+            subtitle_parts.append(f"Fans: {before_fans}")
+        else:
+            subtitle_parts.append(f"Fans: {before_fans} → {after_fans}")
+    subtitle_parts.append("Restores when the game exits — Restore Desktop any time")
+    return title, " · ".join(subtitle_parts)
+
+
+def _count_paused_services():
+    """Count the services trim-background actually suspended, or None.
+
+    The helper records every process it SIGSTOPs in
+    /run/raptor-game-mode-procs; if that file cannot be read (it is
+    written by the privileged helper), the count is unknown, not zero.
+    """
+    try:
+        with open("/run/raptor-game-mode-procs", encoding="utf-8") as f:
+            return sum(1 for line in f if line.strip())
+    except OSError:
+        return None
 
 
 def get_cpu_freq_mhz():
@@ -1784,6 +2081,7 @@ def load_persistent_settings():
         "auto_apply_mode_on_boot": True,
         "gpu_follows_mode": True,
         "auto_restore_after_game": True,
+        "clear_shaders_with_boost": False,
         "sched_cleanup_enabled": False,
         "sched_cleanup_interval_min": 30,
         "last_optimize_timestamp": None,
@@ -1973,6 +2271,18 @@ class RaptorCortexWindow(Adw.ApplicationWindow):
         self.cpu_temp_row.add_suffix(self.cpu_temp_label)
         stats_group.add(self.cpu_temp_row)
 
+        # Read-only fan information — Cortex never writes fan speed or curves.
+        # Lives here on Overview, next to CPU temperature, instead of buried
+        # on the Graphics page: it is a system reading, not a GPU setting.
+        self.fan_row = Adw.ActionRow(title="Fans")
+        self.fan_row.set_subtitle("Read-only — fan control is left to the kernel and firmware")
+        self.fan_label = Gtk.Label(label="…")
+        self.fan_label.add_css_class("dim-label")
+        self.fan_label.set_wrap(True)
+        self.fan_label.set_justify(Gtk.Justification.RIGHT)
+        self.fan_row.add_suffix(self.fan_label)
+        stats_group.add(self.fan_row)
+
         self.gpu_temp_row = Adw.ActionRow(title="GPU Temperature")
         self.gpu_temp_label = Gtk.Label(label="…")
         self.gpu_temp_label.add_css_class("dim-label")
@@ -1987,16 +2297,6 @@ class RaptorCortexWindow(Adw.ApplicationWindow):
         self.gpu_info_label.set_justify(Gtk.Justification.RIGHT)
         self.gpu_info_row.add_suffix(self.gpu_info_label)
         gpu_telemetry_group.add(self.gpu_info_row)
-
-        # Read-only fan information — Cortex never writes fan speed or curves.
-        self.fan_row = Adw.ActionRow(title="Fans")
-        self.fan_row.set_subtitle("Read-only — fan control is left to the kernel and firmware")
-        self.fan_label = Gtk.Label(label="…")
-        self.fan_label.add_css_class("dim-label")
-        self.fan_label.set_wrap(True)
-        self.fan_label.set_justify(Gtk.Justification.RIGHT)
-        self.fan_row.add_suffix(self.fan_label)
-        gpu_telemetry_group.add(self.fan_row)
 
         self.cpu_freq_row = Adw.ActionRow(title="CPU Frequency")
         self.cpu_freq_label = Gtk.Label(label="…")
@@ -2130,14 +2430,18 @@ class RaptorCortexWindow(Adw.ApplicationWindow):
         # reading through 6 technical checkboxes first.
         opts_group = Adw.PreferencesGroup(title="Optimize Memory")
         opts_group.set_description(
-            "Quick Optimize covers the common case. Advanced options are available below if you want finer control.")
+            "One tap covers the common case — Performance mode, the matching GPU profile, "
+            "pausing the services you picked, and reclaiming memory only under real pressure. "
+            "The details live under \"What 1-tap does\" below; the switches under Advanced "
+            "options change the manual run, not the one-tap boost.")
         memory_content.append(opts_group)
 
         # Quick Optimize — pressure-aware and deliberately non-disruptive
         quick_row = Adw.ActionRow(title="One-Click Boost")
         quick_row.set_subtitle(
-            "Apply Performance mode, tune the GPU when supported, pause optional indexers, "
-            "and reclaim memory only under real pressure. Use Restore Desktop to undo.")
+            "Apply Performance mode, tune the GPU when supported, pause the services you picked, "
+            "and reclaim memory only under real pressure. Restores when the game exits — "
+            "use Restore Desktop any time.")
         quick_row.set_activatable(True)
         quick_icon = Gtk.Image.new_from_icon_name("system-run-symbolic")
         quick_icon.set_pixel_size(18)
@@ -2145,8 +2449,46 @@ class RaptorCortexWindow(Adw.ApplicationWindow):
         quick_row.connect("activated", self._on_pregame_boost)
         opts_group.add(quick_row)
 
+        # Optional and off by default: clear shader caches as part of the
+        # one-tap boost. Reuses the same cleanup as the Quick Actions row.
+        self.clear_shaders_row = self._switch_row(
+            "Clear shader cache with 1-tap",
+            "Also delete Mesa, DXVK and Steam shader caches during the boost — "
+            "off by default, shaders rebuild on the next launch",
+            self._settings.get("clear_shaders_with_boost", False))
+        self.clear_shaders_row.connect(
+            "notify::active", self._on_setting_toggle, "clear_shaders_with_boost")
+        opts_group.add(self.clear_shaders_row)
+
+        # What the one tap actually does, using the saved defaults — the
+        # service list from /etc/raptor/cortex-suspend.conf and the
+        # "Match GPU to performance mode" setting. Nothing here is a
+        # prerequisite to pick again before boosting.
+        what_expander = Adw.ExpanderRow(title="What 1-tap does")
+        what_expander.set_subtitle("The saved defaults behind the button above")
+        opts_group.add(what_expander)
+        _paused_count = len(self._cortex_patterns)
+        for _title, _sub in (
+            ("Performance mode",
+             "Switches to the Performance power profile"),
+            ("GPU follows mode",
+             "Sets the GPU profile to Max Performance while \"Match GPU to "
+             "performance mode\" is on in Graphics"),
+            (f"Pause {_paused_count} optional service{'s' if _paused_count != 1 else ''}",
+             "Suspends the indexers, thumbnailers and crash reporter picked on "
+             "the Games page — paused, never killed, and resumed on exit"),
+            ("Memory reclaim, only under pressure",
+             "Reclaims up to 256 MiB from your own apps when RAM is actually "
+             "low; useful file and game caches stay put"),
+            ("Restores itself",
+             "Services resume when the game exits — or use Restore Desktop any time"),
+        ):
+            _what_row = Adw.ActionRow(title=_title)
+            _what_row.set_subtitle(_sub)
+            what_expander.add_row(_what_row)
+
         advanced_expander = Adw.ExpanderRow(title="Advanced Options")
-        advanced_expander.set_subtitle("Choose exactly what runs — off by default, Quick Optimize above covers most cases")
+        advanced_expander.set_subtitle("Manual memory options for the advanced run below — 1-tap uses pressure-aware reclaim only")
         opts_group.add(advanced_expander)
 
         self.opt_caches  = self._switch_row("Pressure-aware app memory reclaim",
@@ -2165,9 +2507,19 @@ class RaptorCortexWindow(Adw.ApplicationWindow):
         self.opt_deep    = self._switch_row("Deep Clean (slow)",                 "Advanced manual operation; can interrupt responsiveness", False)
         advanced_expander.add_row(self.opt_deep)
 
+        # The manual run, kept for the switches above. The Quick Optimize
+        # button at the bottom of this page is the one-tap boost instead.
+        run_advanced_row = Adw.ActionRow(title="Run advanced options")
+        run_advanced_row.set_subtitle(
+            "Run a memory-only optimize with the switches above — mode and GPU profile stay as they are")
+        run_advanced_row.set_activatable(True)
+        run_advanced_row.connect("activated", self.on_optimize)
+        advanced_expander.add_row(run_advanced_row)
+
         cortex_group = Adw.PreferencesGroup(title="Raptor Cortex — Game Mode")
         cortex_group.set_description(
-            "Selected services are suspended when any game launches and resumed when it exits.")
+            "Selected services are suspended when any game launches and resumed when it exits. "
+            "These are the saved defaults 1-tap uses — no need to pick them again before boosting.")
         games_content.append(cortex_group)
 
         self._service_switches = {}
@@ -2206,7 +2558,8 @@ class RaptorCortexWindow(Adw.ApplicationWindow):
 
         boost_row = Adw.ActionRow(title="Pre-Game Boost")
         boost_row.set_subtitle(
-            "Switch to Performance mode and pause optional indexers; reclaim memory only if RAM pressure is high")
+            "Switch to Performance mode and pause the services you picked; reclaim memory only if RAM pressure is high. "
+            "Restores when the game exits — use Restore Desktop any time")
         boost_row.set_activatable(True)
         boost_row.connect("activated", self._on_pregame_boost)
         boost_icon = Gtk.Image.new_from_icon_name("media-playback-start-symbolic")
@@ -2311,7 +2664,7 @@ class RaptorCortexWindow(Adw.ApplicationWindow):
         self.run_btn = Gtk.Button(label="Quick Optimize")
         self.run_btn.add_css_class("suggested-action")
         self.run_btn.add_css_class("pill")
-        self.run_btn.connect("clicked", self.on_optimize)
+        self.run_btn.connect("clicked", self._on_pregame_boost)
         btn_box.append(self.run_btn)
 
         self.resume_btn = Gtk.Button(label="Resume All Services")
@@ -2326,7 +2679,13 @@ class RaptorCortexWindow(Adw.ApplicationWindow):
     # ── Quick Action handlers ──────────────────────────────────────────────────
 
     def _on_pregame_boost(self, row):
-        """One-button boost: apply the profile, then safe memory/process tuning."""
+        """One-button boost: apply the profile, then safe memory/process tuning.
+
+        The single entry point for every 1-tap control — the One-Click Boost
+        row, the Pre-Game Boost row and the Quick Optimize button all land
+        here. Telemetry is snapshotted in the worker thread, not here, so
+        a slow sensor read can never stall the UI.
+        """
         if self._running:
             self._toast_error("Cortex is already running an optimization")
             return
@@ -2334,18 +2693,28 @@ class RaptorCortexWindow(Adw.ApplicationWindow):
         self.run_btn.set_sensitive(False)
         self.spinner.start()
         before, total = mem_used_mb()
+        clear_shaders = self.clear_shaders_row.get_active()
         threading.Thread(
-            target=self._do_one_click_boost, args=(before, total), daemon=True
+            target=self._do_one_click_boost, args=(before, total, clear_shaders),
+            daemon=True
         ).start()
 
-    def _do_one_click_boost(self, before, total):
+    def _do_one_click_boost(self, before, total, clear_shaders=False):
         # Run in strict order: never claim success before each requested stage
         # has completed. CPU policy stays with power-profiles-daemon.
+        # Snapshot first, in this worker thread, so the summary can show
+        # temperatures and fans before and after the boost.
+        before_telemetry = _snapshot_telemetry()
+
+        def _fail(message):
+            GLib.idle_add(self._one_click_boost_done, False, before, total, 0,
+                          message, before_telemetry, _snapshot_telemetry(),
+                          None, get_gpu_profile(), 0)
+
         mode = run_cortex_helper("set-mode", "performance")
         if mode.returncode != 0:
             err = (mode.stderr or mode.stdout or "Power profile failed").strip()
-            GLib.idle_add(self._one_click_boost_done, False, before, total, 0,
-                          f"Performance mode failed: {err[:220]}")
+            _fail(f"Performance mode failed: {err[:220]}")
             return
 
         # Reclaim only the current user's cgroup, and only when MemAvailable
@@ -2354,8 +2723,7 @@ class RaptorCortexWindow(Adw.ApplicationWindow):
         if memory.returncode != 0:
             err = (memory.stderr or memory.stdout or "Memory reclaim failed").strip()
             run_cortex_helper("set-mode", "balanced")
-            GLib.idle_add(self._one_click_boost_done, False, before, total, 0,
-                          f"Memory optimization failed; reverted to Balanced: {err[:160]}")
+            _fail(f"Memory optimization failed; reverted to Balanced: {err[:160]}")
             return
 
         game = run_cortex_helper("trim-background")
@@ -2363,8 +2731,7 @@ class RaptorCortexWindow(Adw.ApplicationWindow):
             err = (game.stderr or game.stdout or "Game Mode setup failed").strip()
             run_cortex_helper("restore-background")
             run_cortex_helper("set-mode", "balanced")
-            GLib.idle_add(self._one_click_boost_done, False, before, total, 0,
-                          f"Game Mode failed; reverted to Balanced: {err[:160]}")
+            _fail(f"Game Mode failed; reverted to Balanced: {err[:160]}")
             return
 
         gpu_note = ""
@@ -2377,11 +2744,25 @@ class RaptorCortexWindow(Adw.ApplicationWindow):
 
         after, _ = mem_used_mb()
         freed = max(0, before - after)
+        # Shader cleanup is disk space, not RAM, so it is counted separately
+        # and never folded into the freed-memory figure. A failure here does
+        # not fail the boost — the mode, GPU and Game Mode work already done
+        # still stands.
+        shader_freed = 0
+        if clear_shaders:
+            try:
+                shader_freed, _removed = self._clear_shader_caches()
+            except Exception:
+                shader_freed = 0
         GLib.idle_add(self._one_click_boost_done, True, before, total, freed,
                       "Performance mode and Game Mode are active. Optional indexers paused; "
-                      "memory reclaim was applied only if RAM pressure was high." + gpu_note)
+                      "memory reclaim was applied only if RAM pressure was high." + gpu_note,
+                      before_telemetry, _snapshot_telemetry(),
+                      _count_paused_services(), get_gpu_profile(), shader_freed)
 
-    def _one_click_boost_done(self, ok, before, total, freed, message):
+    def _one_click_boost_done(self, ok, before, total, freed, message,
+                              before_telemetry=None, after_telemetry=None,
+                              paused=None, gpu_profile=None, shader_freed=0):
         self._running = False
         self.run_btn.set_sensitive(True)
         self.spinner.stop()
@@ -2403,13 +2784,19 @@ class RaptorCortexWindow(Adw.ApplicationWindow):
         self._update_mode_banner()
         self._refresh_stats()
         self.result_group.set_visible(True)
-        self.result_row.set_title(f"Memory change: {fmt_mb(freed)}")
-        self.result_row.set_subtitle(
-            f"Before: {fmt_mb(before)} / {fmt_mb(total)}; after: {fmt_mb(mem_used_mb()[0])} / {fmt_mb(total)}")
         if ok:
+            title, subtitle = format_boost_summary(
+                gpu_profile or get_gpu_profile(), paused, freed,
+                before_telemetry, after_telemetry, shader_freed)
+            self.result_row.set_title(title)
+            self.result_row.set_subtitle(
+                f"{subtitle} — Before: {fmt_mb(before)} / {fmt_mb(total)}; "
+                f"after: {fmt_mb(mem_used_mb()[0])} / {fmt_mb(total)}")
             self._toast_ok(message)
             self.resume_btn.set_sensitive(True)
         else:
+            self.result_row.set_title("Boost failed")
+            self.result_row.set_subtitle(message)
             self._toast_error(message)
         return False
 
@@ -2449,9 +2836,13 @@ class RaptorCortexWindow(Adw.ApplicationWindow):
         toast.set_timeout(3)
         self._toast_overlay.add_toast(toast)
 
-    def _on_clear_shaders(self, row):
-        """Clear Mesa, DXVK, and Steam shader caches."""
-        import shutil, glob
+    def _clear_shader_caches(self):
+        """Delete Mesa, DXVK, and Steam shader caches; return (freed_mb, removed).
+
+        Shared by the standalone Clear Shader Cache row and the optional
+        1-tap shader step, so both clear exactly the same locations.
+        """
+        import glob
         home = os.path.expanduser("~")
         targets = [
             f"{home}/.cache/mesa_shader_cache",
@@ -2481,6 +2872,11 @@ class RaptorCortexWindow(Adw.ApplicationWindow):
                     removed += 1
             except Exception:
                 pass
+        return freed_mb, removed
+
+    def _on_clear_shaders(self, row):
+        """Clear Mesa, DXVK, and Steam shader caches."""
+        freed_mb, removed = self._clear_shader_caches()
         msg = f"Shader cache cleared — {freed_mb} MB freed ({removed} directories removed)"
         GLib.idle_add(self._show_toast, msg)
 
@@ -3005,7 +3401,7 @@ class RaptorCortexWindow(Adw.ApplicationWindow):
             "freq": (get_cpu_freq_mhz, None),
             "gpu_t": (get_gpu_temp, None),
             "gpu_info": (get_gpu_summary, "Telemetry unavailable — check the graphics driver"),
-            "fans": (get_fan_info, []),
+            "fans": (get_fan_info_detailed, ([], {})),
         }
         busy = self.__dict__.setdefault("_stats_busy", set())
         for key, (fn, default) in readers.items():
@@ -3097,9 +3493,10 @@ class RaptorCortexWindow(Adw.ApplicationWindow):
         if "gpu_info" in d:
             self.gpu_info_label.set_text(d["gpu_info"])
         if "fans" in d:
-            fans = d["fans"]
+            fans, diag = d["fans"]
             self.fan_label.set_text(
-                "\n".join(f"{n}: {t}" for n, t in fans) if fans else "No readable fan sensor exposed by the firmware or driver")
+                "\n".join(f"{n}: {t}" for n, t in fans) if fans
+                else describe_fan_absence(diag))
 
         if "freq" in d:
             freq = d["freq"]
@@ -3109,23 +3506,6 @@ class RaptorCortexWindow(Adw.ApplicationWindow):
         self.last_optimize_label.set_text(
             format_relative_time(self._settings.get("last_optimize_timestamp")))
         return False
-
-    def on_quick_optimize(self, btn):
-        """One-click optimization auto-tuned to current performance profile."""
-        if self._running:
-            return
-        self._running = True
-        self.run_btn.set_sensitive(False)
-        self.spinner.start()
-
-        # Auto-select options based on current performance mode
-        # Safe defaults in every mode: no cache flush, compaction, forced swap,
-        # zram recompression, or OOM-score changes during a one-click operation.
-        opts = {"caches": True, "compact": False, "zram": False,
-                "oom": False, "deep": False, "swap": False}
-
-        before_used, before_total = mem_used_mb()
-        threading.Thread(target=self._do_optimize, args=(opts, before_used, before_total), daemon=True).start()
 
     def on_optimize(self, btn):
         if self._running:
@@ -3145,6 +3525,9 @@ class RaptorCortexWindow(Adw.ApplicationWindow):
         threading.Thread(target=self._do_optimize, args=(opts, before_used, before_total), daemon=True).start()
 
     def _do_optimize(self, opts, before_used, before_total):
+        # Manual, memory-only run (Advanced options). Telemetry is
+        # snapshotted here in the worker thread for the before/after line.
+        before_telemetry = _snapshot_telemetry()
         result = run_cortex_helper(
             "1" if opts["caches"]  else "0",
             "1" if opts["compact"] else "0",
@@ -3164,10 +3547,12 @@ class RaptorCortexWindow(Adw.ApplicationWindow):
         detail = (result.stderr or result.stdout or "").strip()
         GLib.idle_add(
             self._show_result, before_used, before_total, after_used, freed,
-            suspended, result.returncode == 0, detail
+            suspended, result.returncode == 0, detail,
+            before_telemetry, _snapshot_telemetry()
         )
 
-    def _show_result(self, before, total, after, freed, suspended, ok, detail):
+    def _show_result(self, before, total, after, freed, suspended, ok, detail,
+                     before_telemetry=None, after_telemetry=None):
         self._running = False
         self.run_btn.set_sensitive(True)
         self.spinner.stop()
@@ -3183,10 +3568,27 @@ class RaptorCortexWindow(Adw.ApplicationWindow):
         self._refresh_stats()
 
         self.result_group.set_visible(True)
-        self.result_row.set_title(f"Freed {fmt_mb(freed)}" if ok else "Optimization failed")
-        self.result_row.set_subtitle(
-            f"Before: {fmt_mb(before)} / {fmt_mb(total)}   After: {fmt_mb(after)} / {fmt_mb(total)}"
-            + ("" if ok else f"   {detail[:180] or 'Check sudo and the system journal.'}"))
+        temp_bits = []
+        if before_telemetry is not None and after_telemetry is not None:
+            for label, key in (("CPU", "cpu"), ("GPU", "gpu")):
+                fragment = _format_temp_delta(
+                    label, before_telemetry.get(key), after_telemetry.get(key))
+                if fragment:
+                    temp_bits.append(fragment)
+        temp_line = " · ".join(temp_bits)
+        if ok:
+            title = f"Freed {fmt_mb(freed)}"
+            if temp_line:
+                title += f" · {temp_line}"
+            self.result_row.set_title(title)
+            self.result_row.set_subtitle(
+                f"Before: {fmt_mb(before)} / {fmt_mb(total)}   After: {fmt_mb(after)} / {fmt_mb(total)}"
+                "   Manual optimize — mode and GPU profile unchanged.")
+        else:
+            self.result_row.set_title("Optimization failed")
+            self.result_row.set_subtitle(
+                f"Before: {fmt_mb(before)} / {fmt_mb(total)}   After: {fmt_mb(after)} / {fmt_mb(total)}"
+                + f"   {detail[:180] or 'Check sudo and the system journal.'}")
         if ok:
             self._toast_ok("Memory optimization completed")
         else:

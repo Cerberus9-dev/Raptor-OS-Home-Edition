@@ -83,6 +83,112 @@ fn download_audius_track(track_id: &str) -> Result<tempfile::NamedTempFile, Stri
     Ok(temp)
 }
 
+/// Creates an empty temporary file in the per-user stream cache. The file
+/// is removed automatically when the session ends.
+fn stream_temp_file(prefix: &str, suffix: &str) -> Result<tempfile::NamedTempFile, String> {
+    let cache_root = std::env::var_os("XDG_CACHE_HOME")
+        .map(PathBuf::from)
+        .or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".cache")))
+        .unwrap_or_else(std::env::temp_dir);
+    let stream_dir = cache_root.join("raptor-music").join("streams");
+    let temp_dir = if std::fs::create_dir_all(&stream_dir).is_ok() {
+        stream_dir
+    } else {
+        std::env::temp_dir()
+    };
+    tempfile::Builder::new()
+        .prefix(prefix)
+        .suffix(suffix)
+        .tempfile_in(temp_dir)
+        .map_err(|e| format!("Could not create the temporary stream buffer: {e}"))
+}
+
+/// Downloads a direct media URL into the per-user stream cache. The URL
+/// must already have passed a host allowlist check in the caller; this
+/// only enforces the size cap and the temporary-file handling shared by
+/// every online source.
+fn download_direct_audio_url(
+    url: &str,
+    prefix: &str,
+    suffix: &str,
+) -> Result<tempfile::NamedTempFile, String> {
+    const MAX_STREAM_BYTES: u64 = 256 * 1024 * 1024;
+    let client = reqwest::blocking::Client::builder()
+        .user_agent("RaptorMusic/0.2.17")
+        .connect_timeout(Duration::from_secs(10))
+        .timeout(Duration::from_secs(90))
+        .redirect(reqwest::redirect::Policy::limited(5))
+        .build()
+        .map_err(|e| format!("Could not initialize online audio: {e}"))?;
+    let response = client.get(url).send()
+        .and_then(|r| r.error_for_status())
+        .map_err(|e| format!("The audio host could not provide this stream: {e}"))?;
+    if response.content_length().is_some_and(|length| length > MAX_STREAM_BYTES) {
+        return Err("This track is larger than Raptor Music's 256 MiB stream limit".into());
+    }
+    let mut temp = stream_temp_file(prefix, suffix)?;
+    let mut limited = response.take(MAX_STREAM_BYTES + 1);
+    let copied = std::io::copy(&mut limited, &mut temp)
+        .map_err(|e| format!("Online stream download failed: {e}"))?;
+    if copied == 0 || copied > MAX_STREAM_BYTES {
+        return Err("The audio host returned an empty or oversized audio stream".into());
+    }
+    temp.flush()
+        .map_err(|e| format!("Could not finish buffering the online track: {e}"))?;
+    Ok(temp)
+}
+
+/// Lets yt-dlp save the audio behind a page straight into a temporary
+/// file. Used when the audio is an HLS playlist the native player cannot
+/// read: yt-dlp fetches the segments and remuxes them itself.
+fn download_via_ytdlp_to_temp(
+    page_url: &str,
+    prefix: &str,
+    suffix: &str,
+) -> Result<tempfile::NamedTempFile, String> {
+    let temp = stream_temp_file(prefix, suffix)?;
+    let path = temp.path().to_path_buf();
+    crate::adapters::ytdlp::download_to_file(page_url, &path)
+        .map_err(|error| format!("Could not save this track's audio: {error}"))?;
+    let size = temp.as_file().metadata().map(|info| info.len()).unwrap_or(0);
+    if size == 0 {
+        return Err("yt-dlp saved an empty audio file".into());
+    }
+    Ok(temp)
+}
+
+/// Resolves a YouTube video id to its direct audio URL through yt-dlp and
+/// buffers the audio. The URL must come from a googlevideo host.
+fn download_youtube_audio(video_id: &str) -> Result<tempfile::NamedTempFile, String> {
+    if video_id.is_empty()
+        || !video_id.bytes().all(|byte| byte.is_ascii_alphanumeric() || byte == b'-' || byte == b'_')
+    {
+        return Err("YouTube returned an invalid video ID".into());
+    }
+    let url = crate::adapters::youtube::YouTubeAdapter::direct_audio_url(video_id)
+        .map_err(|error| format!("YouTube audio is unavailable: {error}"))?;
+    download_direct_audio_url(&url, "youtube-audio-", ".m4a")
+}
+
+/// Resolves a SoundCloud track link to its audio and buffers it.
+/// SoundCloud serves most tracks as plain MP3, which downloads directly;
+/// tracks served as encrypted HLS playlists are saved by yt-dlp instead,
+/// since the native player cannot read a playlist.
+fn download_soundcloud_audio(permalink_url: &str) -> Result<tempfile::NamedTempFile, String> {
+    let parsed = reqwest::Url::parse(permalink_url)
+        .map_err(|_| "SoundCloud track link is not a valid URL".to_string())?;
+    if parsed.scheme() != "https" || parsed.host_str() != Some("soundcloud.com") {
+        return Err("SoundCloud playback must start from a soundcloud.com track link".into());
+    }
+    let url = crate::adapters::soundcloud::SoundCloudAdapter::direct_audio_url(permalink_url)
+        .map_err(|error| format!("SoundCloud audio is unavailable: {error}"))?;
+    if url.contains(".m3u8") {
+        download_via_ytdlp_to_temp(permalink_url, "soundcloud-audio-", ".m4a")
+    } else {
+        download_direct_audio_url(&url, "soundcloud-audio-", ".mp3")
+    }
+}
+
 
 fn is_jamendo_stream_url(value: &str) -> bool {
     let Ok(url) = reqwest::Url::parse(value) else { return false; };
@@ -437,6 +543,54 @@ impl AudioPlayer {
                             .as_ref()
                             .map(|file| file.path().to_path_buf())
                             .ok_or_else(|| "Apple Music preview buffer was not created".to_string())
+                    }
+                    PlaybackSource::RemoteStream { provider_id, provider_track_id }
+                        if provider_id == "youtube" =>
+                    {
+                        if remote_audio_file.is_none() {
+                            match download_youtube_audio(provider_track_id) {
+                                Ok(file) => remote_audio_file = Some(file),
+                                Err(error) => {
+                                    *state.lock().unwrap() = PlayerState::Error;
+                                    let _ = event_tx.send(PlayerEvent::PlaybackFailed {
+                                        session_token,
+                                        error_message: error,
+                                    });
+                                    let _ = event_tx.send(PlayerEvent::SessionTerminated { session_token });
+                                    active_session_token = None;
+                                    remote_audio_file = None;
+                                    break 'play_session;
+                                }
+                            }
+                        }
+                        remote_audio_file
+                            .as_ref()
+                            .map(|file| file.path().to_path_buf())
+                            .ok_or_else(|| "YouTube audio buffer was not created".to_string())
+                    }
+                    PlaybackSource::RemoteStream { provider_id, provider_track_id }
+                        if provider_id == "soundcloud" =>
+                    {
+                        if remote_audio_file.is_none() {
+                            match download_soundcloud_audio(provider_track_id) {
+                                Ok(file) => remote_audio_file = Some(file),
+                                Err(error) => {
+                                    *state.lock().unwrap() = PlayerState::Error;
+                                    let _ = event_tx.send(PlayerEvent::PlaybackFailed {
+                                        session_token,
+                                        error_message: error,
+                                    });
+                                    let _ = event_tx.send(PlayerEvent::SessionTerminated { session_token });
+                                    active_session_token = None;
+                                    remote_audio_file = None;
+                                    break 'play_session;
+                                }
+                            }
+                        }
+                        remote_audio_file
+                            .as_ref()
+                            .map(|file| file.path().to_path_buf())
+                            .ok_or_else(|| "SoundCloud audio buffer was not created".to_string())
                     }
                     PlaybackSource::RemoteStream { provider_id, .. } => {
                         Err(format!("Unsupported online music provider: {provider_id}"))
