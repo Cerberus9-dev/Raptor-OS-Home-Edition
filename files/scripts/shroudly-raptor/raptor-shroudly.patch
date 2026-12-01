@@ -45,6 +45,19 @@ index 958be94..418f5c5 100644
        </span>
      </div>
    );
+diff --git a/contexts/LanguageContext.js b/contexts/LanguageContext.js
+index 328d7d0..c6b8d01 100644
+--- a/contexts/LanguageContext.js
++++ b/contexts/LanguageContext.js
+@@ -177,7 +177,7 @@ export function LanguageProvider({ children }) {
+   // language as the window.
+   useEffect(() => {
+     if (typeof document === 'undefined' || !isLoaded) return;
+-    document.title = `Shroudly — ${t('tagline')}`;
++    document.title = `Raptor Shroudly — ${t('tagline')}`;
+   }, [t, isLoaded]);
+ 
+   const value = useMemo(() => ({
 diff --git a/core/src/main.c b/core/src/main.c
 index 38192b5..0674c64 100644
 --- a/core/src/main.c
@@ -1358,3 +1371,18 @@ index 51c0abc..af48851 100644
 +  "snowflakeWhenApple": "Raptor Shroudly helps while it is open on iPhone and iPad, and while it runs on a Mac. Off until you turn it on.",
 +  "snowflakeWhenAndroid": "Raptor Shroudly helps while protection is on and the phone is charging on Wi-Fi, so it costs no battery and no mobile data. Off until you turn it on."
  }
+diff --git a/tests/net/languages.test.js b/tests/net/languages.test.js
+index d9613ad..9f826bf 100644
+--- a/tests/net/languages.test.js
++++ b/tests/net/languages.test.js
+@@ -50,8 +50,8 @@ const all = fs.readdirSync(path.join(ROOT, 'locales')).map((f) => JSON.parse(fs.
+ t.ok(roles.length >= 14 && labelled.length === roles.length && !/role: '(appMenu|editMenu|viewMenu|fileMenu)'/.test(menu)
+   && keys.length >= 14 && all.length === 31 && all.every((d) => keys.every((k) => typeof d[k] === 'string' && d[k].trim())),
+   `macOS menu: all ${roles.length} items labelled from the ${keys.length} keys every language has, no English default menu`);
+-t.ok(/key === 'language'\) \{[^}]*setAppMenu\(\)/.test(mainSrc) && /title: `Shroudly — \$\{tr\(\)\.tagline\}`/.test(mainSrc)
+-  && /document\.title = `Shroudly — \$\{t\('tagline'\)\}`/.test(ui),
++t.ok(/key === 'language'\) \{[^}]*setAppMenu\(\)/.test(mainSrc) && /title: `Raptor Shroudly — \$\{tr\(\)\.tagline\}`/.test(mainSrc)
++  && /document\.title = `Raptor Shroudly — \$\{t\('tagline'\)\}`/.test(ui),
+   'built again on a language change; the window title in the user\'s language');
+ 
+ console.log(`languages: ${t.count} passed`);
