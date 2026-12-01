@@ -438,6 +438,13 @@ assert_contains files/scripts/shroudly-raptor/raptor-shroudly.patch '49152:65535
 assert_contains files/scripts/shroudly-raptor/install.sh 'shroudly-core-adv'
 assert_contains README.md 'ported version of upstream Shroudly'
 assert_contains README.md 'ported and updated for compatibility by Cerberus'
+# Raptor Shroudly UDP-only engine (2026-12-01): Games and apps mode runs the
+# packet engine for UDP only, so strict-UDP games get decoys without Advanced
+# mode. The engine installs no TCP rules in this mode.
+assert_contains files/scripts/shroudly-raptor/raptor-shroudly.patch '--udp-only'
+assert_contains files/scripts/shroudly-raptor/raptor-shroudly.patch 'udp_only'
+assert_contains files/scripts/shroudly-raptor/raptor-shroudly.patch 'startUdpOnly'
+assert_contains files/scripts/shroudly-raptor/raptor-shroudly.patch 'startAppUdpEngine'
 assert_contains files/scripts/raptor-cortex/install.sh 'gamemode-desktop-start'
 assert_contains files/scripts/raptor-cortex/install.sh 'gamemode-desktop-end'
 assert_not_contains files/scripts/shroudly-raptor/install.sh 'Name=Raptor Shroudly'
