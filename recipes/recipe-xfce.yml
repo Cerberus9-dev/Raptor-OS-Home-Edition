@@ -11,9 +11,13 @@ image-version: stable-44
 
 modules:
   # ── Static files ─────────────────────────────────────────────────────────
-  # Only the desktop-agnostic files. The Plasma-only files from the main
-  # recipe (Flight Deck panel layout/theme, plasmarc, dolphinrc) are NOT
-  # staged here — Xfce does not use them, and the Xfce panel is stock.
+  # Only the desktop-agnostic files, plus the Xfce-specific ones. The
+  # Plasma-only files from the main recipe (Flight Deck panel layout/theme,
+  # plasmarc, dolphinrc) are NOT staged here — Xfce does not use them. The
+  # Xfce equivalents ship instead: an xfconf panel layout mirroring the
+  # HUD bottom taskbar, xfce4-power-manager defaults ported from the
+  # PowerDevil profiles, and the RaptorOS terminal profile ported from the
+  # HUD Konsole profile.
   - type: files
     files:
       # User service — must live in the user unit dir so it runs inside the
@@ -28,6 +32,24 @@ modules:
       # runs once and then stays quiet.
       - source: ../files/system_files/raptor-firstboot-autostart.desktop
         destination: /etc/xdg/autostart/raptor-firstboot.desktop
+      # Xfce power-manager defaults, ported from the PowerDevil battery/AC
+      # profiles (blank/DPMS timing, lid and inactivity actions, critical
+      # battery hibernate). System-wide xfconf default; a user's own
+      # setting wins over it.
+      - source: ../files/system_files/xfce4-power-manager.xml
+        destination: /etc/xdg/xfce4/xfconf/xfce-perchannel-xml/xfce4-power-manager.xml
+      # RaptorOS terminal profile for xfce4-terminal, ported from the HUD
+      # Konsole profile (same colors, font, geometry, scrollback). New
+      # users pick it up from /etc/skel; an existing user's own
+      # terminalrc is never touched.
+      - source: ../files/system_files/xfce4-terminalrc
+        destination: /etc/skel/.config/xfce4/terminal/terminalrc
+      # Xfce panel layout, ported from the HUD bottom taskbar: a bottom
+      # panel with Whisker Menu, window buttons, a spacer, the tray, and
+      # a clock. System-wide xfconf default; a user's own panel config
+      # wins over it.
+      - source: ../files/system_files/xfce4-panel.xml
+        destination: /etc/xdg/xfce4/xfconf/xfce-perchannel-xml/xfce4-panel.xml
       - source: ../files/system_files/raptor-app-choice.sh
         destination: /usr/bin/raptor-app-choice.sh
       - source: ../files/system_files/raptor-browser-choice.sh
@@ -247,11 +269,14 @@ modules:
   # land on the image — the wallpaper installer writes them unconditionally
   # and its own self-check requires them — but with no Plasma to load them
   # they sit inert. The wallpaper app itself sets the backdrop on Xfce
-  # through xfconf-query; only its lock-screen path stays Plasma-only.
+  # through xfconf-query, and the lock-screen button sets the backdrop too
+  # (Xfce's lock screen shows the desktop wallpaper, so that is what it
+  # displays).
   - type: script
     scripts:
       - raptor-xfce-setup/install.sh
       - raptor-xfce-theme/install.sh
+      - raptor-xfce-thunar-actions/install.sh
       - raptor-cortex/install.sh
       - raptor-gpu-profile/install.sh
       - raptor-gaming/install.sh
