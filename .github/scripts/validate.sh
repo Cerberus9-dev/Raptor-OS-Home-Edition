@@ -1259,6 +1259,12 @@ assert_contains recipes/recipe-xfce.yml "- rpmfusion-nonfree.repo"
 assert_contains recipes/recipe-xfce.yml "RPM-GPG-KEY-rpmfusion-nonfree-fedora-2020"
 test -f files/rpm-ostree/rpmfusion-free.repo
 test -f files/rpm-ostree/rpmfusion-nonfree.repo
+# Fedora 44 renamed the RPM Fusion updates repos to *-updates-released-*.
+# The old *-updates-* metalink is a hard 404 and aborts the whole image build.
+assert_contains files/rpm-ostree/rpmfusion-free.repo "repo=free-fedora-updates-released-\$releasever"
+assert_contains files/rpm-ostree/rpmfusion-nonfree.repo "repo=nonfree-fedora-updates-released-\$releasever"
+assert_not_contains files/rpm-ostree/rpmfusion-free.repo "repo=free-fedora-updates-\$releasever"
+assert_not_contains files/rpm-ostree/rpmfusion-nonfree.repo "repo=nonfree-fedora-updates-\$releasever"
 assert_contains recipes/recipe-xfce.yml "- akmod-nvidia-470xx"
 assert_contains recipes/recipe-xfce.yml "- xorg-x11-drv-nvidia-470xx"
 assert_contains recipes/recipe-xfce.yml "- xorg-x11-drv-nvidia-470xx-cuda"
