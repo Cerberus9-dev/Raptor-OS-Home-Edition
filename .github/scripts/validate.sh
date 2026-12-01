@@ -794,7 +794,7 @@ assert_contains files/scripts/raptor-update/install.sh 'rpm-ostree rollback'
 assert_contains files/scripts/raptor-update/install.sh 'ROLLBACK_ACTION'
 assert_contains files/scripts/raptor-update/install.sh 'io.github.cerberus9dev.raptorupdate.rollback'
 assert_contains files/scripts/raptor-update/install.sh '/usr/lib/raptor/rollback-helper'
-assert_contains files/scripts/raptor-wallpaper-manager/install.sh 'def apply_lockscreen_wallpaper(image_path):'
+assert_contains files/scripts/raptor-wallpaper-manager/install.sh 'def apply_lockscreen_wallpaper(image_path, fill_mode=2):'
 assert_contains files/scripts/raptor-wallpaper-manager/install.sh 'kwriteconfig6'
 assert_contains files/scripts/raptor-wallpaper-manager/install.sh 'WallpaperPlugin'
 assert_contains files/scripts/raptor-wallpaper-manager/install.sh 'PreviewImage'
@@ -1241,6 +1241,30 @@ assert_not_contains files/scripts/raptor-wine/install.sh "KDialog is required"
 # The HUD theme and menu category ship on Xfce via the theme installer.
 assert_contains files/scripts/raptor-xfce-theme/install.sh "RaptorOS-GTK"
 assert_contains files/scripts/raptor-xfce-theme/install.sh "raptor-os.menu"
+# Xfce porting (2026-12-01): the incompatible items, ported to Xfce's own
+# format. Right-click Wine/Proton entries ship as Thunar custom actions;
+# the power profiles as xfce4-power-manager defaults; the HUD terminal
+# profile and panel layout as Xfce defaults; the Wallpaper lock-screen
+# button and the GameMode compositor toggle work on Xfce now.
+assert_contains recipes/recipe-xfce.yml "raptor-xfce-thunar-actions/install.sh"
+assert_contains recipes/recipe-xfce.yml "xfce4-power-manager.xml"
+assert_contains recipes/recipe-xfce.yml "xfce4-terminalrc"
+assert_contains recipes/recipe-xfce.yml "xfce4-panel.xml"
+test -f files/scripts/raptor-xfce-thunar-actions/install.sh
+test -f files/system_files/xfce4-power-manager.xml
+test -f files/system_files/xfce4-terminalrc
+test -f files/system_files/xfce4-panel.xml
+assert_contains files/scripts/raptor-xfce-thunar-actions/install.sh "/etc/xdg/Thunar/uca.xml"
+assert_contains files/scripts/raptor-xfce-thunar-actions/install.sh "raptor-wine-open %F"
+assert_contains files/scripts/raptor-xfce-thunar-actions/install.sh "raptor-proton-open %F"
+assert_contains files/system_files/xfce4-power-manager.xml "lid-action-on-battery"
+assert_contains files/system_files/xfce4-power-manager.xml "critical-power-action"
+assert_contains files/system_files/xfce4-terminalrc "JetBrains Mono 11"
+assert_contains files/system_files/xfce4-terminalrc "ColorPalette="
+assert_contains files/system_files/xfce4-panel.xml "whiskermenu"
+assert_contains files/system_files/xfce4-panel.xml "tasklist"
+assert_contains files/scripts/raptor-wallpaper-manager/install.sh "On Xfce the lock screen shows the desktop wallpaper"
+assert_contains files/scripts/raptor-cortex/install.sh "use_compositing"
 # The two workflows: Plasma builds recipe.yml, Xfce builds recipe-xfce.yml,
 # each with its own image tag and the same quality gates.
 assert_contains .github/workflows/build-plasma.yml "name: Build Plasma ISO"
