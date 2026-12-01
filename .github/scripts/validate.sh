@@ -1211,6 +1211,36 @@ assert_contains files/scripts/raptor-xfce-plasma-removal/install.sh "kwin"
 # Xfce setup removes the Plasma session files and requires the Xfce one.
 assert_contains files/scripts/raptor-xfce-setup/install.sh "rm -f /usr/share/xsessions/plasma.desktop"
 assert_contains files/scripts/raptor-xfce-setup/install.sh "/usr/share/xsessions/xfce.desktop"
+# Xfce compatibility (2026-12-01 audit): the first-boot service needs an
+# Xfce autostart entry, since xfce4-session never raises
+# graphical-session.target; file-roller backs the Thunar archive plugin;
+# xfconf-query is what Raptor Wallpaper uses to set the backdrop.
+assert_contains recipes/recipe-xfce.yml "raptor-firstboot-autostart.desktop"
+assert_contains recipes/recipe-xfce.yml "- file-roller"
+assert_contains recipes/recipe-xfce.yml "- xfconf"
+assert_contains recipes/recipe-xfce.yml "- raptor-xfce-theme/install.sh"
+test -f files/system_files/raptor-firstboot-autostart.desktop
+test -f files/scripts/raptor-xfce-theme/install.sh
+assert_contains files/system_files/raptor-firstboot-autostart.desktop "OnlyShowIn=XFCE;"
+assert_contains files/system_files/raptor-firstboot-autostart.desktop "systemctl --user start raptor-firstboot.service"
+assert_not_contains files/system_files/raptor-firstboot.service "plasma-plasmashell"
+# Vesktop must not be forced onto Wayland on an X11-only image: the picker
+# gates the Wayland flags on the session type, and the build-time override
+# is skipped when the Xfce session file exists.
+assert_contains files/system_files/raptor-app-choice.sh 'XDG_SESSION_TYPE'
+assert_contains files/scripts/raptor-gaming/install.sh "/usr/share/xsessions/xfce.desktop"
+# The picker offers disk tools (the Plasma image ships them as base apps).
+assert_contains files/system_files/raptor-app-choice.sh "org.gnome.DiskUtility"
+assert_contains files/system_files/raptor-app-choice.sh "rpm:gparted"
+# Wallpaper sets the backdrop on Xfce through xfconf now.
+assert_contains files/scripts/raptor-wallpaper-manager/install.sh "xfconf-query"
+assert_contains files/scripts/raptor-wallpaper-manager/install.sh "xfce4-desktop"
+# The prefix manager falls back to zenity instead of hard-requiring kdialog.
+assert_contains files/scripts/raptor-wine/install.sh "DIALOG=zenity"
+assert_not_contains files/scripts/raptor-wine/install.sh "KDialog is required"
+# The HUD theme and menu category ship on Xfce via the theme installer.
+assert_contains files/scripts/raptor-xfce-theme/install.sh "RaptorOS-GTK"
+assert_contains files/scripts/raptor-xfce-theme/install.sh "raptor-os.menu"
 # The two workflows: Plasma builds recipe.yml, Xfce builds recipe-xfce.yml,
 # each with its own image tag and the same quality gates.
 assert_contains .github/workflows/build-plasma.yml "name: Build Plasma ISO"
