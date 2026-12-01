@@ -6,8 +6,7 @@ set -e
 # • RaptorOS color scheme (flight-deck navy + instrument cyan + caution amber)
 # • Cockpit radar bottom taskbar
 # • Working "Raptor OS" app-launcher category
-# • GPU profiler TUI (detect, profile switch, crash handler toggle)
-# • KDE crash handler (drkonqi) suppressed by default
+# • GPU profiler TUI (detect, profile switch)
 # • Papirus-Dark icon theme  •  Aurorae window decoration
 # • Applied at first login via systemd user unit
 # =============================================================================
@@ -329,57 +328,13 @@ MENUEOF
 # only a SuccessExitStatus difference, so this copy was always discarded.
 
 # ══════════════════════════════════════════════════════════════════════════════
-# KDE CRASH HANDLER SUPPRESSION  (drkonqi)
-# Default: disabled system-wide via /etc/xdg/kcrashrc + user service
-# The GPU profiler TUI exposes a toggle to re-enable it per-user.
+# KDE CRASH HANDLER (drkonqi) — no suppression here anymore
+# The old approach wrote a kcrash config file that KCrash never reads and
+# masked a user unit that does not exist on Plasma 6, so it never actually
+# stopped the crash popup. The real fix is a mask of
+# drkonqi-coredump-processor@.service in recipe.yml, which is where the crash
+# path actually runs.
 # ══════════════════════════════════════════════════════════════════════════════
-
-# System-wide default — KCrash reads this before any service starts
-printf '[drkonqi]\nAlwaysDirectly=true\n' > /etc/xdg/kcrashrc
-
-# Seed Cortex persistent config with the default
-echo "drkonqi_disabled=true" > /etc/raptor/cortex-defaults.conf
-
-# Per-user apply script (no root needed — runs as the logged-in user)
-cat << 'EOF' > /usr/lib/raptor/drkonqi-apply.sh
-#!/bin/bash
-set -euo pipefail
-KCRASH="${HOME}/.config/kcrashrc"
-USER_CFG="${HOME}/.config/raptor-cortex.conf"
-SYS_CFG="/etc/raptor/cortex-defaults.conf"
-
-read_key() { grep -m1 "^${1}=" "$2" 2>/dev/null | cut -d= -f2- | tr -d '[:space:]' || true; }
-VAL=$(read_key drkonqi_disabled "$USER_CFG")
-[ -z "$VAL" ] && VAL=$(read_key drkonqi_disabled "$SYS_CFG")
-
-if [ "$VAL" != "false" ]; then
-    systemctl --user mask --now drkonqi.service drkonqi 2>/dev/null || true
-    mkdir -p "$(dirname "$KCRASH")"
-    grep -q 'AlwaysDirectly' "$KCRASH" 2>/dev/null || \
-        printf '[drkonqi]\nAlwaysDirectly=true\n' >> "$KCRASH"
-else
-    systemctl --user unmask drkonqi.service drkonqi 2>/dev/null || true
-    sed -i '/AlwaysDirectly/d' "$KCRASH" 2>/dev/null || true
-fi
-EOF
-chmod +x /usr/lib/raptor/drkonqi-apply.sh
-
-# User service — re-applies on every login (survives KDE updates)
-cat << 'EOF' > /usr/lib/systemd/user/raptor-drkonqi.service
-[Unit]
-Description=Raptor OS — KDE Crash Handler preference
-ConditionPathExists=/etc/raptor/cortex-defaults.conf
-After=plasma-plasmashell.service
-
-[Service]
-Type=oneshot
-ExecStart=/usr/lib/raptor/drkonqi-apply.sh
-RemainAfterExit=yes
-
-[Install]
-WantedBy=plasma-plasmashell.service
-EOF
-systemctl --global enable raptor-drkonqi.service 2>/dev/null || true
 
 # ── No custom Plasma panel theme or radar plasmoid — KDE default taskbar ───────
 
@@ -698,7 +653,6 @@ WantedBy=plasma-plasmashell.service
 EOF
 
 systemctl --global enable raptor-hud-apply.service  2>/dev/null || true
-systemctl --global enable raptor-drkonqi.service     2>/dev/null || true
 
 # ── Rebuild menu DB so category + .desktop appear immediately ──────────────────
 if command -v kbuildsycoca6 &>/dev/null; then
@@ -718,8 +672,6 @@ cat << 'EOF'
   • KDE default taskbar and icons kept — launcher swapped to Kicker
     so "Raptor OS" appears as a top-level category in the menu
   • GPU profile detection service + TUI profiler (launcher .desktop)
-  • drkonqi suppressed by default via /etc/xdg/kcrashrc +
-    raptor-drkonqi.service — toggle in profiler TUI with [6]
 
   recipe.yml rpm-ostree installs needed:
     - kvantum  - kvantum-qt5
@@ -740,7 +692,6 @@ EOF
 # selection is part of Raptor Cortex now, and hud-install owns only the HUD.
 RAPTOR_EXPECTED_PAYLOAD="
 /usr/lib/raptor/hud
-/usr/lib/raptor/drkonqi-apply.sh
 "
 raptor_missing=""
 for raptor_f in $RAPTOR_EXPECTED_PAYLOAD; do
