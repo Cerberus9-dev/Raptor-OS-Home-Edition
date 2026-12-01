@@ -224,7 +224,7 @@ Rodio now copies authorized HTTPS responses to an unnamed temporary file in 64 K
 
 ## Release pipeline (maintainers)
 
-The **Build Plasma ISO** workflow publishes the signed Plasma OCI image used by existing installations and Raptor Update Manager, and the **Build Xfce ISO** workflow publishes the signed Xfce image the same way, under its own tag. Neither creates an installer ISO. The separate **Build ISO** workflow uses the published image to create a fresh-install ISO and SHA-256 checksum. Publish both files to the Internet Archive release page before treating the ISO as a public release.
+The **Update Plasma** workflow publishes the signed Plasma OCI image used by existing installations and Raptor Update Manager, and the **Update Xfce** workflow publishes the signed Xfce image the same way, under its own tag. Neither creates an installer ISO. The separate **Build ISO** workflow uses the published image to create a fresh-install ISO and SHA-256 checksum. Publish both files to the Internet Archive release page before treating the ISO as a public release.
 
 ## Discord alternatives
 
