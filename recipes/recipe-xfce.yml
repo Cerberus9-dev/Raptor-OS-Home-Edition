@@ -16,8 +16,10 @@ modules:
   # plasmarc, dolphinrc) are NOT staged here — Xfce does not use them. The
   # Xfce equivalents ship instead: an xfconf panel layout mirroring the
   # HUD bottom taskbar, xfce4-power-manager defaults ported from the
-  # PowerDevil profiles, and the RaptorOS terminal profile ported from the
-  # HUD Konsole profile.
+  # PowerDevil profiles, the RaptorOS terminal profile ported from the
+  # HUD Konsole profile, and the Windows-like windowing defaults ported
+  # from raptor-windows-kwinrc/raptor-windows-kdeglobals as xfwm4 and
+  # Thunar xfconf defaults.
   - type: files
     files:
       # User service — must live in the user unit dir so it runs inside the
@@ -50,6 +52,18 @@ modules:
       # wins over it.
       - source: ../files/system_files/xfce4-panel.xml
         destination: /etc/xdg/xfce4/xfconf/xfce-perchannel-xml/xfce4-panel.xml
+      # Windows-like window behaviour, ported from
+      # raptor-windows-kwinrc/raptor-windows-kdeglobals: the title-bar
+      # buttons (menu left, minimize/maximize/close right), edge and
+      # window snapping, drag-to-tile, click to focus, double-click the
+      # title bar to maximize, and maximized windows keeping their title
+      # bar. System-wide xfconf defaults; a user's own setting wins.
+      - source: ../files/system_files/xfwm4.xml
+        destination: /etc/xdg/xfce4/xfconf/xfce-perchannel-xml/xfwm4.xml
+      # Double-click to open in Thunar, ported from the SingleClick=false
+      # line in raptor-windows-kdeglobals. System-wide xfconf default.
+      - source: ../files/system_files/thunar.xml
+        destination: /etc/xdg/xfce4/xfconf/xfce-perchannel-xml/thunar.xml
       - source: ../files/system_files/raptor-app-choice.sh
         destination: /usr/bin/raptor-app-choice.sh
       - source: ../files/system_files/raptor-browser-choice.sh
