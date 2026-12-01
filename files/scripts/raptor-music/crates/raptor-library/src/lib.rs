@@ -48,6 +48,7 @@ fn provider_source_kind(provider_id: &str) -> AudioSourceKind {
         "apple_music" => AudioSourceKind::AppleMusic,
         "audius" => AudioSourceKind::Audius,
         "jamendo" => AudioSourceKind::Jamendo,
+        "soundcloud" => AudioSourceKind::SoundCloud,
         "tidal" => AudioSourceKind::Tidal,
         "musicbrainz" => AudioSourceKind::MusicBrainz,
         "local" => AudioSourceKind::Local,

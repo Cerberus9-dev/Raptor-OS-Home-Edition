@@ -1,26 +1,32 @@
 #!/bin/bash
 set -euo pipefail
 
-# Raptor Wallpaper v2.0
+# Raptor Wallpaper v2.1
 # GTK4/Adwaita wallpaper picker with KDE Plasma integration.
 #
 # The gallery shows images from the user's Pictures folder and bundled Raptor
-# wallpapers. It supports Fill/Fit/Stretch/Center/Tile modes and a Dolphin
-# right-click action for applying an image without opening the app.
+# wallpapers. It supports Fill/Fit/Stretch/Center/Tile modes, a Dolphin
+# right-click action for applying an image without opening the app, and a
+# small desktop widget (org.raptor.wallpaper) whose own right-click menu
+# offers Open / Next / Random. Plasma's empty-desktop menu can't be extended
+# — it's built into the folder containment — so the widget is the supported
+# way to get wallpaper actions onto the desktop itself.
 
 mkdir -p /usr/bin \
          /usr/share/applications \
          /usr/share/icons/hicolor/scalable/apps \
-         /usr/share/wallpapers/RaptorOS \
+         /usr/share/wallpapers/RaptorOS/contents/images \
+         /usr/share/plasma/plasmoids/org.raptor.wallpaper/contents/ui \
          /usr/share/kio/servicemenus
 
 # ── Bundled Raptor-branded wallpapers ─────────────────────────────────────────
-# Plain SVG files (not a full KPackage wallpaper bundle) — simple enough for
-# this app's own gallery to scan directly, and still browsable/usable via any
-# standard file picker including KDE's native wallpaper settings.
-# Bundled wallpapers use the Raptor flight-deck palette.
+# Shipped as a real KPackage wallpaper bundle (metadata.desktop plus
+# contents/images/), so the set shows up in Plasma's own wallpaper picker as
+# well as in this app's gallery. The files are SVG, so the gallery's
+# thumbnails need the librsvg gdk-pixbuf loader (package librsvg2 — see
+# recipes/recipe.yml). Bundled wallpapers use the Raptor flight-deck palette.
 
-cat << 'SVGEOF' > /usr/share/wallpapers/RaptorOS/raptor-grid.svg
+cat << 'SVGEOF' > /usr/share/wallpapers/RaptorOS/contents/images/raptor-grid.svg
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1920 1080">
   <defs>
     <radialGradient id="vign" cx="50%" cy="45%" r="75%">
@@ -58,7 +64,7 @@ cat << 'SVGEOF' > /usr/share/wallpapers/RaptorOS/raptor-grid.svg
 </svg>
 SVGEOF
 
-cat << 'SVGEOF' > /usr/share/wallpapers/RaptorOS/raptor-radar.svg
+cat << 'SVGEOF' > /usr/share/wallpapers/RaptorOS/contents/images/raptor-radar.svg
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1920 1080">
   <defs>
     <radialGradient id="bg2" cx="72%" cy="50%" r="60%">
@@ -88,7 +94,7 @@ cat << 'SVGEOF' > /usr/share/wallpapers/RaptorOS/raptor-radar.svg
 </svg>
 SVGEOF
 
-cat << 'SVGEOF' > /usr/share/wallpapers/RaptorOS/raptor-circuit.svg
+cat << 'SVGEOF' > /usr/share/wallpapers/RaptorOS/contents/images/raptor-circuit.svg
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1920 1080">
   <defs>
     <linearGradient id="cbg" x1="0" y1="0" x2="1" y2="1">
@@ -120,7 +126,7 @@ cat << 'SVGEOF' > /usr/share/wallpapers/RaptorOS/raptor-circuit.svg
 </svg>
 SVGEOF
 
-cat << 'SVGEOF' > /usr/share/wallpapers/RaptorOS/raptor-horizon.svg
+cat << 'SVGEOF' > /usr/share/wallpapers/RaptorOS/contents/images/raptor-horizon.svg
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1920 1080">
   <defs>
     <linearGradient id="hbg" x1="0" y1="0" x2="0" y2="1">
@@ -146,7 +152,7 @@ cat << 'SVGEOF' > /usr/share/wallpapers/RaptorOS/raptor-horizon.svg
 </svg>
 SVGEOF
 
-cat << 'SVGEOF' > /usr/share/wallpapers/RaptorOS/raptor-flightdeck.svg
+cat << 'SVGEOF' > /usr/share/wallpapers/RaptorOS/contents/images/raptor-flightdeck.svg
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1920 1080">
   <defs>
     <linearGradient id="bg" x2="1" y2="1"><stop offset="0" stop-color="#080f18"/><stop offset="0.55" stop-color="#101e2b"/><stop offset="1" stop-color="#080e16"/></linearGradient>
@@ -181,7 +187,120 @@ cat << 'SVGEOF' > /usr/share/wallpapers/RaptorOS/raptor-flightdeck.svg
 </svg>
 SVGEOF
 
+# KPackage metadata: this is what makes Plasma's own wallpaper picker list
+# the RaptorOS set. The image plugin reads the files in contents/images/.
+cat << 'EOF' > /usr/share/wallpapers/RaptorOS/metadata.desktop
+[Desktop Entry]
+Name=RaptorOS
+Comment=Raptor OS bundled wallpapers
+X-KDE-PluginInfo-Author=Raptor OS
+X-KDE-PluginInfo-Email=
+X-KDE-PluginInfo-Name=RaptorOS
+X-KDE-PluginInfo-Version=1.0
+X-KDE-PluginInfo-Category=
+X-KDE-PluginInfo-License=GPL
+X-KDE-PluginInfo-EnabledByDefault=true
+EOF
+
 echo "Bundled wallpapers written."
+
+# ── Desktop widget (org.raptor.wallpaper) ─────────────────────────────────────
+# Plasma's empty-desktop right-click menu is built into org.kde.plasma.folder
+# and has no extension point — patching its QML would be overwritten by the
+# next plasma-workspace update. So the wallpaper actions live on this small
+# widget instead: its own right-click menu offers Open / Next / Random.
+# Add it once from the desktop: right-click empty desktop → Add Widgets →
+# Raptor Wallpaper. The widget just runs /usr/bin/raptor-wallpaper with
+# --next / --random, so no new daemon or service is involved.
+cat << 'EOF' > /usr/share/plasma/plasmoids/org.raptor.wallpaper/metadata.json
+{
+    "KPlugin": {
+        "Authors": [
+            {
+                "Email": "",
+                "Name": "Raptor OS"
+            }
+        ],
+        "Description": "Raptor Wallpaper actions for the desktop — open the picker, or switch to the next or a random wallpaper.",
+        "Icon": "raptor-wallpaper",
+        "Id": "org.raptor.wallpaper",
+        "License": "GPL-2.0+",
+        "Name": "Raptor Wallpaper",
+        "ServiceTypes": [
+            "Plasma/Applet"
+        ],
+        "Version": "1.0",
+        "Website": "https://github.com/Cerberus9-dev/Raptor-OS-Home-Edition"
+    }
+}
+EOF
+
+cat << 'EOF' > /usr/share/plasma/plasmoids/org.raptor.wallpaper/contents/ui/main.qml
+// Raptor Wallpaper — desktop widget.
+// Right-click the widget for Open / Next wallpaper / Random wallpaper.
+// (Plasma's empty-desktop menu itself can't be extended, so this widget is
+// the supported way to get wallpaper actions into a right-click menu.)
+import QtQuick
+import org.kde.plasma.plasmoid
+import org.kde.plasma.core as PlasmaCore
+import org.kde.plasma.plasma5support as Plasma5Support
+
+PlasmoidItem {
+    id: root
+
+    toolTipMainText: i18n("Raptor Wallpaper")
+    toolTipSubText: i18n("Right-click for wallpaper actions")
+    preferredRepresentation: Plasmoid.fullRepresentation
+
+    Plasmoid.contextualActions: [
+        PlasmaCore.Action {
+            text: i18n("Open Wallpaper Picker")
+            icon.name: "raptor-wallpaper"
+            onTriggered: runner.exec("/usr/bin/raptor-wallpaper-launch")
+        },
+        PlasmaCore.Action {
+            text: i18n("Next Wallpaper")
+            icon.name: "go-next"
+            onTriggered: runner.exec("/usr/bin/raptor-wallpaper --next")
+        },
+        PlasmaCore.Action {
+            text: i18n("Random Wallpaper")
+            icon.name: "view-refresh"
+            onTriggered: runner.exec("/usr/bin/raptor-wallpaper --random")
+        }
+    ]
+
+    // Runs a command and forgets it. The executable engine reports back
+    // through onNewData; disconnecting there keeps it from running twice.
+    Plasma5Support.DataSource {
+        id: runner
+        engine: "executable"
+        connectedSources: []
+        onNewData: (sourceName, data) => {
+            disconnectSource(sourceName)
+        }
+        function exec(cmd) {
+            if (cmd) {
+                connectSource(cmd)
+            }
+        }
+    }
+
+    fullRepresentation: Item {
+        implicitWidth: 96
+        implicitHeight: 96
+
+        PlasmaCore.IconItem {
+            anchors.fill: parent
+            source: "raptor-wallpaper"
+        }
+        MouseArea {
+            anchors.fill: parent
+            onClicked: runner.exec("/usr/bin/raptor-wallpaper-launch")
+        }
+    }
+}
+EOF
 
 # ── raptor-wallpaper Python app ────────────────────────────────────────────────
 cat << 'PYEOF' > /usr/bin/raptor-wallpaper
@@ -192,10 +311,11 @@ import gi
 gi.require_version("Gtk", "4.0")
 gi.require_version("Adw", "1")
 gi.require_version("GdkPixbuf", "2.0")
-from gi.repository import Gtk, Adw, GLib, Gio, GdkPixbuf
+from gi.repository import Gtk, Adw, GLib, Gio, Gdk, GdkPixbuf
 
 import json
 import os
+import random
 import subprocess
 import sys
 import threading
@@ -203,32 +323,49 @@ import shutil
 from pathlib import Path
 
 CONFIG_FILE = Path.home() / ".config" / "raptor-wallpaper.json"
-BUNDLED_DIR = Path("/usr/share/wallpapers/RaptorOS")
+# KPackage bundle layout: metadata.desktop lives at the top, images in contents/images/.
+BUNDLED_DIR = Path("/usr/share/wallpapers/RaptorOS/contents/images")
 IMAGE_EXTS = (".png", ".jpg", ".jpeg", ".webp", ".bmp", ".svg")
 
-# KDE org.kde.image wallpaper plugin FillMode values.
+# KDE org.kde.image wallpaper plugin FillMode values. These are Qt's
+# QQuickImage::FillMode numbers (Stretch=0, PreserveAspectFit=1,
+# PreserveAspectCrop=2, Tile=3, TileVertically=4, TileHorizontally=5, Pad=6):
+# Plasma stores the same numbers in its FillMode config key.
 FILL_MODES = [
-    ("Fill",    0),   # Scaled and Cropped — fills the screen, may crop
-    ("Fit",     2),   # Scaled, Keep Proportions — fits within screen, may letterbox
-    ("Stretch", 1),   # Scaled — stretches to exactly fill, may distort
-    ("Center",  3),   # Centered — no scaling
-    ("Tile",    4),   # Tiled — repeats at original size
+    ("Fill",    2),   # PreserveAspectCrop — fills the screen, may crop
+    ("Fit",     1),   # PreserveAspectFit — fits within screen, may letterbox
+    ("Stretch", 0),   # Stretch — stretches to exactly fill, may distort
+    ("Center",  6),   # Pad — no scaling, centred
+    ("Tile",    3),   # Tile — repeats at original size
 ]
+FILL_MODE_VERSION = 2
+
+# v2.0 stored the wrong numbers (Fill=0, Fit=2, Stretch=1, Center=3, Tile=4),
+# so a saved value means something different from what its name said. Map the
+# old numbers to the correct ones once, keyed off fill_mode_version.
+_LEGACY_FILL_MODES = {0: 2, 1: 0, 2: 1, 3: 6, 4: 3}
 
 
 def load_config() -> dict:
-    defaults = {"image": None, "fill_mode": 0}
+    defaults = {"image": None, "fill_mode": 2, "fill_mode_version": FILL_MODE_VERSION}
     if not CONFIG_FILE.exists():
         return defaults
+    migrated = False
     try:
         with CONFIG_FILE.open(encoding="utf-8") as stream:
             stored = json.load(stream)
         if not isinstance(stored, dict):
             raise ValueError("wallpaper settings must be a JSON object")
         image = stored.get("image")
-        mode = stored.get("fill_mode", 0)
+        mode = stored.get("fill_mode", 2)
         if image is not None and not isinstance(image, str):
             raise ValueError("saved wallpaper path is invalid")
+        if stored.get("fill_mode_version") != FILL_MODE_VERSION:
+            # Settings written by v2.0 or earlier used the wrong FillMode
+            # numbers — translate them once instead of applying the wrong fit.
+            if "fill_mode" in stored and isinstance(mode, int) and mode in _LEGACY_FILL_MODES:
+                mode = _LEGACY_FILL_MODES[mode]
+            migrated = True
         if not isinstance(mode, int) or mode not in {value for _, value in FILL_MODES}:
             raise ValueError("saved wallpaper fit mode is invalid")
         defaults.update({"image": image, "fill_mode": mode})
@@ -243,6 +380,8 @@ def load_config() -> dict:
             print(f"[raptor-wallpaper] invalid settings preserved at {backup}: {exc}", file=sys.stderr)
         except OSError as backup_error:
             print(f"[raptor-wallpaper] could not read settings ({exc}) or preserve them ({backup_error})", file=sys.stderr)
+    if migrated:
+        save_config(defaults)
     return defaults
 
 
@@ -334,9 +473,9 @@ def apply_lockscreen_wallpaper(image_path):
 
 def apply_wallpaper(image_path, fill_mode):
     """Apply the wallpaper via KDE's scripting bridge (sets both Image and
-    FillMode together). Falls back to plasma-apply-wallpaperimage — which
-    sets the image only, with whatever fill mode Plasma currently has — if
-    the scripting bridge is unavailable for any reason."""
+    FillMode together). Falls back to plasma-apply-wallpaperimage, passing
+    --fill-mode too (Plasma 6.2+); on older Plasma the plain call runs instead
+    and the fit mode stays whatever it already was."""
     image_path = os.path.abspath(os.fspath(image_path))
     if not os.path.isfile(image_path) or Path(image_path).suffix.lower() not in IMAGE_EXTS:
         return False, "Select an existing supported image file"
@@ -349,7 +488,7 @@ def apply_wallpaper(image_path, fill_mode):
     try:
         fill = int(fill_mode)
     except (TypeError, ValueError):
-        fill = 0
+        fill = 2
     script = f"""
 var allDesktops = desktops();
 for (var i = 0; i < allDesktops.length; i++) {{
@@ -375,17 +514,53 @@ for (var i = 0; i < allDesktops.length; i++) {{
         except Exception:
             continue
 
-    try:
-        result = subprocess.run(
-            ["plasma-apply-wallpaperimage", image_path],
-            capture_output=True, text=True, timeout=5,
-        )
-        if result.returncode == 0:
-            return True, "Wallpaper applied (fit mode not changed — set manually if needed)"
-    except Exception as e:
-        return False, f"Could not apply wallpaper: {e}"
+    # plasma-apply-wallpaperimage gained --fill-mode in Plasma 6.2; older
+    # releases reject the unknown option, so retry plain if it complains.
+    for fallback_cmd in (
+        ["plasma-apply-wallpaperimage", "--fill-mode", str(fill), image_path],
+        ["plasma-apply-wallpaperimage", image_path],
+    ):
+        try:
+            result = subprocess.run(
+                fallback_cmd,
+                capture_output=True, text=True, timeout=5,
+            )
+            if result.returncode == 0:
+                if "--fill-mode" in fallback_cmd:
+                    return True, "Wallpaper applied"
+                return True, "Wallpaper applied (fit mode not changed — set manually if needed)"
+        except Exception:
+            continue
 
     return False, "Plasma is not responding — is a session running?"
+
+
+def load_picture_async(picture, image_path, width, height):
+    """Load an image off the main thread, scaled to the size the widget will
+    actually show, then hand the pixbuf to the Gtk.Picture. Loading on the
+    main thread froze the window while a big photo (or a slow SVG render)
+    was decoded; this keeps the gallery scrolling while thumbnails fill in.
+    Falls back to Gtk.Picture's own loader if the pixbuf load fails."""
+    path = os.fspath(image_path)
+
+    def worker():
+        try:
+            pixbuf = GdkPixbuf.Pixbuf.new_from_file_at_scale(path, width, height, True)
+        except Exception:
+            pixbuf = None
+        GLib.idle_add(_set_picture, pixbuf)
+
+    def _set_picture(pixbuf):
+        try:
+            if pixbuf is not None:
+                picture.set_pixbuf(pixbuf)
+            else:
+                picture.set_filename(path)
+        except Exception:
+            pass
+        return False
+
+    threading.Thread(target=worker, daemon=True).start()
 
 
 class WallpaperCard(Gtk.Button):
@@ -403,7 +578,7 @@ class WallpaperCard(Gtk.Button):
 
         picture = Gtk.Picture()
         picture.set_content_fit(Gtk.ContentFit.COVER)
-        picture.set_filename(str(image_path))
+        load_picture_async(picture, image_path, 480, 300)
         overlay.set_child(picture)
 
         self.check = Gtk.Image.new_from_icon_name("object-select-symbolic")
@@ -434,7 +609,7 @@ class RaptorWallpaperWindow(Adw.ApplicationWindow):
 
         self._cfg = load_config()
         self._selected_path = self._cfg.get("image")
-        self._fill_mode = self._cfg.get("fill_mode", 0)
+        self._fill_mode = self._cfg.get("fill_mode", 2)
         self._cards = []
         self._search_text = ""
 
@@ -497,14 +672,20 @@ class RaptorWallpaperWindow(Adw.ApplicationWindow):
         self.flow_box.set_min_children_per_line(2)
         self.flow_box.set_selection_mode(Gtk.SelectionMode.NONE)
         self.flow_box.set_filter_func(self._filter_wallpaper_card)
-        empty = Adw.StatusPage()
-        empty.set_icon_name("image-missing-symbolic")
-        empty.set_title("No matching wallpapers")
-        empty.set_description("Try a different search or browse for an image.")
-        self.flow_box.set_placeholder(empty)
         self.flow_box.set_row_spacing(12)
         self.flow_box.set_column_spacing(12)
         content.append(self.flow_box)
+
+        # Gtk.FlowBox has no set_placeholder (only Gtk.ListBox does) — the old
+        # call raised AttributeError and the window never opened. The empty
+        # state is a plain StatusPage below the grid, shown only when the
+        # search filters everything out.
+        self.empty_state = Adw.StatusPage()
+        self.empty_state.set_icon_name("image-missing-symbolic")
+        self.empty_state.set_title("No matching wallpapers")
+        self.empty_state.set_description("Try a different search or browse for an image.")
+        self.empty_state.set_visible(False)
+        content.append(self.empty_state)
 
         self.gallery_search = Gtk.SearchEntry()
         self.gallery_search.set_placeholder_text("Search wallpapers…")
@@ -560,13 +741,17 @@ class RaptorWallpaperWindow(Adw.ApplicationWindow):
                 padding: 2px;
             }
         """)
-        Gtk.StyleContext.add_provider_for_display(
-            self.get_display(), css, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION
-        )
+        display = Gdk.Display.get_default()
+        if display is not None:
+            Gtk.StyleContext.add_provider_for_display(
+                display, css, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION
+            )
 
     def _on_gallery_search_changed(self, entry):
         self._search_text = entry.get_text().strip().casefold()
         self.flow_box.invalidate_filter()
+        # Filtering runs after this returns, so check visibility on idle.
+        GLib.idle_add(self._update_empty_state)
 
     def _filter_wallpaper_card(self, child):
         card = child.get_child()
@@ -576,9 +761,20 @@ class RaptorWallpaperWindow(Adw.ApplicationWindow):
             return True
         return self._search_text in card.image_path.name.casefold()
 
+    def _update_empty_state(self):
+        visible = 0
+        child = self.flow_box.get_first_child()
+        while child is not None:
+            if child.get_visible():
+                visible += 1
+            child = child.get_next_sibling()
+        self.empty_state.set_visible(visible == 0)
+        return False
+
     def _populate_gallery(self):
         for image_path in scan_gallery_images():
             self._add_card(image_path)
+        self._update_empty_state()
 
     def _add_card(self, image_path, select_after=False):
         card = WallpaperCard(image_path, self._on_card_selected)
@@ -595,7 +791,7 @@ class RaptorWallpaperWindow(Adw.ApplicationWindow):
         for c in self._cards:
             c.set_selected(c is card)
         self._selected_path = str(card.image_path)
-        self.preview.set_filename(self._selected_path)
+        load_picture_async(self.preview, self._selected_path, 1400, 900)
         self.selected_label.set_text(card.image_path.name)
 
     def _on_browse_clicked(self, _btn):
@@ -640,6 +836,7 @@ class RaptorWallpaperWindow(Adw.ApplicationWindow):
                         self.flow_box.prepend(card)
                         self._cards.insert(0, card)
                         self._select_card(card)
+        GLib.idle_add(self._update_empty_state)
         dialog.close()
 
     def _on_fill_mode_changed(self, row, _param):
@@ -708,16 +905,57 @@ class RaptorWallpaperApp(Adw.Application):
         win.present()
 
 
+def _parse_fill_mode_arg(argv, default):
+    """--fill-mode N anywhere on the command line, or the default."""
+    if "--fill-mode" in argv:
+        try:
+            value = int(argv[argv.index("--fill-mode") + 1])
+        except (ValueError, IndexError):
+            return default
+        if value in {v for _, v in FILL_MODES}:
+            return value
+    return default
+
+
 def main():
-    # --apply <path> : headless mode for the Dolphin right-click context menu.
-    # Applies the given image immediately with the last-used fit mode and exits
-    # — no window opens. This is what makes "right-click an image → set as
-    # wallpaper" work the way it does in Windows Explorer.
+    # --apply <path> [--fill-mode N] : headless mode for the Dolphin
+    # right-click context menu. Applies the given image immediately with the
+    # last-used fit mode (or the one passed) and exits — no window opens.
+    # This is what makes "right-click an image → set as wallpaper" work the
+    # way it does in Windows Explorer.
     if len(sys.argv) >= 3 and sys.argv[1] == "--apply":
         image_path = os.path.abspath(sys.argv[2])
         cfg = load_config()
-        ok, msg = apply_wallpaper(image_path, cfg.get("fill_mode", 0))
-        if ok and not save_config({"image": image_path, "fill_mode": cfg.get("fill_mode", 0)}):
+        fill_mode = _parse_fill_mode_arg(sys.argv, cfg.get("fill_mode", 2))
+        ok, msg = apply_wallpaper(image_path, fill_mode)
+        if ok and not save_config({"image": image_path, "fill_mode": fill_mode}):
+            msg += " (settings could not be saved)"
+        print(msg)
+        sys.exit(0 if ok else 1)
+
+    # --next / --random : headless mode for the desktop widget's right-click
+    # menu. Steps to the next wallpaper in gallery order, or picks a random
+    # one, using the saved fit mode. Gallery order is bundled Raptor
+    # wallpapers first, then ~/Pictures and ~/Pictures/Wallpapers newest first.
+    if len(sys.argv) >= 2 and sys.argv[1] in ("--next", "--random"):
+        cfg = load_config()
+        images = [str(p) for p in scan_gallery_images()]
+        if not images:
+            print("No wallpapers found")
+            sys.exit(1)
+        current = cfg.get("image")
+        if sys.argv[1] == "--random":
+            pool = [p for p in images if p != current] or images
+            choice = random.choice(pool)
+        else:
+            try:
+                index = images.index(current)
+            except ValueError:
+                index = -1
+            choice = images[(index + 1) % len(images)]
+        fill_mode = cfg.get("fill_mode", 2)
+        ok, msg = apply_wallpaper(choice, fill_mode)
+        if ok and not save_config({"image": choice, "fill_mode": fill_mode}):
             msg += " (settings could not be saved)"
         print(msg)
         sys.exit(0 if ok else 1)
@@ -738,17 +976,24 @@ ln -sf /usr/bin/raptor-wallpaper /usr/bin/raptor-wallpaper-manager
 cat << 'EOF' > /usr/bin/raptor-wallpaper-launch
 #!/usr/bin/env bash
 set -u
+# Keep GTK off the portal file chooser, like the other Raptor launchers —
+# the portal dialog hangs under Plasma for these apps.
+export ADW_DISABLE_PORTAL=1
 state_dir="${XDG_STATE_HOME:-$HOME/.local/state}/raptor"
 mkdir -p "$state_dir" || exit 1
 chmod 700 "$state_dir" 2>/dev/null || true
 umask 077
-log="$state_dir/wallpaper-$(date +%Y%m%d-%H%M%S)-$.log"
+log="$state_dir/wallpaper-$(date +%Y%m%d-%H%M%S)-$$.log"
 : > "$log" || exit 1
 /usr/bin/python3 /usr/bin/raptor-wallpaper "$@" >>"$log" 2>&1
 status=$?
 if (( status != 0 )); then
     summary="$(tail -n 5 "$log" | tr '\n' ' ' | cut -c1-220)"
     command -v notify-send >/dev/null 2>&1 && notify-send --app-name="Raptor OS" --urgency=critical "Raptor Wallpaper could not start" "${summary:-Exit code $status. Full log: $log}"
+    if command -v zenity >/dev/null 2>&1; then
+        zenity --error --no-markup --width=620 --title="Raptor Wallpaper could not start" \
+            --text="Raptor Wallpaper stopped with an error (exit code $status):\\n\\n${summary:-See the log for details.}\\n\\nFull log: $log" 2>/dev/null
+    fi
 fi
 exit "$status"
 EOF
@@ -762,8 +1007,10 @@ Name=Raptor Wallpaper
 GenericName=Wallpaper Picker
 Comment=Browse and apply wallpapers — Raptor OS originals or your own images
 Exec=/usr/bin/raptor-wallpaper-launch
+TryExec=/usr/bin/raptor-wallpaper-launch
 Icon=raptor-wallpaper
 Terminal=false
+StartupWMClass=io.github.cerberus9dev.raptorwallpaper
 Categories=X-RaptorOS;System;Settings;
 Keywords=wallpaper;desktop;background;image;personalize;
 StartupNotify=true
@@ -827,12 +1074,21 @@ EOF
 # Verify each artifact landed and is non-empty; fail the build if not.
 RAPTOR_EXPECTED_PAYLOAD="
 /usr/bin/raptor-wallpaper
+/usr/bin/raptor-wallpaper-launch
 /usr/share/applications/raptor-wallpaper.desktop
+/usr/share/icons/hicolor/scalable/apps/raptor-wallpaper.svg
+/usr/share/kio/servicemenus/raptor-set-wallpaper.desktop
+/usr/share/wallpapers/RaptorOS/metadata.desktop
+/usr/share/plasma/plasmoids/org.raptor.wallpaper/metadata.json
+/usr/share/plasma/plasmoids/org.raptor.wallpaper/contents/ui/main.qml
 "
 raptor_missing=""
 for raptor_f in $RAPTOR_EXPECTED_PAYLOAD; do
     [ -s "$raptor_f" ] || raptor_missing="$raptor_missing $raptor_f"
 done
+# The wallpaper bundle is only useful with images in it.
+[ -n "$(ls /usr/share/wallpapers/RaptorOS/contents/images/*.svg 2>/dev/null)" ] \
+    || raptor_missing="$raptor_missing /usr/share/wallpapers/RaptorOS/contents/images/*.svg"
 if [ -n "$raptor_missing" ]; then
     echo "RAPTOR_WALLPAPER_PAYLOAD_MISSING:$raptor_missing" >&2
     exit 1
