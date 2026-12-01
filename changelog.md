@@ -15,14 +15,13 @@ Major update to the V3 line — the Raptor apps got a full fix round, plus other
 - Shroudly is now Raptor Shroudly, and Games and apps mode handles game UDP so Roblox works better.
 - Tasks has undo for deletes and shows newest first.
 - Bluetooth reconnects faster after you open the lid.
-- There's a second image for old PCs now — Raptor OS (Xfce) on X11, with the NVIDIA 470 driver for Kepler cards like the GTX 780.
 
 ### Raptor Cortex
 - Fans are easier to find now. The Fans row moved from the Graphics page to Overview, next to the CPU temperature, and Cortex looks harder before giving up: after hwmon and nvidia-smi it also checks thermal cooling devices, the ThinkPad fan file, and `sensors`, which ships in the image now. A cooling-device level is shown as a level, never dressed up as an RPM, and a "Processor" cooling device isn't reported as a fan — that's CPU throttling, not a fan. When nothing turns up, the empty message says what was actually checked and which tools are missing instead of just saying no sensor was found. Still read-only throughout: Cortex doesn't touch fan speeds or curves.
 - The three boost buttons finally do the same thing. Quick Optimize, One-Click Boost, and Pre-Game Boost all run the one-tap boost now, and the old duplicate Quick Optimize handler that nothing called is gone. The manual memory switches live under Advanced Options and still drive the manual run, while the service list on the Games page is what 1-tap pauses — change it once and every boost picks it up. There's a collapsed "What 1-tap does" section on the Optimize page spelling out the saved defaults, and an off-by-default switch to clear the shader cache as part of a boost. After a boost, the result reads like a short report: mode, GPU profile, how many services were paused, memory freed, and CPU/GPU temperatures and fans before and after, with a note that everything restores when the game exits.
 
 ### GameMode desktop behavior
-- Added GameMode hooks that suppress notification popups and reduce KDE animation duration while a game session is active, then restore the previous user settings when the session ends.
+- Added GameMode hooks that suppress notification popups and reduce KDE animation duration while a game session is active, then restore your previous settings when the session ends.
 
 ### Raptor Update Manager
 - Changed system update detection to use rpm-ostree's cached local status instead of resolving and downloading an OCI image on every manual check.
@@ -80,23 +79,11 @@ Major update to the V3 line — the Raptor apps got a full fix round, plus other
 - Files and folders open on a double-click, the way Windows does it. That is also Plasma 6's default, and the image pins it so a base update can't quietly change it.
 - These are the image's defaults, so they are in place from the first login with nothing to turn on. The panel and the app launcher are untouched — still Plasma's own — and anything here can be changed in System Settings afterwards.
 
-### Raptor OS (Xfce) — the old-PC image
-- There's a second image now for old PCs: Raptor OS (Xfce). Same Raptor apps and gaming setup as the Plasma image, but with the Xfce desktop on X11 instead of Plasma. It is the one to grab for 4 GB machines, dated CPUs and GPUs, and Kepler cards like the GTX 780.
-- The Xfce image ships the NVIDIA 470 driver, which is the only way to get full 3D out of a Kepler card — it can reclock the GPU, where the open driver is stuck at boot clocks. The 470 driver needs a real X11 session and has none on Plasma 6.8, which is why this image exists at all. It is end-of-life from NVIDIA, tops out at Vulkan 1.2, and the driver rebuilds on every kernel update, so updates take longer and Secure Boot needs the driver key enrolled. Modern Proton still won't run on these cards; Raptor Proton falls back to OpenGL-based Wine there.
-- Plasma is stripped out of the Xfce image, not just hidden. The Plasma desktop, KWin, and the KDE apps it replaces (Dolphin, Konsole, Kate, Gwenview, Ark, KCalc) are removed at build time, and Thunar, the Xfce terminal, Mousepad, and Ristretto take their place. SDDM stays as the login screen, and Xfce is the only session it offers.
-- Everything from the low-end round that applies carries over: Wine in the app picker, the Bluetooth headset fix, Raptor Wine and Proton picking the right renderer for the card, and the memory guard staying off while you game.
-- The first-boot setup works the same on Xfce: the welcome dialog, browser choice, chat choice, and the app picker all run at first login, and the picker now offers GNOME Disks and GParted too. Vesktop no longer gets forced onto Wayland on this image — Electron picks its backend from the session, so it works on X11. File Roller ships in the base image, so the Thunar archive plugin has a backend and right-click Extract works.
-- The Wallpaper app sets the backdrop on Xfce now, through xfconf — the Plasma paths are still there for the Plasma image, and the lock-screen button works here too: Xfce's lock screen shows the desktop wallpaper, so the button sets the backdrop and says so. More of the Raptor HUD carries over than before: the RaptorOS-GTK theme (pick it in Settings → Appearance) and the "Raptor OS" launcher category in the menu, plus the HUD terminal profile in the Xfce terminal (same colors, font, and size) and a bottom panel with the menu, window buttons, tray, and clock, laid out like the HUD taskbar.
-- The right-click Wine entries work on Xfce now, as Thunar custom actions — right-click a .exe or .msi and pick Run with Raptor Wine or Run with Raptor Proton, same as on Plasma. The battery and AC defaults from the gaming setup carry over as xfce4-power-manager settings (screen blanking, lid actions, and hibernating on a critical battery). GameMode now switches the xfwm4 compositor off while a game runs and restores it after, where it used to do nothing on Xfce.
-- Windows feel like Windows on the Xfce image too. The same windowing defaults from the Plasma image are ported over as xfwm4 settings: the app menu on the left of the title bar with minimize, maximize, and close on the right, edge and window snapping, dragging to a screen edge to tile or maximize, click to focus, and double-clicking a title bar to maximize. Files and folders open on a double-click in Thunar, same as on Plasma.
-- A few things still don't carry over, and they can't: the Raptor HUD shell itself is Plasma-only, its plasmoid files still land but sit inert, and the KWin-only pieces (the DrKonqi mask, Flight Deck, Dolphin stability) have no Xfce equivalent to port to.
-- The two images build separately now. The old build workflow is the Plasma ISO build, and a new Xfce ISO workflow builds the Xfce image with its own tag, with the same checks: the apps build and pass their tests, the image size is reported, and both apps are verified inside the published image.
-
 ### Raptor Music
 
 - Added Audius search for tracks, artists, albums, and playlists. Independent sort combines relevance-ranked and recent results.
 - Added Apple Music catalog search and short official previews when a MusicKit developer token is configured. Preview URLs and redirects are validated, downloads are size-limited, and temporary files are cleaned up.
-- Added Spotify export and supported Raptor profile imports. Users can review data before importing and keep playlists, saved tracks, followed artists, and listening history in separate saved profiles. Importing metadata does not create local audio files.
+- Added Spotify export and supported Raptor profile imports. You can review data before importing and keep playlists, saved tracks, followed artists, and listening history in separate saved profiles. Importing metadata does not create local audio files.
 - Improved playlist merging, artist pages, search for short queries, queue controls, direct track selection, and the three-dot add-to-queue/playlist menu.
 - Added optional Discord Rich Presence with a user-supplied application ID and custom details. Sharing is off by default; playback title and artist can be inserted into the activity text.
 - Expanded Discord IPC discovery for native and common Flatpak socket locations, with an optional explicit socket path.
@@ -108,8 +95,8 @@ Major update to the V3 line — the Raptor apps got a full fix round, plus other
 - Packaged the custom Raptor Shroudly application with its own launcher, desktop entry, and icon. Its current dashboard detects supported local apps; network routing and traffic steering are not implemented.
 - Added the one-time Raptor OS welcome dialog ahead of the browser, chat-client, and optional-app setup.
 - Kept ordinary Windows applications on standard Wine and added the optional UMU/Proton launch path for games. Added launch logs, MSI handling, and Protontricks application registration.
-- Consolidated suspend/resume recovery for touchpad, Wi-Fi, Bluetooth, and mute LEDs. Recovery respects devices and radios the user has intentionally disabled.
-- Removed global Steam network overrides and vendor-specific GameMode GPU power overrides. Steam and graphics drivers retain their own defaults unless a user applies a specific workaround.
+- Consolidated suspend/resume recovery for touchpad, Wi-Fi, Bluetooth, and mute LEDs. Recovery respects devices and radios you intentionally disabled.
+- Removed global Steam network overrides and vendor-specific GameMode GPU power overrides. Steam and graphics drivers retain their own defaults unless you apply a specific workaround.
 - Added and refined Cortex GPU/fan telemetry, power-profile integration, bounded memory reclaim, and low-memory application settings.
 - Expanded validation and image-build checks for the Raptor applications, service configuration, embedded scripts, and published image contents.
 
@@ -139,8 +126,8 @@ Major update to the V3 line — the Raptor apps got a full fix round, plus other
 - Removed blanket USB autosuspend disable rules for HID, Bluetooth and USB audio devices; controller permissions remain, but idle power behavior stays with the kernel unless a device-specific issue requires a workaround.
 
 - Removed global Steam HTTP/2, multi-connection, write-buffer, and shader-cache overrides. These undocumented per-client settings can regress downloads or cache behavior on some systems; Steam now retains its own defaults, with troubleshooting guidance kept in the README.
-- Moved Wi-Fi power-save handling from a forced global override to an opt-in Raptor Cortex setting. NetworkManager defaults and scan-MAC randomization are preserved for battery life and privacy; users with adapter-specific reconnect/latency problems can disable 802.11 power saving from the GUI.
-- Added a bounded privileged helper that atomically updates the NetworkManager override, reloads configuration, restores the previous file on reload failure, and tells users to reconnect for the active connection to adopt the change.
+- Moved Wi-Fi power-save handling from a forced global override to an opt-in Raptor Cortex setting. NetworkManager defaults and scan-MAC randomization are preserved for battery life and privacy; if your adapter has reconnect or latency problems, you can disable 802.11 power saving from the GUI.
+- Added a bounded privileged helper that atomically updates the NetworkManager override, reloads configuration, restores the previous file on reload failure, and tells you to reconnect for the active connection to adopt the change.
 
 - Added CI checks that extract and compile the embedded Python entry points, including Raptor Cortex.
 - Added a regression check that prevents the image from depending on `systemd-udev-settle.service`.
@@ -189,7 +176,7 @@ Major update to the V3 line — the Raptor apps got a full fix round, plus other
 - Refined the Raptor HUD palette from bright electric blue toward flight-deck navy, graphite, instrument cyan, caution amber, and operational green.
 - Updated the GTK3/GTK4 theme with Adwaita cards, navigation sidebars, toolbars, status pages, and semantic status colors. First-party GTK apps use these styles when they load the Raptor theme.
 - Updated theme metadata and first-login service descriptions to use the Raptor flight-deck theme.
-- Added a fifth bundled **Raptor Flight Deck** wallpaper: a dark aerospace grid, navigation/radar markings, and a clean top-down aircraft outline, available in Raptor Wallpaper without changing the user's selected background automatically.
+- Added a fifth bundled **Raptor Flight Deck** wallpaper: a dark aerospace grid, navigation/radar markings, and a clean top-down aircraft outline, available in Raptor Wallpaper without changing your selected background automatically.
 
 ### Hybrid-GPU telemetry
 
@@ -200,7 +187,7 @@ Major update to the V3 line — the Raptor apps got a full fix round, plus other
 ### First-login welcome and application tour
 
 - Added a one-time **Welcome to Raptor OS Home** dialog before the existing browser, chat, and optional-app choices. It lists the Raptor apps and can be dismissed without blocking setup.
-- The completion stamp is stored per user under the XDG data directory, so the welcome screen does not repeat after dismissal. If the dialog dependency is unavailable, setup continues rather than trapping the user.
+- The completion stamp is stored per user under the XDG data directory, so the welcome screen does not repeat after dismissal. If the dialog dependency is unavailable, setup continues rather than trapping you.
 
 ### Raptor Tasks and Wallpaper updates
 
@@ -209,7 +196,7 @@ Major update to the V3 line — the Raptor apps got a full fix round, plus other
 - Raptor Wallpaper now includes a larger selected-image preview, the selected filename, live gallery search, and a no-results message.
 - Fixed both apps' JSON writers to append a real newline rather than a literal backslash-n sequence, so files saved by the apps remain valid JSON on the next launch.
 - Restored the `apply_wallpaper` function docstring to its proper position before executable statements.
-- Task editing now stays open when a save fails, allowing the user to correct the problem and retry instead of losing the draft.
+- Task editing now stays open when a save fails, letting you correct the problem and retry instead of losing the draft.
 - Wallpaper file selection now rejects unsupported or inaccessible paths, avoids duplicate gallery cards, and captures the chosen image/fit mode before applying so a later click cannot change the in-flight operation.
 
 ### Raptor Wallpaper fixes
@@ -274,7 +261,7 @@ Major update to the V3 line — the Raptor apps got a full fix round, plus other
 
 ### Wine and Proton reliability
 
-- Kept the normal Wine installer independent of UMU availability: Wine and its KDE integration can still be installed even if the optional Proton launcher is unavailable. The Proton action now checks for UMU only when the user invokes it.
+- Kept the normal Wine installer independent of UMU availability: Wine and its KDE integration can still be installed even if the optional Proton launcher is unavailable. The Proton action now checks for UMU only when you invoke it.
 - Corrected the Proton launcher's MSI handling. UMU accepts an executable as its launch target; passing `wine msiexec` as though UMU were a general Wine command wrapper was incorrect. MSI installers now produce a clear instruction to use standard Wine (`wine msiexec /i installer.msi`), while Proton remains available for executable game launches.
 - Added CI assertions to prevent the optional UMU dependency from blocking the normal Wine installer and to guard against reintroducing the invalid MSI invocation.
 
@@ -293,7 +280,7 @@ Major update to the V3 line — the Raptor apps got a full fix round, plus other
 - Expanded the first-boot chat-client chooser beyond official Discord and Vesktop to include Equibop (Equicord) and GoofCord. All are optional downloads; none is silently preinstalled, and skipping remains supported.
 - Documented Meowcord accurately as a separate self-hosted, federated Discord-like service in very early alpha, not a desktop client that can be installed from the first-boot Flatpak chooser.
 - Browser choice now documents the full optional catalogue: Firefox, Brave, Zen Browser, Floorp, Waterfox, Chromium, Chrome, and Edge. The image remains browser-minimal by default.
-- The Internet Archive item is the sole public ISO distribution destination. End users are directed to the Archive.org page and its matching checksum; instructions to run GitHub Actions or retrieve short-lived CI artifacts have been removed from the user-facing installation guide.
+- The Internet Archive item is the sole public ISO distribution destination. Head to the Archive.org page and its matching checksum; instructions to run GitHub Actions or retrieve short-lived CI artifacts have been removed from the user-facing installation guide.
 - Corrected the window-management documentation: KDE KWin runs on Wayland, while X11 applications use XWayland compatibility. The documentation distinguishes X11 from Microsoft Windows and lists the actual decoration, focus, snapping, and panel features.
 - Repaired the generated Brave launcher that previously emitted malformed shell syntax. Its optional flags are now parsed as an argument array, and the adaptive raster-thread setting remains conservative on low-memory systems.
 - GPU power-profile transitions now use hardware-reported Intel frequency bounds, return AMD DPM to driver-managed modes without leaving manual overdrive caps behind, and restore NVIDIA firmware-default power limits outside Power Saving. Unsupported device controls remain best-effort rather than blocking the desktop.
@@ -340,7 +327,7 @@ Major update to the V3 line — the Raptor apps got a full fix round, plus other
 
 - **Raptor Music queue index consistency:** removing a queue row before the currently playing entry now shifts the active-row index to match the reindexed queue; removing the active entry also resets the visible player state to Idle.
 
-- **Raptor Music seek slider preview:** the 100 ms playback poll no longer overwrites the slider's in-progress value while the user is dragging. The selected position remains visible until Seek is pressed; the existing post-seek grace period then holds it while the decoder restarts.
+- **Raptor Music seek slider preview:** the 100 ms playback poll no longer overwrites the slider's in-progress value while you're dragging. The selected position remains visible until Seek is pressed; the existing post-seek grace period then holds it while the decoder restarts.
 
 - **Hardware recovery installer restoration:** restored the last intact installer structure and applied a passive Bluetooth controller health check. This puts the LED helper, suspend/resume hook, timer, and Bluetooth module configuration back in the actual installer instead of inside the generated Bluetooth helper.
 
@@ -348,7 +335,7 @@ Major update to the V3 line — the Raptor apps got a full fix round, plus other
 
 - **Retired Raptor Shroudly prototype — false-success listener removed:** the app no longer opens a listener that acknowledged CONNECT without an upstream tunnel. Proxy launch now returns an explicit unsupported error, and documentation/installer comments state that the prototype is disabled.
 
-- **Bluetooth recovery watchdog:** health checks now query the controller state without starting a discovery scan, avoiding unsolicited device discovery and leaving the user's scan state untouched.
+- **Bluetooth recovery watchdog:** health checks now query the controller state without starting a discovery scan, avoiding unsolicited device discovery and leaving your scan state untouched.
 
 - **Raptor Music Slint compatibility:** replaced the Slider `released` callback (not available in the project's Slint 1.5 dependency) with its supported `changed` callback and an explicit Seek action, preventing a UI compile failure.
 
@@ -584,7 +571,7 @@ Major update to the V3 line — the Raptor apps got a full fix round, plus other
   immediately, and the right-click menu also covers AVIF, JXL, TIFF and GIF.
 - **Screen brightness forced to 50% and never restored.** Cortex wrote 50% of
   max straight into `/sys/class/backlight` every time battery/power-saving
-  mode was applied (boot, plug/unplug), overriding the user's brightness,
+  mode was applied (boot, plug/unplug), overriding your brightness,
   desyncing KDE PowerDevil (brightness keys and slider acted on a stale value)
   and leaving the screen dim afterwards. Cortex no longer touches the
   backlight; PowerDevil's own on-battery dimming still applies.
@@ -891,7 +878,7 @@ Major update to the V3 line — the Raptor apps got a full fix round, plus other
   `previewsAutoPlay=false`, `showHovered=false` (no preview thumbnail
   generation, no hover refresh; F4 still opens the panel on demand) — in
   `/etc/xdg/dolphinrc` and the once-per-user login migration (stamp
-  bumped to `raptor-dolphin-defaults-v2` so existing users get the
+  bumped to `raptor-dolphin-defaults-v2` so existing accounts get the
   corrected keys applied). The `[PreviewSettings] Plugins` value was also
   malformed (`imagethumbnail:directorythumbnail` — a colon-joined token
   that matches no plugin id); it is now a proper comma list,
@@ -938,7 +925,7 @@ Major update to the V3 line — the Raptor apps got a full fix round, plus other
   dialog; offline boots leave the stamp unwritten so the choice is
   offered again on the next login.
 
-- **A single failed download cost the user the chat client permanently** —
+- **A single failed download cost you the chat client permanently** —
   the chat dialog stamped the file after `install_with_retry` returned
   failure too, so one flaky Flathub fetch was final. It now stamps only
   on a real install.
@@ -946,8 +933,8 @@ Major update to the V3 line — the Raptor apps got a full fix round, plus other
 - **The chosen browser was reported as the default even when it was not**
   — the desktop id was hardcoded, and Flathub has since renamed
   `firefox.desktop` to `org.mozilla.firefox.desktop`, so Firefox
-  installed correctly, `xdg-settings` failed quietly, and the user was
-  still shown a green tick confirming their new default. The id is now
+  installed correctly, `xdg-settings` failed quietly, and you were
+  still shown a green tick confirming your new default. The id is now
   read back from the installed Flatpak, and the success message only
   appears when the default was genuinely applied.
 
@@ -1225,7 +1212,7 @@ Major update to the V3 line — the Raptor apps got a full fix round, plus other
   `nvidia-smi -pl`
 
 - **PowerDevil battery profiles** — written to `/etc/skel/.config/powermanagementprofilesrc`
-  so all new users get KDE screen dim and auto-suspend configured from first
+  so every new account gets KDE screen dim and auto-suspend configured from first
   login. Previously KDE's defaults were `turnOffDisplayWhenIdle=false` and
   `idleTime=0` on all profiles (screen never dims, never suspends on battery).
   Now: AC dims after 5 min / off after 10 min; Battery dims after 60 s /
@@ -1402,7 +1389,7 @@ Major update to the V3 line — the Raptor apps got a full fix round, plus other
   (background flush at 10%, stall threshold at 25%)
 
 - **`kbuildsycoca6 --invalidate` in game mode entry** — `--invalidate` forces a
-  full sycoca rebuild from scratch, taking 2–5 seconds right when the user is
+  full sycoca rebuild from scratch, taking 2–5 seconds right when you're
   launching a game. Removed from `trim-background`
 
 ### Added
@@ -1455,7 +1442,7 @@ Major update to the V3 line — the Raptor apps got a full fix round, plus other
   `neovim` (terminal text editor), `tmux` (terminal multiplexer),
   `ripgrep`/`fzf` (developer search tools), `ninja-build`/`meson`
   (build systems), `podman`/`podman-compose` (container tools),
-  `thunderbird` (email — most users use browser), `variety` (wallpaper
+  `thunderbird` (email — most people use a browser), `variety` (wallpaper
   manager), `btop` (redundant with `htop` and Mission Center Flatpak).
   `Thunderbird` is now in the firstboot optional picker as a Flatpak.
   `gcc`, `make`, and `cmake` are retained (useful for game mod compilation)
@@ -1498,7 +1485,7 @@ Major update to the V3 line — the Raptor apps got a full fix round, plus other
   section marker. The script reads and restores the existing `launchers=` value
   before overwriting. Future stamp bumps (v6, v7…) only re-apply the theme —
   the layout, pinned apps, wallpaper, and widget positions are never touched
-  again unless the user deletes the `[RaptorOS]` section
+  again unless you delete the `[RaptorOS]` section
 
 - **Machine stuck on reboot / required hard power-off** — `apply-plasma-panel.sh`
   was calling `systemctl --user restart plasma-plasmashell.service` from inside
@@ -1543,7 +1530,7 @@ Major update to the V3 line — the Raptor apps got a full fix round, plus other
 
 - **Firefox memory policy silently ignored on existing profiles** — the
   `policies.json` written in v2.6 used `"Status": "default"`, which only applies
-  if the user has no existing value for that preference. Any profile that wasn't
+  if you have no existing value for that preference. Any profile that wasn't
   brand new already had its own `browser.cache.memory.capacity` etc., so the
   64 MB cap, process-count reduction, and tab-unloading were never actually
   applied. Changed all ten memory-related policies to `"Status": "user"`, which
@@ -1584,7 +1571,7 @@ Major update to the V3 line — the Raptor apps got a full fix round, plus other
 - **`kactivitymanagerd` memory cap** — `MemoryHigh=48M` / `MemoryMax=96M`; was
   already in Cortex's gaming-mode suspend list but had no systemd memory cap like
   the other background services. Its activity-tracking database grows over time
-  even for users who never touch KDE Activities
+  even if you never touch KDE Activities
 
 - **GitHub Actions workflow overhaul** — `build.yml` now only triggers on changes
   to `recipes/**` and `files/**` (README/changelog edits no longer trigger a
@@ -1649,7 +1636,7 @@ Major update to the V3 line — the Raptor apps got a full fix round, plus other
   in recipe.yml
 - **`raptor-app-choice.sh` installed nothing** — `FLATPAK_INSTALLS` array declared without
   `declare -A`; bash silently treated it as an indexed array, so every associative key
-  lookup returned empty and no Flatpak was ever installed regardless of what the user selected
+  lookup returned empty and no Flatpak was ever installed regardless of what you selected
 - **`raptor-app-choice.sh` dialog looped every boot** — Skip path exited without writing
   the stamp file; app selection dialog re-appeared on every login until an app was installed
 - **Stamp files required root** — both firstboot scripts wrote stamps to `/var/lib/raptor/`
@@ -1699,7 +1686,7 @@ Major update to the V3 line — the Raptor apps got a full fix round, plus other
   "system is up to date"
 - **`fetch_changelog()` silently disabled TLS verification on first failure** — the
   `ssl.CERT_NONE` fallback loop sent requests over an unverified connection without
-  any indication to the user
+  any indication to you
 - **ANSI escape regex was incomplete** — missed ESC+single-character sequences
   (`ESC M`, `ESC c`, etc.) and OSC sequences terminated by `\x1b\\` (string terminator)
   rather than `\x07`; raw escape characters leaked into the update log
@@ -1754,8 +1741,8 @@ Major update to the V3 line — the Raptor apps got a full fix round, plus other
   Creative (Blender, Shotcut, Boatswain), Development (Godot Engine, GitHub Desktop, Pods),
   Gaming & Media (Lutris, Protontricks, Spotify, Plex)
 - **Per-user app configuration runs before the dialog** — Vesktop memory flags, Firefox
-  profile sync, and Flatpak user remote setup now apply unconditionally even when the
-  user clicks Skip; previously these were in a separate `raptor-appconfig.sh` that
+  profile sync, and Flatpak user remote setup now apply unconditionally even when you
+  click Skip; previously these were in a separate `raptor-appconfig.sh` that
   required its own service and stamp file; merged and eliminated the extra files
 
 #### Vesktop Memory & Wayland Optimisation
@@ -1843,7 +1830,7 @@ Major update to the V3 line — the Raptor apps got a full fix round, plus other
 - systemd user drop-ins cap RAM on the five heaviest background services: Baloo file
   indexer (128 MB max — can exceed 400 MB during initial index), Akonadi PIM server
   (256 MB), KDE Connect (96 MB), Evolution Data Server (128 MB), GNOME file tracker
-  (96 MB); users can raise individual limits in `~/.config/systemd/user/`
+  (96 MB); you can raise individual limits in `~/.config/systemd/user/`
 
 #### Fastfetch Themed Config
 - Ships a default `/etc/xdg/fastfetch/config.jsonc` with Raptor OS colouring (green keys,
@@ -1872,7 +1859,7 @@ Major update to the V3 line — the Raptor apps got a full fix round, plus other
 ### Changed
 - Default Flatpak install list trimmed to core-only (Vesktop, Heroic, ProtonUp-Qt,
   Bottles, Flatseal, MissionCenter) — all optional apps moved to the firstboot picker
-  so users choose what they actually want instead of getting everything pre-installed
+  so you choose what you actually want instead of getting everything pre-installed
 - `raptor-app-choice.sh` now also handles all per-user app configuration inline before
   the dialog; the separate `raptor-appconfig.sh` script and `raptor-appconfig.service`
   unit have been eliminated
@@ -1929,7 +1916,7 @@ Major update to the V3 line — the Raptor apps got a full fix round, plus other
   minimal or headless boots the script would crash with an unhelpful "command not found"
   rather than logging and exiting cleanly
 - **Critical:** `raptor-browser-choice.sh` "Decide Later" / dialog close wrote the stamp file,
-  permanently suppressing the browser choice dialog even though the user never made a
+  permanently suppressing the browser choice dialog even though you never made a
   selection — cancellation now exits without writing the stamp so the dialog re-appears
   next session
 - **Critical:** `raptor-update.sh` Python GUI — `_run_update` always called `_on_update_success`
@@ -1951,7 +1938,7 @@ Major update to the V3 line — the Raptor apps got a full fix round, plus other
 - `raptor-browser-choice.sh` shows a user-facing error dialog if the Brave Flatpak
   installation fails, with Firefox kept as the fallback default
 - `raptor-browser-choice.sh` dialog enriched with a Notes column describing each browser
-  ("pre-installed" / "will be downloaded from Flathub") to inform the user before choosing
+  ("pre-installed" / "will be downloaded from Flathub") to inform you before choosing
 - Per-unit `logger` calls in `raptor-ensure-services.service` — each service enable/fail
   is individually reported to the journal under the `raptor-ensure-services` identifier
 - `build.yml` now triggers on pull requests to `main` so CI validates changes before merge
@@ -2014,7 +2001,7 @@ Major update to the V3 line — the Raptor apps got a full fix round, plus other
   read `/sys/block/zram0/disksize` for existence check and distinguish between idle
   (nothing swapped yet) and truly inactive
 - **zram sizing** evaluated at image build time using the build container's RAM rather
-  than the end user's hardware — noted as a known limitation pending a runtime
+  than your hardware — noted as a known limitation pending a runtime
   firstboot service fix
 - **Update Manager** output was severely buffered — rewritten to use `script -q -c`
   to force a PTY, giving real-time line-by-line output matching terminal speed
@@ -2037,7 +2024,7 @@ Major update to the V3 line — the Raptor apps got a full fix round, plus other
 - Raptor RAM Optimizer now writes `/etc/raptor/cortex-suspend.conf` to persist
   per-user service suspension preferences across reboots
 - Update Manager now shows a Cancel Reboot button during the post-update countdown
-  so users can defer the reboot if needed
+  so you can defer the reboot if needed
 - Update Manager log view now auto-scrolls to the latest output line
 
 ### Changed
@@ -2089,7 +2076,7 @@ Major update to the V3 line — the Raptor apps got a full fix round, plus other
   2 GB of RAM under Proton/Wine
 - `STAGING_SHARED_MEMORY=1` added to all GPU profiles for more efficient cross-process
   memory sharing under Wine/Proton
-- System-wide `ulimits` raised for all users: `nofile` to 1,048,576 and `memlock` to
+- System-wide `ulimits` raised for every account: `nofile` to 1,048,576 and `memlock` to
   unlimited — Unity asset streaming silently fails at the default 1024 file descriptor
   limit on large maps
 - Hint file written to `/etc/raptor/unturned-launch-options.txt` with recommended Steam
@@ -2173,7 +2160,7 @@ Major update to the V3 line — the Raptor apps got a full fix round, plus other
 ### Fixed
 - DNS sluggishness via systemd-resolved configuration
 - Firefox RAM usage via performance tweaks and memory hard limits
-- KDE theme not applying to existing users
+- KDE theme not applying to existing accounts
 - Steam and Firefox high idle memory usage via zram and config tweaks
 
 ## [v1.0] - 2026-05-01
@@ -2197,10 +2184,10 @@ Major update to the V3 line — the Raptor apps got a full fix round, plus other
 
 - Fixed the optional Proton launcher to capture the executable path and forward remaining arguments correctly; an empty invocation now prints usage instead of attempting to launch an unset target.
 - Updated the user-facing V3.0 README to match the standard-Wine-first workflow and document the release-wide GUI-first, stability-first, hardware-reliability, and honest-compatibility principles.
-- Preserved the ordinary Wine workflow: `wine`, `winecfg`, `wineboot`, `wineserver`, and `winetricks` remain directly available, using Wine's standard `~/.wine` prefix unless the user chooses otherwise.
+- Preserved the ordinary Wine workflow: `wine`, `winecfg`, `wineboot`, `wineserver`, and `winetricks` remain directly available, using Wine's standard `~/.wine` prefix unless you choose otherwise.
 - Added simple executable handling: opening `.exe` files launches them with Wine, while `.msi` installers are passed to `wine msiexec /i`. KDE's right-click menu offers direct Wine launching without a setup wizard or profile manager.
 - Added an optional Proton game action powered by UMU. Proton supplies its game-focused compatibility patches and supported DXVK/VKD3D graphics translation inside the Steam Linux Runtime, without requiring the Steam client.
-- UMU manages its normal default Proton prefix automatically; no per-game profile setup, storefront selection, or game ID entry is required for ordinary use. Users can still override the standard WINEPREFIX or optional UMU settings when needed.
+- UMU manages its normal default Proton prefix automatically; no per-game profile setup, storefront selection, or game ID entry is required for ordinary use. You can still override the standard WINEPREFIX or optional UMU settings when needed.
 - Kept Wine Mono, Gecko, and Winetricks available for common Windows application dependencies. No global DLL overrides or forced synchronization settings are applied, avoiding needless regressions in desktop applications.
 - Windows compatibility varies by program; anti-cheat, DRM, kernel drivers, and unsupported Windows APIs may still prevent some titles from running.
 
