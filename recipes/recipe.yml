@@ -37,6 +37,24 @@ modules:
         destination: /usr/share/plasma/desktoptheme/raptor-flightdeck
       - source: ../files/system_files/raptor-flightdeck-plasmarc
         destination: /etc/xdg/plasmarc
+      # Windows-like window behaviour defaults (2026-12-01): title-bar
+      # buttons on the right, edge/corner snapping, click-to-focus, and
+      # double-click to open. KWin reads these as system defaults; new
+      # users get the same files in their home from /etc/skel, so the
+      # behaviour is in place from the first login. Scope is the windowing
+      # only — the panel and the app launcher stay Plasma's own defaults.
+      # Bazzite's desktop presets remove /etc/xdg/kwinrc, so staging the
+      # kwinrc file replaces nothing. The kdeglobals file keeps Bazzite's
+      # desktop preset keys verbatim (fonts, look-and-feel, Konsole
+      # profile) and adds only SingleClick=false.
+      - source: ../files/system_files/raptor-windows-kwinrc
+        destination: /etc/xdg/kwinrc
+      - source: ../files/system_files/raptor-windows-kwinrc
+        destination: /etc/skel/.config/kwinrc
+      - source: ../files/system_files/raptor-windows-kdeglobals
+        destination: /etc/xdg/kdeglobals
+      - source: ../files/system_files/raptor-windows-kdeglobals
+        destination: /etc/skel/.config/kdeglobals
       # ── Audio: PipeWire low-latency gaming config ──────────────────────────
       - source: ../files/system_files/99-raptor-pipewire-lowlatency.conf
         destination: /etc/pipewire/pipewire.conf.d/99-raptor-lowlatency.conf
@@ -44,6 +62,8 @@ modules:
         destination: /etc/pipewire/pipewire-pulse.conf.d/99-raptor-pulse-lowlatency.conf
       - source: ../files/system_files/99-raptor-wireplumber-alsa.conf
         destination: /etc/wireplumber/wireplumber.conf.d/99-raptor-alsa.conf
+      - source: ../files/system_files/11-bluetooth-policy.conf
+        destination: /etc/wireplumber/wireplumber.conf.d/11-bluetooth-policy.conf
       - source: ../files/system_files/raptor-audio-rt.conf
         destination: /etc/security/limits.d/raptor-audio-rt.conf
       - source: ../files/system_files/raptor-pipewire-restart.conf
@@ -141,22 +161,22 @@ modules:
       # Gaming
       - irqbalance
       - gamemode
+      # vulkan-tools: provides `vulkaninfo`, which Raptor Proton uses to
+      # detect the GPU's Vulkan version and pick a compatible renderer
+      # (wined3d on Vulkan 1.2-only hardware, DXVK on 1.3+). Without it
+      # the detection falls back to reading ICD files, which can claim a
+      # higher version than the hardware actually supports.
+      - vulkan-tools
       # Note: mangohud/goverlay are intentionally omitted from the RPM list.
       # Bazzite's stable base now ships its own packaging of MangoHud
       # (terra-mangohud), and installing Fedora's mangohud here conflicts with
       # it on /usr/bin/mangoapp. The overlay therefore comes from the base
       # image, and the GOverlay config GUI is installed as a Flatpak instead.
-      - wine
-      # Wine runtime pieces — without these, Windows apps/.NET and JS-based
-      # program loaders hang on first launch (Wine stalls trying to download
-      # them) or fail outright. See /usr/share/wine/gecko and /usr/share/wine/mono
-      - wine-mono
-      - mingw32-wine-gecko
-      - mingw64-wine-gecko
-      - winetricks
-      - protontricks
-      # UMU runs Proton outside the Steam client.
-      - umu-launcher
+      # Wine is NOT installed in the base image (2026-12-01, low-end round):
+      # the Wine stack (wine, wine-mono, the Gecko runtimes, winetricks,
+      # protontricks, umu-launcher) is offered in the first-run App Picker
+      # instead, so machines that never run Windows software don't carry it.
+      # Steam and Proton still work without it — they ship their own runtime.
 
       # Python + GObject — required by Raptor GTK4/Adwaita apps
       - python3
@@ -167,12 +187,11 @@ modules:
       # for its thumbnails (bundled wallpapers are SVG, 2026-12-01).
       - librsvg2
 
-      # Theming
+      # Theming — Qt6/KF6 only. kvantum-qt5 and qt5-qtbase were dropped in
+      # the 2026-12-01 low-end round: no Raptor app or base app uses Qt5.
       - kde-partitionmanager
       - kvantum
-      - kvantum-qt5
       - jetbrains-mono-fonts
-      - qt5-qtbase
 
   # ── Flatpaks ─────────────────────────────────────────────────────────────
   - type: default-flatpaks

@@ -82,17 +82,19 @@ GameMode is available when a game requests it natively or is launched with `game
 
 | Component | Minimum to install and use | Recommended |
 |---|---|---|
-| **CPU / architecture** | x86-64 (AMD64/Intel 64); 4 cores, roughly 2 GHz class. Examples: Intel Core i5-8250U (4C/8T) or AMD Ryzen 3 2200G (4C/4T) | 6-core Ryzen 5 3600 / Intel Core i5-10400 class or newer |
+| **CPU / architecture** | x86-64 (AMD64/Intel 64); 4 cores, roughly 2 GHz class. Examples: Intel Core i5-8250U (4C/8T) or AMD Ryzen 3 2200G (4C/4T). The image needs x86-64-v2, so roughly Intel Nehalem (2008) / AMD Bulldozer (2011) and newer — Core 2, Phenom II, and older machines cannot boot it | 6-core Ryzen 5 3600 / Intel Core i5-10400 class or newer |
 | **Memory** | 8 GB RAM | 16 GB+ for gaming, browsers and multitasking |
 | **Graphics API** | Working Linux graphics driver with **Vulkan 1.3+** | Modern discrete or integrated GPU with current Mesa / vendor driver |
-| **AMD GPU** | Radeon RX 460/560 (Polaris), Vega or newer with `amdgpu` + RADV; older GCN 1/2 needs a recent kernel/driver | Radeon RX 5000-series / RDNA or newer |
-| **Intel GPU** | Intel HD Graphics 520, UHD 620/630 or newer when Mesa ANV exposes Vulkan 1.3 | Intel Iris Xe or Arc |
-| **NVIDIA GPU** | Pascal-class such as GTX 1060 or newer, with the matching legacy/modern NVIDIA image; Kepler and older are unsupported | Turing (GTX 16 / RTX 20) or newer with the appropriate driver image |
+| **AMD GPU** | Radeon RX 460/560 (Polaris), Vega or newer with `amdgpu` + RADV; older GCN 1/2 needs a recent kernel/driver. Pre-GCN cards are OpenGL-only, with no Vulkan or Proton path | Radeon RX 5000-series / RDNA or newer |
+| **Intel GPU** | Intel HD Graphics 520, UHD 620/630 or newer when Mesa ANV exposes Vulkan 1.3. Pre-Broadwell graphics (Gen7 and older, such as HD 4000 and HD 3000) are OpenGL-only, with no Vulkan or Proton path | Intel Iris Xe or Arc |
+| **NVIDIA GPU** | Pascal-class such as GTX 1060 or newer, with the matching legacy/modern NVIDIA image; Kepler cards run on the open Nouveau driver (see below) | Turing (GTX 16 / RTX 20) or newer with the appropriate driver image |
 | **Storage** | 50 GB free on an internal SSD; GPT partitioning | 120 GB+ SSD, plus separate space for games and optional apps |
 | **Firmware** | UEFI; legacy BIOS/CSM is unsupported | UEFI with Secure Boot configured if desired |
 | **Network** | Internet access for installation, updates and optional app downloads | Stable broadband |
 
 **NVIDIA notes:** Bazzite's legacy proprietary-driver image covers Pascal, Maxwell and Volta; its modern open-driver image covers Turing and newer. Kepler and older are not supported by the current proprietary-driver images. Raptor must be built/rebased on the matching NVIDIA base image; the generic image should not be assumed to include every NVIDIA driver.
+
+**Older hardware:** Kepler GPUs (GTX 780 and similar) top out at Vulkan 1.2 on every driver available for them, so modern Proton, DXVK 2.x, and VKD3D-Proton — which all need Vulkan 1.3 — do not run on them. What does work is native Linux and OpenGL games, older Proton with DXVK 1.10, or OpenGL-based Wine. Out of the box these cards run on the open Nouveau driver, which handles the desktop and light games but is slow for 3D (no reclocking). The 470 legacy driver would give them full 3D speed, but it needs an X11 session and Plasma 6.8 no longer ships one, so there is no 470-driver image yet. Install is UEFI-only; legacy BIOS/CSM is not supported.
 
 **Low-memory / Chromebook-class hardware:** Raptor is x86-64 only; ARM Chromebooks are unsupported. The upstream Bazzite gaming baseline is a quad-core 2 GHz CPU and 8 GB RAM, so many entry-level Chromebook processors and 4 GB devices fall below the supported baseline. The 4 GB configuration is an **optimization target under development, not a supported minimum**. Compatible x86-64 Chromebooks still need UEFI, a supported Wi-Fi device and Vulkan 1.3 graphics; compatibility is model-specific and not guaranteed. Vulkan API support alone does not guarantee useful game performance.
 
@@ -293,7 +295,8 @@ Raptor OS runs KDE Plasma on Wayland with KWin. Legacy X11 applications run thro
 - **Window decorations** — Raptor Aurorae theme with Minimize, Maximize, and Close controls on the right and the App Menu on the left
 - **Titlebar double-click** — maximizes the window
 - **Focus behavior** — click-to-focus
-- **Window snapping and tiling** — KWin provides screen-edge snapping/tiling; exact behavior follows the active Plasma/KWin configuration
+- **Window snapping and tiling** — dragging a window to a screen edge or corner snaps it to that half or quarter of the screen, and windows snap to each other and to screen edges while dragging
+- **Double-click to open** — files and folders open on a double-click, like Windows
 - **Panel** — KDE Plasma's panel uses the Raptor Flight Deck theme. The optional layout preset is available from Plasma's Add Panel menu.
 
 ---

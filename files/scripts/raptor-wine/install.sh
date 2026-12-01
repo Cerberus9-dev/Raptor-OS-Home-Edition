@@ -6,18 +6,92 @@ set -euo pipefail
 # remain the primary interface. Raptor adds simple desktop integration and an
 # optional Proton path for games that benefit from Proton's runtime/patches.
 
-command -v wine >/dev/null 2>&1 || {
-  echo "RAPTOR_WINE_ERROR: Wine is not installed" >&2
-  exit 1
-}
+# Wine may not be in the base image any more — it can come from the firstboot
+# App Picker instead. The wrappers below check for Wine when they run and
+# tell the user how to install it, so only warn here and keep building.
+if ! command -v wine >/dev/null 2>&1; then
+  echo "RAPTOR_WINE_WARNING: Wine is not installed in this image; the Raptor Wine wrappers will ask the user to install it from the App Picker." >&2
+fi
 cat <<'WINE' > /usr/bin/raptor-wine
 #!/usr/bin/env bash
 set -euo pipefail
 
-# The image default is intentionally quiet, but retain Wine errors for reports.
-if [[ "${WINEDEBUG:-}" == "-all" ]]; then
-  export WINEDEBUG="-all,+err"
+# Wine is installed from the App Picker now, so it may not be here yet.
+# Say so plainly instead of failing with "wine: command not found".
+if ! command -v wine >/dev/null 2>&1; then
+  echo "Raptor Wine: Wine isn't installed yet." >&2
+  echo "Open the Raptor App Picker and install Wine, then try again." >&2
+  exit 1
 fi
+
+# A Wine prefix is the folder that holds the fake C: drive and the Windows
+# registry (drive_c, system.reg). If it is missing, Wine builds a fresh one
+# on its own — that is normal the first time. If it is there but broken
+# (the C: drive or registry is gone), Wine just crashes, so spot that here
+# and offer to start over instead of crashing.
+raptor_check_wine_prefix() {
+  local prefix="${WINEPREFIX:-$HOME/.wine}"
+  [[ -d "$prefix" ]] || return 0
+  # A healthy prefix always has a C: drive and a registry.
+  [[ -d "$prefix/drive_c" && -f "$prefix/system.reg" ]] && return 0
+  # Leave a prefix alone while another program is still using it: a prefix
+  # being built right now can look broken for a moment, and moving it aside
+  # mid-build would make things worse. A program using the default prefix
+  # has no WINEPREFIX in its environment, so also check what it is running.
+  local proc pid comm env_entry
+  for proc in /proc/[0-9]*; do
+    pid="${proc##*/}"
+    [[ "$pid" == "$BASHPID" || "$pid" == "$PPID" ]] && continue
+    [[ -r "$proc/environ" ]] || continue
+    comm=""
+    [[ -r "$proc/comm" ]] && IFS= read -r comm < "$proc/comm" || true
+    if [[ -z "${WINEPREFIX:-}" ]]; then
+      case "$comm" in
+        wine|wine-preloader|wineserver|wineboot)
+          echo "Raptor Wine: your Wine prefix ($prefix) looks incomplete, but another Wine program is running right now, so it was left alone." >&2
+          return 0
+          ;;
+      esac
+    fi
+    # Note: the message is printed after the loop, not inside it — anything
+    # the loop body writes to stderr is swallowed by the 2>/dev/null below,
+    # so the match is remembered in a flag instead.
+    local in_use=0
+    while IFS= read -r -d '' env_entry; do
+      if [[ "$env_entry" == "WINEPREFIX=$prefix" ]]; then
+        in_use=1
+        break
+      fi
+    done 2>/dev/null < "$proc/environ" || true
+    if (( in_use )); then
+      echo "Raptor Wine: your Wine prefix ($prefix) looks incomplete, but another program is using it right now, so it was left alone." >&2
+      return 0
+    fi
+  done
+  local backup="$prefix.broken-$(date +%Y%m%d-%H%M%S)"
+  if [[ -t 0 ]]; then
+    printf 'Raptor Wine: your Wine prefix (%s) looks broken — its Windows drive or registry is missing.\n' "$prefix" >&2
+    printf 'Recreate it from scratch? The old prefix will be moved aside to %s, not deleted. [y/N] ' "$backup" >&2
+    local answer=""
+    IFS= read -r answer || true
+    case "${answer,,}" in
+      y|yes) ;;
+      *)
+        echo "Raptor Wine: leaving the prefix as it is. To fix it yourself, move $prefix out of the way and run Wine again — it will build a fresh prefix." >&2
+        return 1
+        ;;
+    esac
+  else
+    # No terminal to ask in (for example a double-click in the file manager):
+    # move the broken prefix aside and let Wine build a fresh one, and say so.
+    echo "Raptor Wine: your Wine prefix ($prefix) looks broken, so it was moved aside to $backup and a fresh one will be created." >&2
+  fi
+  mv -- "$prefix" "$backup" || {
+    echo "Raptor Wine: could not move the broken prefix ($prefix) out of the way. Check the folder's permissions and try again." >&2
+    return 1
+  }
+}
+raptor_check_wine_prefix || exit 1
 
 if [[ $# -eq 0 ]]; then
   exec wine
@@ -58,8 +132,11 @@ HELP
   [[ $# -gt 0 ]] || exit 0
 fi
 
+# UMU comes with the Wine picker entry now, so it may not be here yet.
+# Say so plainly instead of failing with "umu-run: command not found".
 command -v umu-run >/dev/null 2>&1 || {
-  echo "Raptor Proton: UMU is not installed." >&2
+  echo "Raptor Proton: UMU (the Proton runner) isn't installed yet." >&2
+  echo "Open the Raptor App Picker and install Wine, then try again." >&2
   exit 1
 }
 
@@ -81,9 +158,85 @@ fi
 target="${1:-}"
 shift || true
 [[ -n "$target" && -f "$target" ]] || {
-  echo "Raptor Proton: select an existing Windows program." >&2
+  if [[ -n "$target" ]]; then
+    echo "Raptor Proton: could not find the Windows program '$target' — check the file name and try again." >&2
+  else
+    echo "Raptor Proton: no Windows program was given. Run it as: raptor-wine-proton program.exe" >&2
+  fi
   exit 2
 }
+
+# Pick the graphics path for this machine's GPU.
+#
+# The Proton builds UMU downloads ship DXVK 2.x and VKD3D-Proton, which need
+# Vulkan 1.3. Older graphics cards top out at Vulkan 1.2 — Kepler (GTX 780)
+# and old AMD and Intel parts — and DXVK 2.x just fails there. On those cards
+# Wine's own OpenGL renderer (wined3d) still works, so use that instead.
+# On Vulkan 1.3+ cards nothing changes: the normal Proton path runs as before.
+#
+# How the version is found, in order:
+#   1. vulkaninfo, when it is installed — it asks the driver for each GPU's
+#      real Vulkan version, which is the reliable answer.
+#   2. The Vulkan version each installed driver reports in its ICD file
+#      (/usr/share/vulkan/icd.d/*.json). That is the version the driver
+#      claims; on some cards the hardware caps it lower than the driver
+#      claims, so it is only a fallback when vulkaninfo is missing.
+# If neither is available the version is unknown, which means no Vulkan
+# driver was found at all — DXVK cannot work then, so wined3d is used.
+# RAPTOR_WINE_RENDERER overrides the automatic choice: auto (the default),
+# wined3d (always use Wine's OpenGL renderer) or dxvk (always use the
+# normal Proton/DXVK path).
+raptor_vulkan_version() {
+  local version=""
+  if command -v vulkaninfo >/dev/null 2>&1; then
+    # vulkaninfo --summary prints one "apiVersion = 1.3.280" line per GPU.
+    # Take the highest: a machine can have an older integrated GPU next to
+    # a newer discrete one, and games use the newer card.
+    version="$(vulkaninfo --summary 2>/dev/null \
+      | grep -oE 'apiVersion[[:space:]]*=[[:space:]]*[0-9]+\.[0-9]+' \
+      | grep -oE '[0-9]+\.[0-9]+$' | sort -V | tail -n 1)"
+  fi
+  if [[ -z "$version" ]]; then
+    # Each ICD file reports its driver version as "api_version" : "1.2.175".
+    # Gather every one and take the highest, the same way as above.
+    version="$(grep -hoE '"api_version"[[:space:]]*:[[:space:]]*"[0-9]+\.[0-9]+' \
+      /usr/share/vulkan/icd.d/*.json /etc/vulkan/icd.d/*.json \
+      "$HOME"/.local/share/vulkan/icd.d/*.json 2>/dev/null \
+      | grep -oE '[0-9]+\.[0-9]+$' | sort -V | tail -n 1)"
+  fi
+  printf '%s' "$version"
+}
+
+renderer="${RAPTOR_WINE_RENDERER:-auto}"
+case "$renderer" in
+  auto|wined3d|dxvk) ;;
+  *)
+    echo "Raptor Proton: RAPTOR_WINE_RENDERER is set to '$renderer', which is not one of auto, wined3d or dxvk — using auto." >&2
+    renderer="auto"
+    ;;
+esac
+if [[ "$renderer" == "auto" ]]; then
+  vulkan_version="$(raptor_vulkan_version)"
+  case "$vulkan_version" in
+    1.0|1.1|1.2)
+      renderer="wined3d"
+      echo "Raptor Proton: this graphics card only supports Vulkan $vulkan_version, so the game will run with Wine's OpenGL renderer instead of DXVK. Some newer games may run slower or not at all — that is a limit of the graphics card, not the game."
+      ;;
+    "")
+      renderer="wined3d"
+      echo "Raptor Proton: no Vulkan driver was found on this system, so the game will run with Wine's OpenGL renderer instead of DXVK. If your card does support Vulkan, run with RAPTOR_WINE_RENDERER=dxvk to use the normal Proton path."
+      ;;
+    *)
+      renderer="dxvk"
+      ;;
+  esac
+fi
+if [[ "$renderer" == "wined3d" ]]; then
+  # wined3d handles Direct3D 9/10/11 through OpenGL; keep VKD3D-Proton
+  # (Direct3D 12, also Vulkan 1.3-only) off as well.
+  export PROTON_USE_WINED3D=1
+  export PROTON_NO_D3D12=1
+fi
 target="$(realpath -e -- "$target")"
 target_dir="$(dirname "$target")"
 target_name="$(basename "$target")"
@@ -133,7 +286,7 @@ cleanup_idle_wineserver() {
       if [[ "$env_entry" == "WINEPREFIX=$WINEPREFIX" ]]; then
         return 0
       fi
-    done < "$proc/environ" 2>/dev/null || true
+    done 2>/dev/null < "$proc/environ" || true
   done
   WINEPREFIX="$WINEPREFIX" GAMEID="$GAMEID" UMU_RUNTIME_UPDATE=0 \
     umu-run wineboot -k >/dev/null 2>&1 || true
@@ -148,7 +301,8 @@ else
   # again on its next launch.
   echo "Raptor Proton: preparing its compatibility runtime (first launch or daily check)…"
   if ! umu-run ""; then
-    echo "Raptor Proton: runtime preparation failed. Check the UMU log and network connection." >&2
+    echo "Raptor Proton: the compatibility runtime could not be prepared — the download may have failed or the network may be down." >&2
+    echo "Check your network connection and try again. Details are in the UMU log (run with RAPTOR_WINE_DEBUG=1 for more)." >&2
     exit 1
   fi
   printf '%s\n' "$(date +%s)" > "$runtime_stamp"
@@ -157,6 +311,16 @@ else
   # Prefix initialization can leave a wineserver behind even though no app
   # was launched. Shut it down through UMU/Proton before continuing.
   cleanup_idle_wineserver
+fi
+
+# If the prefix folder is there but its Windows drive is gone, the prefix is
+# broken and the game will not start. UMU builds a fresh prefix when the
+# folder is gone, so point the user at the fix instead of letting the game
+# fail later with a confusing error. This is only a warning: if UMU can
+# still repair the prefix on launch, the game goes ahead.
+if [[ -d "$WINEPREFIX" && ! -d "$WINEPREFIX/drive_c" ]]; then
+  echo "Raptor Proton: the Proton prefix ($WINEPREFIX) exists but its Windows drive is missing, so the game may not start." >&2
+  echo "Move that folder out of the way and try again — UMU will build a fresh prefix." >&2
 fi
 
 register_after="${RAPTOR_PROTON_REGISTER_AFTER:-0}"
@@ -478,6 +642,18 @@ cat <<'MANAGER' > /usr/bin/raptor-wine-manager
 #!/usr/bin/env bash
 set -euo pipefail
 
+# Wine is installed from the App Picker now, so it may not be here yet.
+if ! command -v wine >/dev/null 2>&1; then
+  if command -v kdialog >/dev/null 2>&1; then
+    kdialog --error "Wine isn't installed yet. Open the Raptor App Picker and install Wine, then try again."
+  elif command -v zenity >/dev/null 2>&1; then
+    zenity --error --title="Raptor Wine" --text="Wine isn't installed yet. Open the Raptor App Picker and install Wine, then try again."
+  else
+    echo "Raptor Wine: Wine isn't installed yet. Open the Raptor App Picker and install Wine, then try again." >&2
+  fi
+  exit 1
+fi
+
 if command -v kdialog >/dev/null 2>&1; then
   file="$(kdialog --title="Raptor Wine" --getopenfilename "$HOME" \
     "Windows programs (*.exe *.msi *.com *.bat)")" || exit 0
@@ -496,6 +672,18 @@ cat <<'MANAGER' > /usr/bin/raptor-proton-manager
 #!/usr/bin/env bash
 set -euo pipefail
 prefix="\${WINEPREFIX:-$HOME/Games/umu/umu-default}"
+
+# UMU comes with the Wine picker entry now, so it may not be here yet.
+if ! command -v umu-run >/dev/null 2>&1; then
+  if command -v kdialog >/dev/null 2>&1; then
+    kdialog --error "UMU (the Proton runner) isn't installed yet. Open the Raptor App Picker and install Wine, then try again."
+  elif command -v zenity >/dev/null 2>&1; then
+    zenity --error --title="Raptor Proton" --text="UMU (the Proton runner) isn't installed yet. Open the Raptor App Picker and install Wine, then try again."
+  else
+    echo "Raptor Proton: UMU (the Proton runner) isn't installed yet. Open the Raptor App Picker and install Wine, then try again." >&2
+  fi
+  exit 1
+fi
 
 if command -v kdialog >/dev/null 2>&1; then
   action="$(kdialog --title="Raptor Proton" --menu="Choose an action" \
