@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=Raptor First Boot
+Comment=Run the Raptor OS first-boot setup dialogs
+Exec=systemctl --user start raptor-firstboot.service
+Icon=system-run
+Terminal=false
+NoDisplay=true
+OnlyShowIn=XFCE;
+X-XFCE-Autostart-enabled=true
