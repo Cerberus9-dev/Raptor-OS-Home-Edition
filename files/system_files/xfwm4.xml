@@ -1,0 +1,36 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Raptor OS defaults for xfwm4 — the Windows-like window behaviour.
+     Ported from the Plasma defaults in files/system_files/
+     raptor-windows-kwinrc (same intent, in xfconf terms): title-bar
+     buttons, snapping, and window behaviour. This is a system-wide
+     default — a user's own setting always wins over it.
+     The property names, types, and values are xfwm4's own: button_layout
+     is the O|HMC string the window manager reads (O menu on the left;
+     H minimize, M maximize, C close on the right); snap_width is the
+     snap zone in pixels; tile_on_move drags to the top edge to maximize
+     and to a side or corner to tile; double_click_action takes
+     "maximize"; borderless_maximize and titleless_maximize both false
+     keep the title bar on maximized windows.
+     One caveat: a window-manager theme that pins its own button_layout
+     in its themerc wins over this setting. The stock Default theme
+     doesn't pin one (checked against xfwm4's own source), so the layout
+     here applies unless the user picks a theme that does.
+     Deliberately NOT set here: the compositor (GameMode switches
+     use_compositing off while a game runs and restores it after — see
+     files/scripts/raptor-cortex/install.sh — so this file doesn't touch
+     it), and KWin's CenterSnapZone and SnapOnlyWhenOverlapping, which
+     have no xfwm4 equivalent: xfwm4 has no center snapping, and it
+     snaps whenever the pointer is inside the snap zone. -->
+<channel name="xfwm4" version="1.0">
+  <property name="general" type="empty">
+    <property name="button_layout" type="string" value="O|HMC"/>
+    <property name="snap_to_border" type="bool" value="true"/>
+    <property name="snap_to_windows" type="bool" value="true"/>
+    <property name="snap_width" type="int" value="10"/>
+    <property name="tile_on_move" type="bool" value="true"/>
+    <property name="click_to_focus" type="bool" value="true"/>
+    <property name="double_click_action" type="string" value="maximize"/>
+    <property name="borderless_maximize" type="bool" value="false"/>
+    <property name="titleless_maximize" type="bool" value="false"/>
+  </property>
+</channel>

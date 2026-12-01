@@ -1,0 +1,59 @@
+[Unit]
+Description=Raptor OS Welcome and First-Boot Setup
+# GUI dialogs need the desktop session to be up. On the Plasma image this
+# waits for plasmashell; on Xfce the autostart entry starts the service
+# after login, so no desktop-specific ordering is needed here.
+# XDG_RUNTIME_DIR is set in every Wayland AND X11 user session
+# (it's the /run/user/<uid> directory). This replaces the broken
+# ConditionEnvironment=DISPLAY which was never set on Wayland.
+ConditionEnvironment=XDG_RUNTIME_DIR
+# Run until the welcome and all three setup-choice stamps exist; skip when complete
+ConditionPathExists=|!%h/.local/share/raptor/welcome-done
+ConditionPathExists=|!%h/.local/share/raptor/browser-choice-done
+ConditionPathExists=|!%h/.local/share/raptor/chat-choice-done
+ConditionPathExists=|!%h/.local/share/raptor/app-choice-done
+
+[Service]
+Type=oneshot
+# Each script checks its own stamp and exits 0 immediately if already done,
+# so it is safe to call all dialogs on every login until all are complete.
+ExecStart=/usr/bin/raptor-welcome.sh
+ExecStart=/usr/bin/raptor-browser-choice.sh
+ExecStart=/usr/bin/raptor-chat-choice.sh
+ExecStart=/usr/bin/raptor-app-choice.sh
+RemainAfterExit=yes
+StandardOutput=journal
+StandardError=journal
+# Choice scripts handle an intentional dialog dismissal as a successful skip.
+# Do not treat arbitrary exit status 1 as success: real script failures should
+# remain visible in the user journal instead of being silently masked.
+
+# ── Hardening: deliberately NOT applied here ────────────────────────────────
+# Unlike the other Raptor services, this one is not a good hardening
+# candidate — the scripts it runs need broad access that most sandboxing
+# directives would break outright. All three ExecStart lines run under the
+# same service unit, so hardening has to accommodate the most permissive of
+# them (raptor-app-choice.sh's sudo requirement) even though the welcome and
+# browser/chat scripts alone wouldn't need it:
+#
+#   NoNewPrivileges  — NOT SET: raptor-app-choice.sh calls `sudo rpm-ostree
+#     install` for a handful of optional packages (gcc/make/cmake, gh,
+#     btop, variety). sudo is a setuid binary; NoNewPrivileges blocks the
+#     exact privilege transition sudo depends on.
+#
+#   PrivateTmp        — NOT SET: all three scripts write install logs to
+#     /tmp/raptor-*-install.log specifically so the user can check them
+#     after a failed install. PrivateTmp would give the service its own
+#     isolated /tmp, making those logs invisible from a normal terminal.
+#
+#   ProtectHome        — NOT SET: needs full read/write access to the
+#     user's own home directory (dotfiles, Flatpak user data, GTK/Qt
+#     config) as part of normal first-run setup.
+#
+# This service also needs network access (Flatpak installs) and a full
+# desktop session (Wayland/X11 display, D-Bus session bus) to show its
+# zenity dialogs — neither of which any standard hardening directive here
+# would preserve.
+
+[Install]
+WantedBy=graphical-session.target

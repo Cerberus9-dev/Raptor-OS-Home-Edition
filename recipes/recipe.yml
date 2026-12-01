@@ -1,0 +1,262 @@
+# yaml-language-server: $schema=https://schema.blue-build.org/recipe-v1.json
+name: raptor-os
+description: Raptor OS — a Bazzite-based custom image for gaming, development, and creative workflows.
+base-image: ghcr.io/ublue-os/bazzite
+# Pinned to Fedora 44. Bazzite moved its moving `stable` tag from Fedora 44 to Fedora 45 on
+# 2026-11-04, and on a Fedora 45 base `rpm-ostree` commands fail inside the image build
+# ("This system was not booted via libostree"), which broke every build. `stable-44` is the
+# last Fedora 44 build Bazzite published (2026-10-26). Moving to 45 is a separate, deliberate
+# change: the package modules need porting first.
+image-version: stable-44
+
+modules:
+  # ── Static files ─────────────────────────────────────────────────────────
+  - type: files
+    files:
+      # User service — must live in the user unit dir so it runs inside the
+      # login session (needed for GUI dialogs and correct env on Wayland).
+      - source: ../files/system_files/raptor-firstboot.service
+        destination: /usr/lib/systemd/user/raptor-firstboot.service
+      - source: ../files/system_files/raptor-app-choice.sh
+        destination: /usr/bin/raptor-app-choice.sh
+      - source: ../files/system_files/raptor-browser-choice.sh
+        destination: /usr/bin/raptor-browser-choice.sh
+      - source: ../files/system_files/raptor-chat-choice.sh
+        destination: /usr/bin/raptor-chat-choice.sh
+      # KDE Plasma 6 panel preset; available from the desktop's Add Panel menu.
+      - source: ../files/system_files/plasma-layout-templates/raptor-flightdeck
+        destination: /usr/share/plasma/layout-templates/org.raptor.flightdeck
+      # Default file manager (Dolphin) + image/archive type associations.
+      - source: ../files/system_files/raptor-mimeapps.list
+        destination: /etc/xdg/mimeapps.list
+      - source: ../files/system_files/raptor-mimeapps.list
+        destination: /etc/skel/.config/mimeapps.list
+      # Flight-deck Plasma panel theme: restrained radar markings, readable
+      # task buttons, and a dark instrument-panel surface.
+      - source: ../files/system_files/raptor-flightdeck-theme
+        destination: /usr/share/plasma/desktoptheme/raptor-flightdeck
+      - source: ../files/system_files/raptor-flightdeck-plasmarc
+        destination: /etc/xdg/plasmarc
+      # Windows-like window behaviour defaults (2026-12-01): title-bar
+      # buttons on the right, edge/corner snapping, click-to-focus, and
+      # double-click to open. KWin reads these as system defaults; new
+      # users get the same files in their home from /etc/skel, so the
+      # behaviour is in place from the first login. Scope is the windowing
+      # only — the panel and the app launcher stay Plasma's own defaults.
+      # Bazzite's desktop presets remove /etc/xdg/kwinrc, so staging the
+      # kwinrc file replaces nothing. The kdeglobals file keeps Bazzite's
+      # desktop preset keys verbatim (fonts, look-and-feel, Konsole
+      # profile) and adds only SingleClick=false.
+      - source: ../files/system_files/raptor-windows-kwinrc
+        destination: /etc/xdg/kwinrc
+      - source: ../files/system_files/raptor-windows-kwinrc
+        destination: /etc/skel/.config/kwinrc
+      - source: ../files/system_files/raptor-windows-kdeglobals
+        destination: /etc/xdg/kdeglobals
+      - source: ../files/system_files/raptor-windows-kdeglobals
+        destination: /etc/skel/.config/kdeglobals
+      # ── Audio: PipeWire low-latency gaming config ──────────────────────────
+      - source: ../files/system_files/99-raptor-pipewire-lowlatency.conf
+        destination: /etc/pipewire/pipewire.conf.d/99-raptor-lowlatency.conf
+      - source: ../files/system_files/99-raptor-pipewire-pulse-lowlatency.conf
+        destination: /etc/pipewire/pipewire-pulse.conf.d/99-raptor-pulse-lowlatency.conf
+      - source: ../files/system_files/99-raptor-wireplumber-alsa.conf
+        destination: /etc/wireplumber/wireplumber.conf.d/99-raptor-alsa.conf
+      - source: ../files/system_files/11-bluetooth-policy.conf
+        destination: /etc/wireplumber/wireplumber.conf.d/11-bluetooth-policy.conf
+      - source: ../files/system_files/raptor-audio-rt.conf
+        destination: /etc/security/limits.d/raptor-audio-rt.conf
+      - source: ../files/system_files/raptor-pipewire-restart.conf
+        destination: /etc/systemd/user/pipewire.service.d/raptor-restart.conf
+      - source: ../files/system_files/raptor-pipewire-restart.conf
+        destination: /etc/systemd/user/pipewire-pulse.service.d/raptor-restart.conf
+      - source: ../files/system_files/raptor-wireplumber-restart.conf
+        destination: /etc/systemd/user/wireplumber.service.d/raptor-restart.conf
+      - source: ../files/system_files/zram-generator.conf
+        destination: /etc/systemd/zram-generator.conf
+      # ── DNS: let systemd-resolved handle everything (ignores DHCP DNS) ─────
+      - source: ../files/system_files/91-raptor-dns.conf
+        destination: /etc/NetworkManager/conf.d/91-raptor-dns.conf
+      # ── WiFi reconnection hardening ────────────────────────────────────────
+      - source: ../files/system_files/91-raptor-network.conf
+        destination: /etc/NetworkManager/conf.d/91-raptor-network.conf
+      # ── WiFi reconnection hardening ────────────────────────────────────────
+      - source: ../files/system_files/raptor-suspend-resume-wifi.sh
+        destination: /etc/NetworkManager/dispatcher.d/99-raptor-wifi-resume
+      # ── Input device / cursor fixes ────────────────────────────────────────
+      # ── File manager (Dolphin) stability ───────────────────────────────────
+      - source: ../files/system_files/dolphinrc
+        destination: /etc/xdg/dolphinrc
+      - source: ../files/system_files/dolphinrc
+        destination: /etc/skel/.config/dolphinrc
+      # ── Baloo (file indexer) stability: disable content indexing ────────────
+      - source: ../files/system_files/baloofilerc
+        destination: /etc/xdg/baloofilerc
+      - source: ../files/system_files/baloofilerc
+        destination: /etc/skel/.config/baloofilerc
+      # ── Wine / Proton usability + fd limits ────────────────────────────────
+      - source: ../files/system_files/10-raptor-wine.conf
+        destination: /etc/environment.d/10-raptor-wine.conf
+      - source: ../files/system_files/raptor-nofile.conf
+        destination: /etc/systemd/system.conf.d/10-raptor-nofile.conf
+      - source: ../files/system_files/raptor-nofile.conf
+        destination: /etc/systemd/user.conf.d/10-raptor-nofile.conf
+      # ── CI-built Raptor application payloads ─────────────────────────
+      # CI builds and stages Raptor Music and custom Raptor Shroudly for every image.
+      # Local builds without those generated payloads safely skip their installers.
+      - source: ../files/staging
+        destination: /tmp/raptor-staging
+
+  # ── RPM packages ─────────────────────────────────────────────────────────
+  # Must run BEFORE the rpm-ostree module below. The base image ships tuned-ppd,
+  # which conflicts with power-profiles-daemon (both provide ppd-service), so it
+  # has to be removed before the install resolves. Tolerant of packages that the
+  # base image no longer ships.
+  - type: script
+    scripts:
+      - raptor-remove-packages/install.sh
+
+  - type: rpm-ostree
+    install:
+      # System utilities
+      - fastfetch
+      - htop
+      - ark
+      - 7zip
+      - unzip
+      - curl
+      - wget
+      - jq
+      - zenity
+      - gwenview
+      - kcalc
+      - liberation-fonts
+      - power-profiles-daemon
+      # lm_sensors: `sensors` CLI, the last-resort fan/temperature source for
+      # Raptor Cortex when hwmon exposes no fan (2026-12-01). The app never
+      # runs sensors-detect; the package only provides the reader.
+      - lm_sensors
+
+      # Desktop runtime libraries used by the Raptor application suite.
+      - gtk3
+      - webkit2gtk4.1
+      - libnotify
+      - nss
+      - libXtst
+      - at-spi2-core
+      - libsecret
+      - xdg-utils
+      - libdrm
+      - mesa-libgbm
+      - alsa-lib
+
+      # Media
+      - mpv
+      # yt-dlp + ffmpeg: Raptor Music's keyless playback engine (2026-12-01).
+      # YouTube audio is fetched via yt-dlp (no API key), and ffmpeg remuxes
+      # HLS streams (SoundCloud) into playable files.
+      - yt-dlp
+      - ffmpeg
+
+      # Gaming
+      - irqbalance
+      - gamemode
+      # vulkan-tools: provides `vulkaninfo`, which Raptor Proton uses to
+      # detect the GPU's Vulkan version and pick a compatible renderer
+      # (wined3d on Vulkan 1.2-only hardware, DXVK on 1.3+). Without it
+      # the detection falls back to reading ICD files, which can claim a
+      # higher version than the hardware actually supports.
+      - vulkan-tools
+      # Note: mangohud/goverlay are intentionally omitted from the RPM list.
+      # Bazzite's stable base now ships its own packaging of MangoHud
+      # (terra-mangohud), and installing Fedora's mangohud here conflicts with
+      # it on /usr/bin/mangoapp. The overlay therefore comes from the base
+      # image, and the GOverlay config GUI is installed as a Flatpak instead.
+      # Wine is NOT installed in the base image (2026-12-01, low-end round):
+      # the Wine stack (wine, wine-mono, the Gecko runtimes, winetricks,
+      # protontricks, umu-launcher) is offered in the first-run App Picker
+      # instead, so machines that never run Windows software don't carry it.
+      # Steam and Proton still work without it — they ship their own runtime.
+
+      # Python + GObject — required by Raptor GTK4/Adwaita apps
+      - python3
+      - python3-gobject
+      - gtk4
+      - libadwaita
+      # librsvg2: SVG gdk-pixbuf loader the Raptor Wallpaper gallery needs
+      # for its thumbnails (bundled wallpapers are SVG, 2026-12-01).
+      - librsvg2
+
+      # Theming — Qt6/KF6 only. kvantum-qt5 and qt5-qtbase were dropped in
+      # the 2026-12-01 low-end round: no Raptor app or base app uses Qt5.
+      - kde-partitionmanager
+      - kvantum
+      - jetbrains-mono-fonts
+
+  # ── Flatpaks ─────────────────────────────────────────────────────────────
+  - type: default-flatpaks
+    configurations:
+      - notify: true
+        scope: system
+        # Core system tools only — everything else moved to firstboot app picker
+        install:
+          - net.davidotek.pupgui2
+        # No browser ships in the image on purpose — the default image stays as
+        # minimal as possible. All popular browsers (Firefox, Brave, Chromium,
+        # Chrome, Edge) are offered as downloads in the firstboot browser-choice
+        # dialog instead, keeping sizing/policy fully in the user's hands.
+
+  # ── Kernel boot arguments ─────────────────────────────────────────────────────
+  - type: kargs
+    kargs:
+      - transparent_hugepage=madvise
+
+  # ── Custom build scripts ──────────────────────────────────────────────────────
+  - type: script
+    scripts:
+      - raptor-hud/install.sh
+      - raptor-cortex/install.sh
+      - raptor-gpu-profile/install.sh
+      - raptor-gaming/install.sh
+      - raptor-update/install.sh
+      - raptor-wallpaper-manager/install.sh
+      - raptor-wine/install.sh
+      - raptor-dolphin-stability/install.sh
+      - raptor-cheatsheet/install.sh
+      - raptor-tasks/install.sh
+      - raptor-gaming-devices/install.sh
+      - raptor-hardware-fixes/install.sh
+      - raptor-music/install.sh
+      - shroudly-raptor/install.sh
+
+  # ── Systemd units ───────────────────────────────────────────────────────────
+  - type: systemd
+    system:
+      enabled:
+        # KDE Powerdevil's battery slider talks to this D-Bus service. Make
+        # the provider explicitly enabled instead of relying on a transient
+        # Wants= relationship from the initial-profile unit.
+        - power-profiles-daemon.service
+        - raptor-gpu-profile.service
+        - raptor-bt-name.service
+      masked:
+        # systemd-oomd kills processes under memory pressure. Permanently
+        # disabled per user request (2026-11-18): the kernel OOM killer
+        # remains as the last resort, and ZRAM plus the Raptor memory
+        # tuning in raptor-gaming handle pressure instead.
+        - systemd-oomd.service
+        # DrKonqi is permanently masked at the crash-processor level
+        # (2026-12-01, gaming): masking the template blocks every instance
+        # systemd-coredump would spawn, so no crash popup interrupts a game.
+        # The old HUD suppression (kcrashrc + drkonqi.service mask) targeted
+        # things that do not exist on Plasma 6 and never worked. Cores are
+        # still collected; only the popup path is stopped.
+        - drkonqi-coredump-processor@.service
+    user:
+      enabled:
+        - raptor-firstboot.service
+        - raptor-wine-associations.service
+        - gamemoded.service
+
+  # Configure signature verification for the signed OCI image and installer.
+  - type: signing

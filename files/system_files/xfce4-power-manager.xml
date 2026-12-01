@@ -1,0 +1,41 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Raptor OS defaults for xfce4-power-manager.
+     Ported from the PowerDevil battery/AC profiles the gaming setup writes
+     on Plasma (files/scripts/raptor-gaming/install.sh): same intent, in
+     xfconf terms. This is a system-wide default — a user's own setting
+     always wins over it.
+     The property names, types, and enum values are from
+     xfce4-power-manager's own schema: blank-on-ac/blank-on-battery are
+     minutes until the screen blanks; dpms-on-ac-off/dpms-on-battery-off
+     are seconds until the display powers off; lid-action-on-ac/battery
+     use the lid-trigger enum (0 DPMS, 1 suspend, 2 hibernate, 3 lock
+     screen, 4 nothing, 5 hybrid sleep, 6 shutdown); inactivity-sleep-mode
+     is 1 suspend, 2 hibernate; critical-power-action uses the
+     shutdown-request enum (0 nothing, 1 suspend, 2 hibernate, 3 ask,
+     4 shutdown, 5 hybrid sleep).
+     Deliberately NOT set here: brightness (the property's units changed
+     between releases — a hardware level on some, a percentage on others —
+     so a baked-in value could mean the wrong thing) and the power-button
+     action (xfce4-power-manager has one power-button-action for both AC
+     and battery, so the per-profile AC/Battery split PowerDevil had
+     cannot be expressed; the daemon default stands). -->
+<channel name="xfce4-power-manager" version="1.0">
+  <property name="xfce4-power-manager" type="empty">
+    <property name="dpms-enabled" type="bool" value="true"/>
+    <property name="blank-on-ac" type="int" value="5"/>
+    <property name="blank-on-battery" type="int" value="1"/>
+    <property name="dpms-on-ac-off" type="uint" value="600"/>
+    <property name="dpms-on-battery-off" type="uint" value="120"/>
+    <property name="dpms-on-ac-sleep" type="uint" value="0"/>
+    <property name="dpms-on-battery-sleep" type="uint" value="0"/>
+    <property name="lid-action-on-ac" type="uint" value="4"/>
+    <property name="lid-action-on-battery" type="uint" value="1"/>
+    <property name="inactivity-on-ac" type="uint" value="0"/>
+    <property name="inactivity-on-battery" type="uint" value="10"/>
+    <property name="inactivity-sleep-mode-on-ac" type="uint" value="1"/>
+    <property name="inactivity-sleep-mode-on-battery" type="uint" value="1"/>
+    <property name="critical-power-action" type="uint" value="2"/>
+    <property name="critical-power-level" type="uint" value="5"/>
+    <property name="logind-handle-lid-switch" type="bool" value="false"/>
+  </property>
+</channel>

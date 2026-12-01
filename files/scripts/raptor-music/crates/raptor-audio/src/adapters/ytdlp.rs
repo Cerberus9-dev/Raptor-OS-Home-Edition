@@ -1,0 +1,277 @@
+//! Small wrapper around the `yt-dlp` command-line tool.
+//!
+//! yt-dlp is how Raptor Music searches YouTube and turns a YouTube or
+//! SoundCloud page into a plain audio URL the native player can download.
+//! Nothing here talks to Google's or SoundCloud's developer APIs and no key
+//! is involved anywhere; yt-dlp reads the same public pages a browser would.
+//! The binary ships with the Raptor OS image (see `recipes/recipe.yml`).
+//!
+//! Every call runs on a worker thread, never on the UI thread, and is
+//! bounded by a timeout so a stuck download helper cannot hang a search.
+
+use serde_json::Value;
+use std::io::Read;
+use std::process::{Command, Stdio};
+use std::time::{Duration, Instant};
+
+/// A single video hit from a `ytsearch` query.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct YtSearchHit {
+    pub id: String,
+    pub title: String,
+    pub uploader: String,
+    pub duration_secs: Option<u64>,
+}
+
+fn ytdlp_missing(error: &std::io::Error) -> String {
+    if error.kind() == std::io::ErrorKind::NotFound {
+        "yt-dlp is not installed. It ships with the Raptor OS image — update the image and try again.".to_string()
+    } else {
+        format!("Could not run yt-dlp: {error}")
+    }
+}
+
+/// Runs yt-dlp with the given arguments and returns its standard output
+/// and error output. The process is killed if it runs longer than the timeout.
+fn run_ytdlp_raw(args: &[&str], timeout: Duration) -> Result<(bool, String, String), String> {
+    let mut child = Command::new("yt-dlp")
+        .args(args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|error| ytdlp_missing(&error))?;
+
+    let started = Instant::now();
+    loop {
+        match child.try_wait().map_err(|error| format!("Could not watch yt-dlp: {error}"))? {
+            Some(status) => {
+                let mut stdout = String::new();
+                if let Some(mut out) = child.stdout.take() {
+                    let _ = out.read_to_string(&mut stdout);
+                }
+                let mut stderr = String::new();
+                if let Some(mut err) = child.stderr.take() {
+                    let _ = err.read_to_string(&mut stderr);
+                }
+                return Ok((status.success(), stdout, stderr));
+            }
+            None => {
+                if started.elapsed() > timeout {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return Err("yt-dlp took too long and was stopped".into());
+                }
+                std::thread::sleep(Duration::from_millis(50));
+            }
+        }
+    }
+}
+
+/// Runs yt-dlp with the given arguments and returns its standard output.
+fn run_ytdlp(args: &[&str], timeout: Duration) -> Result<String, String> {
+    let (success, stdout, stderr) = run_ytdlp_raw(args, timeout)?;
+    if !success {
+        let detail = stderr.lines().map(str::trim)
+            .filter(|line| !line.is_empty())
+            .last()
+            .unwrap_or("yt-dlp failed without an error message");
+        let detail: String = detail.chars().take(160).collect();
+        return Err(format!("yt-dlp failed: {detail}"));
+    }
+    Ok(stdout)
+}
+
+/// Lets yt-dlp itself save the audio behind a page to `output_path`.
+/// Used when the audio is an HLS playlist the native player cannot read:
+/// yt-dlp fetches the segments and remuxes them. The output path must
+/// already exist as an empty temporary file; yt-dlp overwrites it.
+pub fn download_to_file(page_url: &str, output_path: &std::path::Path) -> Result<(), String> {
+    let path = output_path.to_string_lossy().into_owned();
+    let (success, _, stderr) = run_ytdlp_raw(
+        &[
+            "-f",
+            "bestaudio[ext=m4a]/bestaudio[ext=mp3]/bestaudio/best",
+            "--no-playlist",
+            "--no-warnings",
+            "--socket-timeout",
+            "15",
+            "-o",
+            &path,
+            page_url,
+        ],
+        Duration::from_secs(180),
+    )?;
+    if !success {
+        let detail = stderr.lines().map(str::trim)
+            .filter(|line| !line.is_empty())
+            .last()
+            .unwrap_or("yt-dlp failed without an error message");
+        let detail: String = detail.chars().take(160).collect();
+        if detail.contains("ffmpeg") {
+            return Err("yt-dlp needs ffmpeg to save this track. It ships with the Raptor OS image — update the image and try again.".into());
+        }
+        return Err(format!("yt-dlp failed: {detail}"));
+    }
+    Ok(())
+}
+
+fn valid_video_id(id: &str) -> bool {
+    !id.is_empty()
+        && id.len() <= 64
+        && id.bytes().all(|byte| byte.is_ascii_alphanumeric() || byte == b'-' || byte == b'_')
+}
+
+/// Searches YouTube for videos matching `query` and returns up to `limit`
+/// hits in the order YouTube ranked them.
+pub fn search_video_ids(query: &str, limit: usize) -> Result<Vec<YtSearchHit>, String> {
+    let query = query.trim();
+    if query.is_empty() {
+        return Ok(Vec::new());
+    }
+    let limit = limit.clamp(1, 50);
+    let target = format!("ytsearch{limit}:{query}");
+    let stdout = run_ytdlp(
+        &[
+            "--dump-json",
+            "--no-playlist",
+            "--flat-playlist",
+            "--no-warnings",
+            "--socket-timeout",
+            "15",
+            &target,
+        ],
+        Duration::from_secs(60),
+    )?;
+    let mut hits = Vec::new();
+    for line in stdout.lines() {
+        let line = line.trim();
+        if line.is_empty() {
+            continue;
+        }
+        let value: Value = match serde_json::from_str(line) {
+            Ok(value) => value,
+            Err(_) => continue,
+        };
+        let Some(id) = value.get("id").and_then(Value::as_str).filter(|id| valid_video_id(id))
+        else {
+            continue;
+        };
+        let Some(title) = value.get("title").and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|title| !title.is_empty())
+        else {
+            continue;
+        };
+        let uploader = value.get("uploader")
+            .or_else(|| value.get("channel"))
+            .and_then(Value::as_str)
+            .unwrap_or("Unknown channel")
+            .to_owned();
+        let duration_secs = value.get("duration").and_then(Value::as_f64)
+            .filter(|seconds| *seconds >= 0.0)
+            .map(|seconds| seconds as u64);
+        hits.push(YtSearchHit {
+            id: id.to_owned(),
+            title: title.to_owned(),
+            uploader,
+            duration_secs,
+        });
+    }
+    Ok(hits)
+}
+
+/// Asks yt-dlp for the direct audio URL behind a public video or track page.
+/// The returned URL is only a media address; callers must check its host
+/// before downloading anything from it. AAC (m4a) is preferred over Opus,
+/// since the native decoder handles it everywhere.
+pub fn best_audio_url(page_url: &str) -> Result<String, String> {
+    let stdout = run_ytdlp(
+        &[
+            "--get-url",
+            "-f",
+            "bestaudio[ext=m4a]/bestaudio[ext=mp3]/bestaudio/best",
+            "--no-playlist",
+            "--no-warnings",
+            "--socket-timeout",
+            "15",
+            page_url,
+        ],
+        Duration::from_secs(60),
+    )?;
+    stdout.lines().map(str::trim)
+        .find(|line| line.starts_with("https://"))
+        .map(str::to_owned)
+        .ok_or_else(|| "yt-dlp did not return an audio URL for this track".to_string())
+}
+
+/// Makes sure a direct media URL points at one of the expected media hosts.
+/// A download helper must never follow a URL yt-dlp handed back to an
+/// unexpected host.
+pub fn check_direct_audio_host(url: &str, allowed_host_suffixes: &[&str]) -> Result<(), String> {
+    let parsed = reqwest::Url::parse(url)
+        .map_err(|_| "The audio URL yt-dlp returned is not a valid URL".to_string())?;
+    if parsed.scheme() != "https"
+        || !parsed.username().is_empty()
+        || parsed.password().is_some()
+        || parsed.port_or_known_default() != Some(443)
+    {
+        return Err("The audio URL yt-dlp returned is not a plain HTTPS media URL".into());
+    }
+    let host = parsed.host_str().unwrap_or_default().to_ascii_lowercase();
+    if allowed_host_suffixes.iter().any(|suffix| host == *suffix || host.ends_with(&format!(".{suffix}"))) {
+        Ok(())
+    } else {
+        Err(format!("The audio URL points at an unexpected host: {host}"))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_ytsearch_json_lines_and_skips_bad_rows() {
+        let stdout = r#"{"id":"dQw4w9WgXcQ","title":"Never Gonna Give You Up","uploader":"Rick Astley","duration":213}
+{"id":"bad id with spaces","title":"Nope"}
+{"title":"Missing id"}
+{"id":"x9K4v1x2y3z","title":"  ","uploader":"Nobody"}
+{"id":"aB3dEfGhIjK","title":"Short Song","channel":"Indie Channel","duration":95.5}
+"#;
+        let mut hits = Vec::new();
+        for line in stdout.lines() {
+            let value: Value = serde_json::from_str(line).unwrap();
+            let Some(id) = value.get("id").and_then(Value::as_str).filter(|id| valid_video_id(id)) else { continue };
+            let Some(title) = value.get("title").and_then(Value::as_str).map(str::trim).filter(|t| !t.is_empty()) else { continue };
+            hits.push((id.to_owned(), title.to_owned()));
+        }
+        assert_eq!(hits.len(), 2);
+        assert_eq!(hits[0].0, "dQw4w9WgXcQ");
+        assert_eq!(hits[1].0, "aB3dEfGhIjK");
+    }
+
+    #[test]
+    fn rejects_video_ids_with_unexpected_characters() {
+        assert!(valid_video_id("dQw4w9WgXcQ"));
+        assert!(valid_video_id("aB-3_dEfGhIj"));
+        assert!(!valid_video_id("bad id"));
+        assert!(!valid_video_id("bad/id"));
+        assert!(!valid_video_id(""));
+        assert!(!valid_video_id("https://www.youtube.com/watch?v=dQw4w9WgXcQ"));
+    }
+
+    #[test]
+    fn direct_audio_host_allowlist_rejects_other_hosts() {
+        assert!(check_direct_audio_host(
+            "https://rr1---sn-abc123.googlevideo.com/videoplayback?expire=1",
+            &["googlevideo.com"]
+        ).is_ok());
+        assert!(check_direct_audio_host(
+            "https://cf-media.sndcdn.com/media/123.mp3",
+            &["sndcdn.com"]
+        ).is_ok());
+        assert!(check_direct_audio_host("https://example.com/track.mp3", &["googlevideo.com"]).is_err());
+        assert!(check_direct_audio_host("http://rr1.googlevideo.com/videoplayback", &["googlevideo.com"]).is_err());
+        assert!(check_direct_audio_host("https://googlevideo.com.evil.example/track", &["googlevideo.com"]).is_err());
+    }
+}

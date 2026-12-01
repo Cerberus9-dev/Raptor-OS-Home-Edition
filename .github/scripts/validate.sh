@@ -1,0 +1,1308 @@
+#!/bin/bash
+set -euo pipefail
+
+echo "=== Validating installer scripts ==="
+
+# Check all installer scripts exist and have valid syntax
+for script in files/scripts/*/install.sh; do
+    if ! bash -n "$script"; then
+        echo "FAIL: $script has syntax error"
+        exit 1
+    fi
+    echo "OK: $script"
+done
+
+# Check system files
+for script in files/system_files/raptor-*.sh; do
+    if ! bash -n "$script"; then
+        echo "FAIL: $script has syntax error"
+        exit 1
+    fi
+    echo "OK: $script"
+done
+
+# Check recipe.yml references existing scripts (only the script section).
+# Both recipes are checked: the Plasma recipe and the Xfce variant recipe.
+echo "=== Checking recipe script references ==="
+for recipe_file in recipes/recipe.yml recipes/recipe-xfce.yml; do
+in_scripts_section=false
+while IFS= read -r line; do
+    if [[ "$line" =~ "Custom build scripts" ]]; then
+        in_scripts_section=true
+        continue
+    fi
+    if [[ "$in_scripts_section" == true ]]; then
+        if [[ "$line" =~ ^[[:space:]]*-[[:space:]]*type:[[:space:]]*systemd ]]; then
+            break
+        fi
+        if [[ "$line" =~ -[[:space:]]*(raptor-|shroudly-) ]]; then
+            script_name=$(echo "$line" | sed 's/.*- //')
+            if [[ ! -f "files/scripts/$script_name" ]]; then
+                echo "FAIL: $recipe_file references missing script: $script_name"
+                exit 1
+            fi
+        fi
+    fi
+done < "$recipe_file"
+done
+
+# Check every file the recipes copy into the image exists in the repo. A missing source
+# aborts the whole image build at the 'files' module ("does not exist in /tmp/files").
+echo "=== Checking recipe file sources exist ==="
+missing=0
+for recipe_file in recipes/recipe.yml recipes/recipe-xfce.yml; do
+while IFS= read -r src; do
+    [[ -z "$src" ]] && continue
+    if [[ ! -e "files/$src" ]]; then
+        echo "FAIL: $recipe_file copies a file that is not in the repo: $src"
+        missing=1
+    fi
+done < <(grep -E '^[[:space:]]*-?[[:space:]]*source:' "$recipe_file" | sed -E "s/.*source:[[:space:]]*//; s/[\"']//g")
+done
+if [[ "$missing" -ne 0 ]]; then
+    exit 1
+fi
+
+# Guard the cross-component contracts that keep low-memory, audio, gaming,
+# power-profile, update and ISO behavior working together.
+assert_contains() {
+    local file="$1" needle="$2"
+    if ! grep -Fq -- "$needle" "$file"; then
+        echo "FAIL: expected '$needle' in $file"
+        exit 1
+    fi
+}
+assert_not_contains() {
+    local file="$1" needle="$2"
+    if grep -Fq -- "$needle" "$file"; then
+        echo "FAIL: unexpected '$needle' in $file"
+        exit 1
+    fi
+}
+
+echo "=== Checking power-profile and Cortex contracts ==="
+assert_contains recipes/recipe.yml "- power-profiles-daemon.service"
+assert_contains files/scripts/raptor-cortex/install.sh "def _sync_external_power_mode"
+assert_contains files/scripts/raptor-cortex/install.sh "def _do_one_click_boost"
+assert_contains files/scripts/raptor-cortex/install.sh "ACTUAL_PROFILE"
+assert_contains files/scripts/raptor-cortex/install.sh '"drkonqi"'
+
+echo "=== Checking memory, audio and browser contracts ==="
+# ZRAM defaults are validated below against the low-CPU LZ4 configuration.
+# systemd-oomd is permanently masked per user request (2026-11-18): it must
+# stay in the recipe's systemd masked list so no rebuild silently re-enables it.
+assert_contains recipes/recipe.yml "- systemd-oomd.service"
+# DrKonqi is masked at the crash-processor level (2026-12-01): the old HUD
+# suppression wrote a kcrashrc KCrash never reads and masked a user unit that
+# does not exist on Plasma 6, so it never worked. The mask is the real fix.
+assert_contains recipes/recipe.yml "- drkonqi-coredump-processor@.service"
+assert_not_contains files/scripts/raptor-hud/install.sh "AlwaysDirectly"
+assert_not_contains files/scripts/raptor-hud/install.sh "mask --now drkonqi.service"
+assert_contains files/system_files/99-raptor-wireplumber-alsa.conf "resample.quality                = 10"
+# Bluetooth headsets stay on A2DP (2026-12-01): the auto-switch to the
+# low-quality HSP/HFP profile used to get stuck until reconnect. Both sides
+# of the switch must be off — PipeWire's bluez5.autoswitch-profile and
+# WirePlumber's bluetooth.autoswitch-to-headset-profile.
+assert_contains files/system_files/99-raptor-wireplumber-alsa.conf "bluez5.autoswitch-profile = false"
+assert_not_contains files/system_files/99-raptor-wireplumber-alsa.conf "bluez5.autoswitch-profile = true"
+assert_contains files/system_files/99-raptor-wireplumber-alsa.conf "bluez5.enable-sbc-xq      = true"
+assert_contains files/system_files/99-raptor-wireplumber-alsa.conf "bluez5.enable-msbc        = true"
+assert_contains files/system_files/11-bluetooth-policy.conf "bluetooth.autoswitch-to-headset-profile = false"
+assert_contains recipes/recipe.yml "11-bluetooth-policy.conf"
+assert_contains files/scripts/raptor-gaming/install.sh "org.mozilla.firefox/.mozilla/firefox"
+assert_contains files/scripts/raptor-gaming/install.sh "flatpak run com.brave.Browser"
+assert_not_contains files/scripts/raptor-gaming/install.sh "ln -sf /dev/null /etc/systemd/system/ModemManager.service"
+assert_contains files/scripts/raptor-gaming/install.sh "cat << 'BRAVELAUNCHER'"
+assert_contains files/scripts/raptor-gaming/install.sh "cat << 'TRIMMER'"
+for marker in "cat << 'BRAVELAUNCHER'" "cat << 'TRIMMER'" 'echo "GAMING_READY'; do
+    count="$(grep -Fc -- "$marker" files/scripts/raptor-gaming/install.sh)"
+    if [[ "$count" -ne 1 ]]; then
+        echo "FAIL: expected exactly one '$marker' marker in raptor-gaming installer; found $count"
+        exit 1
+    fi
+done
+
+echo "=== Checking Wine moved to the App Picker (low-end round, 2026-12-01) ==="
+# The Wine stack is no longer in the base image: it lives in the first-run
+# App Picker instead, so machines that never run Windows software don't carry
+# it. Steam and Proton are unaffected — they ship their own runtime.
+assert_not_contains recipes/recipe.yml "- wine"
+assert_not_contains recipes/recipe.yml "- wine-mono"
+assert_not_contains recipes/recipe.yml "- mingw32-wine-gecko"
+assert_not_contains recipes/recipe.yml "- mingw64-wine-gecko"
+assert_not_contains recipes/recipe.yml "- winetricks"
+assert_not_contains recipes/recipe.yml "- umu-launcher"
+assert_contains files/system_files/raptor-app-choice.sh "rpm:wine wine-mono mingw32-wine-gecko mingw64-wine-gecko winetricks protontricks umu-launcher"
+assert_contains files/scripts/raptor-wine/install.sh "exec wine"
+assert_contains files/scripts/raptor-wine/install.sh 'umu-run "${launch_command[@]}"'
+assert_contains files/scripts/raptor-wine/install.sh 'umu-run ""'
+assert_contains files/scripts/raptor-wine/install.sh 'target="$1"'
+assert_not_contains files/scripts/raptor-wine/install.sh 'RAPTOR_WINE_ERROR: UMU is not installed'
+assert_contains files/scripts/raptor-wine/install.sh '*.msi)'
+assert_contains files/scripts/raptor-wine/install.sh 'msiexec.exe'
+assert_not_contains files/scripts/raptor-wine/install.sh 'exec umu-run wine msiexec'
+assert_contains files/scripts/raptor-wine/install.sh 'shift'
+assert_contains files/scripts/raptor-wine/install.sh 'raptor-wine-proton program.exe [arguments...]'
+# Visible app-menu entries launch a file picker; hidden desktop handlers own MIME opens.
+assert_contains files/scripts/raptor-wine/install.sh 'Exec=raptor-wine-manager'
+assert_contains files/scripts/raptor-wine/install.sh 'Exec=raptor-proton-manager'
+assert_contains files/scripts/raptor-wine/install.sh 'Exec=raptor-proton-prefix-manager'
+assert_contains files/scripts/raptor-wine/install.sh 'Exec=raptor-wine-open %f'
+assert_contains files/scripts/raptor-wine/install.sh 'Exec=raptor-proton-open %f'
+assert_contains files/scripts/raptor-wine/install.sh 'protontricks-launch --appid'
+assert_contains files/scripts/raptor-wine/install.sh 'raptor-proton-prefix-open'
+assert_contains files/scripts/raptor-wine/install.sh 'raptor-wine-associations'
+assert_contains files/scripts/raptor-wine/install.sh 'NoDisplay=true'
+assert_contains files/scripts/raptor-wine/install.sh "zenity"
+assert_not_contains files/scripts/raptor-wine/install.sh "wineboot -u"
+assert_not_contains files/scripts/raptor-wine/install.sh "winetricks --unattended"
+assert_contains files/system_files/raptor-mimeapps.list "application/x-ms-dos-executable=raptor-wine-open.desktop"
+assert_contains files/system_files/raptor-mimeapps.list "application/x-msi=raptor-wine-open.desktop"
+assert_not_contains files/system_files/10-raptor-wine.conf "WINEESYNC=1"
+assert_not_contains files/system_files/10-raptor-wine.conf "WINEFSYNC=1"
+assert_contains files/system_files/10-raptor-wine.conf "WINEDEBUG=-all,+err"
+assert_contains files/scripts/raptor-wine/install.sh 'export UMU_LOG="${UMU_LOG:-1}"'
+assert_contains files/scripts/raptor-wine/install.sh "Raptor compatibility launch diagnostics"
+assert_contains files/scripts/raptor-wine/install.sh 'log="$state_dir/${mode}-${stamp}-$$.log"'
+assert_contains files/scripts/raptor-wine/install.sh 'chmod 600 "$log"'
+assert_not_contains files/scripts/raptor-wine/install.sh '${stamp}-$.log"'
+assert_contains files/scripts/raptor-wine/install.sh "wine --version"
+assert_contains files/scripts/raptor-wine/install.sh "umu-run --version"
+assert_contains files/scripts/raptor-wine/install.sh "stat -Lc 'Permissions: %A (%a)  Size: %s bytes'"
+
+echo "=== Checking Raptor Music wrapper adapters and Rodio backend ==="
+assert_contains files/scripts/raptor-music/crates/raptor-audio/src/adapters/spotify.rs 'https://api-partner.spotify.com/pathfinder/v1/query'
+assert_contains files/scripts/raptor-music/crates/raptor-audio/src/adapters/spotify.rs 'PlaybackAccess::ExternalHandoff'
+assert_contains files/scripts/raptor-music/crates/raptor-audio/src/adapters/youtube.rs 'ytdlp::search_video_ids'
+assert_contains files/scripts/raptor-music/crates/raptor-audio/src/adapters/youtube.rs 'PlaybackAccess::DirectStream'
+assert_contains files/scripts/raptor-music/crates/raptor-audio/src/adapters/bandcamp.rs 'Bandcamp playback must use its official HTTPS embedded player'
+assert_contains files/scripts/raptor-music/crates/raptor-audio/src/backend/rodio.rs 'raptor-rodio-output'
+assert_contains files/scripts/raptor-music/crates/raptor-audio/src/backend/rodio.rs 'MAX_STREAM_BYTES'
+assert_contains files/scripts/raptor-music/crates/raptor-audio/src/backend/rodio.rs '64 * 1024'
+assert_contains files/scripts/raptor-music/crates/raptor-audio/src/backend/rodio.rs 'tempfile::tempfile()'
+assert_contains files/scripts/raptor-music/crates/raptor-audio/Cargo.toml 'rodio = "0.20"'
+
+echo "=== Checking Raptor Music provider authorization contracts ==="
+assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/provider_auth.rs "fetch_spotify_playlist_pages"
+assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/provider_auth.rs "fetch_youtube_playlist_pages"
+assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs "search_jamendo_tracks"
+assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs "parse_jamendo_tracks"
+assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs "RAPTOR_JAMENDO_CLIENT_ID"
+assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs "provider_apple_catalog_enabled"
+assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs "provider_jamendo_catalog_enabled"
+assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs "if apple_catalog_enabled"
+assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs "if jamendo_catalog_enabled"
+assert_contains files/scripts/raptor-music/crates/raptor-desktop/ui/main.slint "CheckBox { text: \"Apple Music catalogue\""
+assert_contains files/scripts/raptor-music/crates/raptor-desktop/ui/main.slint "CheckBox { text: \"Jamendo catalogue\""
+assert_contains files/scripts/raptor-music/crates/raptor-audio/src/player.rs "download_jamendo_track"
+assert_contains files/scripts/raptor-music/crates/raptor-audio/src/player.rs "is_jamendo_stream_url"
+assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs "on_open_external_service_clicked"
+assert_contains files/scripts/raptor-music/crates/raptor-desktop/ui/main.slint "Open TIDAL"
+assert_contains files/scripts/raptor-music/crates/raptor-desktop/ui/main.slint "Open YouTube Music"
+assert_contains files/scripts/raptor-music/crates/raptor-desktop/ui/main.slint "Open Jamendo"
+assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs "creativecommons.org"
+assert_contains files/scripts/raptor-music/crates/raptor-desktop/ui/main.slint "Jamendo and Apple Music keep their provider-authorized playback limits"
+
+assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/provider_auth.rs "parse_authorization_callback"
+assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/callback_listener.rs "address.is_loopback()"
+assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/callback_listener.rs "request.len() < 8192"
+assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/apple_music_auth.rs "MusicKit.getInstance()"
+assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/apple_music_auth.rs "wait_for_user_token"
+assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs "fetch_apple_music_library_import"
+assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs "apple_music_pagination_url"
+assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs "apple_music_pagination_only_accepts_https_api_paths_without_credentials_or_custom_ports"
+assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'Some("connected-account")'
+assert_contains files/scripts/raptor-music/crates/raptor-library/tests/database_regression_tests.rs "apple_music_library_refresh_updates_the_existing_connected_profile"
+assert_contains files/scripts/raptor-music/crates/raptor-library/tests/database_regression_tests.rs "assert_eq!(version, 4)"
+
+assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs "start_apple_music_library_refresh"
+assert_contains files/scripts/raptor-music/crates/raptor-desktop/ui/main.slint "refresh_apple_music_clicked"
+
+assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs "recent/played/tracks?limit=30&types=songs"
+assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs "parses_library_and_recent_played_track_resources_without_inventing_timestamps"
+
+assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs "Music-User-Token"
+assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/token_store.rs "save_music_user_token"
+
+assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/token_store.rs "set_password"
+assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/token_store.rs "get_password"
+assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/token_store.rs "delete_credential"
+assert_contains files/scripts/raptor-music/crates/raptor-desktop/Cargo.toml 'keyring = { version = "3.6.3"'
+
+echo "=== Checking first-boot recovery contracts ==="
+assert_contains files/system_files/raptor-browser-choice.sh "browser choice deferred; it will retry on the next login"
+assert_contains files/system_files/raptor-chat-choice.sh "chat client choice deferred; it will retry on the next login"
+assert_contains files/system_files/raptor-app-choice.sh "app selection deferred; it will retry on the next login"
+bash -n files/system_files/raptor-app-choice.sh
+assert_contains files/system_files/raptor-app-choice.sh 'Exec=/usr/bin/raptor-app-choice.sh --reopen'
+assert_contains files/system_files/raptor-app-choice.sh 'if [[ -f "${STAMP_FILE}" && "${REOPEN}" -ne 1 ]]'
+assert_contains files/system_files/raptor-app-choice.sh 'if [[ "${REOPEN}" -ne 1 ]]; then touch "${STAMP_FILE}"; fi'
+assert_contains files/system_files/raptor-app-choice.sh '--search-column=3'
+assert_contains files/system_files/raptor-app-choice.sh 'org.kde.kdeconnect'
+assert_not_contains files/system_files/raptor-browser-choice.sh "Writing stamp to avoid loop"
+assert_not_contains files/system_files/raptor-chat-choice.sh "Writing stamp to avoid loop"
+assert_not_contains files/system_files/raptor-app-choice.sh "Writing stamp to avoid loop"
+assert_not_contains files/system_files/raptor-firstboot.service "SuccessExitStatus=0 1"
+
+echo "=== Checking Update Manager contracts ==="
+assert_contains files/scripts/raptor-update/install.sh "from queue import Queue, Empty"
+assert_contains files/scripts/raptor-update/install.sh 'flatpak", "update", "--user'
+assert_contains files/scripts/raptor-update/install.sh "trap restore_wifi_power_save EXIT"
+assert_contains files/scripts/raptor-update/install.sh "UPDATE_MANAGER_SHELL_SYNTAX_ERROR"
+assert_contains files/scripts/raptor-update/install.sh "def stream_process"
+assert_contains files/scripts/raptor-update/install.sh "ThreadPoolExecutor(max_workers=2)"
+assert_contains files/scripts/raptor-update/install.sh "timeout=8"
+assert_contains files/scripts/raptor-update/install.sh 'Install Update and Reboot?'
+assert_contains files/scripts/raptor-update/install.sh 'REBOOT_COUNTDOWN_SECS = 30'
+assert_contains files/scripts/raptor-update/install.sh 'self._countdown(REBOOT_COUNTDOWN_SECS)'
+assert_contains files/scripts/raptor-update/install.sh "start_new_session=True"
+assert_contains files/scripts/raptor-update/install.sh "os.killpg"
+assert_contains files/scripts/raptor-update/install.sh "timeout=3 * 60 * 60"
+assert_contains files/scripts/raptor-update/install.sh "timeout=900"
+assert_contains files/scripts/raptor-update/install.sh 'rpm-ostree upgrade 2>&1 | tee "$out"'
+assert_contains files/scripts/raptor-update/install.sh "_stop_process_group(proc)"
+assert_contains files/scripts/raptor-update/install.sh "/etc/rpm-ostreed.conf"
+assert_contains files/scripts/raptor-update/install.sh "AutomaticUpdatePolicy=check"
+assert_contains files/scripts/raptor-update/install.sh "systemctl enable rpm-ostreed-automatic.timer"
+assert_not_contains files/scripts/raptor-update/install.sh "rpm-ostreed.conf.d"
+
+# Exercise the exact embedded config writer against a temporary rpm-ostreed.conf.
+ostree_config_tmp="$(mktemp)"
+ostree_script_tmp="$(mktemp --suffix=.py)"
+cat > "$ostree_config_tmp" <<'OSTREE_TEST_CONFIG'
+[Daemon]
+#AutomaticUpdatePolicy=none
+IdleExitTimeout=60
+
+[Experimental]
+Feature=true
+OSTREE_TEST_CONFIG
+awk "/^python3 - <<'RAPTOR_OSTREE_CONFIG'$/ { inside=1; next } /^RAPTOR_OSTREE_CONFIG$/ && inside { exit } inside { print }" files/scripts/raptor-update/install.sh > "$ostree_script_tmp"
+test -s "$ostree_script_tmp"
+RAPTOR_RPM_OSTREED_CONFIG="$ostree_config_tmp" python3 "$ostree_script_tmp"
+test "$(grep -Fc 'AutomaticUpdatePolicy=check' "$ostree_config_tmp")" -eq 1
+grep -Fxq 'IdleExitTimeout=60' "$ostree_config_tmp"
+grep -Fxq '[Experimental]' "$ostree_config_tmp"
+grep -Fxq 'Feature=true' "$ostree_config_tmp"
+rm -f "$ostree_script_tmp" "$ostree_config_tmp"
+assert_contains .github/workflows/build-plasma.yml 'cargo build --release --workspace --manifest-path files/scripts/raptor-music/Cargo.toml'
+assert_contains .github/workflows/build-plasma.yml 'cargo test --workspace --manifest-path files/scripts/raptor-music/Cargo.toml'
+assert_contains .github/workflows/build-plasma.yml 'test -x files/staging/raptor-music'
+assert_contains .github/workflows/build-plasma.yml 'test -x files/staging/raptor-shroudly'
+assert_contains .github/workflows/build-plasma.yml 'Verify both apps inside the published image'
+assert_not_contains .github/workflows/build-plasma.yml 'PR validation only: built Raptor Music without staging it into the image.'
+assert_not_contains files/scripts/raptor-update/install.sh "for line in user_proc.stdout"
+assert_not_contains files/scripts/raptor-update/install.sh "for line in fp_proc.stdout"
+
+echo "=== Checking Raptor Music desktop experience ==="
+assert_contains files/scripts/raptor-music/crates/raptor-desktop/ui/main.slint 'preferred-width: 1180px;'
+assert_contains files/scripts/raptor-music/crates/raptor-desktop/ui/main.slint 'preferred-height: 760px;'
+assert_contains files/scripts/raptor-music/crates/raptor-desktop/ui/main.slint 'import { Button, CheckBox, LineEdit, ListView, Slider } from "std-widgets.slint";'
+assert_contains files/scripts/raptor-music/crates/raptor-desktop/ui/main.slint 'LineEdit {'
+assert_contains files/scripts/raptor-music/crates/raptor-desktop/ui/main.slint 'placeholder-text: root.active_view == "discover"'
+assert_contains files/scripts/raptor-music/crates/raptor-desktop/ui/main.slint 'min-width: 860px;'
+assert_contains files/scripts/raptor-music/crates/raptor-desktop/ui/main.slint 'Online discovery'
+assert_contains files/scripts/raptor-music/crates/raptor-desktop/ui/main.slint 'in-out property <string> active_view: "discover";'
+assert_contains files/scripts/raptor-music/crates/raptor-desktop/ui/main.slint 'root.active_view = "library";'
+assert_contains files/scripts/raptor-music/crates/raptor-desktop/ui/main.slint 'No matching local tracks. Import a folder or try a different search.'
+assert_contains files/scripts/raptor-music/crates/raptor-desktop/ui/main.slint 'Nothing queued'
+assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'if ui.get_active_view() != "discover"'
+assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'Online discovery is available in the Discover tab'
+assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'https://api.audius.co/v1/users/search'
+assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'ui.on_artist_selected'
+assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'fetch_audius_artist_profile'
+assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'for page in 0..4'
+assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'for page in 0..6'
+assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'seen_album_ids'
+assert_contains files/scripts/raptor-music/crates/raptor-desktop/ui/main.slint 'Connect Spotify'
+assert_contains files/scripts/raptor-music/crates/raptor-desktop/ui/main.slint 'callback connect_spotify_clicked();'
+assert_not_contains files/scripts/raptor-music/crates/raptor-desktop/ui/main.slint 'approval pending'
+assert_contains files/scripts/raptor-music/crates/raptor-desktop/ui/main.slint 'Connect YouTube account'
+assert_contains files/scripts/raptor-music/crates/raptor-desktop/ui/main.slint 'avatar: image'
+assert_contains files/scripts/raptor-music/crates/raptor-desktop/ui/main.slint 'source: p.avatar;'
+assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'fn cache_profile_avatar'
+assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'is_approved_profile_artwork_host'
+assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'profile_artwork_host_allowlist_accepts_provider_cdns_without_suffix_spoofing'
+assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'host.ends_with(".googleusercontent.com")'
+assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'slint::Image::load_from_path'
+assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'fetch_spotify_profile_extras'
+assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'on_connect_spotify_clicked'
+assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs '("Spotify", "spotify", provider_auth::OAuthProvider::Spotify)'
+assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'save_imported_profile'
+assert_contains files/scripts/raptor-music/crates/raptor-desktop/ui/main.slint 'SoundCloud'
+assert_contains files/scripts/raptor-music/crates/raptor-desktop/ui/main.slint 'artist_profile_bio'
+assert_contains files/scripts/raptor-music/crates/raptor-desktop/ui/main.slint 'online_artist_list'
+assert_contains files/scripts/raptor-music/crates/raptor-desktop/ui/main.slint 'Search matches across local titles, artists and album names.'
+assert_contains files/scripts/raptor-music/crates/raptor-desktop/ui/main.slint 'vertical-stretch: 1;'
+assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'parse_audius_tracks'
+
+echo "=== Checking low-memory application defaults ==="
+assert_contains files/scripts/raptor-gaming/install.sh '"Value": 32768,'
+assert_contains files/scripts/raptor-gaming/install.sh '"Value": 2,'
+assert_contains files/scripts/raptor-gaming/install.sh 'user_pref("dom.ipc.processCount", 2);'
+assert_contains files/system_files/raptor-app-choice.sh '--renderer-process-limit=4'
+assert_contains files/system_files/raptor-app-choice.sh 'discord-flags.conf'
+assert_contains files/system_files/raptor-app-choice.sh 'touch "$VESKTOP_FLAGS"'
+assert_contains files/system_files/raptor-app-choice.sh 'touch "$EQUIBOP_CFG"'
+assert_contains files/system_files/raptor-app-choice.sh "grep -q '^--renderer-process-limit='"
+assert_contains files/system_files/raptor-app-choice.sh 'Raptor OS low-memory renderer default'
+assert_contains files/system_files/raptor-app-choice.sh 'DISCORD_FLAGS="$DISCORD_CFG/discord-flags.conf"'
+assert_contains files/system_files/raptor-app-choice.sh '.var/app/org.mozilla.firefox/.mozilla/firefox'
+assert_contains files/system_files/raptor-app-choice.sh 'Raptor OS low-memory process defaults'
+assert_contains files/scripts/raptor-wine/install.sh 'cleanup_idle_wineserver'
+assert_contains files/scripts/raptor-wine/install.sh 'umu-run wineboot -k'
+assert_contains files/scripts/raptor-wine/install.sh 'pid="${proc##*/}"'
+assert_not_contains files/scripts/raptor-wine/install.sh 'WINEPREFIX="$WINEPREFIX" wineserver -k'
+assert_contains files/scripts/raptor-cortex/install.sh 'GLib.timeout_add_seconds(15, self._refresh_stats)'
+
+echo "=== Checking ISO and requirements documentation ==="
+assert_not_contains .github/workflows/build-iso.yml "jasonn3/build-container-installer"
+assert_contains .github/workflows/build-iso.yml "cosign verify --key cosign.pub"
+assert_contains .github/workflows/build-iso.yml "mkksiso --ks"
+assert_contains README.md "Intel Core i5-8250U"
+assert_contains README.md "Vulkan 1.3+"
+assert_contains README.md "optimization target under development"
+assert_contains changelog.md "## [v3.0.0] - 2026-11-12"
+
+echo "=== Raptor Tasks installer and embedded Python validation ==="
+bash -n files/scripts/raptor-tasks/install.sh
+tasks_tmp="$(mktemp --suffix=.py)"
+awk "/^cat << 'PYEOF' > \/usr\/bin\/raptor-tasks$/ { inside=1; next } /^PYEOF$/ && inside { exit } inside { print }" files/scripts/raptor-tasks/install.sh > "$tasks_tmp"
+test -s "$tasks_tmp"
+python3 -c 'import ast, sys; ast.parse(open(sys.argv[1], encoding="utf-8").read())' "$tasks_tmp"
+grep -Fq 'Gtk.ShortcutController()' "$tasks_tmp"
+grep -Fq 'os.fsync(stream.fileno())' "$tasks_tmp"
+grep -Fq 'CONFIG_FILE.replace(backup)' "$tasks_tmp"
+grep -Fq 'set_placeholder(self.empty_page)' "$tasks_tmp"
+grep -Fq 'Search tasks' "$tasks_tmp"
+grep -Fq 'self.status_combo' "$tasks_tmp"
+grep -Fq 'No matching tasks' "$tasks_tmp"
+grep -Fq 'return False' "$tasks_tmp"
+grep -Fq 'if self._on_save(saved) is not False:' "$tasks_tmp"
+grep -Fq 'stream.write("\n")' "$tasks_tmp"
+rm -f "$tasks_tmp"
+
+echo "=== Raptor Wallpaper installer and embedded Python validation ==="
+bash -n files/scripts/raptor-wallpaper-manager/install.sh
+wallpaper_tmp="$(mktemp --suffix=.py)"
+awk "/^cat << 'PYEOF' > \/usr\/bin\/raptor-wallpaper$/ { inside=1; next } /^PYEOF$/ && inside { exit } inside { print }" files/scripts/raptor-wallpaper-manager/install.sh > "$wallpaper_tmp"
+test -s "$wallpaper_tmp"
+python3 -c 'import ast, sys; ast.parse(open(sys.argv[1], encoding="utf-8").read())' "$wallpaper_tmp"
+grep -Fq 'os.fsync(stream.fileno())' "$wallpaper_tmp"
+grep -Fq 'CONFIG_FILE.replace(backup)' "$wallpaper_tmp"
+grep -Fq 'if not os.path.isfile(image_path)' "$wallpaper_tmp"
+grep -Fq 'Search wallpapers' "$wallpaper_tmp"
+grep -Fq 'load_picture_async(self.preview,' "$wallpaper_tmp"
+grep -Fq 'selected_path = self._selected_path' "$wallpaper_tmp"
+grep -Fq 'Choose a supported image file' "$wallpaper_tmp"
+grep -Fq 'stream.write("\n")' "$wallpaper_tmp"
+rm -f "$wallpaper_tmp"
+
+echo "All validations passed."
+
+echo "=== Checking v3.0.0 release integration ==="
+assert_contains .github/workflows/build-plasma.yml 'REF_NAME: ${{ github.ref_name }}'
+assert_contains files/scripts/raptor-cortex/install.sh 'auto|on)'
+assert_contains files/scripts/raptor-cortex/install.sh '/sys/class/nvme/nvme*/power/control'
+assert_not_contains files/scripts/raptor-cortex/install.sh '_apply_nvme_power      min_power'
+assert_not_contains files/scripts/raptor-cortex/install.sh '_apply_nvme_power      max_performance'
+assert_contains files/scripts/raptor-gpu-profile/install.sh '_set_intel_gpu_power_mode'
+assert_contains files/system_files/99-raptor-wireplumber-alsa.conf 'api.alsa.period-size            = 512'
+assert_contains files/system_files/raptor-chat-choice.sh 'Equibop'
+assert_contains files/system_files/raptor-chat-choice.sh 'GoofCord'
+assert_contains files/system_files/raptor-chat-choice.sh 'flatpak remote-add --user --if-not-exists flathub'
+assert_contains files/system_files/raptor-chat-choice.sh 'flatpak install --user -y --noninteractive flathub'
+assert_contains files/system_files/raptor-chat-choice.sh 'flatpak info --user'
+assert_contains files/system_files/raptor-app-choice.sh 'org.localsend.localsend_app'
+assert_contains files/system_files/raptor-app-choice.sh 'it.mijorus.gearlever'
+assert_contains files/system_files/raptor-app-choice.sh 'net.nokyan.Resources'
+assert_contains recipes/recipe.yml "raptor-bt-name.service"
+assert_contains files/scripts/raptor-hardware-fixes/install.sh 'bluetoothctl list'
+assert_contains files/scripts/raptor-hardware-fixes/install.sh 'mapfile -t controllers'
+assert_contains files/scripts/raptor-hardware-fixes/install.sh 'for mac in "${controllers[@]}"'
+assert_contains files/scripts/raptor-hardware-fixes/install.sh 'alias="Raptor OS Bluetooth"'
+assert_contains files/scripts/raptor-hardware-fixes/install.sh 'alias+=" (${mac})"'
+assert_not_contains files/scripts/raptor-hardware-fixes/install.sh 'select hci0'
+assert_contains files/scripts/raptor-hardware-fixes/install.sh "Description=Set a friendly Raptor OS Bluetooth adapter name"
+# Resume hook must re-bind keyboards/mice after wake (2026-11-18): screen wakes
+# fine but input dies and Caps Lock sticks flashing — same class as the touchpad
+# rebind, extended to serio/i2c/hid/usb keyboards and mice.
+assert_contains files/scripts/raptor-hardware-fixes/install.sh "rebind_keyboards_mice"
+# Bluetooth resume (2026-12-01): the adapter alias must be re-applied on resume,
+# not just at boot, or KDE shows the kernel name (hci0) after opening the lid.
+assert_contains files/scripts/raptor-hardware-fixes/install.sh "set_name() { [[ -x /usr/lib/raptor/bt-name ]]"
+assert_contains files/scripts/raptor-hardware-fixes/install.sh "set_name; log \"\$MODE: Bluetooth healthy\""
+assert_contains files/system_files/raptor-browser-choice.sh 'Zen Browser'
+assert_contains files/system_files/raptor-browser-choice.sh 'Floorp'
+assert_contains files/system_files/raptor-browser-choice.sh 'Waterfox'
+assert_not_contains files/system_files/raptor-browser-choice.sh 'Helium'
+
+echo "=== Checking original Shroudly desktop integration ==="
+assert_contains .github/workflows/build-plasma.yml 'submodules: recursive'
+assert_contains .github/workflows/build-plasma.yml 'Build original Shroudly desktop app'
+assert_contains .github/workflows/build-plasma.yml 'npm ci'
+assert_contains .github/workflows/build-plasma.yml 'npm run build:core'
+assert_contains .github/workflows/build-plasma.yml 'npm run check:translations'
+assert_contains .github/workflows/build-plasma.yml 'npm run test:net'
+assert_contains .github/workflows/build-plasma.yml 'npx electron-builder --linux dir --x64 --publish never'
+assert_contains .github/workflows/build-plasma.yml 'files/staging/raptor-shroudly-app/resources/app.asar'
+assert_contains .github/workflows/build-plasma.yml 'Verify both apps inside the published image'
+assert_contains .github/workflows/build-plasma.yml '/usr/bin/raptor-shroudly'
+assert_contains files/scripts/shroudly-raptor/upstream/app/page.js 'export default function Home()'
+assert_contains files/scripts/shroudly-raptor/upstream/app/globals.css '--bg:            #0b0f17;'
+assert_contains files/scripts/shroudly-raptor/install.sh '/usr/lib/raptor-shroudly'
+assert_contains files/scripts/shroudly-raptor/install.sh 'Name=Raptor Shroudly'
+# Display-only rename (2026-12-01): the visible name is Raptor Shroudly, but
+# the internal Electron identity must not move — renaming productName/appId
+# would orphan existing users' settings in ~/.config/Shroudly.
+assert_contains files/scripts/shroudly-raptor/upstream/package.json '"productName": "Shroudly"'
+assert_contains files/scripts/shroudly-raptor/upstream/package.json '"appId": "me.codeshare.shroudly"'
+assert_contains files/scripts/shroudly-raptor/install.sh 'me.codeshare.shroudly.policy'
+# Raptor Shroudly port: the patch, the Advanced engine build, and the ported-version README
+assert_contains .github/workflows/build-plasma.yml 'raptor-shroudly.patch'
+assert_contains .github/workflows/build-plasma.yml 'npm run build:core:advanced'
+assert_contains .github/workflows/build-plasma.yml 'shroudly-core-adv'
+assert_contains files/scripts/shroudly-raptor/raptor-shroudly.patch 'Ported and updated for compatibility by cerberus'
+assert_contains files/scripts/shroudly-raptor/raptor-shroudly.patch 'Raptor: other UDP on the queued ports'
+assert_contains files/scripts/shroudly-raptor/raptor-shroudly.patch '49152:65535'
+assert_contains files/scripts/shroudly-raptor/install.sh 'shroudly-core-adv'
+assert_contains README.md 'ported version of upstream Shroudly'
+assert_contains README.md 'ported and updated for compatibility by Cerberus'
+# Raptor Shroudly UDP-only engine (2026-12-01): Games and apps mode runs the
+# packet engine for UDP only, so strict-UDP games get decoys without Advanced
+# mode. The engine installs no TCP rules in this mode.
+assert_contains files/scripts/shroudly-raptor/raptor-shroudly.patch '--udp-only'
+assert_contains files/scripts/shroudly-raptor/raptor-shroudly.patch 'udp_only'
+assert_contains files/scripts/shroudly-raptor/raptor-shroudly.patch 'startUdpOnly'
+assert_contains files/scripts/shroudly-raptor/raptor-shroudly.patch 'startAppUdpEngine'
+assert_contains files/scripts/raptor-cortex/install.sh 'gamemode-desktop-start'
+assert_contains files/scripts/raptor-cortex/install.sh 'gamemode-desktop-end'
+assert_contains files/scripts/raptor-hardware-fixes/install.sh 'Raptor Proton'
+assert_contains files/scripts/raptor-hardware-fixes/install.sh 'standard Wine'
+
+echo "=== Raptor Wine and Proton desktop integration ==="
+assert_contains files/scripts/raptor-wine/install.sh 'RAPTOR_PROTON_REGISTER_AFTER'
+assert_contains files/scripts/raptor-wine/install.sh 'STEAM_COMPAT_LIBRARY_PATHS'
+assert_contains files/scripts/raptor-wine/install.sh 'comm -z -13'
+assert_contains files/scripts/raptor-wine/install.sh 'raptor-proton-register-apps'
+assert_contains files/scripts/raptor-wine/install.sh 'raptor-proton-launch-installed'
+assert_contains files/scripts/raptor-wine/install.sh 'Name=Raptor Proton'
+assert_contains files/scripts/raptor-wine/install.sh 'Name=Raptor Wine'
+assert_contains files/scripts/raptor-wine/install.sh 'MimeType=application/x-ms-dos-executable;application/vnd.microsoft.portable-executable;application/x-msdownload;application/x-msi;'
+assert_contains files/scripts/raptor-wine/install.sh 'UMU_RUNTIME_UPDATE=0'
+assert_contains files/scripts/raptor-wine/install.sh 'Categories=Game;'
+assert_not_contains files/scripts/raptor-wine/install.sh 'Name=Run with Raptor Proton'
+assert_contains files/system_files/zram-generator.conf 'compression-algorithm = lz4'
+
+# Parse the scripts generated by the Wine installer, not just the outer heredoc
+# container. This catches syntax errors hidden inside embedded launchers.
+wine_tmp="$(mktemp -d)"
+awk "/^cat <<'PROTON' > \/usr\/bin\/raptor-wine-proton$/ { inside=1; next } /^PROTON$/ && inside { exit } inside { print }" files/scripts/raptor-wine/install.sh > "$wine_tmp/proton.sh"
+awk "/^cat <<'REGISTER' > \/usr\/bin\/raptor-proton-register-apps$/ { inside=1; next } /^REGISTER$/ && inside { exit } inside { print }" files/scripts/raptor-wine/install.sh > "$wine_tmp/register.sh"
+awk "/^cat <<'PREFIXLAUNCH' > \/usr\/bin\/raptor-proton-launch-installed$/ { inside=1; next } /^PREFIXLAUNCH$/ && inside { exit } inside { print }" files/scripts/raptor-wine/install.sh > "$wine_tmp/prefix-launch.sh"
+awk "/^cat <<'LAUNCH' > \/usr\/lib\/raptor\/launch-windows-app$/ { inside=1; next } /^LAUNCH$/ && inside { exit } inside { print }" files/scripts/raptor-wine/install.sh > "$wine_tmp/launch.sh"
+awk "/^cat <<'OPENPROTON' > \/usr\/bin\/raptor-proton-open$/ { inside=1; next } /^OPENPROTON$/ && inside { exit } inside { print }" files/scripts/raptor-wine/install.sh > "$wine_tmp/proton-open.sh"
+awk "/^cat <<'MANAGER' > \/usr\/bin\/raptor-proton-manager$/ { inside=1; next } /^MANAGER$/ && inside { exit } inside { print }" files/scripts/raptor-wine/install.sh > "$wine_tmp/proton-manager.sh"
+for embedded in "$wine_tmp"/*.sh; do
+  test -s "$embedded"
+  bash -n "$embedded"
+done
+awk "/^python3 - .*<<'PY'$/ { inside=1; next } /^PY$/ && inside { exit } inside { print }" files/scripts/raptor-wine/install.sh > "$wine_tmp/desktop-writer.py"
+test -s "$wine_tmp/desktop-writer.py"
+python3 -m py_compile "$wine_tmp/desktop-writer.py"
+rm -rf "$wine_tmp"
+
+assert_contains files/scripts/raptor-music/install.sh 'RAPTOR_MUSIC_PAYLOAD_MISSING'
+assert_contains .github/workflows/build-plasma.yml 'git add -f -- files/staging'
+assert_contains .github/workflows/build-plasma.yml 'Verify both apps inside the published image'
+assert_contains .github/workflows/build-plasma.yml '/usr/bin/raptor-music'
+assert_contains .github/workflows/build-plasma.yml '/usr/bin/raptor-shroudly'
+assert_contains .github/workflows/build-plasma.yml 'npm ci'
+assert_not_contains .github/workflows/build-plasma.yml 'files/staging/shroudly-app'
+assert_contains files/scripts/shroudly-raptor/install.sh 'Name=Raptor Shroudly'
+assert_not_contains files/scripts/shroudly-raptor/install.sh 'systemctl enable'
+echo "All custom Raptor app release contracts passed."
+
+
+# Wi-Fi watchdog must bound NetworkManager calls and recover stalled activation safely.
+assert_contains files/scripts/raptor-hardware-fixes/install.sh 'flock -n 9 || exit 0'
+assert_contains files/scripts/raptor-hardware-fixes/install.sh 'timeout 25 nmcli -w 20 device connect'
+assert_contains files/scripts/raptor-hardware-fixes/install.sh 'wifi-busy-count-$dev'
+assert_contains files/scripts/raptor-hardware-fixes/install.sh 'activation remained stuck'
+assert_contains files/scripts/raptor-hardware-fixes/install.sh 'automatic driver reload skipped for safety'
+assert_not_contains files/scripts/raptor-hardware-fixes/install.sh 'known_in_range && level3 "$dev"'
+assert_contains files/scripts/raptor-hardware-fixes/install.sh 'nmcli_status() { timeout 5 nmcli'
+assert_contains files/scripts/raptor-hardware-fixes/install.sh 'count++ < 8'
+assert_contains files/scripts/raptor-hardware-fixes/install.sh 'timeout 10 modprobe'
+assert_not_contains files/scripts/raptor-hardware-fixes/install.sh 'nmcli radio wifi 2>/dev/null'
+assert_not_contains files/scripts/raptor-hardware-fixes/install.sh 'nmcli device set "$d" autoconnect yes 2>/dev/null'
+
+echo "=== Checking first-login welcome and hardware telemetry ==="
+assert_contains files/scripts/raptor-hardware-fixes/install.sh 'Welcome to Raptor OS Home'
+assert_contains files/scripts/raptor-hardware-fixes/install.sh 'bash -n /usr/bin/raptor-welcome.sh'
+assert_contains files/system_files/raptor-firstboot.service 'welcome-done'
+assert_contains files/system_files/raptor-firstboot.service 'ExecStart=/usr/bin/raptor-welcome.sh'
+assert_contains files/scripts/raptor-cortex/install.sh 'title="Graphics Processor"'
+assert_contains files/scripts/raptor-cortex/install.sh 'def get_gpu_memory():'
+assert_contains files/scripts/raptor-cortex/install.sh 'Telemetry unavailable — check the graphics driver'
+assert_contains files/scripts/raptor-cortex/install.sh 'def get_fan_info(hwmon_root="/sys/class/hwmon"):'
+assert_contains files/scripts/raptor-cortex/install.sh 'vendor == "0x1002"'
+assert_contains files/scripts/raptor-cortex/install.sh 'vendor == "0x8086"'
+assert_contains files/scripts/raptor-cortex/install.sh 'NVIDIA GPU {index}'
+echo "=== Shell syntax: Raptor Cortex installer ==="
+bash -n files/scripts/raptor-cortex/install.sh
+echo "=== Python syntax: embedded Raptor Cortex application ==="
+cortex_tmp="$(mktemp --suffix=.py)"
+awk "/^cat << 'PYEOF' > \\/usr\\/bin\\/raptor-cortex$/ { inside=1; next } /^PYEOF$/ && inside { exit } inside { print }" files/scripts/raptor-cortex/install.sh > "$cortex_tmp"
+test -s "$cortex_tmp"
+python3 -c 'import ast, sys; ast.parse(open(sys.argv[1], encoding="utf-8").read())' "$cortex_tmp"
+python3 - "$cortex_tmp" <<'PY'
+import ast
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+from types import SimpleNamespace
+
+source = Path(sys.argv[1]).read_text(encoding="utf-8")
+tree = ast.parse(source)
+top_imports = {
+    alias.name
+    for node in tree.body if isinstance(node, ast.Import)
+    for alias in node.names
+}
+assert "re" in top_imports, "Cortex must import re at module scope for GPU discovery"
+
+wanted = {"get_gpu_usage", "get_gpu_summary", "get_fan_info", "get_fan_info_detailed", "_get_ibm_fan_info", "_get_sensors_fan_info", "_get_thermal_fan_info", "_read_int_file"}
+functions = [
+    node for node in tree.body
+    if isinstance(node, ast.FunctionDef) and node.name in wanted
+]
+assert {node.name for node in functions} == wanted, "GPU/fan telemetry functions missing"
+
+class FakeSubprocess:
+    class TimeoutExpired(Exception):
+        pass
+
+    @staticmethod
+    def run(*_args, **_kwargs):
+        return SimpleNamespace(returncode=1, stdout="")
+
+namespace = {"os": os, "re": re, "shutil": shutil, "json": json, "subprocess": FakeSubprocess}
+exec(compile(ast.Module(body=functions, type_ignores=[]), "<cortex-telemetry>", "exec"), namespace)
+
+# Exercise real AMD sysfs parsing, including the regex-dependent card matcher.
+with tempfile.TemporaryDirectory() as tmp:
+    dev = Path(tmp) / "class/drm/card0/device"
+    dev.mkdir(parents=True)
+    (dev / "vendor").write_text("0x1002")
+    (dev / "gpu_busy_percent").write_text("37")
+    (dev / "pp_dpm_sclk").write_text("0: 800Mhz\n1: 1600Mhz *")
+    assert namespace["get_gpu_usage"](tmp) == (37, 1600)
+
+# GPU summary must compose model and available metrics without crashing.
+namespace["get_gpu_name"] = lambda: "Test GPU"
+namespace["get_gpu_usage"] = lambda: (37, 1600)
+namespace["get_gpu_memory"] = lambda: "512 / 4096 MB"
+summary = namespace["get_gpu_summary"]()
+assert "Test GPU" in summary and "Load 37%" in summary and "1600 MHz" in summary
+
+# Exercise both standard RPM telemetry and PWM-only telemetry.
+with tempfile.TemporaryDirectory() as tmp:
+    hwmon = Path(tmp)
+    cpu = hwmon / "hwmon0"
+    cpu.mkdir()
+    (cpu / "name").write_text("test-ec")
+    (cpu / "fan1_input").write_text("2300")
+    (cpu / "fan1_label").write_text("CPU Fan")
+    gpu = hwmon / "hwmon1"
+    gpu.mkdir()
+    (gpu / "name").write_text("amdgpu")
+    (gpu / "pwm1").write_text("128")
+    fans = namespace["get_fan_info"](tmp)
+    rendered = " | ".join(f"{name}: {value}" for name, value in fans)
+    assert "2300 RPM" in rendered, rendered
+    assert "50% PWM duty" in rendered, rendered
+
+print("Cortex GPU and fan telemetry regression tests passed.")
+PY
+rm -f "$cortex_tmp"
+
+
+echo "=== Checking Dolphin and archive backends ==="
+assert_contains recipes/recipe.yml '      - ark'
+assert_contains recipes/recipe.yml '      - 7zip'
+assert_contains recipes/recipe.yml '      - unzip'
+assert_contains files/system_files/raptor-mimeapps.list 'application/x-zip-compressed=org.kde.ark.desktop'
+assert_contains files/system_files/raptor-mimeapps.list 'application/x-cbz=org.kde.ark.desktop'
+assert_contains files/system_files/raptor-mimeapps.list 'application/x-zstd=org.kde.ark.desktop'
+assert_contains files/system_files/raptor-mimeapps.list 'application/x-cpio=org.kde.ark.desktop'
+assert_contains files/system_files/raptor-mimeapps.list 'application/vnd.ms-cab-compressed=org.kde.ark.desktop'
+
+assert_contains files/scripts/raptor-dolphin-stability/install.sh 'command -v ark'
+assert_contains files/scripts/raptor-dolphin-stability/install.sh 'command -v unzip'
+assert_contains files/scripts/raptor-dolphin-stability/install.sh 'set -euo pipefail'
+echo "=== Shell syntax: archive stability installer ==="
+bash -n files/scripts/raptor-dolphin-stability/install.sh
+assert_contains files/scripts/raptor-dolphin-stability/install.sh 'raptor-ark-extract.desktop'
+assert_contains files/scripts/raptor-dolphin-stability/install.sh 'ark --batch --autodestination --autosubfolder %F'
+assert_contains files/scripts/raptor-dolphin-stability/install.sh 'ark --batch --dialog %F'
+assert_contains files/scripts/raptor-dolphin-stability/install.sh 'ark --add %F'
+assert_contains files/scripts/raptor-dolphin-stability/install.sh 'chmod 0755 "$SERVICE_MENU_DIR/raptor-ark-create.desktop"'
+
+
+echo "=== Checking Cortex multi-page control center ==="
+assert_contains files/scripts/raptor-cortex/install.sh 'Adw.ViewStack()'
+assert_contains files/scripts/raptor-cortex/install.sh 'add_page("overview", "Overview")'
+assert_contains files/scripts/raptor-cortex/install.sh 'add_page("graphics", "Graphics")'
+assert_contains files/scripts/raptor-cortex/install.sh 'title="GPU telemetry"'
+assert_contains files/scripts/raptor-cortex/install.sh 'graphics_content.append(gpu_telemetry_group)'
+assert_contains files/scripts/raptor-cortex/install.sh 'gpu_telemetry_group.add(self.gpu_info_row)'
+
+assert_contains files/scripts/raptor-cortex/install.sh 'add_page("games", "Games")'
+assert_contains files/scripts/raptor-cortex/install.sh 'add_page("optimize", "Optimize")'
+assert_contains files/scripts/raptor-cortex/install.sh 'add_page("settings", "Settings")'
+assert_contains files/scripts/raptor-cortex/install.sh 'GLib.timeout_add_seconds(15, self._refresh_stats)'
+
+echo "=== Checking memory compression defaults ==="
+assert_contains files/system_files/zram-generator.conf 'zram-size = min(ram, 8192)'
+assert_contains files/system_files/zram-generator.conf 'compression-algorithm = lz4'
+assert_not_contains files/system_files/zram-generator.conf 'compression-algorithm = zstd'
+
+
+echo "=== Raptor Update Manager cached update detection and reboot validation ==="
+bash -n files/scripts/raptor-update/install.sh
+assert_not_contains files/scripts/raptor-update/install.sh 'check-helper'
+assert_contains files/scripts/raptor-update/install.sh 'def _read_ostree_status'
+assert_contains files/scripts/raptor-update/install.sh 'The rpm-ostreed automatic check timer refreshes remote metadata'
+assert_contains files/scripts/raptor-update/install.sh 'ThreadPoolExecutor(max_workers=2)'
+assert_contains files/scripts/raptor-update/install.sh 'Install Update and Reboot?'
+assert_contains files/scripts/raptor-update/install.sh 'self._countdown(REBOOT_COUNTDOWN_SECS)'
+assert_not_contains files/scripts/raptor-update/install.sh 'rpm-ostree upgrade --download-only --unchanged-exit-77'
+assert_not_contains files/scripts/raptor-update/install.sh 'CHECK_TIMEOUT'
+
+# The check-helper was deleted 2026-12-01 (dead code — the GUI reads the cached
+# rpm-ostree status directly). There is no helper to test here anymore.
+update_tmp="$(mktemp --suffix=.py)"
+awk "/^cat << 'PYEOF' > \/usr\/bin\/raptor-update$/ { inside=1; next } /^PYEOF$/ && inside { exit } inside { print }" files/scripts/raptor-update/install.sh > "$update_tmp"
+test -s "$update_tmp"
+python3 -c 'import ast, sys; ast.parse(open(sys.argv[1], encoding="utf-8").read())' "$update_tmp"
+python3 - "$update_tmp" <<'PY'
+import ast
+import sys
+
+tree = ast.parse(open(sys.argv[1], encoding="utf-8").read())
+function = next(
+    node for node in tree.body
+    if isinstance(node, ast.FunctionDef) and node.name == "_local_update_signal"
+)
+namespace = {}
+exec(compile(ast.Module(body=[function], type_ignores=[]), "<update-manager-check>", "exec"), namespace)
+check = namespace["_local_update_signal"]
+assert check({"cached-update": {"ref-has-new-commit": True}, "deployments": [{"booted": True}]})[0]
+assert not check({"cached-update": None, "deployments": [{"booted": True}]})[0]
+assert check({"cached-update": None, "deployments": [{"booted": False}, {"booted": True}]})[0]
+PY
+grep -Fq 'ROLLBACK_HELPER       = "/usr/lib/raptor/rollback-helper"' "$update_tmp"
+grep -Fq 'def on_rollback_clicked(self, _btn):' "$update_tmp"
+grep -Fq 'def _run_rollback(self):' "$update_tmp"
+grep -Fq 'GLib.idle_add(self._set_rollback_available, available)' "$update_tmp"
+grep -Fq 'no automatic restart was performed.' "$update_tmp"
+rm -f "$update_tmp"
+
+# Name-resolution smoke test (2026-12-01): ast.parse cannot see a NameError.
+# The Update Manager shipped with an undefined CHECK_HELPER that crashed it
+# on every launch. This flags any name that is read but never defined in the
+# embedded app Pythons (Update Manager, Tasks, Wallpaper).
+namecheck_tmp="$(mktemp --suffix=.py)"
+cat > "$namecheck_tmp" <<'NAMECHECK'
+import builtins
+import symtable
+import sys
+
+BUILTINS = set(dir(builtins))
+
+
+def module_defined(table):
+    defined = set()
+    for sym in table.get_symbols():
+        if (
+            sym.is_assigned()
+            or sym.is_imported()
+            or sym.is_parameter()
+            or sym.is_namespace()
+        ):
+            defined.add(sym.get_name())
+    return defined
+
+
+def check_table(table, defined, path, problems):
+    for sym in table.get_symbols():
+        ident = sym.get_name()
+        if sym.is_namespace():
+            continue
+        if sym.is_free():
+            continue
+        if (
+            sym.is_referenced()
+            and not sym.is_assigned()
+            and not sym.is_parameter()
+            and not sym.is_imported()
+        ):
+            if ident not in defined and ident not in BUILTINS and not ident.startswith("__"):
+                problems.append(
+                    f"{path}:{table.get_lineno()}: undefined name '{ident}'"
+                )
+    for child in table.get_children():
+        check_table(child, defined, path, problems)
+
+
+def main(files):
+    problems = []
+    for fname in files:
+        src = open(fname, encoding="utf-8").read()
+        table = symtable.symtable(src, fname, "exec")
+        check_table(table, module_defined(table), fname, problems)
+    if problems:
+        print("\n".join(sorted(set(problems))), file=sys.stderr)
+        return 1
+    print("No undefined names.")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))
+NAMECHECK
+update_nc_tmp="$(mktemp --suffix=.py)"
+tasks_nc_tmp="$(mktemp --suffix=.py)"
+wallpaper_nc_tmp="$(mktemp --suffix=.py)"
+awk "/^cat << 'PYEOF' > \/usr\/bin\/raptor-update$/ { inside=1; next } /^PYEOF$/ && inside { exit } inside { print }" files/scripts/raptor-update/install.sh > "$update_nc_tmp"
+awk "/^cat << 'PYEOF' > \/usr\/bin\/raptor-tasks$/ { inside=1; next } /^PYEOF$/ && inside { exit } inside { print }" files/scripts/raptor-tasks/install.sh > "$tasks_nc_tmp"
+awk "/^cat << 'PYEOF' > \/usr\/bin\/raptor-wallpaper$/ { inside=1; next } /^PYEOF$/ && inside { exit } inside { print }" files/scripts/raptor-wallpaper-manager/install.sh > "$wallpaper_nc_tmp"
+test -s "$update_nc_tmp"
+test -s "$tasks_nc_tmp"
+test -s "$wallpaper_nc_tmp"
+python3 "$namecheck_tmp" "$update_nc_tmp" "$tasks_nc_tmp" "$wallpaper_nc_tmp"
+rm -f "$namecheck_tmp" "$update_nc_tmp" "$tasks_nc_tmp" "$wallpaper_nc_tmp"
+echo "Embedded app Python name-resolution checks passed."
+assert_contains files/scripts/raptor-update/install.sh 'cat << '\''EOF'\'' > /usr/lib/raptor/rollback-helper'
+assert_contains files/scripts/raptor-update/install.sh 'rpm-ostree rollback'
+assert_contains files/scripts/raptor-update/install.sh 'ROLLBACK_ACTION'
+assert_contains files/scripts/raptor-update/install.sh 'io.github.cerberus9dev.raptorupdate.rollback'
+assert_contains files/scripts/raptor-update/install.sh '/usr/lib/raptor/rollback-helper'
+assert_contains files/scripts/raptor-wallpaper-manager/install.sh 'def apply_lockscreen_wallpaper(image_path, fill_mode=2):'
+assert_contains files/scripts/raptor-wallpaper-manager/install.sh 'kwriteconfig6'
+assert_contains files/scripts/raptor-wallpaper-manager/install.sh 'WallpaperPlugin'
+assert_contains files/scripts/raptor-wallpaper-manager/install.sh 'PreviewImage'
+assert_contains files/scripts/raptor-wallpaper-manager/install.sh 'Apply to Lock Screen'
+assert_contains files/scripts/raptor-wallpaper-manager/install.sh 'import shutil'
+# Wallpaper crash + fit-mode fixes (2026-12-01): FlowBox has no set_placeholder
+# (that one call killed the window on launch), and the fill-mode numbers are
+# Qt's QQuickImage::FillMode values with a v2 migration for old configs.
+assert_not_contains files/scripts/raptor-wallpaper-manager/install.sh 'flow_box.set_placeholder'
+assert_contains files/scripts/raptor-wallpaper-manager/install.sh 'FILL_MODE_VERSION = 2'
+assert_contains files/scripts/raptor-wallpaper-manager/install.sh '_LEGACY_FILL_MODES = {0: 2, 1: 0, 2: 1, 3: 6, 4: 3}'
+assert_contains files/scripts/raptor-wallpaper-manager/install.sh 'Gdk.Display.get_default()'
+assert_contains files/scripts/raptor-wallpaper-manager/install.sh 'ADW_DISABLE_PORTAL=1'
+assert_contains files/scripts/raptor-wallpaper-manager/install.sh 'org.raptor.wallpaper'
+echo "Raptor recovery and lock-screen contracts passed."
+
+echo "=== Checking GPU vendor-safe defaults ==="
+assert_contains files/scripts/raptor-gpu-profile/install.sh 'NVAPI_VAR="PROTON_ENABLE_NVAPI=1"'
+assert_not_contains files/scripts/raptor-gpu-profile/install.sh 'AMD_VULKAN_ICD=RADV'
+assert_not_contains files/scripts/raptor-gpu-profile/install.sh 'MESA_LOADER_DRIVER_OVERRIDE=iris'
+assert_not_contains files/scripts/raptor-gpu-profile/install.sh 'VKD3D_CONFIG='
+assert_not_contains files/scripts/raptor-gpu-profile/install.sh 'VKD3D_FEATURE_LEVEL='
+assert_not_contains files/scripts/raptor-gpu-profile/install.sh 'RADV_PERFTEST=gpl'
+assert_not_contains files/scripts/raptor-gpu-profile/install.sh '__GL_SHADER_DISK_CACHE_SKIP_CLEANUP=1'
+assert_not_contains files/scripts/raptor-gpu-profile/install.sh '__GL_THREADED_OPTIMIZATIONS='
+echo "GPU vendor-safe defaults passed."
+
+echo "=== Checking CI image tag and generated app payload staging ==="
+assert_contains .github/workflows/build-plasma.yml 'IMAGE_VERSION_SUFFIX="${IMAGE_VERSION##*-}"'
+assert_contains .github/workflows/build-plasma.yml 'IMAGE_TAG="pr-$PR_NUMBER-$IMAGE_VERSION_SUFFIX"'
+assert_contains .github/workflows/build-plasma.yml 'IMAGE_TAG="${GITHUB_SHA:0:7}-$IMAGE_VERSION_SUFFIX"'
+assert_contains .github/workflows/build-plasma.yml 'BlueBuild publishes the short commit-SHA tag for push,'
+assert_not_contains .github/workflows/build-plasma.yml 'IMAGE_TAG="${REF_TAG}-$IMAGE_VERSION_SUFFIX"'
+assert_contains files/scripts/raptor-music/install.sh 'if [[ ! -x "$SRC_BIN" && -x "/tmp/files/staging/raptor-music" ]]; then'
+assert_contains files/scripts/shroudly-raptor/install.sh 'STAGE_DIR="/tmp/files/staging"'
+assert_contains files/scripts/raptor-music/install.sh 'STAGE_DIR="/tmp/files/staging"'
+assert_contains files/scripts/shroudly-raptor/install.sh 'STAGED_APP="$STAGE_DIR/raptor-shroudly-app"'
+echo "Image tagging and payload staging contracts passed."
+
+echo "=== Checking boot-time GPU detection safety ==="
+gpu_tmp="$(mktemp --suffix=.sh)"
+awk "/^cat << 'DETECT' > \/usr\/lib\/raptor\/gpu-detect.sh$/ { inside=1; next } /^DETECT$/ && inside { exit } inside { print }" files/scripts/raptor-gpu-profile/install.sh > "$gpu_tmp"
+test -s "$gpu_tmp"
+bash -n "$gpu_tmp"
+grep -Fq 'GPU_PCI_INFO="$(timeout 3s lspci -nn' "$gpu_tmp"
+grep -Fq 'timeout 3s lspci -v' "$gpu_tmp"
+grep -Fq 'timeout 3s nvidia-smi' "$gpu_tmp"
+grep -Fq 'timeout 2s loginctl list-users' "$gpu_tmp"
+if grep -Fq 'sysctl --system' "$gpu_tmp"; then
+  echo "GPU profile must not re-run the global sysctl loader during boot" >&2
+  exit 1
+fi
+rm -f "$gpu_tmp"
+echo "Boot-time GPU detection contracts passed."
+
+echo "=== Checking Raptor Music profile migration parser ==="
+assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'mod profile_import;'
+assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/profile_import.rs 'pub fn parse_profile_export'
+assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/profile_import.rs 'parse_spotify_playlists'
+assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/profile_import.rs 'parse_spotify_library'
+assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/profile_import.rs 'parse_spotify_history'
+assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/profile_import.rs 'master_metadata_track_name'
+assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/profile_import.rs 'ms_played: Option<u64>'
+assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/profile_import.rs 'fn parses_spotify_extended_streaming_history_array'
+assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/profile_import.rs 'fn skips_non_music_rows_in_spotify_history'
+assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/profile_import.rs 'safe_https_url'
+assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/profile_import.rs 'fn parses_profile_identity_and_all_collection_types'
+assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/profile_import.rs 'fn parses_spotify_playlist_export_and_preserves_order'
+assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/profile_import.rs 'fn parses_spotify_your_library_export_string_fields'
+assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/profile_import.rs 'fn spotify_playlist_export_accepts_playlist_ids_and_merges_duplicate_ids'
+assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/profile_import.rs 'fn playlists_without_stable_ids_are_not_collapsed_by_name'
+assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/profile_import.rs 'library_artists'
+assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/profile_import.rs 'older_saved_profiles_without_library_artists_remain_readable'
+
+echo "Raptor Music profile migration parser contracts passed."
+
+assert_contains files/scripts/raptor-music/crates/raptor-desktop/ui/main.slint 'callback import_profile_clicked();'
+assert_contains files/scripts/raptor-music/crates/raptor-desktop/ui/main.slint 'Import profile…'
+assert_contains files/scripts/raptor-music/crates/raptor-desktop/ui/main.slint 'profile_import_status'
+assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'pick_files()'
+assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'profile_import::parse_profile_export'
+assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'Preview only; nothing has been added to your library yet.'
+assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/profile_import.rs 'pub fn merge(&mut self, mut other: ImportedProfile)'
+assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/profile_import.rs 'fn merges_multiple_export_documents_without_duplicate_tracks_or_artists'
+assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/profile_import.rs 'Serialize, Deserialize'
+assert_contains files/scripts/raptor-music/crates/raptor-library/src/lib.rs 'CREATE TABLE IF NOT EXISTS imported_profiles'
+assert_contains files/scripts/raptor-music/crates/raptor-library/src/lib.rs 'pub fn save_imported_profile'
+assert_contains files/scripts/raptor-music/crates/raptor-library/src/lib.rs 'pub fn get_imported_profiles'
+assert_contains files/scripts/raptor-music/crates/raptor-library/src/lib.rs 'pub fn delete_imported_profile'
+assert_contains files/scripts/raptor-music/crates/raptor-library/src/lib.rs 'imported_profiles_persist_separately_and_can_be_replaced_or_removed'
+assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'ui.on_confirm_profile_import_clicked'
+assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'serde_json::to_string(&profile)'
+assert_contains files/scripts/raptor-music/crates/raptor-desktop/ui/main.slint 'Confirm profile import'
+assert_contains files/scripts/raptor-music/crates/raptor-desktop/ui/main.slint 'Imported profiles'
+assert_contains files/scripts/raptor-music/crates/raptor-desktop/ui/main.slint 'imported_profile_selected'
+assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'refresh_imported_profile_list'
+assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'get_imported_profile_payload'
+assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'on_delete_imported_profile_clicked'
+assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'Confirm removal: click Remove selected profile once more'
+assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'delete_imported_profile(profile_id)'
+assert_contains files/scripts/raptor-music/crates/raptor-desktop/ui/main.slint 'Remove selected profile'
+assert_contains files/scripts/raptor-music/crates/raptor-desktop/ui/main.slint 'callback delete_imported_profile_clicked();'
+
+echo "=== Checking embedded Raptor Cortex Python ==="
+cortex_tmp="$(mktemp --suffix=.py)"
+awk "/^cat << 'PYEOF' > \/usr\/bin\/raptor-cortex$/ { inside=1; next } /^PYEOF$/ && inside { exit } inside { print }" files/scripts/raptor-cortex/install.sh > "$cortex_tmp"
+test -s "$cortex_tmp"
+python3 -c 'import ast, sys; ast.parse(open(sys.argv[1], encoding="utf-8").read())' "$cortex_tmp"
+rm -f "$cortex_tmp"
+
+echo "=== Checking boot ordering for known latency traps ==="
+if grep -R -n 'systemd-udev-settle\.service' recipes files/system_files files/scripts; then
+  echo "Do not add a global udev-settle dependency to the boot path" >&2
+  exit 1
+fi
+assert_contains recipes/recipe.yml "- power-profiles-daemon.service"
+assert_not_contains recipes/recipe.yml 'raptor-powerprofile.service'
+assert_not_contains recipes/recipe.yml 'raptor-ensure-services.service'
+test ! -e files/system_files/raptor-powerprofile.service
+test ! -e files/system_files/raptor-ensure-services.service
+assert_contains files/scripts/raptor-gpu-profile/install.sh 'GPU_PCI_INFO="$(timeout 3s lspci -nn'
+echo "Boot latency regression checks passed."
+
+echo "=== Checking user-controlled Wi-Fi power management ==="
+assert_not_contains files/system_files/91-raptor-network.conf 'wifi.powersave=2'
+assert_not_contains files/system_files/91-raptor-network.conf 'wifi.scan-rand-mac-address=no'
+assert_contains files/scripts/raptor-cortex/install.sh 'wifi-powersave)'
+assert_contains files/scripts/raptor-cortex/install.sh 'Disable Wi-Fi power saving'
+assert_contains files/scripts/raptor-cortex/install.sh '91-raptor-wifi-powersave.conf'
+assert_contains files/scripts/raptor-cortex/install.sh 'NetworkManager default'
+wifi_helper_tmp="$(mktemp --suffix=.sh)"
+awk "/^cat << 'EOF' > \/usr\/lib\/raptor\/cortex-helper$/ { inside=1; next } /^EOF$/ && inside { exit } inside { print }" files/scripts/raptor-cortex/install.sh > "$wifi_helper_tmp"
+test -s "$wifi_helper_tmp"
+bash -n "$wifi_helper_tmp"
+grep -Fq "printf '[connection]" "$wifi_helper_tmp"
+wifi_test_dir="$(mktemp -d)"
+mkdir -p "$wifi_test_dir/bin"
+cat > "$wifi_test_dir/bin/nmcli" <<'NMCLI'
+#!/bin/sh
+exit "${RAPTOR_TEST_NMCLI_EXIT:-0}"
+NMCLI
+chmod +x "$wifi_test_dir/bin/nmcli"
+export PATH="$wifi_test_dir/bin:$PATH"
+export RAPTOR_NM_CONF_DIR="$wifi_test_dir/conf"
+export RAPTOR_TEST_NMCLI_EXIT=0
+bash "$wifi_helper_tmp" wifi-powersave disable
+wifi_conf="$RAPTOR_NM_CONF_DIR/91-raptor-wifi-powersave.conf"
+grep -Fxq '[connection]' "$wifi_conf"
+grep -Fxq 'wifi.powersave=2' "$wifi_conf"
+bash "$wifi_helper_tmp" wifi-powersave default
+test ! -e "$wifi_conf"
+printf '[connection]\nwifi.powersave=3\n' > "$wifi_conf"
+export RAPTOR_TEST_NMCLI_EXIT=1
+if bash "$wifi_helper_tmp" wifi-powersave disable; then
+  echo "Wi-Fi helper unexpectedly succeeded when NetworkManager reload failed" >&2
+  exit 1
+fi
+grep -Fxq 'wifi.powersave=3' "$wifi_conf"
+unset RAPTOR_NM_CONF_DIR RAPTOR_TEST_NMCLI_EXIT
+rm -f "$wifi_helper_tmp"
+rm -rf "$wifi_test_dir"
+echo "Wi-Fi power-management contracts passed."
+
+echo "=== Checking conservative gaming defaults ==="
+assert_not_contains files/scripts/raptor-gaming/install.sh '@bEnableShaderPreCaching'
+assert_not_contains files/scripts/raptor-gaming/install.sh '@nClientDownloadEnableHTTP2PlatformLinux'
+assert_not_contains files/scripts/raptor-gaming/install.sh '@fDownloadRateImprovementToAddAnotherConnection'
+assert_not_contains files/scripts/raptor-gaming/install.sh '@cMaxFileSystemWriteBufferSizeBytes'
+assert_not_contains files/scripts/raptor-gaming/install.sh 'apply_gpu_optimisations=accept-responsibility'
+assert_not_contains files/scripts/raptor-gaming/install.sh 'amd_performance_level=high'
+assert_not_contains files/scripts/raptor-gaming/install.sh 'nv_powermizer_mode=1'
+assert_not_contains files/scripts/raptor-gaming/install.sh 'ATTR{power/autosuspend}="-1"'
+assert_not_contains files/scripts/raptor-gaming/install.sh 'ATTR{power/control}="on"'
+assert_contains files/scripts/raptor-gaming/install.sh 'KERNEL=="uinput"'
+assert_contains files/scripts/raptor-gaming/install.sh 'ATTRS{name}=="Xbox*"'
+echo "Conservative gaming defaults passed."
+
+echo "=== Checking suspend/resume service ownership ==="
+assert_not_contains recipes/recipe.yml 'raptor-resume-trigger.service'
+assert_not_contains recipes/recipe.yml 'raptor-lid-open-fix.service'
+assert_not_contains recipes/recipe.yml 'raptor-cpugovernor.service'
+assert_contains files/scripts/raptor-hardware-fixes/install.sh "cat << 'EOF' > /usr/lib/systemd/system-sleep/raptor-resume"
+assert_contains files/scripts/raptor-hardware-fixes/install.sh 'post) rebind_touchpads'
+test ! -e files/system_files/raptor-resume-trigger.service
+test ! -e files/system_files/raptor-lid-open-fix.service
+test ! -e files/system_files/raptor-cpugovernor.service
+echo "Suspend/resume ownership checks passed."
+
+# Raptor Flight Deck Plasma panel preset
+assert_contains files/system_files/plasma-layout-templates/raptor-flightdeck/metadata.json 'org.raptor.flightdeck'
+assert_contains files/system_files/plasma-layout-templates/raptor-flightdeck/contents/layout.js 'org.kde.plasma.taskmanager'
+assert_contains files/system_files/plasma-layout-templates/raptor-flightdeck/contents/layout.js 'org.kde.plasma.systemtray'
+assert_contains recipes/recipe.yml 'org.raptor.flightdeck'
+
+echo "=== Checking Raptor Music one-tap controls ==="
+assert_contains files/scripts/raptor-music/crates/raptor-desktop/ui/main.slint 'root.online_track_selected(index); root.play_clicked();'
+assert_contains files/scripts/raptor-music/crates/raptor-desktop/ui/main.slint 'root.track_selected(index); root.play_clicked();'
+assert_contains files/scripts/raptor-music/crates/raptor-desktop/ui/main.slint 'callback track_menu_action(int, string, string, int);'
+assert_contains files/scripts/raptor-music/crates/raptor-desktop/ui/main.slint 'text: "Song options"'
+assert_contains files/scripts/raptor-music/crates/raptor-desktop/ui/main.slint 'root.skip_backward_clicked();'
+assert_contains files/scripts/raptor-music/crates/raptor-desktop/ui/main.slint 'root.skip_forward_clicked();'
+assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'ui.on_track_menu_action'
+assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'if direct_selection'
+assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'ui.on_skip_backward_clicked'
+assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'ui.on_skip_forward_clicked'
+
+echo "=== Checking Raptor Music provider integrations ==="
+assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'fn merge_independent_discovery'
+assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'independent_discovery_interleaves_and_deduplicates_sources'
+assert_contains files/scripts/raptor-music/crates/raptor-desktop/ui/main.slint 'text: "Independent"'
+assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'A malformed later page must not erase tracks from valid earlier pages.'
+assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'fn parse_audius_artist_search_page'
+assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'artist_search_page_filters_invalid_rows_and_deduplicates_across_pages'
+assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'A later malformed page should not hide tracks already loaded.'
+assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'All provider workers have now completed.'
+assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'if generation.load(Ordering::Acquire) == request_generation'
+assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'Keep the earlier valid releases if a later catalog page is malformed.'
+assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'if generation.load(Ordering::Acquire) == request_generation'
+assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'artist_search_page_rejects_unexpected_response_shape'
+assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'if generation_state.load(Ordering::Acquire) == request_generation'
+assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs '*tracks_state.lock().unwrap() = normalized_tracks;'
+assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'fn search_audius_collections'
+assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'fn parse_audius_collections'
+assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'fn fetch_audius_collection_tracks'
+assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'audius_collection_search_tests'
+assert_contains files/scripts/raptor-music/crates/raptor-desktop/ui/main.slint 'Albums & playlists'
+assert_contains files/scripts/raptor-music/crates/raptor-desktop/ui/main.slint 'callback collection_selected(int);'
+assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'fn search_apple_music_tracks'
+assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'fn parse_apple_music_collections'
+assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'fn search_apple_music_collections'
+assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'apple_music_collection_search_tests'
+assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'apple_music_collection_links_reject_custom_ports_and_credentials'
+assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'collection.provider == "apple_music"'
+assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'collection_provider_label(&item.provider)'
+assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'fn collection_provider_label(provider: &str)'
+assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'collection_rows_name_the_actual_catalog_provider'
+assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'fn search_musicbrainz_artists'
+assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'fn search_musicbrainz_collections'
+assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'for page in 0..6'
+assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'seen_track_ids.insert(track.id.clone())'
+assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'fn parse_audius_artist_albums'
+assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'parses_and_deduplicates_audius_artist_albums'
+assert_contains files/scripts/raptor-music/crates/raptor-desktop/ui/main.slint 'Albums & releases'
+assert_contains files/scripts/raptor-music/crates/raptor-desktop/ui/main.slint 'root.collection_selected(index)'
+assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'sort", "date"'
+assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'seen_ids.insert(track.id.clone())'
+assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'fn parse_musicbrainz_release_groups'
+assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'fn musicbrainz_artist_discography'
+assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'fn musicbrainz_search_page'
+assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'fn merge_musicbrainz_release_group_pages'
+assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'musicbrainz_discography_pages_merge_and_deduplicate_release_groups'
+assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'musicbrainz_discography_is_sorted_newest_first'
+assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'fn apple_music_artist_discography'
+assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'fn apple_music_catalog_pagination_url'
+assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'apple_music_artist_catalog_pagination_stays_on_the_same_artist_endpoint'
+assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'for offset in [0_u32, 30, 60]'
+assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'fn apple_music_catalog_search_pages'
+assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'fn apple_music_search_pagination_url'
+assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'apple_music_search_pagination_accepts_only_catalog_search_urls'
+assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'artist.provider == "musicbrainz" || artist.provider == "apple_music"'
+assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'Loading releases and tracks'
+assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'fn musicbrainz_web_url'
+assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'MusicBrainz asks clients to stay at or below one request per second'
+assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'musicbrainz_links_only_allow_official_artist_and_release_group_pages'
+assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'musicbrainz_release_groups_are_metadata_only_collection_rows'
+assert_contains README.md 'MusicBrainz is a metadata-only discovery source; it does not provide audio playback.'
+assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'fn search_apple_music_artists'
+assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'apple_music_artist_links_reject_non_apple_hosts_and_insecure_schemes'
+
+assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'RAPTOR_APPLE_MUSIC_DEVELOPER_TOKEN'
+assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'fn fetch_apple_music_collection_tracks'
+assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'fn apple_music_collection_tracks_url'
+assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'apple_music_collection_pagination_is_limited_to_exact_album_or_playlist_endpoint'
+assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'fn parse_apple_music_tracks'
+assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'apple_music_preview'
+assert_contains files/scripts/raptor-music/crates/raptor-audio/src/player.rs 'fn download_apple_music_preview'
+assert_contains files/scripts/raptor-music/crates/raptor-audio/src/player.rs 'is_apple_preview_url'
+assert_contains files/scripts/raptor-music/crates/raptor-audio/src/player.rs 'accepts_only_https_apple_preview_hosts'
+assert_contains files/scripts/raptor-music/crates/raptor-desktop/ui/main.slint 'Music providers'
+assert_contains README.md 'short previews when a developer token is configured'
+echo "Raptor Music provider checks passed."
+
+echo "=== Checking Raptor Music Discord Rich Presence ==="
+assert_contains files/scripts/raptor-music/crates/raptor-desktop/ui/main.slint 'text: "Discord Rich Presence"'
+assert_contains files/scripts/raptor-music/crates/raptor-desktop/ui/main.slint 'discord_client_id'
+assert_contains files/scripts/raptor-music/crates/raptor-desktop/ui/main.slint 'discord_details_template'
+assert_contains files/scripts/raptor-music/crates/raptor-desktop/ui/main.slint 'discord_state_template'
+assert_contains files/scripts/raptor-music/crates/raptor-desktop/ui/main.slint 'discord_custom_phrase'
+assert_contains files/scripts/raptor-music/crates/raptor-desktop/ui/main.slint 'Personal phrase'
+assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'discord_custom_phrase'
+assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'fn send_discord_presence'
+assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'append_discord_socket_candidates'
+assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'DISCORD_IPC_PATH'
+assert_not_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'chars().count() < 2'
+assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'fn update_discord_from_database'
+assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'discord_presence_templates_replace_track_placeholders'
+
+echo "=== Checking Raptor Music provider authorization foundation ==="
+assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'mod provider_auth;'
+assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/provider_auth.rs 'pub fn create_pkce_pair'
+assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'provider_auth::OAuthProvider::Tidal => "TIDAL"'
+assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/provider_auth.rs 'pub fn begin_authorization'
+assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/provider_auth.rs 'pub fn exchange_authorization_code'
+assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/provider_auth.rs 'pub fn parse_authorization_callback'
+assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/provider_auth.rs 'pub fn refresh_access_token'
+assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/provider_auth.rs 'pub fn fetch_provider_profile'
+assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/provider_auth.rs 'pub fn fetch_provider_playlists'
+assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/provider_auth.rs 'spotify_recent_history_uses_backward_cursor_for_older_pages'
+assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/provider_auth.rs 'optional_provider_collection_failure_does_not_discard_other_collections'
+assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/provider_auth.rs 'parse_spotify_playlists'
+assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/provider_auth.rs 'parse_youtube_playlists'
+assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/provider_auth.rs 'CallbackError::InvalidState'
+assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/provider_auth.rs 'OAuthTokenResponse'
+assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/provider_auth.rs 'RAPTOR_TIDAL_SCOPES'
+assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/provider_auth.rs 'pub fn validate_callback_state'
+assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/provider_auth.rs 'Self::Spotify'
+assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/provider_auth.rs 'Self::Tidal'
+assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/provider_auth.rs 'Self::YoutubeData'
+assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/provider_auth.rs 'code_challenge_method'
+assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/provider_auth.rs 'InvalidCallbackState'
+assert_contains files/scripts/raptor-music/crates/raptor-desktop/Cargo.toml 'sha2 = "0.10"'
+assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/provider_auth.rs 'RAPTOR_GOOGLE_CLIENT_ID'
+echo "Raptor Music provider authorization foundation contracts passed."
+
+echo "=== Checking Windows-like window behaviour defaults ==="
+# Shipped as default config files (2026-12-01): KWin and KDE defaults staged
+# to /etc/xdg (system defaults) and /etc/skel (new-user skeleton), so the
+# behaviour is in place from the first login. Scope is the windowing only —
+# no taskbar or Start-style launcher, and no installer or first-boot script.
+assert_contains recipes/recipe.yml "raptor-windows-kwinrc"
+assert_contains recipes/recipe.yml "/etc/xdg/kwinrc"
+assert_contains recipes/recipe.yml "/etc/skel/.config/kwinrc"
+assert_contains recipes/recipe.yml "raptor-windows-kdeglobals"
+assert_contains recipes/recipe.yml "/etc/xdg/kdeglobals"
+assert_contains recipes/recipe.yml "/etc/skel/.config/kdeglobals"
+assert_not_contains recipes/recipe.yml "raptor-windows-desktop"
+assert_contains files/system_files/raptor-windows-kwinrc "ButtonsOnLeft=M"
+assert_contains files/system_files/raptor-windows-kwinrc "ButtonsOnRight=IAX"
+assert_contains files/system_files/raptor-windows-kwinrc "BorderSnapZone=10"
+assert_contains files/system_files/raptor-windows-kwinrc "WindowSnapZone=10"
+assert_contains files/system_files/raptor-windows-kwinrc "CenterSnapZone=0"
+assert_contains files/system_files/raptor-windows-kwinrc "SnapOnlyWhenOverlapping=false"
+assert_contains files/system_files/raptor-windows-kwinrc "ElectricBorderMaximize=true"
+assert_contains files/system_files/raptor-windows-kwinrc "ElectricBorderTiling=true"
+assert_contains files/system_files/raptor-windows-kwinrc "FocusPolicy=ClickToFocus"
+assert_contains files/system_files/raptor-windows-kwinrc "TitlebarDoubleClickCommand=Maximize"
+assert_contains files/system_files/raptor-windows-kwinrc "BorderlessMaximizedWindows=false"
+assert_contains files/system_files/raptor-windows-kdeglobals "SingleClick=false"
+# The staged kwinrc must not set the decoration library or theme: the Raptor
+# HUD owns those at first login (Aurorae RaptorOS), and setting them here
+# would fight it.
+assert_not_contains files/system_files/raptor-windows-kwinrc "library="
+assert_not_contains files/system_files/raptor-windows-kwinrc "theme="
+# The staged kdeglobals keeps Bazzite's desktop preset keys verbatim, so
+# staging the file does not drop the base fonts, look-and-feel, update
+# restriction or Konsole profile.
+assert_contains files/system_files/raptor-windows-kdeglobals "LookAndFeelPackage=com.valve.vapor.desktop"
+assert_contains files/system_files/raptor-windows-kdeglobals "kcm_updates=false"
+assert_contains files/system_files/raptor-windows-kdeglobals "font=Noto Sans,10,-1,5,50,0,0,0,0,0"
+assert_contains files/system_files/raptor-windows-kdeglobals "fixed=Fira Code,10,-1,5,50,0,0,0,0,0"
+assert_contains files/system_files/raptor-windows-kdeglobals "DefaultProfile=Vapor.profile"
+assert_contains changelog.md "### Windows-like window behaviour"
+echo "Windows-like window behaviour defaults checks passed."
+
+echo "=== Checking Raptor OS (Xfce) — the old-PC image ==="
+# The Xfce image is a separate recipe on the same Bazzite base, with the
+# Xfce desktop on X11 and the NVIDIA 470 driver for Kepler cards. Plasma
+# is stripped out, and only desktop-agnostic Raptor scripts run on it.
+assert_contains recipes/recipe-xfce.yml "name: raptor-os-xfce"
+assert_contains recipes/recipe-xfce.yml "base-image: ghcr.io/ublue-os/bazzite"
+assert_contains recipes/recipe-xfce.yml "image-version: stable-44"
+# Xfce desktop (X11-native) and its GTK equivalents for the removed KDE apps.
+assert_contains recipes/recipe-xfce.yml "- xfce4-session"
+assert_contains recipes/recipe-xfce.yml "- xfwm4"
+assert_contains recipes/recipe-xfce.yml "- xfce4-panel"
+assert_contains recipes/recipe-xfce.yml "- thunar"
+assert_contains recipes/recipe-xfce.yml "- xfce4-whiskermenu-plugin"
+assert_contains recipes/recipe-xfce.yml "- gnome-calculator"
+assert_contains recipes/recipe-xfce.yml "- NetworkManager-applet"
+# NVIDIA 470 legacy driver for Kepler (GTX 780): full 3D via reclocking,
+# X11-only, Vulkan 1.2. The driver packages come from RPM Fusion nonfree.
+assert_contains recipes/recipe-xfce.yml "- akmod-nvidia-470xx"
+assert_contains recipes/recipe-xfce.yml "- xorg-x11-drv-nvidia-470xx"
+assert_contains recipes/recipe-xfce.yml "- xorg-x11-drv-nvidia-470xx-cuda"
+# Low-end round pieces that carry over to Xfce.
+assert_contains recipes/recipe-xfce.yml "- vulkan-tools"
+assert_contains recipes/recipe-xfce.yml "11-bluetooth-policy.conf"
+assert_contains recipes/recipe-xfce.yml "- raptor-xfce-plasma-removal/install.sh"
+assert_contains recipes/recipe-xfce.yml "- raptor-xfce-setup/install.sh"
+assert_contains recipes/recipe-xfce.yml "- raptor-cheatsheet/install.sh"
+# Plasma-only installers must NOT run on the Xfce image.
+assert_not_contains recipes/recipe-xfce.yml "raptor-hud/install.sh"
+assert_not_contains recipes/recipe-xfce.yml "raptor-dolphin-stability/install.sh"
+assert_not_contains recipes/recipe-xfce.yml "raptor-flightdeck"
+assert_not_contains recipes/recipe-xfce.yml "raptor-flightdeck-plasmarc"
+# Wine stays in the app picker, not the base image, on Xfce too.
+assert_not_contains recipes/recipe-xfce.yml "- wine"
+assert_not_contains recipes/recipe-xfce.yml "- wine-mono"
+assert_not_contains recipes/recipe-xfce.yml "- umu-launcher"
+# OOM stays off for gaming on Xfce; DrKonqi is KDE-only, so there is no
+# DrKonqi mask on the Xfce image (nothing to suppress).
+assert_contains recipes/recipe-xfce.yml "- systemd-oomd.service"
+assert_not_contains recipes/recipe-xfce.yml "drkonqi"
+# The Xfce scripts exist (the first script module is not covered by the
+# recipe-reference loop above, so check the files directly).
+test -f files/scripts/raptor-xfce-plasma-removal/install.sh
+test -f files/scripts/raptor-xfce-setup/install.sh
+# Plasma removal is tolerant: every package is checked with rpm -q first,
+# and a failed batch falls back to one-by-one removal.
+assert_contains files/scripts/raptor-xfce-plasma-removal/install.sh 'rpm -q "$pkg"'
+assert_contains files/scripts/raptor-xfce-plasma-removal/install.sh "plasma-desktop"
+assert_contains files/scripts/raptor-xfce-plasma-removal/install.sh "dolphin"
+assert_contains files/scripts/raptor-xfce-plasma-removal/install.sh "kwin"
+# Xfce setup removes the Plasma session files and requires the Xfce one.
+assert_contains files/scripts/raptor-xfce-setup/install.sh "rm -f /usr/share/xsessions/plasma.desktop"
+assert_contains files/scripts/raptor-xfce-setup/install.sh "/usr/share/xsessions/xfce.desktop"
+# Xfce compatibility (2026-12-01 audit): the first-boot service needs an
+# Xfce autostart entry, since xfce4-session never raises
+# graphical-session.target; file-roller backs the Thunar archive plugin;
+# xfconf-query is what Raptor Wallpaper uses to set the backdrop.
+assert_contains recipes/recipe-xfce.yml "raptor-firstboot-autostart.desktop"
+assert_contains recipes/recipe-xfce.yml "- file-roller"
+assert_contains recipes/recipe-xfce.yml "- xfconf"
+assert_contains recipes/recipe-xfce.yml "- raptor-xfce-theme/install.sh"
+test -f files/system_files/raptor-firstboot-autostart.desktop
+test -f files/scripts/raptor-xfce-theme/install.sh
+assert_contains files/system_files/raptor-firstboot-autostart.desktop "OnlyShowIn=XFCE;"
+assert_contains files/system_files/raptor-firstboot-autostart.desktop "systemctl --user start raptor-firstboot.service"
+assert_not_contains files/system_files/raptor-firstboot.service "plasma-plasmashell"
+# Vesktop must not be forced onto Wayland on an X11-only image: the picker
+# gates the Wayland flags on the session type, and the build-time override
+# is skipped when the Xfce session file exists.
+assert_contains files/system_files/raptor-app-choice.sh 'XDG_SESSION_TYPE'
+assert_contains files/scripts/raptor-gaming/install.sh "/usr/share/xsessions/xfce.desktop"
+# The picker offers disk tools (the Plasma image ships them as base apps).
+assert_contains files/system_files/raptor-app-choice.sh "org.gnome.DiskUtility"
+assert_contains files/system_files/raptor-app-choice.sh "rpm:gparted"
+# Wallpaper sets the backdrop on Xfce through xfconf now.
+assert_contains files/scripts/raptor-wallpaper-manager/install.sh "xfconf-query"
+assert_contains files/scripts/raptor-wallpaper-manager/install.sh "xfce4-desktop"
+# The prefix manager falls back to zenity instead of hard-requiring kdialog.
+assert_contains files/scripts/raptor-wine/install.sh "DIALOG=zenity"
+assert_not_contains files/scripts/raptor-wine/install.sh "KDialog is required"
+# The HUD theme and menu category ship on Xfce via the theme installer.
+assert_contains files/scripts/raptor-xfce-theme/install.sh "RaptorOS-GTK"
+assert_contains files/scripts/raptor-xfce-theme/install.sh "raptor-os.menu"
+# Xfce porting (2026-12-01): the incompatible items, ported to Xfce's own
+# format. Right-click Wine/Proton entries ship as Thunar custom actions;
+# the power profiles as xfce4-power-manager defaults; the HUD terminal
+# profile and panel layout as Xfce defaults; the Wallpaper lock-screen
+# button and the GameMode compositor toggle work on Xfce now.
+assert_contains recipes/recipe-xfce.yml "raptor-xfce-thunar-actions/install.sh"
+assert_contains recipes/recipe-xfce.yml "xfce4-power-manager.xml"
+assert_contains recipes/recipe-xfce.yml "xfce4-terminalrc"
+assert_contains recipes/recipe-xfce.yml "xfce4-panel.xml"
+test -f files/scripts/raptor-xfce-thunar-actions/install.sh
+test -f files/system_files/xfce4-power-manager.xml
+test -f files/system_files/xfce4-terminalrc
+test -f files/system_files/xfce4-panel.xml
+assert_contains files/scripts/raptor-xfce-thunar-actions/install.sh "/etc/xdg/Thunar/uca.xml"
+assert_contains files/scripts/raptor-xfce-thunar-actions/install.sh "raptor-wine-open %F"
+assert_contains files/scripts/raptor-xfce-thunar-actions/install.sh "raptor-proton-open %F"
+assert_contains files/system_files/xfce4-power-manager.xml "lid-action-on-battery"
+assert_contains files/system_files/xfce4-power-manager.xml "critical-power-action"
+assert_contains files/system_files/xfce4-terminalrc "JetBrains Mono 11"
+assert_contains files/system_files/xfce4-terminalrc "ColorPalette="
+assert_contains files/system_files/xfce4-panel.xml "whiskermenu"
+assert_contains files/system_files/xfce4-panel.xml "tasklist"
+assert_contains files/scripts/raptor-wallpaper-manager/install.sh "On Xfce the lock screen shows the desktop wallpaper"
+assert_contains files/scripts/raptor-cortex/install.sh "use_compositing"
+# Windows-like windowing, ported to xfwm4 (2026-12-01, third follow-up):
+# the title-bar buttons, snapping, drag-to-tile, click to focus,
+# double-click to maximize, and maximized windows keeping their title
+# bar — plus double-click to open in Thunar.
+assert_contains recipes/recipe-xfce.yml "xfwm4.xml"
+assert_contains recipes/recipe-xfce.yml "thunar.xml"
+test -f files/system_files/xfwm4.xml
+test -f files/system_files/thunar.xml
+assert_contains files/system_files/xfwm4.xml 'name="button_layout" type="string" value="O|HMC"'
+assert_contains files/system_files/xfwm4.xml 'name="snap_to_border" type="bool" value="true"'
+assert_contains files/system_files/xfwm4.xml 'name="snap_to_windows" type="bool" value="true"'
+assert_contains files/system_files/xfwm4.xml 'name="snap_width" type="int" value="10"'
+assert_contains files/system_files/xfwm4.xml 'name="tile_on_move" type="bool" value="true"'
+assert_contains files/system_files/xfwm4.xml 'name="click_to_focus" type="bool" value="true"'
+assert_contains files/system_files/xfwm4.xml 'name="double_click_action" type="string" value="maximize"'
+assert_contains files/system_files/xfwm4.xml 'name="borderless_maximize" type="bool" value="false"'
+assert_contains files/system_files/xfwm4.xml 'name="titleless_maximize" type="bool" value="false"'
+assert_contains files/system_files/thunar.xml 'name="misc-single-click" type="bool" value="false"'
+# The two workflows: Plasma builds recipe.yml, Xfce builds recipe-xfce.yml,
+# each with its own image tag and the same quality gates.
+assert_contains .github/workflows/build-plasma.yml "name: Build Plasma ISO"
+assert_contains .github/workflows/build-plasma.yml "recipe: recipe.yml"
+assert_contains .github/workflows/build-xfce.yml "name: Build Xfce ISO"
+assert_contains .github/workflows/build-xfce.yml "recipe: recipe-xfce.yml"
+assert_contains .github/workflows/build-xfce.yml 'REPO = "raptor-os-xfce"'
+assert_contains .github/workflows/build-xfce.yml "raptor-os-xfce:"
+assert_contains .github/workflows/build-xfce.yml 'cargo build --release --workspace --manifest-path files/scripts/raptor-music/Cargo.toml'
+assert_contains .github/workflows/build-xfce.yml 'cargo test --workspace --manifest-path files/scripts/raptor-music/Cargo.toml'
+assert_contains .github/workflows/build-xfce.yml "Build original Shroudly desktop app"
+assert_contains .github/workflows/build-xfce.yml "npm run test:net"
+assert_contains .github/workflows/build-xfce.yml "Verify both apps inside the published image"
+assert_contains .github/workflows/build-xfce.yml "/usr/bin/raptor-music"
+assert_contains .github/workflows/build-xfce.yml "/usr/bin/raptor-shroudly"
+# The old workflow name must be gone: build.yml is renamed, not duplicated.
+test ! -e .github/workflows/build.yml
+# Changelog and README carry the Xfce image.
+assert_contains changelog.md "### Raptor OS (Xfce) — the old-PC image"
+assert_contains README.md "Raptor OS (Xfce) — the old-PC image"
+assert_contains README.md "Build Plasma ISO"
+assert_contains README.md "Build Xfce ISO"
+echo "Raptor OS (Xfce) checks passed."

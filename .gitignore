@@ -1,0 +1,9 @@
+# Rust build output
+files/scripts/raptor-music/target/
+files/scripts/raptor-music/**/target/
+files/scripts/shroudly-raptor/target/
+files/scripts/shroudly-raptor/**/target/
+
+# Binaries staged by CI before the image build (see .github/workflows/build.yml)
+/files/staging/*
+!/files/staging/.gitkeep
