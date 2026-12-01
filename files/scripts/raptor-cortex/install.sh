@@ -784,6 +784,16 @@ if [[ -n "$KREAD" && -n "$KWRITE" ]]; then
     [[ -n "$QDBUS" ]] && "$QDBUS" org.kde.KWin /KWin reconfigure >/dev/null 2>&1 || true
 fi
 
+# Xfce: xfwm4 has no per-animation factor, but its compositor can be
+# switched off for the game session (less GPU work, no vsync hitches on
+# weak GPUs) and restored afterwards. Only runs where xfconf-query
+# exists, so this is a no-op on Plasma.
+if command -v xfconf-query >/dev/null 2>&1; then
+    previous="$(xfconf-query -c xfwm4 -p /general/use_compositing 2>/dev/null || printf '__raptor_unset__')"
+    printf '%s\n' "$previous" > "$STATE_DIR/compositing"
+    xfconf-query -c xfwm4 -p /general/use_compositing -n -t bool -s false 2>/dev/null || true
+fi
+
 # Use the standard freedesktop notification inhibition API. It suppresses
 # popups without stopping the notification daemon or discarding notifications.
 if [[ -n "$QDBUS" ]]; then
@@ -837,6 +847,17 @@ if [[ -n "$KWRITE" && -f "$STATE_DIR/animation-factor" ]]; then
         "$KWRITE" --file kdeglobals --group KDE --key AnimationDurationFactor "$previous" 2>/dev/null || true
     fi
     [[ -n "$QDBUS" ]] && "$QDBUS" org.kde.KWin /KWin reconfigure >/dev/null 2>&1 || true
+fi
+
+# Restore the xfwm4 compositor state saved by gamemode-desktop-start.
+# Only runs where xfconf-query exists and a state file was written.
+if command -v xfconf-query >/dev/null 2>&1 && [[ -f "$STATE_DIR/compositing" ]]; then
+    previous="$(cat "$STATE_DIR/compositing")"
+    if [[ "$previous" == "__raptor_unset__" ]]; then
+        xfconf-query -c xfwm4 -p /general/use_compositing -r 2>/dev/null || true
+    else
+        xfconf-query -c xfwm4 -p /general/use_compositing -n -t bool -s "$previous" 2>/dev/null || true
+    fi
 fi
 rm -rf "$STATE_DIR"
 exit 0
