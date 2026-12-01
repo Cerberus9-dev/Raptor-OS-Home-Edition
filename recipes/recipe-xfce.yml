@@ -20,6 +20,14 @@ modules:
       # login session (needed for GUI dialogs and correct env on X11).
       - source: ../files/system_files/raptor-firstboot.service
         destination: /usr/lib/systemd/user/raptor-firstboot.service
+      # Xfce autostart entry for the first-boot service. xfce4-session does
+      # not raise graphical-session.target, so the service's WantedBy on
+      # that target never fires on Xfce — without this entry none of the
+      # first-boot dialogs (welcome, browser, chat, app picker) would ever
+      # appear. The service's own completion stamps still gate it, so it
+      # runs once and then stays quiet.
+      - source: ../files/system_files/raptor-firstboot-autostart.desktop
+        destination: /etc/xdg/autostart/raptor-firstboot.desktop
       - source: ../files/system_files/raptor-app-choice.sh
         destination: /usr/bin/raptor-app-choice.sh
       - source: ../files/system_files/raptor-browser-choice.sh
@@ -125,6 +133,14 @@ modules:
       # Xfce's own lightweight helpers: the panel's application finder and
       # the Thunar archive plugin (so right-click Extract works in Thunar).
       - thunar-archive-plugin
+      # file-roller is the archive manager the Thunar plugin drives — the
+      # plugin has no backend without it, so Extract would silently do
+      # nothing. Small GTK app, consistent with the image's GTK replacements.
+      - file-roller
+      # xfconf: xfconf-query is what Raptor Wallpaper uses to set the
+      # backdrop on Xfce (it ships with the Xfce stack, but it is named
+      # here so the dependency is explicit, not assumed).
+      - xfconf
       # GTK equivalents of the KDE apps the Plasma removal takes out:
       # gnome-calculator replaces kcalc, and NetworkManager-applet provides
       # nm-applet, the systray network icon plasma-nm used to supply.
@@ -197,9 +213,9 @@ modules:
 
       # Theming — Qt6 only (for the Qt Raptor apps: Cortex, Music).
       # kvantum styles Qt apps; kde-partitionmanager is a KDE app and is
-      # NOT installed on the Xfce image (use GNOME Disks / GParted from the
-      # picker instead). kvantum-qt5/qt5-qtbase are not installed anywhere:
-      # no Raptor app or base app uses Qt5.
+      # NOT installed on the Xfce image (GNOME Disks and GParted are
+      # offered in the first-run App Picker instead). kvantum-qt5/qt5-qtbase
+      # are not installed anywhere: no Raptor app or base app uses Qt5.
       - kvantum
       - jetbrains-mono-fonts
 
@@ -222,19 +238,20 @@ modules:
       - transparent_hugepage=madvise
 
   # ── Custom build scripts ──────────────────────────────────────────────────────
-  # Only the desktop-agnostic Raptor scripts. Plasma-only installers are NOT
-  # run here: raptor-hud (KDE Plasma shell theme/panel) and
-  # raptor-dolphin-stability (Dolphin is a KDE app; Thunar is the file manager
-  # on Xfce). The Raptor Wallpaper plasmoid files still land on the image —
-  # the wallpaper installer writes them unconditionally and its own self-check
-  # requires them — but with no Plasma to load them they sit inert, and the
-  # wallpaper app itself launches on Xfce but cannot set a wallpaper there:
-  # it only knows the Plasma paths (qdbus to plasmashell and
-  # plasma-apply-wallpaperimage). On Xfce, change the wallpaper from
-  # Xfce's own Desktop settings instead.
+  # Only the desktop-agnostic Raptor scripts, plus the Xfce-only ones.
+  # Plasma-only installers are NOT run here: raptor-hud (KDE Plasma shell
+  # theme/panel) and raptor-dolphin-stability (Dolphin is a KDE app; Thunar
+  # is the file manager on Xfce). Two desktop-agnostic pieces of the HUD do
+  # ship, via raptor-xfce-theme/install.sh: the RaptorOS-GTK theme and the
+  # "Raptor OS" launcher category. The Raptor Wallpaper plasmoid files still
+  # land on the image — the wallpaper installer writes them unconditionally
+  # and its own self-check requires them — but with no Plasma to load them
+  # they sit inert. The wallpaper app itself sets the backdrop on Xfce
+  # through xfconf-query; only its lock-screen path stays Plasma-only.
   - type: script
     scripts:
       - raptor-xfce-setup/install.sh
+      - raptor-xfce-theme/install.sh
       - raptor-cortex/install.sh
       - raptor-gpu-profile/install.sh
       - raptor-gaming/install.sh
