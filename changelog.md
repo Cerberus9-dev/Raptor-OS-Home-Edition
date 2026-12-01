@@ -1,6 +1,6 @@
 # Changelog
 
-## [Unreleased]
+## [v3.1.0] - Unreleased
 
 Changes made after v3.0.0 will be recorded here.
 
