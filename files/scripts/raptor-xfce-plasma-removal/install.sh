@@ -19,8 +19,8 @@ set -uo pipefail
 # a dependency conflict) is a warning, not a failed build.
 #
 # Only the Plasma desktop and the KDE apps Xfce replaces are listed here.
-# KDE/Qt libraries are NOT touched — the Qt Raptor apps (Cortex, Music)
-# and the GTK apps still need them.
+# KDE/Qt libraries are NOT touched — removing them would break any Qt app
+# on the image.
 # =============================================================================
 
 REMOVE=(
