@@ -5,7 +5,7 @@
 Changes made after v3.0.0 will be recorded here.
 
 ### Raptor Cortex
-- Fans are easier to find now. The Fans row moved from the Graphics page to Overview, next to the CPU temperature, and Cortex looks harder before giving up: after hwmon and nvidia-smi it also checks thermal cooling devices, the ThinkPad fan file, and `sensors` if it's installed. A cooling-device level is shown as a level, never dressed up as an RPM, and a "Processor" cooling device isn't reported as a fan — that's CPU throttling, not a fan. When nothing turns up, the empty message says what was actually checked and which tools are missing instead of just saying no sensor was found. `lm_sensors` still needs adding to the image for the `sensors` fallback to work. Still read-only throughout: Cortex doesn't touch fan speeds or curves.
+- Fans are easier to find now. The Fans row moved from the Graphics page to Overview, next to the CPU temperature, and Cortex looks harder before giving up: after hwmon and nvidia-smi it also checks thermal cooling devices, the ThinkPad fan file, and `sensors`, which ships in the image now. A cooling-device level is shown as a level, never dressed up as an RPM, and a "Processor" cooling device isn't reported as a fan — that's CPU throttling, not a fan. When nothing turns up, the empty message says what was actually checked and which tools are missing instead of just saying no sensor was found. Still read-only throughout: Cortex doesn't touch fan speeds or curves.
 - The three boost buttons finally do the same thing. Quick Optimize, One-Click Boost, and Pre-Game Boost all run the one-tap boost now, and the old duplicate Quick Optimize handler that nothing called is gone. The manual memory switches live under Advanced Options and still drive the manual run, while the service list on the Games page is what 1-tap pauses — change it once and every boost picks it up. There's a collapsed "What 1-tap does" section on the Optimize page spelling out the saved defaults, and an off-by-default switch to clear the shader cache as part of a boost. After a boost, the result reads like a short report: mode, GPU profile, how many services were paused, memory freed, and CPU/GPU temperatures and fans before and after, with a note that everything restores when the game exits.
 
 ### GameMode desktop behavior
@@ -23,13 +23,13 @@ Changes made after v3.0.0 will be recorded here.
 ### Raptor Music provider integration
 - Added local provider preferences for Apple Music and Jamendo catalogue discovery. Both are off by default and can be enabled independently in Settings; disabled catalogues are skipped instead of contacted on every search.
 - Added Bandcamp track search through the public autocomplete endpoint used by Bandcamp's website. The endpoint is undocumented and may change; playback uses the official embedded player rather than extracting protected media URLs.
-- Added an in-app WebKit player window for YouTube's official embedded player, including playback controls. YouTube search and playback are keyless now, through yt-dlp — no API key to set up.
+- YouTube search and playback are keyless now, through yt-dlp — no API key to set up. Audio comes straight from the video through yt-dlp, and ffmpeg handles the remuxing.
 - Search checks every source at once now — Spotify, YouTube, SoundCloud, Audius, and Bandcamp — and mixes the results together, so tiny artists, mid-size indie acts, and the big names all show up side by side. The same song from two places collapses into one row, and a track that only exists on one source is never dropped. When a source fails, the app says which one failed instead of pretending nothing exists.
 - No ads, no tracking, nothing about your listening leaves the machine.
 - Spotify works without a developer app now. Search uses the same public session the web player hands out to logged-out visitors, and signing in uses the web player's own public client, so your library and playlists sync without registering anything. Tokens stay in the OS credential store.
 - Changed Rodio's HTTPS response handling from a full-track RAM vector to 64 KiB disk-backed copying into an unnamed temporary file. This bounds RAM use but still downloads the file before decoding.
 - Added schema migration 4 and normalized `UnifiedTrack` persistence. Online discovery state and queue playback resolution now use the normalized model; a compatibility conversion remains at the CPAL engine boundary.
-- Added provider adapter, embedded-player, normalized persistence, and migration regression checks. CI and published-image verification are required before merge.
+- Provider adapters, normalized persistence, and migration all have regression checks now, so a bad change gets caught before it ships.
 
 ### Raptor Wallpaper
 - The app opens again. A bad method call was killing the window before it ever appeared, and that's fixed.
@@ -41,10 +41,14 @@ Changes made after v3.0.0 will be recorded here.
 
 ### Raptor Shroudly
 - The app now calls itself Raptor Shroudly everywhere you can see it — window title, tray, menus, and the app launcher. Nothing under the hood moved: your settings, the updater, and the original credits and design are all untouched, because this is a port and it should stay honest about that.
+- Games and apps mode now runs the packet engine for UDP only, so Roblox and voice chat get the decoy handling they need while regular web traffic stays on the proxy. Advanced mode still takes over the whole connection when you turn it on, and only one engine ever runs at a time.
 
 ### Raptor Tasks
 - One bad task no longer wipes the whole list — broken entries are skipped with a note, and the good ones stay. Deleting a task now has an Undo button, and a failed save no longer leaves the checkbox lying about the state.
 - Newest tasks show up first, filters and window size are remembered, and clicking a row toggles it done instead of popping open the editor.
+
+### Bluetooth resume
+- Bluetooth no longer restarts from scratch every time you open the lid. The adapter name is re-applied on resume instead of only at boot, and the resume check waits 2 seconds instead of 4, so paired devices reconnect faster. Duplicate entries for the same device are still left alone — those are Bluetooth LE and classic showing up as two identities, not a bug.
 
 
 ## [v3.0.0] - 2026-11-12
