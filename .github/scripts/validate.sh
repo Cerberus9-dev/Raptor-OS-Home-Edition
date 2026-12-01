@@ -1265,6 +1265,24 @@ assert_contains files/system_files/xfce4-panel.xml "whiskermenu"
 assert_contains files/system_files/xfce4-panel.xml "tasklist"
 assert_contains files/scripts/raptor-wallpaper-manager/install.sh "On Xfce the lock screen shows the desktop wallpaper"
 assert_contains files/scripts/raptor-cortex/install.sh "use_compositing"
+# Windows-like windowing, ported to xfwm4 (2026-12-01, third follow-up):
+# the title-bar buttons, snapping, drag-to-tile, click to focus,
+# double-click to maximize, and maximized windows keeping their title
+# bar — plus double-click to open in Thunar.
+assert_contains recipes/recipe-xfce.yml "xfwm4.xml"
+assert_contains recipes/recipe-xfce.yml "thunar.xml"
+test -f files/system_files/xfwm4.xml
+test -f files/system_files/thunar.xml
+assert_contains files/system_files/xfwm4.xml 'name="button_layout" type="string" value="O|HMC"'
+assert_contains files/system_files/xfwm4.xml 'name="snap_to_border" type="bool" value="true"'
+assert_contains files/system_files/xfwm4.xml 'name="snap_to_windows" type="bool" value="true"'
+assert_contains files/system_files/xfwm4.xml 'name="snap_width" type="int" value="10"'
+assert_contains files/system_files/xfwm4.xml 'name="tile_on_move" type="bool" value="true"'
+assert_contains files/system_files/xfwm4.xml 'name="click_to_focus" type="bool" value="true"'
+assert_contains files/system_files/xfwm4.xml 'name="double_click_action" type="string" value="maximize"'
+assert_contains files/system_files/xfwm4.xml 'name="borderless_maximize" type="bool" value="false"'
+assert_contains files/system_files/xfwm4.xml 'name="titleless_maximize" type="bool" value="false"'
+assert_contains files/system_files/thunar.xml 'name="misc-single-click" type="bool" value="false"'
 # The two workflows: Plasma builds recipe.yml, Xfce builds recipe-xfce.yml,
 # each with its own image tag and the same quality gates.
 assert_contains .github/workflows/build-plasma.yml "name: Build Plasma ISO"
