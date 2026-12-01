@@ -440,12 +440,21 @@ fi
 # No global V8 heap or renderer caps are applied. The per-user app
 # chooser keeps safe Wayland integration flags; Chromium manages its own
 # renderer and memory behavior.
+# Xfce image check: this runs after the Xfce packages are installed, so
+# /usr/share/xsessions/xfce.desktop exists on the Xfce image and nowhere
+# else. The Xfce image is X11-only — forcing the Wayland Ozone backend
+# there would leave Vesktop with no display to connect to — so skip the
+# override there and let Electron auto-select X11.
 if command -v flatpak &>/dev/null; then
-    flatpak override --system dev.vencord.Vesktop \
-        --env=OZONE_PLATFORM=wayland \
-        --env=ELECTRON_OZONE_PLATFORM_HINT=auto \
-        2>/dev/null || true
-    echo "Vesktop: system-level Flatpak overrides applied (Wayland-native)"
+    if [[ -f /usr/share/xsessions/xfce.desktop ]]; then
+        echo "Vesktop: Xfce image — skipping Wayland override (X11 session, Electron auto-selects)"
+    else
+        flatpak override --system dev.vencord.Vesktop \
+            --env=OZONE_PLATFORM=wayland \
+            --env=ELECTRON_OZONE_PLATFORM_HINT=auto \
+            2>/dev/null || true
+        echo "Vesktop: system-level Flatpak overrides applied (Wayland-native)"
+    fi
 fi
 
 # ── Baseline sysctl: low-memory-safe defaults ─────────────────────────────────

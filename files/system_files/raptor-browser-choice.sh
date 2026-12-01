@@ -20,7 +20,7 @@
 #    hardcoded, so a Flathub rename cannot leave a browser installed but
 #    never made the default.
 #
-# Runs as part of raptor-firstboot.service (user service) after Plasma is up.
+# Runs as part of raptor-firstboot.service (user service) once the desktop session is up.
 # Stamp: ~/.local/share/raptor/browser-choice-done
 
 set -euo pipefail
@@ -57,7 +57,7 @@ check_network() {
     if ! curl --silent --max-time 5 --head https://flathub.org >/dev/null 2>&1; then
         zenity --error \
             --title="No Internet Connection" \
-            --text="Raptor OS needs an internet connection to download a browser.\n\nNo browser was installed, and this will be offered again next time you log in — nothing was recorded, so nothing is missed.\n\nYou can also install a browser any time from Discover, Flatpak, or the Raptor welcome app." \
+            --text="Raptor OS needs an internet connection to download a browser.\n\nNo browser was installed, and this will be offered again next time you log in — nothing was recorded, so nothing is missed.\n\nYou can also install a browser any time from Flatpak or the Raptor welcome app." \
             --width=420 2>/dev/null || true
         return 1
     fi
@@ -151,7 +151,8 @@ set_default_browser() {
         kde_ok=1
     fi
 
-    # KDE is the session this image ships, so both halves must land.
+    # Both halves must land where they apply: the XDG half always, the KDE
+    # half only when kwriteconfig6 exists.
     if [ "${xdg_ok}" -eq 1 ] && [ "${kde_ok}" -eq 1 ]; then
         return 0
     fi
@@ -251,7 +252,7 @@ if flatpak info "${FID}" &>/dev/null; then
         err "${NAME} is installed but the default browser could not be set."
         zenity --warning \
             --title="Could Not Set Default" \
-            --text="${NAME} is installed, but Raptor OS could not make it your default browser.\n\nSet it in System Settings → Default Applications, or with:\n\nxdg-settings set default-web-browser ${real_desktop:-<desktop-id>}" \
+            --text="${NAME} is installed, but Raptor OS could not make it your default browser.\n\nSet it in Settings → Preferred Applications, or with:\n\nxdg-settings set default-web-browser ${real_desktop:-<desktop-id>}" \
             --width=460 2>/dev/null || true
         finish
     fi
@@ -310,7 +311,7 @@ if [[ "${INSTALL_OK}" -eq 1 ]]; then
     else
         zenity --warning \
             --title="${NAME} is Ready" \
-            --text="${NAME} has been installed, but Raptor OS could not make it your default browser.\n\nSet it in System Settings → Default Applications." \
+            --text="${NAME} has been installed, but Raptor OS could not make it your default browser.\n\nSet it in Settings → Preferred Applications." \
             --width=440 2>/dev/null || true
     fi
 fi
