@@ -2,7 +2,7 @@
 set -euo pipefail
 
 # Raptor Tasks — simple task/todo manager with categories, persistence, and
-# keyboard shortcuts. Inspired by CoyoteTM but minimal and GTK4/Adwaita native.
+# keyboard shortcuts. Minimal and GTK4/Adwaita native.
 
 mkdir -p /usr/bin /usr/share/applications /usr/share/icons/hicolor/scalable/apps
 
@@ -14,68 +14,118 @@ cat << 'PYEOF' > /usr/bin/raptor-tasks
 import gi
 gi.require_version("Gtk", "4.0")
 gi.require_version("Adw", "1")
-from gi.repository import Gtk, Adw, GLib, Gio
+from gi.repository import Gtk, Adw, Gio
 
 import json
 import os
 import sys
+import time
+import uuid
 from pathlib import Path
 
 CONFIG_FILE = Path.home() / ".config" / "raptor-tasks.json"
+DEFAULT_SETTINGS = {"category": "All", "status": "All", "window_width": 500, "window_height": 600}
 
 class Task:
-    def __init__(self, text, category="Personal", done=False, id=None):
-        self.id = id or int(GLib.DateTime.new_now_local().format("%s%f"))
+    def __init__(self, text, category="Personal", done=False, id=None, created=None):
+        self.id = str(id) if id else uuid.uuid4().hex
         self.text = text
         self.category = category
         self.done = done
+        self.created = int(created) if created is not None else int(time.time())
 
     def to_dict(self):
-        return {"id": self.id, "text": self.text, "category": self.category, "done": self.done}
+        return {"id": self.id, "text": self.text, "category": self.category, "done": self.done, "created": self.created}
 
     @classmethod
     def from_dict(cls, d):
-        t = cls(d["text"], d.get("category", "Personal"), d.get("done", False), d["id"])
-        return t
+        # Tolerate entries from older saves or hand-edited files: a missing
+        # id gets a fresh one, and a missing timestamp counts as older than
+        # everything else instead of failing the whole file.
+        return cls(d["text"], d.get("category", "Personal"), d.get("done", False), d.get("id"), d.get("created", 0))
 
 
 CATEGORIES = ["Personal", "Work", "Gaming", "Shopping", "Ideas", "Other"]
 
-def load_tasks():
+def _preserve_corrupt(exc):
+    """Move an unreadable task file aside so it is never overwritten, and
+    return a short message the UI can show the user."""
+    backup = CONFIG_FILE.with_suffix(".json.corrupt")
+    suffix = 1
+    while backup.exists():
+        backup = CONFIG_FILE.with_suffix(f".json.corrupt.{suffix}")
+        suffix += 1
+    try:
+        CONFIG_FILE.replace(backup)
+        message = f"Task file was unreadable — kept a backup at {backup}"
+        print(f"[raptor-tasks] {message}: {exc}", file=sys.stderr)
+    except OSError as backup_error:
+        message = "Task file was unreadable and could not be backed up"
+        print(f"[raptor-tasks] {message} ({exc}; {backup_error})", file=sys.stderr)
+    return message
+
+
+def load_state():
+    """Return (tasks, settings, notice).
+
+    A single bad entry no longer throws the whole file away: it is skipped
+    and counted, and the notice tells the user how many were dropped. Only
+    a file that cannot be parsed at all is moved aside as .json.corrupt.
+    Files saved before settings existed (a plain list of tasks) still load.
+    """
+    tasks, settings, notice = [], dict(DEFAULT_SETTINGS), None
     if not CONFIG_FILE.exists():
-        return []
+        return tasks, settings, notice
     try:
         with CONFIG_FILE.open(encoding="utf-8") as stream:
             data = json.load(stream)
-        if not isinstance(data, list):
-            raise ValueError("task file root must be a list")
-        tasks = []
-        for item in data:
-            if not isinstance(item, dict) or not isinstance(item.get("text"), str):
-                raise ValueError("invalid task entry")
-            tasks.append(Task.from_dict(item))
-        return tasks
-    except (OSError, ValueError, TypeError, KeyError, json.JSONDecodeError) as exc:
+    except (OSError, ValueError, json.JSONDecodeError) as exc:
         # Never silently treat a damaged file as an empty list: that could
         # overwrite a user's tasks on the next save.
-        backup = CONFIG_FILE.with_suffix(".json.corrupt")
-        suffix = 1
-        while backup.exists():
-            backup = CONFIG_FILE.with_suffix(f".json.corrupt.{suffix}")
-            suffix += 1
+        return tasks, settings, _preserve_corrupt(exc)
+    if isinstance(data, list):
+        raw_tasks, raw_settings = data, {}
+    elif isinstance(data, dict):
+        raw_tasks, raw_settings = data.get("tasks", []), data.get("settings", {})
+        if not isinstance(raw_tasks, list) or not isinstance(raw_settings, dict):
+            return tasks, settings, _preserve_corrupt(ValueError("task file has an unexpected shape"))
+    else:
+        return tasks, settings, _preserve_corrupt(ValueError("task file root must be a list or an object"))
+    skipped = 0
+    for item in raw_tasks:
+        if not isinstance(item, dict) or not isinstance(item.get("text"), str):
+            skipped += 1
+            continue
         try:
-            CONFIG_FILE.replace(backup)
-            print(f"[raptor-tasks] unreadable task data preserved at {backup}: {exc}", file=sys.stderr)
-        except OSError as backup_error:
-            print(f"[raptor-tasks] could not read task data ({exc}) or preserve it ({backup_error})", file=sys.stderr)
-        return []
+            tasks.append(Task.from_dict(item))
+        except (TypeError, ValueError, KeyError):
+            skipped += 1
+    if skipped:
+        word = "task" if skipped == 1 else "tasks"
+        verb = "was" if skipped == 1 else "were"
+        notice = f"{skipped} {word} couldn't be loaded and {verb} skipped"
+    for key, value in raw_settings.items():
+        if key in DEFAULT_SETTINGS:
+            settings[key] = value
+    if settings["category"] not in ["All"] + CATEGORIES:
+        settings["category"] = "All"
+    if settings["status"] not in ("All", "Open", "Completed"):
+        settings["status"] = "All"
+    for key in ("window_width", "window_height"):
+        try:
+            settings[key] = max(320, min(2000, int(settings[key])))
+        except (TypeError, ValueError):
+            settings[key] = DEFAULT_SETTINGS[key]
+    return tasks, settings, notice
 
-def save_tasks(tasks):
+
+def save_state(tasks, settings):
     CONFIG_FILE.parent.mkdir(parents=True, exist_ok=True)
+    payload = {"version": 1, "tasks": [task.to_dict() for task in tasks], "settings": settings}
     temporary = CONFIG_FILE.with_suffix(".json.tmp")
     try:
         with temporary.open("w", encoding="utf-8") as stream:
-            json.dump([task.to_dict() for task in tasks], stream, indent=2, ensure_ascii=False)
+            json.dump(payload, stream, indent=2, ensure_ascii=False)
             stream.write("\n")
             stream.flush()
             os.fsync(stream.fileno())
@@ -90,11 +140,27 @@ def save_tasks(tasks):
         return False
 
 
+_BADGE_CSS = None
+
+def _badge_css_provider():
+    global _BADGE_CSS
+    if _BADGE_CSS is None:
+        _BADGE_CSS = Gtk.CssProvider()
+        _BADGE_CSS.load_from_string(
+            ".badge { background-color: alpha(@accent_bg_color, 0.18); "
+            "color: @accent_color; border-radius: 999px; padding: 2px 9px; }"
+        )
+    return _BADGE_CSS
+
+
 class TaskRow(Adw.ActionRow):
     def __init__(self, task, on_toggle, on_delete, on_edit):
         super().__init__()
         self.task = task
         self.set_activatable(True)
+        # Clicking the row itself toggles the task — that is what people
+        # expect from a todo list. Edit and Delete live in the row menu.
+        self.set_tooltip_text("Click to toggle done — use the menu to edit or delete")
 
         self.check = Gtk.CheckButton(active=task.done, valign=Gtk.Align.CENTER)
         self.check.connect("toggled", lambda *_: on_toggle(self))
@@ -108,6 +174,9 @@ class TaskRow(Adw.ActionRow):
         self.category_badge = Gtk.Label(label=task.category)
         self.category_badge.add_css_class("caption")
         self.category_badge.add_css_class("badge")
+        self.category_badge.get_style_context().add_provider(
+            _badge_css_provider(), Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION
+        )
         self.add_suffix(self.category_badge)
 
         menu = Gtk.PopoverMenu.new_from_model(self._build_menu(on_edit, on_delete))
@@ -117,7 +186,7 @@ class TaskRow(Adw.ActionRow):
         menu_btn.add_css_class("flat")
         self.add_suffix(menu_btn)
 
-        self.connect("activated", lambda *_: on_edit(self))
+        self.connect("activated", lambda *_: on_toggle(self))
 
     def _build_menu(self, on_edit, on_delete):
         gio_menu = Gio.Menu()
@@ -147,16 +216,43 @@ class RaptorTasksWindow(Adw.ApplicationWindow):
     def __init__(self, app):
         super().__init__(application=app)
         self.set_title("Raptor Tasks")
-        self.set_default_size(500, 600)
 
-        self.tasks = load_tasks()
-        self._filtered_tasks = list(self.tasks)
-        self._current_category = "All"
-        self._current_status = "All"
+        self.tasks, self.settings, self._load_notice = load_state()
+        self._current_category = self.settings["category"]
+        self._current_status = self.settings["status"]
         self._search_text = ""
+        # False until the UI is fully built: filter handlers fire while the
+        # combos are being set to their saved values, and must not save yet.
+        self._ui_ready = False
+        self.set_default_size(self.settings["window_width"], self.settings["window_height"])
+        self.connect("close-request", self._on_close_request)
 
         self._build_ui()
+        self._apply_settings()
         self._refresh_list()
+        self._ui_ready = True
+        if self._load_notice:
+            self.load_banner.set_title(self._load_notice)
+            self.load_banner.set_revealed(True)
+
+    def _apply_settings(self):
+        self.cat_combo.set_active_id(self._current_category)
+        self.status_combo.set_active_id(self._current_status)
+
+    def _save_settings(self):
+        if not self._ui_ready:
+            return
+        self.settings["category"] = self._current_category
+        self.settings["status"] = self._current_status
+        save_state(self.tasks, self.settings)
+
+    def _on_close_request(self, *_):
+        self.settings["window_width"] = self.get_width()
+        self.settings["window_height"] = self.get_height()
+        self.settings["category"] = self._current_category
+        self.settings["status"] = self._current_status
+        save_state(self.tasks, self.settings)
+        return False
 
     def _build_ui(self):
         root = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
@@ -165,20 +261,18 @@ class RaptorTasksWindow(Adw.ApplicationWindow):
         hb = Adw.HeaderBar()
         root.append(hb)
 
-        # Category filter
+        # Category filter (saved value is applied after the UI is built)
         self.cat_combo = Gtk.ComboBoxText()
         self.cat_combo.append("All", "All")
         for c in CATEGORIES:
             self.cat_combo.append(c, c)
-        self.cat_combo.set_active(0)
         self.cat_combo.connect("changed", self._on_category_changed)
         hb.pack_start(self.cat_combo)
 
-        # Status filter
+        # Status filter (saved value is applied after the UI is built)
         self.status_combo = Gtk.ComboBoxText()
         for status in ("All", "Open", "Completed"):
             self.status_combo.append(status, status)
-        self.status_combo.set_active_id("All")
         self.status_combo.set_tooltip_text("Filter by task status")
         self.status_combo.connect("changed", self._on_status_changed)
         hb.pack_start(self.status_combo)
@@ -196,6 +290,13 @@ class RaptorTasksWindow(Adw.ApplicationWindow):
 
         body = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
         self.toast_overlay.set_child(body)
+
+        # Shown when some (or all) saved tasks could not be loaded.
+        self.load_banner = Adw.Banner.new("")
+        self.load_banner.set_button_label("Dismiss")
+        self.load_banner.connect("button-clicked", lambda *_: self.load_banner.set_revealed(False))
+        self.load_banner.set_revealed(False)
+        body.append(self.load_banner)
 
         self.summary_label = Gtk.Label(xalign=0)
         self.summary_label.add_css_class("dim-label")
@@ -244,16 +345,20 @@ class RaptorTasksWindow(Adw.ApplicationWindow):
     def _on_category_changed(self, combo):
         self._current_category = combo.get_active_id() or "All"
         self._refresh_list()
+        self._save_settings()
 
     def _on_status_changed(self, combo):
         self._current_status = combo.get_active_id() or "All"
         self._refresh_list()
+        self._save_settings()
 
     def _on_search_changed(self, entry):
         self._search_text = entry.get_text().strip().casefold()
         self._refresh_list()
 
     def _refresh_list(self):
+        if not hasattr(self, "list_box"):
+            return
         # Remove all rows
         child = self.list_box.get_first_child()
         while child:
@@ -274,7 +379,9 @@ class RaptorTasksWindow(Adw.ApplicationWindow):
                 continue
             visible.append(task)
 
-        visible.sort(key=lambda task: (task.done, str(task.text).casefold()))
+        # Newest first within each group, so a task you just added shows up
+        # at the top instead of jumping to its alphabetical slot.
+        visible.sort(key=lambda task: (task.done, -task.created))
         completed = sum(1 for task in self.tasks if task.done)
         total = len(self.tasks)
         self.summary_label.set_text(
@@ -300,38 +407,60 @@ class RaptorTasksWindow(Adw.ApplicationWindow):
 
     def _on_toggle(self, row):
         row.task.done = not row.task.done
-        if not save_tasks(self.tasks):
+        if not save_state(self.tasks, self.settings):
             row.task.done = not row.task.done
+            # Rebuild the rows so the checkbox matches the data again.
+            self._refresh_list()
             self._toast("Couldn't save changes — check file permissions")
             return
         self._refresh_list()
         self._toast("Task " + ("completed" if row.task.done else "reopened"))
 
     def _on_delete(self, row):
+        deleted = row.task
+        index = next((i for i, t in enumerate(self.tasks) if t.id == deleted.id), len(self.tasks))
         previous = list(self.tasks)
-        self.tasks = [t for t in self.tasks if t.id != row.task.id]
-        if not save_tasks(self.tasks):
+        self.tasks = [t for t in self.tasks if t.id != deleted.id]
+        if not save_state(self.tasks, self.settings):
             self.tasks = previous
             self._toast("Couldn't save changes — task was not deleted")
             return
         self._refresh_list()
-        self._toast("Task deleted")
+
+        def _undo_delete():
+            self.tasks.insert(min(index, len(self.tasks)), deleted)
+            if not save_state(self.tasks, self.settings):
+                self.tasks = [t for t in self.tasks if t.id != deleted.id]
+                self._toast("Couldn't restore the task — check file permissions")
+                return
+            self._refresh_list()
+            self._toast("Task restored")
+
+        self._toast("Task deleted", button_label="Undo", on_button=_undo_delete)
 
     def _on_task_saved(self, task):
-        existing = next((i for i, t in enumerate(self.tasks) if t.id == task.id), None)
+        # Build the new list first and only adopt it once the save worked,
+        # so a failed save leaves the in-memory tasks untouched.
+        updated = list(self.tasks)
+        existing = next((i for i, t in enumerate(updated) if t.id == task.id), None)
         if existing is not None:
-            self.tasks[existing] = task
+            updated[existing] = task
         else:
-            self.tasks.append(task)
-        if not save_tasks(self.tasks):
+            updated.append(task)
+        if not save_state(updated, self.settings):
             self._toast("Couldn't save task — check file permissions")
             return False
+        self.tasks = updated
         self._refresh_list()
         return True
 
-    def _toast(self, msg):
+    def _toast(self, msg, button_label=None, on_button=None):
         toast = Adw.Toast.new(msg)
-        toast.set_timeout(2)
+        toast.set_timeout(4 if button_label else 2)
+        if button_label:
+            toast.set_button_label(button_label)
+            if on_button:
+                toast.connect("button-clicked", lambda *_: on_button())
         self.toast_overlay.add_toast(toast)
 
 
@@ -366,7 +495,14 @@ class TaskEditDialog(Adw.Window):   # not Adw.Dialog: that has no transient_for/
 
         self.text_row = Adw.EntryRow(title="Task")
         self.text_row.set_text(self._task.text if self._task else "")
+        self.text_row.connect("entry-activated", self._on_save_clicked)
+        self.text_row.connect("changed", self._on_text_changed)
         group.add(self.text_row)
+
+        self.error_label = Gtk.Label(label="Write something first — a task needs text.", xalign=0)
+        self.error_label.add_css_class("error")
+        self.error_label.set_visible(False)
+        content.append(self.error_label)
 
         self.cat_combo = Gtk.ComboBoxText()
         for c in CATEGORIES:
@@ -391,9 +527,32 @@ class TaskEditDialog(Adw.Window):   # not Adw.Dialog: that has no transient_for/
         save_btn.connect("clicked", self._on_save_clicked)
         btn_box.append(save_btn)
 
+        # Focus the text field as soon as the dialog appears, and let
+        # Escape close it.
+        self.connect("map", lambda *_: self.text_row.grab_focus())
+        escape = Gtk.Shortcut.new(
+            Gtk.ShortcutTrigger.parse_string("Escape"),
+            Gtk.CallbackAction.new(self._on_escape_pressed, None)
+        )
+        escape_controller = Gtk.ShortcutController()
+        escape_controller.set_scope(Gtk.ShortcutScope.LOCAL)
+        escape_controller.add_shortcut(escape)
+        self.add_controller(escape_controller)
+
+    def _on_escape_pressed(self, *_):
+        self.close()
+        return True
+
+    def _on_text_changed(self, *_):
+        self.error_label.set_visible(False)
+        self.text_row.remove_css_class("error")
+
     def _on_save_clicked(self, *_):
         text = self.text_row.get_text().strip()
         if not text:
+            self.error_label.set_visible(True)
+            self.text_row.add_css_class("error")
+            self.text_row.grab_focus()
             return
         category = self.cat_combo.get_active_id() or "Personal"
         if self._editing:
@@ -409,11 +568,19 @@ class TaskEditDialog(Adw.Window):   # not Adw.Dialog: that has no transient_for/
 class RaptorTasksApp(Adw.Application):
     def __init__(self):
         super().__init__(application_id="io.github.cerberus9dev.RaptorTasks")
+        self.win = None
         self.connect("activate", self.on_activate)
 
     def on_activate(self, app):
-        win = RaptorTasksWindow(app)
-        win.present()
+        # A second launch just raises the window we already have instead of
+        # opening another copy with its own in-memory task list.
+        if self.win is None:
+            self.win = RaptorTasksWindow(app)
+            self.win.connect("destroy", self._on_window_destroyed)
+        self.win.present()
+
+    def _on_window_destroyed(self, *_):
+        self.win = None
 
 
 def main():
@@ -427,19 +594,21 @@ PYEOF
 chmod +x /usr/bin/raptor-tasks
 
 # ── .desktop ──────────────────────────────────────────────────────────────────
-cat << 'EOF' > /usr/share/applications/raptor-tasks.desktop
+cat << 'EOF' > /usr/share/applications/io.github.cerberus9dev.RaptorTasks.desktop
 [Desktop Entry]
 Version=1.1
 Type=Application
 Name=Raptor Tasks
 GenericName=Task Manager
-Comment=Simple todo list with categories — like CoyoteTM but native GTK4
+Comment=Simple todo list with categories, native GTK4
 Exec=/usr/bin/raptor-tasks
+TryExec=/usr/bin/raptor-tasks
 Icon=raptor-tasks
 Terminal=false
-Categories=X-RaptorOS;Utility;Office;
-Keywords=tasks;todo;notes;reminders;coyotetm;
+Categories=X-RaptorOS;Utility;
+Keywords=tasks;todo;notes;reminders;
 StartupNotify=true
+StartupWMClass=io.github.cerberus9dev.RaptorTasks
 X-KDE-SubstituteUID=false
 EOF
 
@@ -465,12 +634,13 @@ cat << 'SVGEOF' > /usr/share/icons/hicolor/scalable/apps/raptor-tasks.svg
 </svg>
 SVGEOF
 
-gtk-update-icon-cache /usr/share/icons/hicolor 2>/dev/null || true
+gtk-update-icon-cache -f /usr/share/icons/hicolor/ 2>/dev/null || true
+command -v update-desktop-database >/dev/null 2>&1 && update-desktop-database /usr/share/applications 2>/dev/null || true
 
 # ── Self-check ────────────────────────────────────────────────────────────────
 RAPTOR_EXPECTED_PAYLOAD="
 /usr/bin/raptor-tasks
-/usr/share/applications/raptor-tasks.desktop
+/usr/share/applications/io.github.cerberus9dev.RaptorTasks.desktop
 "
 raptor_missing=""
 for raptor_f in $RAPTOR_EXPECTED_PAYLOAD; do
@@ -478,6 +648,18 @@ for raptor_f in $RAPTOR_EXPECTED_PAYLOAD; do
 done
 if [ -n "$raptor_missing" ]; then
     echo "RAPTOR_TASKS_PAYLOAD_MISSING:$raptor_missing" >&2
+    exit 1
+fi
+# Syntax-check the generated GUI, and make sure the GTK/Adwaita bindings it
+# needs are actually installed — a missing python3-gi used to crash at launch
+# with a bare traceback instead of failing the install with a clear message.
+python3 - <<'PY'
+import ast
+with open("/usr/bin/raptor-tasks", encoding="utf-8") as source:
+    ast.parse(source.read(), filename="/usr/bin/raptor-tasks")
+PY
+if ! python3 -c "import gi; gi.require_version('Gtk', '4.0'); gi.require_version('Adw', '1'); from gi.repository import Gtk, Adw" 2>/dev/null; then
+    echo "RAPTOR_TASKS_MISSING_DEPS: python3-gi / libadwaita bindings not found — install python3-gi and gir1.2-adw-1" >&2
     exit 1
 fi
 echo "RAPTOR_TASKS_READY payload=$(echo $RAPTOR_EXPECTED_PAYLOAD | wc -w | tr -d ' ') files verified"
