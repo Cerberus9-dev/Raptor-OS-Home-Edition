@@ -1,4 +1,4 @@
-name: Build Xfce ISO
+name: Update Xfce
 
 on:
   push:

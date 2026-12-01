@@ -1,4 +1,4 @@
-name: Build Plasma ISO
+name: Update Plasma
 
 on:
   push:
