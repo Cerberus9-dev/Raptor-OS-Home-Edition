@@ -63,6 +63,18 @@ cat << 'EOF' > /usr/share/polkit-1/actions/io.github.cerberus9dev.raptorupdate.p
     <annotate key="org.freedesktop.policykit.exec.allow_gui">true</annotate>
   </action>
 
+  <action id="io.github.cerberus9dev.raptorupdate.repair">
+    <description>Disable a broken third-party software repository</description>
+    <message>Authentication required to repair software repositories</message>
+    <defaults>
+      <allow_any>auth_admin</allow_any>
+      <allow_inactive>auth_admin</allow_inactive>
+      <allow_active>yes</allow_active>
+    </defaults>
+    <annotate key="org.freedesktop.policykit.exec.path">/usr/lib/raptor/repo-repair-helper</annotate>
+    <annotate key="org.freedesktop.policykit.exec.allow_gui">true</annotate>
+  </action>
+
 </policyconfig>
 EOF
 
@@ -140,6 +152,12 @@ restore_wifi_power_save() {
 trap restore_wifi_power_save EXIT
 
 busy=0
+# A third-party repo that now 404s aborts the whole rpm-ostree transaction
+# before the image is even fetched. Repair it once up front so the retry loop
+# is spent on real download problems, not on a dead vendor URL.
+if [ -x /usr/lib/raptor/repo-repair-helper ]; then
+    /usr/lib/raptor/repo-repair-helper || true
+fi
 for attempt in $(seq 1 $MAX_ATTEMPTS); do
     echo "── Attempt ${attempt}/${MAX_ATTEMPTS} ──"
 
@@ -228,6 +246,119 @@ echo "Rollback staged. Restart the computer to boot the previous deployment."
 EOF
 chmod +x /usr/lib/raptor/rollback-helper
 
+# rpm-ostree aborts every transaction ("Loading sack: Updating rpm-md repo 'x'")
+# when one enabled repo cannot serve repodata/repomd.xml. A vendor repo whose
+# URL has moved — Cloudflare WARP's pkg.cloudflareclient.com is the common case,
+# it returns 404 — therefore blocks all system updates even though it has nothing
+# to do with Raptor OS. This helper asks rpm-ostree to load the repos; when it
+# names a repo that fails permanently (404 / not found) the repo is disabled in
+# /etc/yum.repos.d so updates can proceed. Fedora's own repos and RPM Fusion are
+# never touched: a problem there is transient or deliberate, and disabling them
+# would silently stop security and driver updates. Changes are logged and
+# reversible (set enabled=1 in the repo file).
+cat << 'EOF' > /usr/lib/raptor/repo-repair-helper
+#!/bin/bash
+# Raptor OS — unblock rpm-ostree from third-party repositories that 404.
+set -uo pipefail
+
+MAX_REPOS="${RAPTOR_REPAIR_MAX_REPOS:-8}"
+PROTECTED_RE='^(fedora|fedora-modular|updates|updates-archive|updates-modular|rpmfusion-.*|bazzite.*)$'
+
+command -v rpm-ostree >/dev/null 2>&1 || {
+    echo "repo-repair: rpm-ostree is not installed" >&2
+    exit 1
+}
+
+disable_repo() {
+    python3 - "$1" <<'PY'
+import glob
+import os
+import re
+import sys
+
+repo = sys.argv[1]
+repo_dir = os.environ.get("RAPTOR_YUM_REPOS_DIR", "/etc/yum.repos.d")
+changed = []
+for path in glob.glob(os.path.join(repo_dir, "*.repo")):
+    try:
+        with open(path, encoding="utf-8", errors="replace") as fh:
+            lines = fh.read().splitlines()
+    except OSError:
+        continue
+    out = []
+    current = None
+    found = False
+    wrote_enabled = False
+    for line in lines:
+        header = re.match(r"^\s*\[([^\]]+)\]\s*$", line)
+        if header:
+            if current == repo and not wrote_enabled:
+                out.append("enabled=0")
+            current = header.group(1)
+            if current == repo:
+                found = True
+            wrote_enabled = False
+        if current == repo and re.match(r"^\s*enabled\s*=", line):
+            line = "enabled=0"
+            wrote_enabled = True
+        out.append(line)
+    if current == repo and not wrote_enabled:
+        out.append("enabled=0")
+    if not found:
+        continue
+    try:
+        with open(path, "w", encoding="utf-8") as fh:
+            fh.write("\n".join(out) + "\n")
+    except OSError as exc:
+        print("repo-repair: could not write %s: %s" % (path, exc), file=sys.stderr)
+        continue
+    changed.append(path)
+if not changed:
+    sys.exit(3)
+print("Disabled broken repository '%s' in: %s" % (repo, ", ".join(changed)))
+PY
+}
+
+for _attempt in $(seq 1 "$MAX_REPOS"); do
+    out="$(timeout 120 rpm-ostree upgrade --check 2>&1)"
+    rc=$?
+    if [ "$rc" -eq 0 ] || [ "$rc" -eq 77 ] || printf '%s' "$out" | grep -q "No upgrade available"; then
+        echo "REPOS_OK"
+        exit 0
+    fi
+    if ! printf '%s' "$out" | grep -qiE "Loading sack|Updating rpm-md repo|cannot update repo"; then
+        echo "repo-repair: the failure is not a repository problem" >&2
+        printf '%s\n' "$out" >&2
+        exit 2
+    fi
+    repo="$(printf '%s\n' "$out" | grep -oE "rpm-md repo '[^']+'" | head -1 | sed "s/.*'\([^']*\)'.*/\1/")"
+    if [ -z "$repo" ]; then
+        echo "repo-repair: could not identify the failing repository" >&2
+        printf '%s\n' "$out" >&2
+        exit 2
+    fi
+    if printf '%s' "$repo" | grep -qE "$PROTECTED_RE"; then
+        echo "repo-repair: '$repo' is a protected system repository; not disabling it." >&2
+        printf '%s\n' "$out" >&2
+        exit 3
+    fi
+    if ! printf '%s' "$out" | grep -qiE "404|not found"; then
+        echo "repo-repair: '$repo' failed for a reason that may be temporary; not disabling it." >&2
+        printf '%s\n' "$out" >&2
+        exit 4
+    fi
+    echo "System update is blocked by the repository '$repo'."
+    if ! disable_repo "$repo"; then
+        echo "repo-repair: failed to disable '$repo'." >&2
+        exit 5
+    fi
+done
+
+echo "repo-repair: no progress after disabling ${MAX_REPOS} repositories." >&2
+exit 6
+EOF
+chmod +x /usr/lib/raptor/repo-repair-helper
+
 # ── Sudoers fallback ──────────────────────────────────────────────────────────
 # These NOPASSWD rules are what lets the GUI run the helpers without a polkit
 # agent, so run_privileged() picks `sudo -n`. Only members of the wheel group
@@ -244,6 +375,7 @@ cat << 'EOF' > /etc/sudoers.d/raptor-update
 %wheel ALL=(root) NOPASSWD: /usr/lib/raptor/flatpak-update-helper
 %wheel ALL=(root) NOPASSWD: /usr/lib/raptor/reboot-helper
 %wheel ALL=(root) NOPASSWD: /usr/lib/raptor/rollback-helper
+%wheel ALL=(root) NOPASSWD: /usr/lib/raptor/repo-repair-helper
 EOF
 chmod 440 /etc/sudoers.d/raptor-update
 if command -v visudo >/dev/null 2>&1; then
@@ -343,10 +475,12 @@ UPDATE_HELPER         = "/usr/lib/raptor/update-helper"
 FLATPAK_UPDATE_HELPER = "/usr/lib/raptor/flatpak-update-helper"
 REBOOT_HELPER         = "/usr/lib/raptor/reboot-helper"
 ROLLBACK_HELPER       = "/usr/lib/raptor/rollback-helper"
+REPO_REPAIR_HELPER    = "/usr/lib/raptor/repo-repair-helper"
 UPDATE_ACTION         = "io.github.cerberus9dev.raptorupdate.update"
 FLATPAK_ACTION        = "io.github.cerberus9dev.raptorupdate.flatpak"
 REBOOT_ACTION         = "io.github.cerberus9dev.raptorupdate.reboot"
 ROLLBACK_ACTION       = "io.github.cerberus9dev.raptorupdate.rollback"
+REPAIR_ACTION         = "io.github.cerberus9dev.raptorupdate.repair"
 # NOPASSWD rules that let the helpers run without a polkit agent.
 SUDOERS_FILE          = "/etc/sudoers.d/raptor-update"
 # Wall-clock budget for the whole privileged update. Eight 15-minute layer
@@ -512,8 +646,44 @@ def _live_ostree_check():
         if attempt == 1 and "transaction" in output.lower() and "progress" in output.lower():
             time.sleep(10)
             continue
+        # A broken third-party repo kills the whole sack before the check can
+        # run ("Loading sack: Updating rpm-md repo 'x'"). Report it as its own
+        # signal so check_for_updates can repair the repo and retry instead of
+        # showing a raw download error the user cannot act on.
+        if "Loading sack" in output or "cannot update repo" in output or "Updating rpm-md repo" in output:
+            match = re.search(r"rpm-md repo '([^']+)'", output)
+            return "__repo_error__", match.group(1) if match else ""
         detail = output.splitlines()[-1].strip() if output else f"exit {result.returncode}"
         return None, f"Could not check for system updates: {detail}"
+
+
+def _repair_broken_repositories(emit=None):
+    """Disable a third-party repo that 404s so rpm-ostree can load its sack.
+
+    Runs the privileged repair helper (silent for wheel users through the
+    NOPASSWD rule, one polkit prompt otherwise). Returns True when the helper
+    reports success, so the caller can retry the live check.
+    """
+    if not (_have("sudo") or _have("pkexec")):
+        if emit is not None:
+            emit("No way to ask for administrator rights to repair repositories.\n")
+        return False
+    try:
+        proc = run_privileged(REPO_REPAIR_HELPER, action_id=REPAIR_ACTION)
+    except RuntimeError as exc:
+        if emit is not None:
+            emit(f"Could not repair repositories: {exc}\n")
+        return False
+    try:
+        rc = stream_process(proc, emit or (lambda _line: None), timeout=300)
+    except Exception as exc:
+        if emit is not None:
+            emit(f"Repository repair failed: {exc}\n")
+        return False
+    if rc != 0 and emit is not None:
+        emit("Repository repair could not fix the problem automatically; "
+             "the repository may need to be fixed or disabled by hand.\n")
+    return rc == 0
 
 
 def check_for_updates(emit=None):
@@ -545,6 +715,20 @@ def check_for_updates(emit=None):
     if emit is not None:
         emit("No saved update signal — checking live (metadata only, nothing will be installed).\n")
     live_has, live_msg = _live_ostree_check()
+    if live_has == "__repo_error__":
+        if emit is not None:
+            label = f" '{live_msg}'" if live_msg else ""
+            emit(f"System updates are blocked by a broken repository{label} — repairing…\n")
+        if _repair_broken_repositories(emit):
+            if emit is not None:
+                emit("Repositories repaired — re-checking for system updates.\n")
+            live_has, live_msg = _live_ostree_check()
+        else:
+            live_has, live_msg = None, (
+                "A third-party software repository is broken and could not be "
+                "repaired automatically. Disable it in /etc/yum.repos.d and "
+                "check again."
+            )
     if live_has is None:
         if emit is not None:
             emit(f"Live check could not run: {live_msg}\n")
@@ -1655,6 +1839,7 @@ RAPTOR_EXPECTED_PAYLOAD="
 /usr/lib/raptor/flatpak-update-helper
 /usr/lib/raptor/reboot-helper
 /usr/lib/raptor/rollback-helper
+/usr/lib/raptor/repo-repair-helper
 /usr/share/applications/io.github.cerberus9dev.RaptorUpdate.desktop
 /usr/share/polkit-1/actions/io.github.cerberus9dev.raptorupdate.policy
 "
@@ -1672,7 +1857,8 @@ for raptor_shell in \
     /usr/lib/raptor/update-helper \
     /usr/lib/raptor/flatpak-update-helper \
     /usr/lib/raptor/reboot-helper \
-    /usr/lib/raptor/rollback-helper; do
+    /usr/lib/raptor/rollback-helper \
+    /usr/lib/raptor/repo-repair-helper; do
     if ! bash -n "$raptor_shell"; then
         echo "UPDATE_MANAGER_SHELL_SYNTAX_ERROR:$raptor_shell" >&2
         exit 1

@@ -374,8 +374,7 @@ export component MainWindow inherits Window {
                         font-size: 13px;
                     }
 
-                    VerticalLayout {
-                        visible: root.active_view == "imported-profiles";
+                    if root.active_view == "imported-profiles" : VerticalLayout {
                         spacing: 12px;
                         HorizontalLayout {
                             Text { text: "Connected profiles"; color: #f2f5ec; font-size: 19px; font-weight: 700; }
@@ -423,8 +422,7 @@ export component MainWindow inherits Window {
                         }
                     }
 
-                    VerticalLayout {
-                        visible: root.active_view == "settings";
+                    if root.active_view == "settings" : VerticalLayout {
                         spacing: 12px;
                         Text { text: "Music providers"; color: #f2f5ec; font-size: 21px; font-weight: 700; }
                         Text { text: "Optional catalogue sources"; color: #d4ed9c; font-size: 13px; font-weight: 700; }
@@ -539,8 +537,7 @@ export component MainWindow inherits Window {
                         Text { text: root.discord_presence_status; color: #a5b2a3; font-size: 11px; wrap: word-wrap; }
                     }
 
-                    Rectangle {
-                        visible: root.active_view == "discover" || root.active_view == "library";
+                    if root.active_view == "discover" || root.active_view == "library" : Rectangle {
                         height: 44px;
                         background: #273229;
                         border-radius: 8px;
@@ -566,8 +563,7 @@ export component MainWindow inherits Window {
                         }
                     }
 
-                    Text {
-                        visible: root.active_view != "artist";
+                    if root.active_view == "discover" || root.active_view == "library" : Text {
                         text: root.active_view == "discover"
                             ? "Search online catalog results here; your local files remain in Your Library."
                             : "Search matches across local titles, artists and album names.";
@@ -575,8 +571,7 @@ export component MainWindow inherits Window {
                         font-size: 11px;
                     }
 
-                    VerticalLayout {
-                        visible: root.active_view == "artist";
+                    if root.active_view == "artist" : VerticalLayout {
                         spacing: 10px;
                         Button {
                             text: "Back to Discover";
@@ -607,15 +602,13 @@ export component MainWindow inherits Window {
                             font-size: 13px;
                             wrap: word-wrap;
                         }
-                        Text {
-                            visible: root.online_collection_list.length > 0;
+                        if root.online_collection_list.length > 0 : Text {
                             text: "Albums & releases";
                             color: #f2f5ec;
                             font-size: 18px;
                             font-weight: 700;
                         }
-                        ListView {
-                            visible: root.online_collection_list.length > 0;
+                        if root.online_collection_list.length > 0 : ListView {
                             height: 180px;
                             for c[index] in root.online_collection_list : Rectangle {
                                 height: 48px;
@@ -652,8 +645,7 @@ export component MainWindow inherits Window {
                                 vertical-alignment: center;
                             }
                         }
-                        ListView {
-                            visible: root.online_track_list.length > 0;
+                        if root.online_track_list.length > 0 : ListView {
                             vertical-stretch: 1;
                             for t[index] in root.online_track_list : Rectangle {
                                 height: 48px;
@@ -683,8 +675,7 @@ export component MainWindow inherits Window {
                         }
                     }
 
-                    HorizontalLayout {
-                        visible: root.active_view == "library";
+                    if root.active_view == "library" : HorizontalLayout {
                         Text {
                             text: "Local library";
                             color: #f2f5ec;
@@ -702,8 +693,7 @@ export component MainWindow inherits Window {
                     }
 
                     // Column headings
-                    HorizontalLayout {
-                        visible: root.active_view == "library";
+                    if root.active_view == "library" : HorizontalLayout {
                         padding-left: 12px;
                         padding-right: 12px;
                         height: 28px;
@@ -713,14 +703,12 @@ export component MainWindow inherits Window {
                         Text { text: "TIME"; color: #879487; width: 52px; font-size: 11px; }
                     }
 
-                    Text {
-                        visible: root.active_view == "library" && root.track_list.length == 0;
+                    if root.active_view == "library" && root.track_list.length == 0 : Text {
                         text: "No matching local tracks. Import a folder or try a different search.";
                         color: #879487;
                         font-size: 13px;
                     }
-                    ListView {
-                        visible: root.active_view == "library" && root.track_list.length > 0;
+                    if root.active_view == "library" && root.track_list.length > 0 : ListView {
                         vertical-stretch: 1;
                         for t[index] in root.track_list : Rectangle {
                             height: 52px;
@@ -776,8 +764,7 @@ export component MainWindow inherits Window {
                         }
                     }
 
-                    HorizontalLayout {
-                        visible: root.active_view == "discover";
+                    if root.active_view == "discover" : HorizontalLayout {
                         Text {
                             text: "Online discovery";
                             color: #f2f5ec;
@@ -794,17 +781,15 @@ export component MainWindow inherits Window {
                         }
                     }
 
-                    HorizontalLayout {
-                        visible: root.active_view == "discover";
+                    if root.active_view == "discover" : HorizontalLayout {
                         Text { text: "Sort"; color: #879487; font-size: 11px; vertical-alignment: center; }
                         Button { text: "Relevant"; clicked => { root.online_sort_method = "relevant"; root.search_changed(root.search_query); } }
                         Button { text: "Popular"; clicked => { root.online_sort_method = "popular"; root.search_changed(root.search_query); } }
                         Button { text: "Recent"; clicked => { root.online_sort_method = "recent"; root.search_changed(root.search_query); } }
                         Button { text: "Independent"; clicked => { root.online_sort_method = "independent"; root.search_changed(root.search_query); } }
                     }
-                    Text { visible: root.active_view == "discover"; text: "Artists"; color: #f2f5ec; font-size: 18px; font-weight: 700; }
-                    ListView {
-                        visible: root.active_view == "discover" && root.online_artist_list.length > 0;
+                    if root.active_view == "discover" : Text { text: "Artists"; color: #f2f5ec; font-size: 18px; font-weight: 700; }
+                    if root.active_view == "discover" && root.online_artist_list.length > 0 : ListView {
                         height: 104px;
                         for a[index] in root.online_artist_list : Rectangle {
                             height: 48px; border-radius: 6px; background: #202b21;
@@ -822,9 +807,8 @@ export component MainWindow inherits Window {
                             TouchArea { clicked => { root.artist_selected(index); } }
                         }
                     }
-                    Text { visible: root.active_view == "discover" && root.online_collection_list.length > 0; text: "Albums & playlists"; color: #f2f5ec; font-size: 18px; font-weight: 700; }
-                    ListView {
-                        visible: root.active_view == "discover" && root.online_collection_list.length > 0;
+                    if root.active_view == "discover" && root.online_collection_list.length > 0 : Text { text: "Albums & playlists"; color: #f2f5ec; font-size: 18px; font-weight: 700; }
+                    if root.active_view == "discover" && root.online_collection_list.length > 0 : ListView {
                         height: 150px;
                         for c[index] in root.online_collection_list : Rectangle {
                             height: 48px; border-radius: 6px; background: #202b21;
@@ -842,9 +826,8 @@ export component MainWindow inherits Window {
                             TouchArea { clicked => { root.collection_selected(index); } }
                         }
                     }
-                    Text { visible: root.active_view == "discover"; text: "Tracks"; color: #f2f5ec; font-size: 18px; font-weight: 700; }
-                    ListView {
-                        visible: root.active_view == "discover" && root.online_track_list.length > 0;
+                    if root.active_view == "discover" : Text { text: "Tracks"; color: #f2f5ec; font-size: 18px; font-weight: 700; }
+                    if root.active_view == "discover" && root.online_track_list.length > 0 : ListView {
                         vertical-stretch: 1;
                         for t[index] in root.online_track_list : Rectangle {
                             height: 48px;
@@ -906,8 +889,7 @@ export component MainWindow inherits Window {
                         }
                     }
 
-                    HorizontalLayout {
-                        visible: root.active_view == "discover";
+                    if root.active_view == "discover" : HorizontalLayout {
                         spacing: 8px;
                         Button {
                             text: "Add selected to queue";

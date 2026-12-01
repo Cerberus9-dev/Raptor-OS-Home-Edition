@@ -123,6 +123,17 @@ modules:
       - raptor-xfce-plasma-removal/install.sh
 
   - type: rpm-ostree
+    # RPM Fusion is NOT enabled in the Bazzite container build (only Fedora's
+    # fedora/updates/updates-archive repos are), so the NVIDIA 470 packages
+    # below would fail as "Packages not found". The repo files live in
+    # files/rpm-ostree/ and pin the official Fedora 44 (nonfree + free)
+    # mirrors and signing keys.
+    repos:
+      - rpmfusion-free.repo
+      - rpmfusion-nonfree.repo
+    keys:
+      - https://rpmfusion.org/keys?action=AttachFile&do=get&target=RPM-GPG-KEY-rpmfusion-free-fedora-2020
+      - https://rpmfusion.org/keys?action=AttachFile&do=get&target=RPM-GPG-KEY-rpmfusion-nonfree-fedora-2020
     install:
       # System utilities
       - fastfetch
@@ -178,10 +189,11 @@ modules:
       # here so the dependency is explicit, not assumed).
       - xfconf
       # GTK equivalents of the KDE apps the Plasma removal takes out:
-      # gnome-calculator replaces kcalc, and NetworkManager-applet provides
-      # nm-applet, the systray network icon plasma-nm used to supply.
+      # gnome-calculator replaces kcalc, and network-manager-applet provides
+      # nm-applet, the systray network icon plasma-nm used to supply. The
+      # package name is lowercase; NetworkManager-applet does not exist.
       - gnome-calculator
-      - NetworkManager-applet
+      - network-manager-applet
 
       # ── NVIDIA 470 legacy driver (Kepler / GTX 780) ────────────────────────
       # The 470 driver is the only path to full 3D on Kepler: it can reclock
@@ -191,8 +203,9 @@ modules:
       # kernel update (slow updates). Secure Boot needs the akmods key
       # enrolled. Vulkan 1.2 only, so modern Proton/DXVK still won't run —
       # Raptor Proton falls back to OpenGL-based Wine on these cards.
-      # Packages are from RPM Fusion nonfree (already enabled in the Bazzite
-      # base). Verified present for Fedora 44: akmod-nvidia-470xx 470.256.02.
+      # Packages are from RPM Fusion free + nonfree, which this module enables
+      # explicitly (see repos/keys above). Verified present for Fedora 44:
+      # akmod-nvidia-470xx 470.256.02.
       - akmod-nvidia-470xx
       - xorg-x11-drv-nvidia-470xx
       - xorg-x11-drv-nvidia-470xx-cuda
@@ -272,6 +285,10 @@ modules:
   - type: kargs
     kargs:
       - transparent_hugepage=madvise
+      # Let the motherboard Super I/O fan drivers (nct6775, it87) claim the
+      # I/O region ACPI also lists. Without this they refuse to bind with a
+      # resource conflict and Cortex shows no fan RPM on most desktops.
+      - acpi_enforce_resources=lax
 
   # ── Custom build scripts ──────────────────────────────────────────────────────
   # Only the desktop-agnostic Raptor scripts, plus the Xfce-only ones.
