@@ -403,6 +403,10 @@ assert_contains files/scripts/raptor-hardware-fixes/install.sh "Description=Set 
 # fine but input dies and Caps Lock sticks flashing — same class as the touchpad
 # rebind, extended to serio/i2c/hid/usb keyboards and mice.
 assert_contains files/scripts/raptor-hardware-fixes/install.sh "rebind_keyboards_mice"
+# Bluetooth resume (2026-12-01): the adapter alias must be re-applied on resume,
+# not just at boot, or KDE shows the kernel name (hci0) after opening the lid.
+assert_contains files/scripts/raptor-hardware-fixes/install.sh "set_name() { [[ -x /usr/lib/raptor/bt-name ]]"
+assert_contains files/scripts/raptor-hardware-fixes/install.sh "set_name; log \"\$MODE: Bluetooth healthy\""
 assert_contains files/system_files/raptor-browser-choice.sh 'Zen Browser'
 assert_contains files/system_files/raptor-browser-choice.sh 'Floorp'
 assert_contains files/system_files/raptor-browser-choice.sh 'Waterfox'
