@@ -1,7 +1,8 @@
 [Unit]
 Description=Raptor OS Welcome and First-Boot Setup
-# Wait for Plasma shell to be running — GUI dialogs need it
-After=plasma-plasmashell.service
+# GUI dialogs need the desktop session to be up. On the Plasma image this
+# waits for plasmashell; on Xfce the autostart entry starts the service
+# after login, so no desktop-specific ordering is needed here.
 # XDG_RUNTIME_DIR is set in every Wayland AND X11 user session
 # (it's the /run/user/<uid> directory). This replaces the broken
 # ConditionEnvironment=DISPLAY which was never set on Wayland.

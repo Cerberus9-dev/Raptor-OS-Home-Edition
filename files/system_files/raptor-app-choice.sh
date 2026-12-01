@@ -4,7 +4,7 @@
 # v2.0: fixed declare -A, user stamp path, Wayland-safe (no DISPLAY requirement),
 #       additive-only (does NOT re-offer apps already installed by default).
 #
-# Runs as a user service (raptor-firstboot.service) after plasma-plasmashell.
+# Runs as a user service (raptor-firstboot.service) once the desktop session is up.
 # Stamp at ~/.local/share/raptor/app-choice-done prevents re-running.
 
 set -euo pipefail
@@ -68,7 +68,10 @@ if [[ "$CHAT_RAM_KB" =~ ^[0-9]+$ ]] && (( CHAT_RAM_KB > 0 && CHAT_RAM_KB <= 8388
     CHAT_LOW_MEMORY=1
 fi
 
-# Vesktop: use native Wayland integration; tune renderer count only on low-RAM PCs.
+# Vesktop: on a Wayland session use native Wayland integration; on an
+# X11 session (including the Xfce image) let Electron pick its backend.
+# Forcing the Wayland Ozone backend on X11 leaves Electron with no display
+# to connect to. The renderer limit is session-neutral and always applies.
 VESKTOP_CFG="${HOME}/.var/app/dev.vencord.Vesktop/config/vesktop"
 if flatpak info dev.vencord.Vesktop &>/dev/null 2>&1; then
     mkdir -p "${VESKTOP_CFG}"
@@ -76,20 +79,30 @@ if flatpak info dev.vencord.Vesktop &>/dev/null 2>&1; then
     # Do not cap V8 heaps, disable GPU acceleration, or disable WebRTC.
     VESKTOP_FLAGS="${VESKTOP_CFG}/flags.txt"
     touch "$VESKTOP_FLAGS"
-    if ! grep -Fxq -- '--ozone-platform=wayland' "$VESKTOP_FLAGS"; then
-        printf '%s\n' '--ozone-platform=wayland' >> "$VESKTOP_FLAGS"
-    fi
-    if ! grep -Fxq -- '--enable-wayland-ime' "$VESKTOP_FLAGS"; then
-        printf '%s\n' '--enable-wayland-ime' >> "$VESKTOP_FLAGS"
+    if [[ "${XDG_SESSION_TYPE:-}" == "wayland" ]]; then
+        if ! grep -Fxq -- '--ozone-platform=wayland' "$VESKTOP_FLAGS"; then
+            printf '%s\n' '--ozone-platform=wayland' >> "$VESKTOP_FLAGS"
+        fi
+        if ! grep -Fxq -- '--enable-wayland-ime' "$VESKTOP_FLAGS"; then
+            printf '%s\n' '--enable-wayland-ime' >> "$VESKTOP_FLAGS"
+        fi
+        flatpak override --user dev.vencord.Vesktop \
+            --env=OZONE_PLATFORM=wayland \
+            --env=ELECTRON_OZONE_PLATFORM_HINT=auto \
+            2>/dev/null || true
+        log "Vesktop: Wayland and low-memory defaults applied."
+    else
+        # X11 session: drop any Wayland forcing left over from another
+        # session so Electron auto-selects X11.
+        sed -i '/^--ozone-platform=wayland$/d; /^--enable-wayland-ime$/d' "$VESKTOP_FLAGS" 2>/dev/null || true
+        flatpak override --user dev.vencord.Vesktop \
+            --unset-env=OZONE_PLATFORM \
+            2>/dev/null || true
+        log "Vesktop: X11 session — Wayland forcing removed, Electron auto-selects."
     fi
     if [[ "$CHAT_LOW_MEMORY" == "1" ]] && ! grep -q '^--renderer-process-limit=' "$VESKTOP_FLAGS"; then
         printf '\n%s\n' '# Raptor OS low-memory renderer default' '--renderer-process-limit=4' >> "$VESKTOP_FLAGS"
     fi
-    flatpak override --user dev.vencord.Vesktop \
-        --env=OZONE_PLATFORM=wayland \
-        --env=ELECTRON_OZONE_PLATFORM_HINT=auto \
-        2>/dev/null || true
-    log "Vesktop: Wayland and low-memory defaults applied."
 fi
 
 # Equibop's documented persistent Chromium flags file.
@@ -216,8 +229,8 @@ fi
 # Every Flatpak ID is re-checked against Flathub at install time
 # (flatpak remote-info), so a wrong or delisted ID is reported by name instead
 # of silently breaking the batch.
-# Not listed here because the base image already ships them: Ark, KCalc, mpv,
-# ProtonUp-Qt, Steam.
+# Not listed here because the base image already ships them: mpv,
+# ProtonUp-Qt, Steam. (The Plasma image also ships Ark and KCalc.)
 # Browsers live in raptor-browser-choice.sh; Vesktop in raptor-chat-choice.sh.
 # Wine is listed below as an installable option — it is no longer in the base
 # image (2026-12-01, low-end round).
@@ -367,6 +380,8 @@ APP_CATALOGUE=(
     "System & Utilities|Flatseal|com.github.tchx84.Flatseal|Flatpak permissions"
     "System & Utilities|BleachBit|org.bleachbit.BleachBit|Cache and junk cleanup"
     "System & Utilities|Filelight|org.kde.filelight|See what is using disk space"
+    "System & Utilities|GNOME Disks|org.gnome.DiskUtility|Disk health, partitions and disk images"
+    "System & Utilities|GParted|rpm:gparted|Partition editor — reboot required"
     "System & Utilities|File Roller|org.gnome.FileRoller|Alternative archive manager"
     "System & Utilities|Impression|io.gitlab.adhami3310.Impression|Write OS images to USB drives"
     "System & Utilities|Deja Dup|org.gnome.DejaDup|Scheduled encrypted backups"

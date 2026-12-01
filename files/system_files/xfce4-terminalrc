@@ -1,0 +1,12 @@
+# Raptor OS terminal profile for xfce4-terminal.
+# Ported from the Raptor HUD Konsole profile (files/scripts/raptor-hud/
+# install.sh): same colors, same font, same geometry, same scrollback.
+# New users pick this up from /etc/skel; an existing user's own
+# ~/.config/xfce4/terminal/terminalrc is never touched.
+[Configuration]
+ColorForeground=#d4e2ed
+ColorBackground=#0d0f12
+ColorPalette=#151a20;#b43232;#2ea064;#c8821e;#1e64c8;#643cb4;#1e8cb4;#a0b4c8;#2a3444;#dc5050;#2ec27e;#f5a623;#58b8e8;#8c64dc;#1eb4dc;#d4e2ed
+FontName=JetBrains Mono 11
+MiscDefaultGeometry=120x36
+ScrollingLines=10000

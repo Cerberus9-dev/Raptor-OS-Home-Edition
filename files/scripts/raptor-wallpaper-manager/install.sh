@@ -2,7 +2,7 @@
 set -euo pipefail
 
 # Raptor Wallpaper v2.1
-# GTK4/Adwaita wallpaper picker with KDE Plasma integration.
+# GTK4/Adwaita wallpaper picker with KDE Plasma and Xfce integration.
 #
 # The gallery shows images from the user's Pictures folder and bundled Raptor
 # wallpapers. It supports Fill/Fit/Stretch/Center/Tile modes, a Dolphin
@@ -438,44 +438,55 @@ def scan_gallery_images():
     return unique
 
 
-def apply_lockscreen_wallpaper(image_path):
-    """Set the Plasma lock-screen image without changing the desktop wallpaper."""
+def apply_lockscreen_wallpaper(image_path, fill_mode=2):
+    """Set the lock-screen image without changing the desktop wallpaper.
+
+    On Plasma this writes the KDE lock-screen config (kscreenlockerrc) and
+    leaves the desktop alone. On Xfce there is no separate lock-screen
+    image: xfce4-screensaver shows the desktop wallpaper, so the closest
+    meaningful action is to set the desktop wallpaper (which is what the
+    lock screen then shows) and say so plainly.
+    """
     path = Path(image_path).expanduser()
     if not path.is_file() or path.suffix.lower() not in IMAGE_EXTS:
         return False, "Choose an existing supported image file"
     writer = shutil.which("kwriteconfig6")
-    if not writer:
-        return False, "KDE configuration utility kwriteconfig6 is unavailable"
-    base = [
-        writer, "--file", "kscreenlockerrc",
-        "--group", "Greeter", "--group", "Wallpaper",
-        "--group", "org.kde.image", "--group", "General",
-    ]
-    try:
-        plugin = subprocess.run(
-            [writer, "--file", "kscreenlockerrc", "--group", "Greeter",
-             "--key", "WallpaperPlugin", "org.kde.image"],
-            capture_output=True, text=True, timeout=10,
-        )
-        if plugin.returncode != 0:
-            return False, plugin.stderr.strip() or "Could not configure the lock-screen image plugin"
-        for key in ("Image", "PreviewImage"):
-            result = subprocess.run(
-                base + ["--key", key, str(path)],
+    if writer:
+        base = [
+            writer, "--file", "kscreenlockerrc",
+            "--group", "Greeter", "--group", "Wallpaper",
+            "--group", "org.kde.image", "--group", "General",
+        ]
+        try:
+            plugin = subprocess.run(
+                [writer, "--file", "kscreenlockerrc", "--group", "Greeter",
+                 "--key", "WallpaperPlugin", "org.kde.image"],
                 capture_output=True, text=True, timeout=10,
             )
-            if result.returncode != 0:
-                return False, result.stderr.strip() or f"Could not save lock-screen {key}"
-        return True, "Lock-screen wallpaper saved. Lock the screen again to see the change."
-    except (OSError, subprocess.TimeoutExpired) as exc:
-        return False, f"Could not update lock-screen settings: {exc}"
+            if plugin.returncode != 0:
+                return False, plugin.stderr.strip() or "Could not configure the lock-screen image plugin"
+            for key in ("Image", "PreviewImage"):
+                result = subprocess.run(
+                    base + ["--key", key, str(path)],
+                    capture_output=True, text=True, timeout=10,
+                )
+                if result.returncode != 0:
+                    return False, result.stderr.strip() or f"Could not save lock-screen {key}"
+            return True, "Lock-screen wallpaper saved. Lock the screen again to see the change."
+        except (OSError, subprocess.TimeoutExpired) as exc:
+            return False, f"Could not update lock-screen settings: {exc}"
+    if shutil.which("xfconf-query"):
+        ok, _msg = apply_wallpaper(image_path, fill_mode)
+        if ok:
+            return True, "On Xfce the lock screen shows the desktop wallpaper, so the wallpaper was set — lock the screen to see it."
+        return False, "Could not set the wallpaper on Xfce"
+    return False, "KDE configuration utility kwriteconfig6 is unavailable"
 
 
 def apply_wallpaper(image_path, fill_mode):
-    """Apply the wallpaper via KDE's scripting bridge (sets both Image and
-    FillMode together). Falls back to plasma-apply-wallpaperimage, passing
-    --fill-mode too (Plasma 6.2+); on older Plasma the plain call runs instead
-    and the fit mode stays whatever it already was."""
+    """Apply the wallpaper. On Xfce set the desktop backdrop directly with
+    xfconf-query; on Plasma use KDE's scripting bridge (sets both Image and
+    FillMode together), falling back to plasma-apply-wallpaperimage."""
     image_path = os.path.abspath(os.fspath(image_path))
     if not os.path.isfile(image_path) or Path(image_path).suffix.lower() not in IMAGE_EXTS:
         return False, "Select an existing supported image file"
@@ -489,6 +500,34 @@ def apply_wallpaper(image_path, fill_mode):
         fill = int(fill_mode)
     except (TypeError, ValueError):
         fill = 2
+    # Xfce path: xfconf-query sets the backdrop image and style for the
+    # primary monitor (screen0/monitor0, workspace0). xfconf image-style
+    # values are 0 Auto, 1 Centered, 2 Tiled, 3 Stretched, 4 Scaled,
+    # 5 Zoomed; Raptor's fill modes map Fill->Zoomed, Fit->Scaled,
+    # Stretch->Stretched, Center->Centered, Tile->Tiled. Only the primary
+    # monitor is set — multi-monitor setups can set the rest in Xfce's
+    # Desktop settings. xfconf-query is absent on Plasma, so this branch
+    # is skipped there and the Plasma path below runs instead.
+    xfconf = shutil.which("xfconf-query")
+    if xfconf:
+        style = {2: 5, 1: 4, 0: 3, 6: 1, 3: 2}.get(fill, 5)
+        try:
+            image_result = subprocess.run(
+                [xfconf, "-c", "xfce4-desktop",
+                 "-p", "/backdrop/screen0/monitor0/workspace0/last-image",
+                 "-n", "-t", "string", "-s", image_path],
+                capture_output=True, text=True, timeout=5,
+            )
+            if image_result.returncode == 0:
+                subprocess.run(
+                    [xfconf, "-c", "xfce4-desktop",
+                     "-p", "/backdrop/screen0/monitor0/workspace0/image-style",
+                     "-n", "-t", "int", "-s", str(style)],
+                    capture_output=True, text=True, timeout=5,
+                )
+                return True, "Wallpaper applied"
+        except Exception:
+            pass
     script = f"""
 var allDesktops = desktops();
 for (var i = 0; i < allDesktops.length; i++) {{
@@ -720,7 +759,10 @@ class RaptorWallpaperWindow(Adw.ApplicationWindow):
 
         self.lock_btn = Gtk.Button(label="Apply to Lock Screen")
         self.lock_btn.add_css_class("pill")
-        self.lock_btn.set_tooltip_text("Use the selected image for the KDE lock screen without changing the desktop wallpaper")
+        if shutil.which("kwriteconfig6"):
+            self.lock_btn.set_tooltip_text("Use the selected image for the KDE lock screen without changing the desktop wallpaper")
+        else:
+            self.lock_btn.set_tooltip_text("On Xfce the lock screen shows the desktop wallpaper, so this sets the desktop wallpaper too")
         self.lock_btn.connect("clicked", self._on_lock_clicked)
         btn_box.append(self.lock_btn)
 
@@ -878,7 +920,7 @@ class RaptorWallpaperWindow(Adw.ApplicationWindow):
         self.spinner.start()
 
         def worker():
-            ok, msg = apply_lockscreen_wallpaper(selected_path)
+            ok, msg = apply_lockscreen_wallpaper(selected_path, self._fill_mode)
             GLib.idle_add(self._on_lock_done, ok, msg)
 
         threading.Thread(target=worker, daemon=True).start()

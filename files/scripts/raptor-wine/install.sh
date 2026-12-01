@@ -127,7 +127,7 @@ Usage:
   raptor-wine-proton program.exe [arguments...]
 
 Raptor Proton uses UMU and the Steam Linux Runtime without requiring the
-Steam client. Installed programs can be added to the KDE application menu.
+Steam client. Installed programs can be added to the application menu.
 HELP
   [[ $# -gt 0 ]] || exit 0
 fi
@@ -379,7 +379,7 @@ exe=""
 if [[ "$mode" == "--manual" ]]; then
   start_dir="$prefix/drive_c/Program Files"
   [[ -d "$start_dir" ]] || start_dir="$prefix/drive_c"
-  exe="$(zenity --file-selection --title="Add an installed app to KDE" \
+  exe="$(zenity --file-selection --title="Add an installed app" \
     --filename="$start_dir/" \
     --file-filter="Windows applications | *.exe" 2>/dev/null)" || exit 0
   [[ -n "$exe" && -f "$exe" ]] || exit 0
@@ -405,7 +405,7 @@ else
   done < <(comm -z -13 "$mode" <(find "$prefix/drive_c" -type f -iname '*.exe' -size +128k \
       ! -path "$prefix/drive_c/windows/*" -print0 2>/dev/null | sort -z))
   (("${#rows[@]}" > 0)) || exit 0
-  exe="$(zenity --list --title="Raptor Proton — Add to KDE" \
+  exe="$(zenity --list --title="Raptor Proton — Add to launcher" \
     --text="Choose the application installed by the program you just ran." \
     --column="Application" --column="Executable" --hide-column=2 --print-column=2 \
     "${rows[@]}" 2>/dev/null)" || exit 0
@@ -415,11 +415,11 @@ fi
 default_name="$(basename "$exe")"
 default_name="${default_name%.[eE][xX][eE]}"
 app_name="$(zenity --entry --title="Raptor Proton — Application name" \
-  --text="Name to show in the KDE application menu:" --entry-text="$default_name" 2>/dev/null)" || exit 0
+  --text="Name to show in the application menu:" --entry-text="$default_name" 2>/dev/null)" || exit 0
 [[ -n "$app_name" ]] || exit 0
 
 category="$(zenity --list --radiolist --title="Raptor Proton — Application category" \
-  --text="Choose where this application belongs in the KDE menu." \
+  --text="Choose where this application belongs in the menu." \
   --column="" --column="Menu section" TRUE "Game" FALSE "Utility" 2>/dev/null)" || exit 0
 [[ "$category" == "Game" || "$category" == "Utility" ]] || exit 0
 
@@ -464,12 +464,12 @@ os.chmod(path, 0o644)
 print(path)
 PY
 command -v update-desktop-database >/dev/null 2>&1 && update-desktop-database "$desktop_dir" >/dev/null 2>&1 || true
-# Refresh the KDE application cache in the background rather than blocking the installer.
+# Refresh the application cache in the background rather than blocking the installer.
 if command -v kbuildsycoca6 >/dev/null 2>&1; then
   kbuildsycoca6 --noincremental >/dev/null 2>&1 &
 fi
 command -v notify-send >/dev/null 2>&1 && notify-send --app-name="Raptor Proton" \
-  "Added to KDE applications" "$app_name is now listed under $category."
+  "Added to applications" "$app_name is now listed under $category."
 REGISTER
 chmod 0755 /usr/bin/raptor-proton-register-apps
 
@@ -627,7 +627,7 @@ chmod 0755 /usr/bin/raptor-wine-associations
 cat <<'UNIT' > /usr/lib/systemd/user/raptor-wine-associations.service
 [Unit]
 Description=Set Raptor Wine as the default Windows executable handler
-After=plasma-plasmashell.service
+After=graphical-session.target
 PartOf=graphical-session.target
 
 [Service]
@@ -689,7 +689,7 @@ if command -v kdialog >/dev/null 2>&1; then
   action="$(kdialog --title="Raptor Proton" --menu="Choose an action" \
     launch "Launch a Windows app or game" \
     install "Install a Windows application" \
-    register "Add an installed app to the KDE menu")" || exit 0
+    register "Add an installed app to the menu")" || exit 0
 else
   action="$(zenity --list --radiolist --title="Raptor Proton" \
     --text="Choose what you want to do." \
@@ -726,8 +726,52 @@ MANAGER
 cat <<'PREFIX' > /usr/bin/raptor-proton-prefix-manager
 #!/usr/bin/env bash
 set -euo pipefail
-command -v kdialog >/dev/null 2>&1 || { echo 'KDialog is required.' >&2; exit 1; }
-command -v protontricks-launch >/dev/null 2>&1 || { kdialog --error 'Protontricks launcher is not installed.'; exit 1; }
+# Dialog backend: kdialog on Plasma, zenity elsewhere (Xfce). The Wine and
+# Proton managers already use this pattern; the prefix manager used to
+# hard-require kdialog and always exited 1 on a non-KDE desktop.
+if command -v kdialog >/dev/null 2>&1; then
+  DIALOG=kdialog
+elif command -v zenity >/dev/null 2>&1; then
+  DIALOG=zenity
+else
+  echo 'Raptor Proton: no graphical dialog (kdialog or zenity) is available.' >&2
+  exit 1
+fi
+dlg_error() {
+  if [[ "$DIALOG" == kdialog ]]; then kdialog --error "$1";
+  else zenity --error --title="Raptor Proton" --text="$1"; fi
+}
+dlg_msg() {
+  if [[ "$DIALOG" == kdialog ]]; then kdialog --msgbox "$1";
+  else zenity --info --title="Raptor Proton" --text="$1"; fi
+}
+dlg_pick() {
+  local prompt="$1"; shift
+  if [[ "$DIALOG" == kdialog ]]; then
+    kdialog --combobox "$prompt" "$@" --title 'Raptor Proton — choose prefix'
+  else
+    local args=()
+    for item in "$@"; do args+=(FALSE "$item"); done
+    zenity --list --radiolist --title="Raptor Proton — choose prefix" \
+      --text="$prompt" --column="" --column="Prefix" "${args[@]}" 2>/dev/null
+  fi
+}
+dlg_file() {
+  if [[ "$DIALOG" == kdialog ]]; then
+    kdialog --getopenfilename "$1" 'Windows programs (*.exe)' --title 'Choose installed program'
+  else
+    zenity --file-selection --title="Raptor Proton — Choose installed program" \
+      --filename="$1/" --file-filter="Windows programs | *.exe" 2>/dev/null
+  fi
+}
+dlg_name() {
+  if [[ "$DIALOG" == kdialog ]]; then
+    kdialog --inputbox "$1" "$2"
+  else
+    zenity --entry --title="Raptor Proton" --text="$1" --entry-text="$2" 2>/dev/null
+  fi
+}
+command -v protontricks-launch >/dev/null 2>&1 || { dlg_error 'Protontricks launcher is not installed.'; exit 1; }
 declare -a ids=()
 declare -A roots=()
 for root in "$HOME/.steam/steam/steamapps/compatdata" "$HOME/.local/share/Steam/steamapps/compatdata"; do
@@ -738,13 +782,13 @@ for root in "$HOME/.steam/steam/steamapps/compatdata" "$HOME/.local/share/Steam/
     if [[ -z "${roots[$id]:-}" ]]; then ids+=("$id"); roots[$id]="$prefix"; fi
   done
 done
-((${#ids[@]} > 0)) || { kdialog --msgbox 'No Steam/Proton prefixes were found.'; exit 0; }
-choice="$(kdialog --combobox 'Choose the Steam/Proton prefix:' "${ids[@]}" --title 'Raptor Proton — choose prefix')" || exit 0
+((${#ids[@]} > 0)) || { dlg_msg 'No Steam/Proton prefixes were found.'; exit 0; }
+choice="$(dlg_pick 'Choose the Steam/Proton prefix:' "${ids[@]}")" || exit 0
 [[ -n "$choice" ]] || exit 0
 prefix="${roots[$choice]}"
-exe="$(kdialog --getopenfilename "$prefix/drive_c" 'Windows programs (*.exe)' --title 'Choose installed program')" || exit 0
+exe="$(dlg_file "$prefix/drive_c")" || exit 0
 [[ -n "$exe" && -f "$exe" ]] || exit 0
-name="$(kdialog --inputbox 'Name shown in the application launcher:' "$(basename "$exe" .exe)")" || exit 0
+name="$(dlg_name 'Name shown in the application launcher:' "$(basename "$exe" .exe)")" || exit 0
 [[ -n "$name" ]] || exit 0
 safe="$(printf '%s' "$name" | tr -cd '[:alnum:] _.-' | sed 's/[[:space:]]\+/-/g')"
 dir="$HOME/.local/share/applications/raptor-proton-apps"
@@ -764,7 +808,7 @@ EOF
 chmod 0644 "$desktop"
 command -v update-desktop-database >/dev/null 2>&1 && update-desktop-database "$dir" >/dev/null 2>&1 || true
 command -v kbuildsycoca6 >/dev/null 2>&1 && kbuildsycoca6 --noincremental >/dev/null 2>&1 || true
-kdialog --msgbox "Added $name to the application launcher."
+dlg_msg "Added $name to the application launcher."
 PREFIX
 cat <<'PREFIXOPEN' > /usr/bin/raptor-proton-prefix-open
 #!/usr/bin/env bash
@@ -871,4 +915,4 @@ bash -n /usr/bin/raptor-wine-manager
 bash -n /usr/bin/raptor-proton-manager
 bash -n /usr/bin/raptor-proton-prefix-manager
 bash -n /usr/bin/raptor-proton-prefix-open
-echo "RAPTOR_WINE_READY: Wine plus UMU/Proton, installer registration and KDE application launchers"
+echo "RAPTOR_WINE_READY: Wine plus UMU/Proton, installer registration and application launchers"
