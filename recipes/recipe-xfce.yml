@@ -1,0 +1,274 @@
+# yaml-language-server: $schema=https://schema.blue-build.org/recipe-v1.json
+name: raptor-os-xfce
+description: Raptor OS (Xfce) — the old-PC image. Xfce on X11 for 4 GB machines, dated CPUs/GPUs, and Kepler cards that need the NVIDIA 470 driver. Same Raptor apps and gaming setup as the Plasma image, without the Plasma desktop.
+base-image: ghcr.io/ublue-os/bazzite
+# Pinned to Fedora 44. Bazzite moved its moving `stable` tag from Fedora 44 to Fedora 45 on
+# 2026-11-04, and on a Fedora 45 base `rpm-ostree` commands fail inside the image build
+# ("This system was not booted via libostree"), which broke every build. `stable-44` is the
+# last Fedora 44 build Bazzite published (2026-10-26). Moving to 45 is a separate, deliberate
+# change: the package modules need porting first.
+image-version: stable-44
+
+modules:
+  # ── Static files ─────────────────────────────────────────────────────────
+  # Only the desktop-agnostic files. The Plasma-only files from the main
+  # recipe (Flight Deck panel layout/theme, plasmarc, dolphinrc) are NOT
+  # staged here — Xfce does not use them, and the Xfce panel is stock.
+  - type: files
+    files:
+      # User service — must live in the user unit dir so it runs inside the
+      # login session (needed for GUI dialogs and correct env on X11).
+      - source: ../files/system_files/raptor-firstboot.service
+        destination: /usr/lib/systemd/user/raptor-firstboot.service
+      - source: ../files/system_files/raptor-app-choice.sh
+        destination: /usr/bin/raptor-app-choice.sh
+      - source: ../files/system_files/raptor-browser-choice.sh
+        destination: /usr/bin/raptor-browser-choice.sh
+      - source: ../files/system_files/raptor-chat-choice.sh
+        destination: /usr/bin/raptor-chat-choice.sh
+      # ── Audio: PipeWire low-latency gaming config ──────────────────────────
+      - source: ../files/system_files/99-raptor-pipewire-lowlatency.conf
+        destination: /etc/pipewire/pipewire.conf.d/99-raptor-lowlatency.conf
+      - source: ../files/system_files/99-raptor-pipewire-pulse-lowlatency.conf
+        destination: /etc/pipewire/pipewire-pulse.conf.d/99-raptor-pulse-lowlatency.conf
+      - source: ../files/system_files/99-raptor-wireplumber-alsa.conf
+        destination: /etc/wireplumber/wireplumber.conf.d/99-raptor-alsa.conf
+      - source: ../files/system_files/11-bluetooth-policy.conf
+        destination: /etc/wireplumber/wireplumber.conf.d/11-bluetooth-policy.conf
+      - source: ../files/system_files/raptor-audio-rt.conf
+        destination: /etc/security/limits.d/raptor-audio-rt.conf
+      - source: ../files/system_files/raptor-pipewire-restart.conf
+        destination: /etc/systemd/user/pipewire.service.d/raptor-restart.conf
+      - source: ../files/system_files/raptor-pipewire-restart.conf
+        destination: /etc/systemd/user/pipewire-pulse.service.d/raptor-restart.conf
+      - source: ../files/system_files/raptor-wireplumber-restart.conf
+        destination: /etc/systemd/user/wireplumber.service.d/raptor-restart.conf
+      - source: ../files/system_files/zram-generator.conf
+        destination: /etc/systemd/zram-generator.conf
+      # ── DNS: let systemd-resolved handle everything (ignores DHCP DNS) ─────
+      - source: ../files/system_files/91-raptor-dns.conf
+        destination: /etc/NetworkManager/conf.d/91-raptor-dns.conf
+      # ── WiFi reconnection hardening ────────────────────────────────────────
+      - source: ../files/system_files/91-raptor-network.conf
+        destination: /etc/NetworkManager/conf.d/91-raptor-network.conf
+      # ── WiFi reconnection hardening ────────────────────────────────────────
+      - source: ../files/system_files/raptor-suspend-resume-wifi.sh
+        destination: /etc/NetworkManager/dispatcher.d/99-raptor-wifi-resume
+      # ── Wine / Proton usability + fd limits ────────────────────────────────
+      - source: ../files/system_files/10-raptor-wine.conf
+        destination: /etc/environment.d/10-raptor-wine.conf
+      - source: ../files/system_files/raptor-nofile.conf
+        destination: /etc/systemd/system.conf.d/10-raptor-nofile.conf
+      - source: ../files/system_files/raptor-nofile.conf
+        destination: /etc/systemd/user.conf.d/10-raptor-nofile.conf
+      # ── CI-built Raptor application payloads ─────────────────────────
+      # CI builds and stages Raptor Music and custom Raptor Shroudly for every image.
+      # Local builds without those generated payloads safely skip their installers.
+      - source: ../files/staging
+        destination: /tmp/raptor-staging
+
+  # ── RPM packages ─────────────────────────────────────────────────────────
+  # Must run BEFORE the rpm-ostree module below. The base image ships tuned-ppd,
+  # which conflicts with power-profiles-daemon (both provide ppd-service), so it
+  # has to be removed before the install resolves. Tolerant of packages that the
+  # base image no longer ships. The Plasma removal runs here too, so the Plasma
+  # desktop is gone before Xfce and the 470 driver are installed.
+  - type: script
+    scripts:
+      - raptor-remove-packages/install.sh
+      - raptor-xfce-plasma-removal/install.sh
+
+  - type: rpm-ostree
+    install:
+      # System utilities
+      - fastfetch
+      - htop
+      - 7zip
+      - unzip
+      - curl
+      - wget
+      - jq
+      - zenity
+      - liberation-fonts
+      - power-profiles-daemon
+      # lm_sensors: `sensors` CLI, the last-resort fan/temperature source for
+      # Raptor Cortex when hwmon exposes no fan (2026-12-01). The app never
+      # runs sensors-detect; the package only provides the reader.
+      - lm_sensors
+
+      # ── Xfce desktop (X11-native) ──────────────────────────────────────────
+      # The core Xfce session: session manager, window manager, panel,
+      # desktop, file manager, settings, power manager, terminal,
+      # notifications, and the Whisker Menu (the Windows-style start menu).
+      # Listed explicitly (not the @xfce-desktop group) so the set is exact
+      # and a missing package fails loudly instead of silently changing
+      # the desktop. SDDM stays as the display manager — it works with any
+      # desktop, and the Plasma session files are removed so Xfce is the
+      # only login option (see raptor-xfce-setup).
+      - xfce4-session
+      - xfwm4
+      - xfce4-panel
+      - xfdesktop
+      - thunar
+      - thunar-volman
+      - xfce4-settings
+      - xfce4-power-manager
+      - xfce4-terminal
+      - xfce4-notifyd
+      - xfce4-appfinder
+      - xfce4-screensaver
+      - xfce4-whiskermenu-plugin
+      - xfce4-pulseaudio-plugin
+      - tumbler
+      - mousepad
+      - ristretto
+      # Xfce's own lightweight helpers: the panel's application finder and
+      # the Thunar archive plugin (so right-click Extract works in Thunar).
+      - thunar-archive-plugin
+      # GTK equivalents of the KDE apps the Plasma removal takes out:
+      # gnome-calculator replaces kcalc, and NetworkManager-applet provides
+      # nm-applet, the systray network icon plasma-nm used to supply.
+      - gnome-calculator
+      - NetworkManager-applet
+
+      # ── NVIDIA 470 legacy driver (Kepler / GTX 780) ────────────────────────
+      # The 470 driver is the only path to full 3D on Kepler: it can reclock
+      # the GPU, while Nouveau/NVK is stuck at boot clocks. It needs a native
+      # X11 session (no Wayland support) — Xfce provides that. Vendor EOL:
+      # no new features, security fixes only, and the akmod rebuilds on every
+      # kernel update (slow updates). Secure Boot needs the akmods key
+      # enrolled. Vulkan 1.2 only, so modern Proton/DXVK still won't run —
+      # Raptor Proton falls back to OpenGL-based Wine on these cards.
+      # Packages are from RPM Fusion nonfree (already enabled in the Bazzite
+      # base). Verified present for Fedora 44: akmod-nvidia-470xx 470.256.02.
+      - akmod-nvidia-470xx
+      - xorg-x11-drv-nvidia-470xx
+      - xorg-x11-drv-nvidia-470xx-cuda
+
+      # Desktop runtime libraries used by the Raptor application suite.
+      - gtk3
+      - webkit2gtk4.1
+      - libnotify
+      - nss
+      - libXtst
+      - at-spi2-core
+      - libsecret
+      - xdg-utils
+      - libdrm
+      - mesa-libgbm
+      - alsa-lib
+
+      # Media
+      - mpv
+      # yt-dlp + ffmpeg: Raptor Music's keyless playback engine (2026-12-01).
+      # YouTube audio is fetched via yt-dlp (no API key), and ffmpeg remuxes
+      # HLS streams (SoundCloud) into playable files.
+      - yt-dlp
+      - ffmpeg
+
+      # Gaming
+      - irqbalance
+      - gamemode
+      # vulkan-tools: provides `vulkaninfo`, which Raptor Proton uses to
+      # detect the GPU's Vulkan version and pick a compatible renderer
+      # (wined3d on Vulkan 1.2-only hardware, DXVK on 1.3+). Without it
+      # the detection falls back to reading ICD files, which can claim a
+      # higher version than the hardware actually supports.
+      - vulkan-tools
+      # Note: mangohud/goverlay are intentionally omitted from the RPM list.
+      # Bazzite's stable base now ships its own packaging of MangoHud
+      # (terra-mangohud), and installing Fedora's mangohud here conflicts with
+      # it on /usr/bin/mangoapp. The overlay therefore comes from the base
+      # image, and the GOverlay config GUI is installed as a Flatpak instead.
+      # Wine is NOT installed in the base image (2026-12-01, low-end round):
+      # the Wine stack (wine, wine-mono, the Gecko runtimes, winetricks,
+      # protontricks, umu-launcher) is offered in the first-run App Picker
+      # instead, so machines that never run Windows software don't carry it.
+      # Steam and Proton still work without it — they ship their own runtime.
+
+      # Python + GObject — required by Raptor GTK4/Adwaita apps
+      - python3
+      - python3-gobject
+      - gtk4
+      - libadwaita
+      # librsvg2: SVG gdk-pixbuf loader the Raptor Wallpaper gallery needs
+      # for its thumbnails (bundled wallpapers are SVG, 2026-12-01).
+      - librsvg2
+
+      # Theming — Qt6 only (for the Qt Raptor apps: Cortex, Music).
+      # kvantum styles Qt apps; kde-partitionmanager is a KDE app and is
+      # NOT installed on the Xfce image (use GNOME Disks / GParted from the
+      # picker instead). kvantum-qt5/qt5-qtbase are not installed anywhere:
+      # no Raptor app or base app uses Qt5.
+      - kvantum
+      - jetbrains-mono-fonts
+
+  # ── Flatpaks ─────────────────────────────────────────────────────────────
+  - type: default-flatpaks
+    configurations:
+      - notify: true
+        scope: system
+        # Core system tools only — everything else moved to firstboot app picker
+        install:
+          - net.davidotek.pupgui2
+        # No browser ships in the image on purpose — the default image stays as
+        # minimal as possible. All popular browsers (Firefox, Brave, Chromium,
+        # Chrome, Edge) are offered as downloads in the firstboot browser-choice
+        # dialog instead, keeping sizing/policy fully in the user's hands.
+
+  # ── Kernel boot arguments ─────────────────────────────────────────────────────
+  - type: kargs
+    kargs:
+      - transparent_hugepage=madvise
+
+  # ── Custom build scripts ──────────────────────────────────────────────────────
+  # Only the desktop-agnostic Raptor scripts. Plasma-only installers are NOT
+  # run here: raptor-hud (KDE Plasma shell theme/panel) and
+  # raptor-dolphin-stability (Dolphin is a KDE app; Thunar is the file manager
+  # on Xfce). The Raptor Wallpaper plasmoid files still land on the image —
+  # the wallpaper installer writes them unconditionally and its own self-check
+  # requires them — but with no Plasma to load them they sit inert, and the
+  # wallpaper app itself launches on Xfce but cannot set a wallpaper there:
+  # it only knows the Plasma paths (qdbus to plasmashell and
+  # plasma-apply-wallpaperimage). On Xfce, change the wallpaper from
+  # Xfce's own Desktop settings instead.
+  - type: script
+    scripts:
+      - raptor-xfce-setup/install.sh
+      - raptor-cortex/install.sh
+      - raptor-gpu-profile/install.sh
+      - raptor-gaming/install.sh
+      - raptor-update/install.sh
+      - raptor-wallpaper-manager/install.sh
+      - raptor-wine/install.sh
+      - raptor-cheatsheet/install.sh
+      - raptor-tasks/install.sh
+      - raptor-gaming-devices/install.sh
+      - raptor-hardware-fixes/install.sh
+      - raptor-music/install.sh
+      - shroudly-raptor/install.sh
+
+  # ── Systemd units ───────────────────────────────────────────────────────────
+  - type: systemd
+    system:
+      enabled:
+        - power-profiles-daemon.service
+        - raptor-gpu-profile.service
+        - raptor-bt-name.service
+      masked:
+        # systemd-oomd kills processes under memory pressure. Permanently
+        # disabled per user request (2026-11-18): the kernel OOM killer
+        # remains as the last resort, and ZRAM plus the Raptor memory
+        # tuning in raptor-gaming handle pressure instead. OOM stays off
+        # for gaming — it must never kill a game.
+        - systemd-oomd.service
+        # No DrKonqi mask here: DrKonqi is the KDE crash handler, and there
+        # is no Plasma/KDE crash popup on the Xfce image to suppress.
+    user:
+      enabled:
+        - raptor-firstboot.service
+        - raptor-wine-associations.service
+        - gamemoded.service
+
+  # Configure signature verification for the signed OCI image and installer.
+  - type: signing
