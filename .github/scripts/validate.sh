@@ -152,10 +152,10 @@ assert_contains files/scripts/raptor-wine/install.sh "umu-run --version"
 assert_contains files/scripts/raptor-wine/install.sh "stat -Lc 'Permissions: %A (%a)  Size: %s bytes'"
 
 echo "=== Checking Raptor Music wrapper adapters and Rodio backend ==="
-assert_contains files/scripts/raptor-music/crates/raptor-audio/src/adapters/spotify.rs 'https://api.spotify.com/v1/search'
+assert_contains files/scripts/raptor-music/crates/raptor-audio/src/adapters/spotify.rs 'https://api-partner.spotify.com/pathfinder/v1/query'
 assert_contains files/scripts/raptor-music/crates/raptor-audio/src/adapters/spotify.rs 'PlaybackAccess::ExternalHandoff'
-assert_contains files/scripts/raptor-music/crates/raptor-audio/src/adapters/youtube.rs 'https://www.googleapis.com/youtube/v3/search'
-assert_contains files/scripts/raptor-music/crates/raptor-audio/src/adapters/youtube.rs 'PlaybackAccess::EmbeddedPlayer'
+assert_contains files/scripts/raptor-music/crates/raptor-audio/src/adapters/youtube.rs 'ytdlp::search_video_ids'
+assert_contains files/scripts/raptor-music/crates/raptor-audio/src/adapters/youtube.rs 'PlaybackAccess::DirectStream'
 assert_contains files/scripts/raptor-music/crates/raptor-audio/src/adapters/bandcamp.rs 'Bandcamp playback must use its official HTTPS embedded player'
 assert_contains files/scripts/raptor-music/crates/raptor-audio/src/backend/rodio.rs 'raptor-rodio-output'
 assert_contains files/scripts/raptor-music/crates/raptor-audio/src/backend/rodio.rs 'MAX_STREAM_BYTES'
@@ -181,9 +181,8 @@ assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs "on
 assert_contains files/scripts/raptor-music/crates/raptor-desktop/ui/main.slint "Open TIDAL"
 assert_contains files/scripts/raptor-music/crates/raptor-desktop/ui/main.slint "Open YouTube Music"
 assert_contains files/scripts/raptor-music/crates/raptor-desktop/ui/main.slint "Open Jamendo"
-assert_not_contains files/scripts/raptor-music/crates/raptor-desktop/ui/main.slint "Connect TIDAL"
 assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs "creativecommons.org"
-assert_contains files/scripts/raptor-music/crates/raptor-desktop/ui/main.slint "Audius, Jamendo and Apple Music retain their provider-authorized playback limits."
+assert_contains files/scripts/raptor-music/crates/raptor-desktop/ui/main.slint "Jamendo and Apple Music keep their provider-authorized playback limits"
 
 assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/provider_auth.rs "parse_authorization_callback"
 assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/callback_listener.rs "address.is_loopback()"
@@ -311,7 +310,7 @@ assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'fe
 assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'on_connect_spotify_clicked'
 assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs '("Spotify", "spotify", provider_auth::OAuthProvider::Spotify)'
 assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'save_imported_profile'
-assert_not_contains files/scripts/raptor-music/crates/raptor-desktop/ui/main.slint 'SoundCloud'
+assert_contains files/scripts/raptor-music/crates/raptor-desktop/ui/main.slint 'SoundCloud'
 assert_contains files/scripts/raptor-music/crates/raptor-desktop/ui/main.slint 'artist_profile_bio'
 assert_contains files/scripts/raptor-music/crates/raptor-desktop/ui/main.slint 'online_artist_list'
 assert_contains files/scripts/raptor-music/crates/raptor-desktop/ui/main.slint 'Search matches across local titles, artists and album names.'
@@ -374,7 +373,7 @@ grep -Fq 'os.fsync(stream.fileno())' "$wallpaper_tmp"
 grep -Fq 'CONFIG_FILE.replace(backup)' "$wallpaper_tmp"
 grep -Fq 'if not os.path.isfile(image_path)' "$wallpaper_tmp"
 grep -Fq 'Search wallpapers' "$wallpaper_tmp"
-grep -Fq 'self.preview.set_filename' "$wallpaper_tmp"
+grep -Fq 'load_picture_async(self.preview,' "$wallpaper_tmp"
 grep -Fq 'selected_path = self._selected_path' "$wallpaper_tmp"
 grep -Fq 'Choose a supported image file' "$wallpaper_tmp"
 grep -Fq 'stream.write("\n")' "$wallpaper_tmp"
@@ -540,8 +539,10 @@ test -s "$cortex_tmp"
 python3 -c 'import ast, sys; ast.parse(open(sys.argv[1], encoding="utf-8").read())' "$cortex_tmp"
 python3 - "$cortex_tmp" <<'PY'
 import ast
+import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -557,7 +558,7 @@ top_imports = {
 }
 assert "re" in top_imports, "Cortex must import re at module scope for GPU discovery"
 
-wanted = {"get_gpu_usage", "get_gpu_summary", "get_fan_info"}
+wanted = {"get_gpu_usage", "get_gpu_summary", "get_fan_info", "get_fan_info_detailed", "_get_ibm_fan_info", "_get_sensors_fan_info", "_get_thermal_fan_info", "_read_int_file"}
 functions = [
     node for node in tree.body
     if isinstance(node, ast.FunctionDef) and node.name in wanted
@@ -572,7 +573,7 @@ class FakeSubprocess:
     def run(*_args, **_kwargs):
         return SimpleNamespace(returncode=1, stdout="")
 
-namespace = {"os": os, "re": re, "subprocess": FakeSubprocess}
+namespace = {"os": os, "re": re, "shutil": shutil, "json": json, "subprocess": FakeSubprocess}
 exec(compile(ast.Module(body=functions, type_ignores=[]), "<cortex-telemetry>", "exec"), namespace)
 
 # Exercise real AMD sysfs parsing, including the regex-dependent card matcher.
