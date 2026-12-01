@@ -1285,9 +1285,9 @@ assert_contains files/system_files/xfwm4.xml 'name="titleless_maximize" type="bo
 assert_contains files/system_files/thunar.xml 'name="misc-single-click" type="bool" value="false"'
 # The two workflows: Plasma builds recipe.yml, Xfce builds recipe-xfce.yml,
 # each with its own image tag and the same quality gates.
-assert_contains .github/workflows/build-plasma.yml "name: Build Plasma ISO"
+assert_contains .github/workflows/build-plasma.yml "name: Update Plasma"
 assert_contains .github/workflows/build-plasma.yml "recipe: recipe.yml"
-assert_contains .github/workflows/build-xfce.yml "name: Build Xfce ISO"
+assert_contains .github/workflows/build-xfce.yml "name: Update Xfce"
 assert_contains .github/workflows/build-xfce.yml "recipe: recipe-xfce.yml"
 assert_contains .github/workflows/build-xfce.yml 'REPO = "raptor-os-xfce"'
 assert_contains .github/workflows/build-xfce.yml "raptor-os-xfce:"
@@ -1303,6 +1303,6 @@ test ! -e .github/workflows/build.yml
 # Changelog and README carry the Xfce image.
 assert_contains changelog.md "### Raptor OS (Xfce) — the old-PC image"
 assert_contains README.md "Raptor OS (Xfce) — the old-PC image"
-assert_contains README.md "Build Plasma ISO"
-assert_contains README.md "Build Xfce ISO"
+assert_contains README.md "Update Plasma"
+assert_contains README.md "Update Xfce"
 echo "Raptor OS (Xfce) checks passed."
