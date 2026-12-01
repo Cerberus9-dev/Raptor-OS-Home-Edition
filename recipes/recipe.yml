@@ -210,6 +210,10 @@ modules:
   - type: kargs
     kargs:
       - transparent_hugepage=madvise
+      # Let the motherboard Super I/O fan drivers (nct6775, it87) claim the
+      # I/O region ACPI also lists. Without this they refuse to bind with a
+      # resource conflict and Cortex shows no fan RPM on most desktops.
+      - acpi_enforce_resources=lax
 
   # ── Custom build scripts ──────────────────────────────────────────────────────
   - type: script
