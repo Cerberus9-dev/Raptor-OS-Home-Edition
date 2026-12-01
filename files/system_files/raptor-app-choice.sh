@@ -217,8 +217,10 @@ fi
 # (flatpak remote-info), so a wrong or delisted ID is reported by name instead
 # of silently breaking the batch.
 # Not listed here because the base image already ships them: Ark, KCalc, mpv,
-# Protontricks, ProtonUp-Qt, Wine, Steam.
+# ProtonUp-Qt, Steam.
 # Browsers live in raptor-browser-choice.sh; Vesktop in raptor-chat-choice.sh.
+# Wine is listed below as an installable option — it is no longer in the base
+# image (2026-12-01, low-end round).
 APP_CATALOGUE=(
     # Communication
     "Communication|Telegram|org.telegram.desktop|Fast, secure messaging"
@@ -300,6 +302,7 @@ APP_CATALOGUE=(
     "Audio & Players|EasyEffects|com.github.wwmm.easyeffects|EQ, bass boost and noise reduction"
     "Audio & Players|Helvum|org.pipewire.Helvum|PipeWire audio patchbay"
     # Game Launchers & Compatibility
+    "Gaming|Wine|rpm:wine wine-mono mingw32-wine-gecko mingw64-wine-gecko winetricks protontricks umu-launcher|Run Windows apps and games — Steam and Proton still work without it, they ship their own runtime; includes Protontricks and umu-launcher — reboot required"
     "Gaming|Heroic Games Launcher|com.heroicgameslauncher.hgl|Epic, GOG and Amazon games"
     "Gaming|Lutris|net.lutris.Lutris|Launcher for Wine games and emulators"
     "Gaming|Bottles|com.usebottles.bottles|Windows apps and games in isolated Wine bottles"
@@ -378,6 +381,7 @@ APP_CATALOGUE=(
     "Fun & Reading|Tuba|dev.geopjr.Tuba|Mastodon client"
     "Fun & Reading|Cavalier|org.nickvision.cavalier|Audio visualiser"
 )
+
 
 # ── Build zenity argument list (sorted by category, then name) ─────────────────
 declare -A SEEN_ID

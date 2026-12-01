@@ -1,0 +1,39 @@
+# Raptor OS — Windows-like window behaviour defaults.
+#
+# Staged to /etc/xdg/kwinrc (system defaults) and /etc/skel/.config/kwinrc
+# (new-user skeleton), so these are active from the first login with no
+# user action. A user can change any of them in System Settings afterwards;
+# their own ~/.config/kwinrc always wins over this file.
+#
+# Scope is the windowing only: title-bar buttons, snapping, and window
+# behaviour. The panel and the app launcher are untouched — still Plasma's
+# own defaults.
+#
+# Every key below is a real KWin key, taken from KWin's own kwinrc format
+# (kwinrc [Windows] and [org.kde.kdecoration2]). No decoration library or
+# theme is set here: the Raptor HUD owns those at first login (Aurorae
+# RaptorOS), and setting them here would fight it.
+
+[org.kde.kdecoration2]
+# Windows-style title-bar buttons: the app menu on the left, minimize,
+# maximize, and close on the right. (Breeze's default is MS on the left
+# and HIAX on the right — the help and on-all-desktops buttons go.)
+ButtonsOnLeft=M
+ButtonsOnRight=IAX
+
+[Windows]
+# Dragging a window to a screen edge or corner snaps it to that half or
+# quarter, and windows snap to each other and to screen edges while dragging.
+BorderSnapZone=10
+WindowSnapZone=10
+CenterSnapZone=0
+SnapOnlyWhenOverlapping=false
+# Screen-edge tiling: dragging to the top edge maximizes, dragging to a
+# side or corner tiles.
+ElectricBorderMaximize=true
+ElectricBorderTiling=true
+# Windows-style focus and title-bar behaviour: click to focus, double-click
+# the title bar to maximize, and maximized windows keep their title bar.
+FocusPolicy=ClickToFocus
+TitlebarDoubleClickCommand=Maximize
+BorderlessMaximizedWindows=false
