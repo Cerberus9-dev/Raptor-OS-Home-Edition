@@ -94,6 +94,16 @@ assert_contains recipes/recipe.yml "- drkonqi-coredump-processor@.service"
 assert_not_contains files/scripts/raptor-hud/install.sh "AlwaysDirectly"
 assert_not_contains files/scripts/raptor-hud/install.sh "mask --now drkonqi.service"
 assert_contains files/system_files/99-raptor-wireplumber-alsa.conf "resample.quality                = 10"
+# Bluetooth headsets stay on A2DP (2026-12-01): the auto-switch to the
+# low-quality HSP/HFP profile used to get stuck until reconnect. Both sides
+# of the switch must be off — PipeWire's bluez5.autoswitch-profile and
+# WirePlumber's bluetooth.autoswitch-to-headset-profile.
+assert_contains files/system_files/99-raptor-wireplumber-alsa.conf "bluez5.autoswitch-profile = false"
+assert_not_contains files/system_files/99-raptor-wireplumber-alsa.conf "bluez5.autoswitch-profile = true"
+assert_contains files/system_files/99-raptor-wireplumber-alsa.conf "bluez5.enable-sbc-xq      = true"
+assert_contains files/system_files/99-raptor-wireplumber-alsa.conf "bluez5.enable-msbc        = true"
+assert_contains files/system_files/11-bluetooth-policy.conf "bluetooth.autoswitch-to-headset-profile = false"
+assert_contains recipes/recipe.yml "11-bluetooth-policy.conf"
 assert_contains files/scripts/raptor-gaming/install.sh "org.mozilla.firefox/.mozilla/firefox"
 assert_contains files/scripts/raptor-gaming/install.sh "flatpak run com.brave.Browser"
 assert_not_contains files/scripts/raptor-gaming/install.sh "ln -sf /dev/null /etc/systemd/system/ModemManager.service"
@@ -107,13 +117,17 @@ for marker in "cat << 'BRAVELAUNCHER'" "cat << 'TRIMMER'" 'echo "GAMING_READY'; 
     fi
 done
 
-echo "=== Checking normal Wine + optional Proton integration ==="
-assert_contains recipes/recipe.yml "- wine"
-assert_contains recipes/recipe.yml "- wine-mono"
-assert_contains recipes/recipe.yml "- mingw32-wine-gecko"
-assert_contains recipes/recipe.yml "- mingw64-wine-gecko"
-assert_contains recipes/recipe.yml "- winetricks"
-assert_contains recipes/recipe.yml "- umu-launcher"
+echo "=== Checking Wine moved to the App Picker (low-end round, 2026-12-01) ==="
+# The Wine stack is no longer in the base image: it lives in the first-run
+# App Picker instead, so machines that never run Windows software don't carry
+# it. Steam and Proton are unaffected — they ship their own runtime.
+assert_not_contains recipes/recipe.yml "- wine"
+assert_not_contains recipes/recipe.yml "- wine-mono"
+assert_not_contains recipes/recipe.yml "- mingw32-wine-gecko"
+assert_not_contains recipes/recipe.yml "- mingw64-wine-gecko"
+assert_not_contains recipes/recipe.yml "- winetricks"
+assert_not_contains recipes/recipe.yml "- umu-launcher"
+assert_contains files/system_files/raptor-app-choice.sh "rpm:wine wine-mono mingw32-wine-gecko mingw64-wine-gecko winetricks protontricks umu-launcher"
 assert_contains files/scripts/raptor-wine/install.sh "exec wine"
 assert_contains files/scripts/raptor-wine/install.sh 'umu-run "${launch_command[@]}"'
 assert_contains files/scripts/raptor-wine/install.sh 'umu-run ""'
@@ -1099,3 +1113,43 @@ assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/provider_au
 assert_contains files/scripts/raptor-music/crates/raptor-desktop/Cargo.toml 'sha2 = "0.10"'
 assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/provider_auth.rs 'RAPTOR_GOOGLE_CLIENT_ID'
 echo "Raptor Music provider authorization foundation contracts passed."
+
+echo "=== Checking Windows-like window behaviour defaults ==="
+# Shipped as default config files (2026-12-01): KWin and KDE defaults staged
+# to /etc/xdg (system defaults) and /etc/skel (new-user skeleton), so the
+# behaviour is in place from the first login. Scope is the windowing only —
+# no taskbar or Start-style launcher, and no installer or first-boot script.
+assert_contains recipes/recipe.yml "raptor-windows-kwinrc"
+assert_contains recipes/recipe.yml "/etc/xdg/kwinrc"
+assert_contains recipes/recipe.yml "/etc/skel/.config/kwinrc"
+assert_contains recipes/recipe.yml "raptor-windows-kdeglobals"
+assert_contains recipes/recipe.yml "/etc/xdg/kdeglobals"
+assert_contains recipes/recipe.yml "/etc/skel/.config/kdeglobals"
+assert_not_contains recipes/recipe.yml "raptor-windows-desktop"
+assert_contains files/system_files/raptor-windows-kwinrc "ButtonsOnLeft=M"
+assert_contains files/system_files/raptor-windows-kwinrc "ButtonsOnRight=IAX"
+assert_contains files/system_files/raptor-windows-kwinrc "BorderSnapZone=10"
+assert_contains files/system_files/raptor-windows-kwinrc "WindowSnapZone=10"
+assert_contains files/system_files/raptor-windows-kwinrc "CenterSnapZone=0"
+assert_contains files/system_files/raptor-windows-kwinrc "SnapOnlyWhenOverlapping=false"
+assert_contains files/system_files/raptor-windows-kwinrc "ElectricBorderMaximize=true"
+assert_contains files/system_files/raptor-windows-kwinrc "ElectricBorderTiling=true"
+assert_contains files/system_files/raptor-windows-kwinrc "FocusPolicy=ClickToFocus"
+assert_contains files/system_files/raptor-windows-kwinrc "TitlebarDoubleClickCommand=Maximize"
+assert_contains files/system_files/raptor-windows-kwinrc "BorderlessMaximizedWindows=false"
+assert_contains files/system_files/raptor-windows-kdeglobals "SingleClick=false"
+# The staged kwinrc must not set the decoration library or theme: the Raptor
+# HUD owns those at first login (Aurorae RaptorOS), and setting them here
+# would fight it.
+assert_not_contains files/system_files/raptor-windows-kwinrc "library="
+assert_not_contains files/system_files/raptor-windows-kwinrc "theme="
+# The staged kdeglobals keeps Bazzite's desktop preset keys verbatim, so
+# staging the file does not drop the base fonts, look-and-feel, update
+# restriction or Konsole profile.
+assert_contains files/system_files/raptor-windows-kdeglobals "LookAndFeelPackage=com.valve.vapor.desktop"
+assert_contains files/system_files/raptor-windows-kdeglobals "kcm_updates=false"
+assert_contains files/system_files/raptor-windows-kdeglobals "font=Noto Sans,10,-1,5,50,0,0,0,0,0"
+assert_contains files/system_files/raptor-windows-kdeglobals "fixed=Fira Code,10,-1,5,50,0,0,0,0,0"
+assert_contains files/system_files/raptor-windows-kdeglobals "DefaultProfile=Vapor.profile"
+assert_contains changelog.md "### Windows-like window behaviour"
+echo "Windows-like window behaviour defaults checks passed."
