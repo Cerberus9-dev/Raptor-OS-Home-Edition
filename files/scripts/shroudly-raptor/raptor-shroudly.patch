@@ -1,5 +1,18 @@
+diff --git a/app/layout.js b/app/layout.js
+index c448c95..469b81b 100644
+--- a/app/layout.js
++++ b/app/layout.js
+@@ -2,7 +2,7 @@ import './globals.css'
+ import { LanguageProvider } from '@/contexts/LanguageContext'
+ 
+ export const metadata = {
+-  title: 'Shroudly - Unseen. Unstoppable.',
++  title: 'Raptor Shroudly - Unseen. Unstoppable.',
+   description: 'Advanced DPI Bypass Technology by Codeshare Technology Ltd',
+ }
+ 
 diff --git a/app/page.js b/app/page.js
-index a7b1429..ba18560 100644
+index a7b1429..2eaa6c7 100644
 --- a/app/page.js
 +++ b/app/page.js
 @@ -35,6 +35,7 @@ function Footer({ t }) {
@@ -10,6 +23,28 @@ index a7b1429..ba18560 100644
      </footer>
    );
  }
+@@ -147,7 +148,7 @@ export default function Home() {
+         </div>
+         <div className="min-w-0 flex-1">
+           <div className="flex min-w-0 items-baseline gap-2">
+-            <h1 className="text-[15px] font-semibold leading-tight tracking-tight" style={{ color: 'var(--text)' }}>Shroudly</h1>
++            <h1 className="text-[15px] font-semibold leading-tight tracking-tight" style={{ color: 'var(--text)' }}>Raptor Shroudly</h1>
+             {version && (
+               <span className="num truncate text-[11px]" dir="ltr" style={{ color: 'var(--text-faint)' }}>v{version}</span>
+             )}
+diff --git a/components/TitleBar.js b/components/TitleBar.js
+index 958be94..418f5c5 100644
+--- a/components/TitleBar.js
++++ b/components/TitleBar.js
+@@ -29,7 +29,7 @@ export default function TitleBar() {
+       }}
+     >
+       <span className="select-none text-[12px] font-semibold tracking-wide" style={{ color: 'var(--text-dim)' }}>
+-        Shroudly
++        Raptor Shroudly
+       </span>
+     </div>
+   );
 diff --git a/core/src/main.c b/core/src/main.c
 index 38192b5..0674c64 100644
 --- a/core/src/main.c
@@ -312,9 +347,131 @@ index bfc6e71..10a85b1 100644
    }
  
 diff --git a/electron/main.js b/electron/main.js
-index b8a07c5..aa9660d 100644
+index b8a07c5..7dbf10c 100644
 --- a/electron/main.js
 +++ b/electron/main.js
+@@ -351,7 +351,7 @@ function securityBlocked(info, { quiet = false } = {}) {
+     securityTold.add(info.part);
+     const s = tr();
+     const sure = info.certain !== false;
+-    notify('Shroudly', info.part === 'advanced' ? (sure ? s.notifySecurityAdvanced : s.notifySecurityAdvancedMaybe)
++    notify('Raptor Shroudly', info.part === 'advanced' ? (sure ? s.notifySecurityAdvanced : s.notifySecurityAdvancedMaybe)
+       : (sure ? s.notifySecurityEngine : s.notifySecurityEngineMaybe));
+   }
+   if (engine) {
+@@ -411,18 +411,18 @@ function saveLogs() {
+  * from a program without a window (Wayland), the window opens on the Logs
+  * panel, whose button can, and the notification says so. */
+ function trayCopyLogs(s) {
+-  if (copyLogs().ok) { notify('Shroudly', s.notifyLogsCopied); return; }
++  if (copyLogs().ok) { notify('Raptor Shroudly', s.notifyLogsCopied); return; }
+   showWindow();
+   toWindow('ui:navigate', 'logs');
+-  notify('Shroudly', s.notifyLogsCopyFailed);
++  notify('Raptor Shroudly', s.notifyLogsCopyFailed);
+ }
+ 
+ /* From the tray: saved, the file shown in the file manager and named in a
+  * notification. */
+ function traySaveLogs(s) {
+   const r = saveLogs();
+-  if (r.ok) notify('Shroudly', String(s.notifyLogsSaved || '').replace('{file}', r.name).replace('{folder}', r.folder));
+-  else notify('Shroudly', s.notifyLogsSaveFailed);
++  if (r.ok) notify('Raptor Shroudly', String(s.notifyLogsSaved || '').replace('{file}', r.name).replace('{folder}', r.folder));
++  else notify('Raptor Shroudly', s.notifyLogsSaveFailed);
+ }
+ 
+ /* ── tray + status ───────────────────────────────────────────────────────── */
+@@ -532,7 +532,7 @@ function rebuildTrayMenu(active = trayActive) {
+     { label: s.trayQuit, click: () => { app.isQuitting = true; shutdownAndQuit(); } },
+   ]);
+   tray.setContextMenu(menu);
+-  tray.setToolTip(`Shroudly — ${state}`);
++  tray.setToolTip(`Raptor Shroudly — ${state}`);
+   // Only when it changes: a new image makes some Linux panels redraw the
+   // whole icon.
+   const look = !!active;
+@@ -722,7 +722,7 @@ async function releaseWindow(reason) {
+   win.destroy();
+   if (reason === 'idle' && wasOnScreen && !idleNoticeShown) {
+     idleNoticeShown = true;
+-    notify('Shroudly', trayWanted() ? (process.platform === 'darwin' ? tr().trayMinimizedMac : tr().trayMinimized) : tr().trayHiddenRunning);
++    notify('Raptor Shroudly', trayWanted() ? (process.platform === 'darwin' ? tr().trayMinimizedMac : tr().trayMinimized) : tr().trayHiddenRunning);
+   }
+ }
+ 
+@@ -796,7 +796,7 @@ async function createWindow({ show = true, minimised = false, quiet = false } =
+       spellcheck: false,
+     },
+     icon: trayIconPath(),
+-    title: `Shroudly — ${tr().tagline}`,
++    title: `Raptor Shroudly — ${tr().tagline}`,
+     // Native window buttons drawn over our own title bar (components/TitleBar):
+     // traffic lights on macOS, the system caption buttons on Windows/Linux.
+     ...(process.platform === 'darwin'
+@@ -905,7 +905,7 @@ async function createWindow({ show = true, minimised = false, quiet = false } =
+       // notification centre. macOS has a menu bar where the others have a tray.
+       if (!store.get('closeToldInTray', false)) {
+         try { store.set('closeToldInTray', true); } catch {}
+-        notify('Shroudly', trayWanted() ? (process.platform === 'darwin' ? tr().trayMinimizedMac : tr().trayMinimized) : tr().trayHiddenRunning);
++        notify('Raptor Shroudly', trayWanted() ? (process.platform === 'darwin' ? tr().trayMinimizedMac : tr().trayMinimized) : tr().trayHiddenRunning);
+       }
+     }
+   });
+@@ -1002,7 +1002,7 @@ async function safeStart({ user = false } = {}) {
+     broadcastStatus(true);
+     // Started, but browsers are not going through it yet: said so, not "on".
+     const routed = !notRouting();
+-    notify('Shroudly', routed ? tr().trayStarted : tr().notifyStartedNotRouted);
++    notify('Raptor Shroudly', routed ? tr().trayStarted : tr().notifyStartedNotRouted);
+     syncPresence();
+     if (user) advancedProtection.started().catch(() => {});
+     // Whether this network blocks what the installed apps need, before they
+@@ -1045,7 +1045,7 @@ async function safeStop({ user = false } = {}) {
+     await advancedProtection.stopped({ user });
+     await engine.stop({ user });
+     broadcastStatus(false);
+-    notify('Shroudly', tr().trayStopped);
++    notify('Raptor Shroudly', tr().trayStopped);
+     syncPresence();
+     return { success: true };
+   } catch (e) {
+@@ -1101,7 +1101,7 @@ function setAutoStart(enable, exe = launcherPath()) {
+       const q = (a) => `"${String(a).replace(/(["`$\\])/g, '\\$1')}"`;
+       fs.mkdirSync(dir, { recursive: true });
+       fs.writeFileSync(file,
+-        `[Desktop Entry]\nType=Application\nName=Shroudly\nExec=${q(exe)} ${AUTOSTART_ARG}\nX-GNOME-Autostart-enabled=true\n`);
++        `[Desktop Entry]\nType=Application\nName=Raptor Shroudly\nExec=${q(exe)} ${AUTOSTART_ARG}\nX-GNOME-Autostart-enabled=true\n`);
+     } else if (fs.existsSync(file)) {
+       fs.unlinkSync(file);
+     }
+@@ -1142,7 +1142,7 @@ function windowsStartupOff() {
+ function setAppMenu() {
+   if (process.platform !== 'darwin') { Menu.setApplicationMenu(null); return; }
+   const s = tr();
+-  Menu.setApplicationMenu(Menu.buildFromTemplate([{ label: 'Shroudly', submenu: [
++  Menu.setApplicationMenu(Menu.buildFromTemplate([{ label: 'Raptor Shroudly', submenu: [
+     { role: 'about', label: s.menuAbout }, { type: 'separator' },
+     { role: 'hide', label: s.menuHide }, { role: 'hideOthers', label: s.menuHideOthers }, { role: 'unhide', label: s.menuShowAll },
+     { type: 'separator' }, { role: 'quit', label: s.quitApp },
+@@ -1399,7 +1399,7 @@ app.whenReady().then(async () => {
+     // install that asks for a password (a Linux package) or an
+     // administrator's permission (Windows, installed for everyone), which
+     // only the button starts.
+-    notify: (version, kind) => notify('Shroudly', (kind === 'password' ? tr().notifyUpdatePassword : kind === 'admin' ? tr().notifyUpdateAdmin : tr().notifyUpdateReady).replace('{version}', version)),
++    notify: (version, kind) => notify('Raptor Shroudly', (kind === 'password' ? tr().notifyUpdatePassword : kind === 'admin' ? tr().notifyUpdateAdmin : tr().notifyUpdateReady).replace('{version}', version)),
+     // macOS, Applications not this account's to change: what the password
+     // dialog says it is for.
+     adminPrompt: (version) => tr().updAdminPrompt.replace('{version}', version),
+@@ -1541,7 +1541,7 @@ app.whenReady().then(async () => {
+       && !(engine.advice.security && engine.advice.security.part === 'engine'),
+     start: () => safeStart(),
+     log: addLog,
+-    onFirst: () => notify('Shroudly', tr().notifyProtectionRetrying),
++    onFirst: () => notify('Raptor Shroudly', tr().notifyProtectionRetrying),
+   });
+   keeper.begin();
+   startedUp = true;
 @@ -1727,7 +1727,7 @@ ipcMain.handle('advanced:start', async () => {
  ipcMain.handle('advanced:stop', async () => {
    advancedProtection.offByHand();
@@ -379,6 +536,15 @@ index b8a07c5..aa9660d 100644
    announceLater();
    // Another program's proxy for programs that points at nothing any more
    // (app-env.js _gone): set over, and said once.
+@@ -2487,7 +2514,7 @@ let autoLatest = null;
+ const WINDOW_ONLY = ['autoSecurityAdvanced', 'autoSiteUnreachable'];
+ function autoTell(id, params = {}) {
+   const text = String(tr()[id] || '').replace(/\{(\w+)\}/g, (m, k) => (params[k] != null ? String(params[k]) : m));
+-  if (text && !WINDOW_ONLY.includes(id)) notify('Shroudly', text);
++  if (text && !WINDOW_ONLY.includes(id)) notify('Raptor Shroudly', text);
+   const n = { id, params, at: Date.now() };
+   if (!STUDIO_LINES.includes(id)) autoLatest = n;
+   toWindow('auto:notice', n);
 @@ -2879,6 +2906,9 @@ async function startAdvanced() {
      let rival = [];
      try { rival = await Rivals.running(); } catch {}
@@ -389,3 +555,806 @@ index b8a07c5..aa9660d 100644
      const r = await advanced.start(ttl, opts);
      addLog('success', 'Advanced mode enabled');
      // Running: an antivirus block told earlier is over.
+diff --git a/locales/en.json b/locales/en.json
+index 51c0abc..af48851 100644
+--- a/locales/en.json
++++ b/locales/en.json
+@@ -14,14 +14,14 @@
+   "notWorkingYet": "Not working yet",
+   "accentSwatch": "Accent colour {n} of {total}",
+   "moveToAppsBtn": "Move to Applications",
+-  "moveToAppsBody": "Shroudly is running from its disk image or the Downloads folder. In Applications it can start when you log in and update itself.",
+-  "moveToAppsTitle": "Move Shroudly to Applications",
+-  "ownProxyBody": "This network sends everything through its own proxy, which Shroudly cannot use. Press “Stop protection” to put it back.",
++  "moveToAppsBody": "Raptor Shroudly is running from its disk image or the Downloads folder. In Applications it can start when you log in and update itself.",
++  "moveToAppsTitle": "Move Raptor Shroudly to Applications",
++  "ownProxyBody": "This network sends everything through its own proxy, which Raptor Shroudly cannot use. Press “Stop protection” to put it back.",
+   "ownProxyTitle": "Not working on this network",
+-  "noInternetBody": "This network has no internet right now. Shroudly carries on by itself when it is back.",
++  "noInternetBody": "This network has no internet right now. Raptor Shroudly carries on by itself when it is back.",
+   "nationalOnlyTitle": "Only this country's network works",
+   "nationalOnlyShort": "National network only",
+-  "nationalOnlyBody": "The connection to the rest of the world is cut; sites inside the country still open. No app or VPN gets past that. Shroudly carries on by itself when it is back.",
++  "nationalOnlyBody": "The connection to the rest of the world is cut; sites inside the country still open. No app or VPN gets past that. Raptor Shroudly carries on by itself when it is back.",
+   "nationalOnlyHelp": "What can still help",
+   "noInternet": "No internet",
+   "dpiBypassRunning": "Blocked sites open as usual",
+@@ -34,10 +34,10 @@
+   "protectionStarted": "Protection started",
+   "protectionStopped": "Protection stopped",
+   "startFailed": "Could not start protection",
+-  "startFailedBody": "Shroudly could not turn protection on. It keeps trying by itself; if it still does not work, press “{repair}”.",
+-  "startBlockedBySecurity": "Your antivirus blocked Shroudly's engine",
++  "startFailedBody": "Raptor Shroudly could not turn protection on. It keeps trying by itself; if it still does not work, press “{repair}”.",
++  "startBlockedBySecurity": "Your antivirus blocked Raptor Shroudly's engine",
+   "stopFailed": "Could not stop protection",
+-  "desktopOnly": "Open Shroudly from the desktop app to use this.",
++  "desktopOnly": "Open Raptor Shroudly from the desktop app to use this.",
+   "download": "Download",
+   "upload": "Upload",
+   "connections": "Connections",
+@@ -47,7 +47,7 @@
+   "uptime": "Uptime",
+   "statsInactiveHint": "Start protection to see live traffic.",
+   "onlineNow": "Online now",
+-  "onlineNowDesc": "People using Shroudly right now, worldwide",
++  "onlineNowDesc": "People using Raptor Shroudly right now, worldwide",
+   "language": "Language",
+   "appearance": "Appearance",
+   "accentColour": "Accent colour",
+@@ -78,28 +78,28 @@
+   "lastResortNotYet": "Tor (about 20 MB) is fetched the first time a site needs it, or now if you expect your connection to the world to be cut.",
+   "appSection": "Application",
+   "startOnBoot": "Start at sign-in",
+-  "startOnBootDesc": "Launch Shroudly automatically when you sign in to your computer",
+-  "startOnBootRefused": "Your system did not let Shroudly start at sign-in. The “{logs}” tab says why.",
++  "startOnBootDesc": "Launch Raptor Shroudly automatically when you sign in to your computer",
++  "startOnBootRefused": "Your system did not let Raptor Shroudly start at sign-in. The “{logs}” tab says why.",
+   "minimizeToTray": "Minimize to tray",
+   "minimizeToTrayDesc": "Keep running in the system tray when the window is closed",
+   "minimizeToTrayDescMac": "Keep running in the menu bar (top right of the screen) when the window is closed",
+   "minimizeToTrayMac": "Keep running in the menu bar",
+   "showTrayIcon": "Show icon in the notification area",
+   "showTrayIconMac": "Show icon in the menu bar",
+-  "showTrayIconDesc": "When off, Shroudly keeps running in the background with no icon (none in the menu bar on macOS either). Start Shroudly again to open its window.",
++  "showTrayIconDesc": "When off, Raptor Shroudly keeps running in the background with no icon (none in the menu bar on macOS either). Start Raptor Shroudly again to open its window.",
+   "showNotifications": "Show notifications",
+-  "showNotificationsDesc": "Shroudly's system notifications: protection started or stopped, what it fixed by itself, updates",
++  "showNotificationsDesc": "Raptor Shroudly's system notifications: protection started or stopped, what it fixed by itself, updates",
+   "askByItself": "Ask for permission by itself",
+-  "askByItselfDesc": "When a site or app needs Advanced mode or Microsoft Store apps, Shroudly asks for your computer's permission on its own. Turned off, it never does: it tells you, and you turn the mode on in Settings.",
++  "askByItselfDesc": "When a site or app needs Advanced mode or Microsoft Store apps, Raptor Shroudly asks for your computer's permission on its own. Turned off, it never does: it tells you, and you turn the mode on in Settings.",
+   "shareOnlineCount": "Count me in the live total",
+-  "shareOnlineCountDesc": "Sends a random number that changes every launch, so the app can show how many copies are running. It is only sent while protection is on, so it travels the same protected path as the rest of your traffic. Turn it off if you would rather your network saw nothing from Shroudly at all.",
++  "shareOnlineCountDesc": "Sends a random number that changes every launch, so the app can show how many copies are running. It is only sent while protection is on, so it travels the same protected path as the rest of your traffic. Turn it off if you would rather your network saw nothing from Raptor Shroudly at all.",
+   "restartToApply": "Changes apply right away; protection restarts for a moment.",
+   "routing": "Routing",
+   "routeListed": "Only listed sites",
+   "routeAll": "All sites (recommended)",
+-  "routeListedDesc": "Only the sites below go through Shroudly; everything else connects directly and uses your provider’s DNS. Choose this if you want the smallest possible footprint.",
+-  "routeAllDesc": "Every site goes through Shroudly and gets its encrypted DNS, so a blocked site works without you having to name it first. Connections that are not blocked are passed straight through untouched, so your speed stays the same.",
+-  "siteListLabel": "Sites routed through Shroudly",
++  "routeListedDesc": "Only the sites below go through Raptor Shroudly; everything else connects directly and uses your provider’s DNS. Choose this if you want the smallest possible footprint.",
++  "routeAllDesc": "Every site goes through Raptor Shroudly and gets its encrypted DNS, so a blocked site works without you having to name it first. Connections that are not blocked are passed straight through untouched, so your speed stays the same.",
++  "siteListLabel": "Sites routed through Raptor Shroudly",
+   "siteListHint": "One domain per line. Subdomains are included automatically (discord.com also covers cdn.discord.com).",
+   "siteListAuto": "Updated automatically from OONI measurements: {count} sites, list of {date}. Sites blocked somewhere are added, and dropped again once they no longer are.",
+   "siteListCustom": "This is your own list, so it is not updated automatically.",
+@@ -109,19 +109,19 @@
+   "logSiteListUnreachable": "Site list: could not check for a newer list ({detail})",
+   "siteListDropped": "Removed, not a usable domain: {entries}",
+   "blockedNoticeTitle": "{host} would not open with any method",
+-  "blockedNoticeNoAdvanced": "Shroudly has nothing further to try for it on this system. Save the log and attach it to a report: that is the fastest way to get this fixed.",
++  "blockedNoticeNoAdvanced": "Raptor Shroudly has nothing further to try for it on this system. Save the log and attach it to a report: that is the fastest way to get this fixed.",
+   "restartAppsTitle": "{apps} needs to be restarted",
+   "restartAppsBody": "A program reads the connection settings once, when it opens. {apps} was already running, so it is still using the unprotected connection it started with. Close it completely and open it again.",
+   "routeAppliesNow": "Routing changes apply right away.",
+-  "obTitle1": "Welcome to Shroudly",
+-  "obBody1": "Some networks block sites. Shroudly changes the way your computer asks for them, so they open as usual. It is not a VPN: sites still see your own connection.",
++  "obTitle1": "Welcome to Raptor Shroudly",
++  "obBody1": "Some networks block sites. Raptor Shroudly changes the way your computer asks for them, so they open as usual. It is not a VPN: sites still see your own connection.",
+   "obTitle2": "One button",
+-  "obBody2": "Press “{start}” and blocked sites open. Press “{stop}” and everything goes back exactly as it was, even if Shroudly crashes or the computer loses power. You never have to undo anything by hand.",
++  "obBody2": "Press “{start}” and blocked sites open. Press “{stop}” and everything goes back exactly as it was, even if Raptor Shroudly crashes or the computer loses power. You never have to undo anything by hand.",
+   "obTitle4": "If a site still won’t open",
+-  "obBody4": "Test a site here: Shroudly really tries it and tells you what is blocking it.",
++  "obBody4": "Test a site here: Raptor Shroudly really tries it and tells you what is blocking it.",
+   "obBody4Advanced": "If the normal mode cannot get past a network, there is also Advanced mode.",
+   "obTitle5": "If you need to ask us",
+-  "obBody5": "This tab records what Shroudly did: your system, your network, and for each site the technique that worked or how many were tried before giving up. If something does not work, copy what is here and send it with your report — it usually answers the question on its own, with no back and forth.",
++  "obBody5": "This tab records what Raptor Shroudly did: your system, your network, and for each site the technique that worked or how many were tried before giving up. If something does not work, copy what is here and send it with your report — it usually answers the question on its own, with no back and forth.",
+   "logSiteBypassed": "{host}: blocked here, opened with {strategy} ({tries} tries, {family})",
+   "logSiteStillBlocked": "{host}: still blocked after {tries} techniques ({family}) — this network may need Advanced mode",
+   "logSiteStillBlockedAdvancedOn": "{host}: still blocked after {tries} techniques ({family}) — Advanced mode is on, and Shroudly keeps trying other ways",
+@@ -137,11 +137,11 @@
+   "dnsAutoEnabledNotice": "{host} could not be opened with encrypted DNS switched off, so it has been switched back on. Try the site again.",
+   "logDnsReenabledForBlock": "{host} could not be opened with encrypted DNS switched off. It has been switched back on.",
+   "discordModeLabel": "Discord app",
+-  "discordModeDesc": "Lets the Discord app update and open through Shroudly by adding one line to Discord's settings file; turning this off removes it. Shroudly turns this on by itself when Discord is blocked.",
+-  "discordPermission": "Before the Discord app can use Shroudly, macOS has to allow Shroudly to change Discord's settings.",
+-  "discordLocked": "Shroudly could not change Discord's settings: the file is in use or write-protected. Close Discord completely (quit it from the system tray too), then click Try again.",
+-  "discordLockedRunning": "Discord is still running, so Shroudly can't change its settings. Quit Discord completely — including from the system tray (its icon near the clock → Quit Discord) — then click Try again.",
+-  "discordLockedProtected": "Discord's settings file is write-protected even with Discord closed. It may be read-only, or a security product may be guarding the folder — on Windows, allow Shroudly through “Controlled folder access” (Windows Security → Virus & threat protection → Ransomware protection), then click Try again.",
++  "discordModeDesc": "Lets the Discord app update and open through Raptor Shroudly by adding one line to Discord's settings file; turning this off removes it. Raptor Shroudly turns this on by itself when Discord is blocked.",
++  "discordPermission": "Before the Discord app can use Raptor Shroudly, macOS has to allow Raptor Shroudly to change Discord's settings.",
++  "discordLocked": "Raptor Shroudly could not change Discord's settings: the file is in use or write-protected. Close Discord completely (quit it from the system tray too), then click Try again.",
++  "discordLockedRunning": "Discord is still running, so Raptor Shroudly can't change its settings. Quit Discord completely — including from the system tray (its icon near the clock → Quit Discord) — then click Try again.",
++  "discordLockedProtected": "Discord's settings file is write-protected even with Discord closed. It may be read-only, or a security product may be guarding the folder — on Windows, allow Raptor Shroudly through “Controlled folder access” (Windows Security → Virus & threat protection → Ransomware protection), then click Try again.",
+   "discordPermissionBtn": "Allow access",
+   "discordTryAgain": "Try again",
+   "discordEditFailed": "Discord's settings file could not be changed. To do it yourself, open {file} and add this line to it: {line}",
+@@ -149,32 +149,32 @@
+   "logDiscordOn": "Discord app mode on: Discord updates through Shroudly",
+   "logDiscordOff": "Discord app mode off: Discord settings restored",
+   "appModeLabel": "Games and apps (Roblox)",
+-  "appModeDesc": "Sends Roblox, its installer and other programs that ignore the system proxy through Shroudly as well. Shroudly turns this on by itself when Roblox is blocked.",
+-  "appForeign": "A proxy for programs (HTTPS_PROXY) is already set on this computer, so Shroudly left it as it is. Games and apps mode can only work once it is removed.",
++  "appModeDesc": "Sends Roblox, its installer and other programs that ignore the system proxy through Raptor Shroudly as well. Raptor Shroudly turns this on by itself when Roblox is blocked.",
++  "appForeign": "A proxy for programs (HTTPS_PROXY) is already set on this computer, so Raptor Shroudly left it as it is. Games and apps mode can only work once it is removed.",
+   "appFailed": "Games and apps mode could not be turned on. The log has the details.",
+   "logAppsOn": "Games and apps mode on: Roblox and similar programs go through Shroudly",
+   "logAppsOff": "Games and apps mode off: settings restored",
+   "logAppsForeign": "Games and apps: another proxy is already set for programs (HTTPS_PROXY), so it was left as it is",
+   "logAppsLeftover": "Games and apps: a setting left by an earlier run was removed",
+   "conflictTitle": "{tools} is running too",
+-  "conflictBody": "It reroutes the same connections as Shroudly, and the two get in each other's way. Quit {tools} completely while you use Shroudly.",
+-  "securityTitle": "Your antivirus blocked Shroudly",
+-  "securityTitleMaybe": "Your antivirus may be blocking Shroudly",
+-  "securityEngineBody": "Protection is off. Restore Shroudly from your antivirus's quarantine and add its folder as an exception, or install Shroudly again.",
+-  "securityEngineMaybeBody": "Protection stops right after it starts. Add the Shroudly folder as an exception in your antivirus.",
+-  "securityAdvancedBody": "Advanced mode is off; everything else works. Add the Shroudly folder as an exception in your antivirus, then turn Advanced mode on again.",
+-  "securityDriverBody": "Windows or your antivirus did not let Advanced mode's driver load (error {code}). Allow Shroudly in your antivirus, then turn Advanced mode on again.",
++  "conflictBody": "It reroutes the same connections as Raptor Shroudly, and the two get in each other's way. Quit {tools} completely while you use Raptor Shroudly.",
++  "securityTitle": "Your antivirus blocked Raptor Shroudly",
++  "securityTitleMaybe": "Your antivirus may be blocking Raptor Shroudly",
++  "securityEngineBody": "Protection is off. Restore Raptor Shroudly from your antivirus's quarantine and add its folder as an exception, or install Raptor Shroudly again.",
++  "securityEngineMaybeBody": "Protection stops right after it starts. Add the Raptor Shroudly folder as an exception in your antivirus.",
++  "securityAdvancedBody": "Advanced mode is off; everything else works. Add the Raptor Shroudly folder as an exception in your antivirus, then turn Advanced mode on again.",
++  "securityDriverBody": "Windows or your antivirus did not let Advanced mode's driver load (error {code}). Allow Raptor Shroudly in your antivirus, then turn Advanced mode on again.",
+   "securityCopyFolder": "Copy folder path",
+   "copyAddress": "Copy address",
+   "securityFolderCopied": "Folder path copied",
+   "cutTitle": "{host} connects, then the network cuts it",
+-  "cutBodyAdvanced": "This network follows whole connections, not just how they start. Shroudly is already trying other techniques for this site; Advanced mode works below that level and usually gets through.",
++  "cutBodyAdvanced": "This network follows whole connections, not just how they start. Raptor Shroudly is already trying other techniques for this site; Advanced mode works below that level and usually gets through.",
+   "cutBodyAdvancedOn": "Advanced mode is on and the connection is still torn down after it forms. That can be a technique this network needs that is not matched yet, or the server's own address being blocked — which no technique can change, and then only a VPN gets through. If other blocked sites work, this one is the likely exception.",
+-  "cutBodyNoAdvanced": "Shroudly is already trying other techniques for this site. If it keeps happening, this network blocks it in a way Shroudly cannot get past on this system; a VPN is then the remaining option.",
+-  "cutBodyAutoOff": "Auto mode is off, so every site gets only the technique chosen in Settings, and this network catches it. Turn Auto mode on to let Shroudly look for one that gets through here.",
++  "cutBodyNoAdvanced": "Raptor Shroudly is already trying other techniques for this site. If it keeps happening, this network blocks it in a way Raptor Shroudly cannot get past on this system; a VPN is then the remaining option.",
++  "cutBodyAutoOff": "Auto mode is off, so every site gets only the technique chosen in Settings, and this network catches it. Turn Auto mode on to let Raptor Shroudly look for one that gets through here.",
+   "cutTurnAutoOn": "Turn on Auto mode",
+   "dnsDownTitle": "Encrypted DNS is blocked on this network",
+-  "dnsDownBody": "Shroudly keeps trying other routes on its own. Until one gets through, some sites may be sent to fake addresses; the fake addresses Shroudly knows are refused.",
++  "dnsDownBody": "Raptor Shroudly keeps trying other routes on its own. Until one gets through, some sites may be sent to fake addresses; the fake addresses Raptor Shroudly knows are refused.",
+   "logCut": "{host}: connects, then the network cuts it ({reason} after {kb} KB). Shroudly is trying other techniques for it.",
+   "logCutFixed": "{host}: connects, then the network cuts it ({reason} after {kb} KB). {mode} is off, so only {strategy} is used: turn {mode} on in Settings to let Shroudly try its other techniques.",
+   "logCutNotMoved": "{host}: not cut by the network after all; this computer moved to another network at that moment",
+@@ -183,7 +183,7 @@
+   "logDohRoutes": "Encrypted DNS answering via {routes}",
+   "logConflictGone": "The other VPN or bypass tool is no longer running.",
+   "advancedRowTitle": "Advanced mode",
+-  "advancedRowDesc": "For networks that follow whole connections, not just how they start. Shroudly turns it on by itself when a site needs it; it asks for administrator permission.",
++  "advancedRowDesc": "For networks that follow whole connections, not just how they start. Raptor Shroudly turns it on by itself when a site needs it; it asks for administrator permission.",
+   "advancedTurnOn": "Turn on Advanced mode",
+   "logIdleVpn": "{tools} is installed but not connected; that does not interfere.",
+   "logPortMoved": "Port {from} is in use by another program; Shroudly is using {to} instead.",
+@@ -194,16 +194,16 @@
+   "close": "Close",
+   "ipv6Unavailable": "Your network doesn’t support IPv6, so this option is unavailable.",
+   "testSite": "Test a site",
+-  "testSiteDesc": "Type a site that won’t open: Shroudly really tries it and tells you what is in the way.",
++  "testSiteDesc": "Type a site that won’t open: Raptor Shroudly really tries it and tells you what is in the way.",
+   "testPlaceholder": "example.com",
+   "test": "Test",
+   "testing": "Testing…",
+-  "testNeedsProtection": "The test goes through Shroudly, so protection has to be on.",
++  "testNeedsProtection": "The test goes through Raptor Shroudly, so protection has to be on.",
+   "probeNotBlocked": "{host} is not blocked on this network",
+   "probeDnsBlocked": "{host} is blocked by DNS here, but DNS protection resolved it — it works",
+-  "probeWorks": "{host} opens through Shroudly.",
++  "probeWorks": "{host} opens through Raptor Shroudly.",
+   "probeBlockedTitle": "{host} is still blocked",
+-  "probeBlockedDesc": "Shroudly’s usual techniques can’t get past this network for this site.",
++  "probeBlockedDesc": "Raptor Shroudly’s usual techniques can’t get past this network for this site.",
+   "probeNoAnswer": "No result yet. Check the Logs tab for details.",
+   "tryAdvanced": "Try Advanced mode",
+   "advancedAdminHint": "Your system will ask for administrator permission.",
+@@ -215,16 +215,16 @@
+   "advancedUnavailable": "Advanced mode isn't available on this system.",
+   "advReasonMacUnsupported": "Advanced mode isn't available on macOS: it would need a signed system network extension. The default engine still works.",
+   "advReasonArchUnsupported": "Advanced mode isn't available for this processor architecture (for example Windows on ARM, which the WinDivert driver doesn't support).",
+-  "advReasonNotBuilt": "This build of Shroudly doesn't include the Advanced engine.",
+-  "advReasonWindivertMissing": "The WinDivert driver files are missing. Please reinstall Shroudly.",
+-  "advReasonFilesMissing": "Advanced mode's files are missing; an antivirus may have removed them. Restore them from its quarantine, or install Shroudly again.",
++  "advReasonNotBuilt": "This build of Raptor Shroudly doesn't include the Advanced engine.",
++  "advReasonWindivertMissing": "The WinDivert driver files are missing. Please reinstall Raptor Shroudly.",
++  "advReasonFilesMissing": "Advanced mode's files are missing; an antivirus may have removed them. Restore them from its quarantine, or install Raptor Shroudly again.",
+   "advReasonPlatformUnsupported": "Advanced mode isn't supported on this operating system.",
+   "advErrorDeclined": "Administrator permission was not granted.",
+-  "advErrorElevationUnavailable": "Shroudly can't ask for administrator rights on this system: the polkit package (pkexec) is missing. Install it, then try again.",
++  "advErrorElevationUnavailable": "Raptor Shroudly can't ask for administrator rights on this system: the polkit package (pkexec) is missing. Install it, then try again.",
+   "advErrorNoAgent": "No password window can be shown in this session: no polkit authentication agent is running. Start one (for example polkit-gnome or lxpolkit), then try again.",
+   "advErrorStartFailed": "The Advanced engine failed to start.",
+   "advErrorTimeout": "The Advanced engine did not respond in time.",
+-  "advErrorSecurity": "Your antivirus blocked Advanced mode. Add the Shroudly folder as an exception, then try again.",
++  "advErrorSecurity": "Your antivirus blocked Advanced mode. Add the Raptor Shroudly folder as an exception, then try again.",
+   "advErrorGeneric": "Could not turn on Advanced mode.",
+   "logAll": "All",
+   "logInfo": "Info",
+@@ -306,7 +306,7 @@
+   "logAdvancedDnsGate": "Advanced mode also answers the DNS of programs that ignore the proxy with encrypted DNS",
+   "howItWorks": "How it works",
+   "safetyTitle": "How it stays safe",
+-  "safetyDesc": "By default Shroudly needs no driver and no administrator rights: while active it only points your system at a local proxy, and it restores the previous setting when it stops, crashes or you sign out, so your connection is never left broken. Advanced mode runs only when a site needs it or you turn it on, and only after your system asks for permission.",
++  "safetyDesc": "By default Raptor Shroudly needs no driver and no administrator rights: while active it only points your system at a local proxy, and it restores the previous setting when it stops, crashes or you sign out, so your connection is never left broken. Advanced mode runs only when a site needs it or you turn it on, and only after your system asks for permission.",
+   "footerProduct": "A {brand} product",
+   "updatesTitle": "Updates",
+   "updatesDesc": "Shroudly checks GitHub for new versions when it starts and every 30 minutes.",
+@@ -334,7 +334,7 @@
+   "updManualFolder": "Shroudly can’t replace itself in this folder. Download the new version from the download page.",
+   "updMoveToApps": "Move to Applications",
+   "openSourceTitle": "Open source",
+-  "openSourceDesc": "Shroudly is free and open source under the MIT license: anyone can read, audit and build its code.",
++  "openSourceDesc": "Raptor Shroudly is free and open source under the MIT license: anyone can read, audit and build its code.",
+   "linkSourceCode": "Source code on GitHub",
+   "linkReleases": "Release notes",
+   "linkIssues": "Report a problem",
+@@ -373,11 +373,11 @@
+   "logUpdateManualFolder": "Update {version}: Shroudly cannot replace itself in {folder}; download it from the download page",
+   "logUpdateMetered": "Update {version} is not downloaded by itself on a metered connection",
+   "logUpdateMoveFailed": "Shroudly could not be moved to the Applications folder ({detail})",
+-  "appStoreEdition": "The Microsoft Store edition of Roblox cannot reach Shroudly. Install the regular edition from roblox.com instead.",
+-  "quitApp": "Quit Shroudly",
++  "appStoreEdition": "The Microsoft Store edition of Roblox cannot reach Raptor Shroudly. Install the regular edition from roblox.com instead.",
++  "quitApp": "Quit Raptor Shroudly",
+   "quitAppDesc": "Stops protection and puts every setting back.",
+-  "menuAbout": "About Shroudly",
+-  "menuHide": "Hide Shroudly",
++  "menuAbout": "About Raptor Shroudly",
++  "menuHide": "Hide Raptor Shroudly",
+   "menuHideOthers": "Hide Others",
+   "menuShowAll": "Show All",
+   "menuEdit": "Edit",
+@@ -389,20 +389,20 @@
+   "menuWindow": "Window",
+   "menuMinimize": "Minimize",
+   "repairApp": "Repair",
+-  "repairAppDesc": "Repair: checks Shroudly's own files, sets its network settings again, empties the DNS cache and forgets the techniques it learned. Your settings stay.",
+-  "dataFolderDesc": "Where Shroudly keeps its settings, logs and everything else it saves. After a change they are copied to the new folder and Shroudly restarts; the old folder is left as it was.",
++  "repairAppDesc": "Repair: checks Raptor Shroudly's own files, sets its network settings again, empties the DNS cache and forgets the techniques it learned. Your settings stay.",
++  "dataFolderDesc": "Where Raptor Shroudly keeps its settings, logs and everything else it saves. After a change they are copied to the new folder and Raptor Shroudly restarts; the old folder is left as it was.",
+   "dataFolderChoose": "Choose a folder…",
+-  "dataFolderPortable": "Next to Shroudly (portable)",
++  "dataFolderPortable": "Next to Raptor Shroudly (portable)",
+   "dataFolderDefault": "Back to the default folder",
+   "dataFolderFailed": "That folder could not be used; the log says why.",
+-  "dataFolderUnwritable": "Shroudly cannot write to that folder. Choose another one.",
++  "dataFolderUnwritable": "Raptor Shroudly cannot write to that folder. Choose another one.",
+   "dataFolderInstalled": "Not inside the installed program's folder: every update empties it. Choose another one.",
+-  "repairDone": "Repaired: Shroudly's files are all there, and its network settings were set again.",
++  "repairDone": "Repaired: Raptor Shroudly's files are all there, and its network settings were set again.",
+   "repairFilesMissing": "Some of Shroudly's files are missing or damaged ({files}). Install Shroudly again over this one; your settings stay.",
+   "repairDownload": "Download Shroudly",
+   "resetSettings": "Reset settings",
+-  "resetSettingsDesc": "Reset all settings: every setting back to how a new install has it (the language stays). The modes are turned off properly first, then Shroudly restarts.",
+-  "resetSettingsConfirm": "Reset all settings and restart Shroudly?",
++  "resetSettingsDesc": "Reset all settings: every setting back to how a new install has it (the language stays). The modes are turned off properly first, then Raptor Shroudly restarts.",
++  "resetSettingsConfirm": "Reset all settings and restart Raptor Shroudly?",
+   "logRepairStart": "Repair (Settings): checking Shroudly's files, forgetting learned techniques, setting the network settings again",
+   "logRepairEngineFailed": "Repair: the engine did not start again ({error})",
+   "logRepairMissing": "Repair: Shroudly's files are missing or damaged ({files}); install Shroudly again over this one",
+@@ -410,10 +410,10 @@
+   "logResetSettings": "Reset all settings (Settings): the modes turned off, every setting back to a new install's; restarting",
+   "logResetModeFailed": "Reset: a mode could not be turned off ({error})",
+   "probeServiceTitle": "{host} refuses this connection itself",
+-  "probeServiceBody": "The network is no longer in the way: {host} answers, but says it does not serve visitors from where you are. That is the site's own decision, made from your address, which Shroudly never changes, so it cannot change this.",
+-  "probeServiceAbroad": "What does change it: someone you trust in another country turns on {share} in Shroudly on their computer and sends you the link, and you paste it in {ownServer}. Sites then see their country instead of yours.",
++  "probeServiceBody": "The network is no longer in the way: {host} answers, but says it does not serve visitors from where you are. That is the site's own decision, made from your address, which Raptor Shroudly never changes, so it cannot change this.",
++  "probeServiceAbroad": "What does change it: someone you trust in another country turns on {share} in Raptor Shroudly on their computer and sends you the link, and you paste it in {ownServer}. Sites then see their country instead of yours.",
+   "probeStallTitle": "{host} accepts the connection, then goes silent",
+-  "probeStallBody": "Either the site turns away visitors from where you are, or this network stops connections to it once they are made. Shroudly cannot tell these two apart; if other blocked sites open, the site itself is the more likely cause.",
++  "probeStallBody": "Either the site turns away visitors from where you are, or this network stops connections to it once they are made. Raptor Shroudly cannot tell these two apart; if other blocked sites open, the site itself is the more likely cause.",
+   "logAppsFirst": "Games and apps: the first program connected through Shroudly ({host})",
+   "logAppsRoblox": "Games and apps: Roblox is connecting through Shroudly",
+   "logAppsLinks": "Games and apps: links that open {names} go through Shroudly",
+@@ -427,26 +427,26 @@
+   "logServiceStall": "{host}: accepts the connection, then nothing comes back; either the site turns away visitors from where you are, or the network stops the connection after it is made",
+   "logDiscordAdded": "Discord app mode: {builds} added",
+   "proxyAdminTitle": "An administrator password is needed once",
+-  "proxyAdminBody": "This account may not change network settings, so browsers and most programs are not going through Shroudly yet. An administrator can allow it once; stopping protection needs no password.",
++  "proxyAdminBody": "This account may not change network settings, so browsers and most programs are not going through Raptor Shroudly yet. An administrator can allow it once; stopping protection needs no password.",
+   "proxyAdminButton": "Enter administrator password",
+   "proxyReplacedTitle": "Another program changed the proxy settings",
+-  "proxyReplacedBody": "Browsers and most programs no longer go through Shroudly. Close the other proxy or VPN program, then set Shroudly again.",
+-  "proxyFightBody": "Another program keeps taking over the proxy settings, so Shroudly has stopped setting them back by itself. Close the other proxy or VPN program, then set Shroudly again.",
+-  "proxyFightBodyNamed": "Another program, probably {program}, keeps taking over the proxy settings, so Shroudly has stopped setting them back by itself. Close it or turn off its proxy setting, then set Shroudly again.",
+-  "proxyReapply": "Set Shroudly again",
++  "proxyReplacedBody": "Browsers and most programs no longer go through Raptor Shroudly. Close the other proxy or VPN program, then set Raptor Shroudly again.",
++  "proxyFightBody": "Another program keeps taking over the proxy settings, so Raptor Shroudly has stopped setting them back by itself. Close the other proxy or VPN program, then set Raptor Shroudly again.",
++  "proxyFightBodyNamed": "Another program, probably {program}, keeps taking over the proxy settings, so Raptor Shroudly has stopped setting them back by itself. Close it or turn off its proxy setting, then set Raptor Shroudly again.",
++  "proxyReapply": "Set Raptor Shroudly again",
+   "proxyTryAgain": "Try again",
+   "bannerMore": "More",
+-  "proxyEnvFirefoxNow": "Firefox now goes through Shroudly. Chrome, Edge, Brave and other Chromium browsers will after you log out and back in.",
+-  "proxyEnvRelogin": "Chrome, Edge, Brave and other Chromium browsers will go through Shroudly after you log out and back in. For Firefox, enter {pac} as the automatic proxy configuration URL in its network settings.",
+-  "proxyEnvChromiumNow": "Chrome, Edge, Brave and other Chromium browsers go through Shroudly. For Firefox, enter {pac} as the automatic proxy configuration URL in its network settings.",
+-  "proxyEnvFirefoxOnly": "Firefox goes through Shroudly, but Chrome, Edge, Brave and other Chromium browsers could not be pointed at it on this desktop. The details are in Logs.",
+-  "proxyNoneBody": "This desktop has no system-wide proxy setting, so programs are not pointed at Shroudly automatically. In your browser, set the automatic proxy configuration address to {pac}.",
++  "proxyEnvFirefoxNow": "Firefox now goes through Raptor Shroudly. Chrome, Edge, Brave and other Chromium browsers will after you log out and back in.",
++  "proxyEnvRelogin": "Chrome, Edge, Brave and other Chromium browsers will go through Raptor Shroudly after you log out and back in. For Firefox, enter {pac} as the automatic proxy configuration URL in its network settings.",
++  "proxyEnvChromiumNow": "Chrome, Edge, Brave and other Chromium browsers go through Raptor Shroudly. For Firefox, enter {pac} as the automatic proxy configuration URL in its network settings.",
++  "proxyEnvFirefoxOnly": "Firefox goes through Raptor Shroudly, but Chrome, Edge, Brave and other Chromium browsers could not be pointed at it on this desktop. The details are in Logs.",
++  "proxyNoneBody": "This desktop has no system-wide proxy setting, so programs are not pointed at Raptor Shroudly automatically. In your browser, set the automatic proxy configuration address to {pac}.",
+   "proxyPolicyTitle": "This computer's proxy is set by its administrator",
+-  "proxyPolicyBody": "Whoever manages this computer (a school, a workplace, a café) set the proxy for all its users, so browsers do not follow Shroudly's. Advanced mode works beneath proxy settings and gets them through.",
+-  "proxyPolicyBodyNoAdvanced": "Whoever manages this computer (a school, a workplace, a café) set the proxy for all its users, so browsers do not follow Shroudly's. Firefox can still use Shroudly: in its Network Settings, set the automatic proxy configuration address to {pac}.",
+-  "proxyPolicyAdvancedOn": "Whoever manages this computer set the proxy for all its users, so browsers do not use Shroudly's. Advanced mode is on and gets them through without it.",
+-  "proxyFailedBody": "The system proxy could not be set, so browsers and most programs are not going through Shroudly. The details are in Logs.",
+-  "proxyFailedBodyPac": "The system proxy could not be set, so browsers and most programs are not going through Shroudly. Try again, or set a browser's automatic proxy configuration address to {pac}. The details are in Logs.",
++  "proxyPolicyBody": "Whoever manages this computer (a school, a workplace, a café) set the proxy for all its users, so browsers do not follow Raptor Shroudly's. Advanced mode works beneath proxy settings and gets them through.",
++  "proxyPolicyBodyNoAdvanced": "Whoever manages this computer (a school, a workplace, a café) set the proxy for all its users, so browsers do not follow Raptor Shroudly's. Firefox can still use Raptor Shroudly: in its Network Settings, set the automatic proxy configuration address to {pac}.",
++  "proxyPolicyAdvancedOn": "Whoever manages this computer set the proxy for all its users, so browsers do not use Raptor Shroudly's. Advanced mode is on and gets them through without it.",
++  "proxyFailedBody": "The system proxy could not be set, so browsers and most programs are not going through Raptor Shroudly. The details are in Logs.",
++  "proxyFailedBodyPac": "The system proxy could not be set, so browsers and most programs are not going through Raptor Shroudly. Try again, or set a browser's automatic proxy configuration address to {pac}. The details are in Logs.",
+   "logProxyRecoverPending": "System proxy from the previous session could not be restored yet",
+   "logProxyOursAgain": "The system proxy points at Shroudly again",
+   "logKdeLocked": "KDE proxy settings are locked by the administrator",
+@@ -487,7 +487,7 @@
+   "logProxyOriginalGone": "The proxy setting from before Shroudly ({pac}) points at a program on this computer that is no longer running; it was switched off instead of put back",
+   "logLocalDns": "System DNS is a program on this computer: {programs}",
+   "logDnsDead": "The system DNS answered none of the test names. Programs that do not go through Shroudly cannot reach anything; check the DNS program or the network settings.",
+-  "trayOpen": "Open Shroudly",
++  "trayOpen": "Open Raptor Shroudly",
+   "trayStatus": "Status",
+   "trayActive": "Active",
+   "trayInactive": "Inactive",
+@@ -495,13 +495,13 @@
+   "trayStart": "Start protection",
+   "trayStop": "Stop protection",
+   "trayQuit": "Quit",
+-  "trayMinimized": "Shroudly keeps running in the tray",
+-  "trayMinimizedMac": "Shroudly keeps running in the menu bar (top right of the screen)",
+-  "trayHiddenRunning": "Shroudly keeps running in the background. Start it again to open the window.",
++  "trayMinimized": "Raptor Shroudly keeps running in the tray",
++  "trayMinimizedMac": "Raptor Shroudly keeps running in the menu bar (top right of the screen)",
++  "trayHiddenRunning": "Raptor Shroudly keeps running in the background. Start it again to open the window.",
+   "trayStarted": "Protection is on",
+   "trayStopped": "Protection is off",
+-  "notifyStartedNotRouted": "Protection is on, but browsers are not using it yet. Open Shroudly to fix it.",
+-  "notifyProtectionRetrying": "Shroudly could not turn protection on. It keeps trying by itself.",
++  "notifyStartedNotRouted": "Protection is on, but browsers are not using it yet. Open Raptor Shroudly to fix it.",
++  "notifyProtectionRetrying": "Raptor Shroudly could not turn protection on. It keeps trying by itself.",
+   "notifyUpdateReady": "Version {version} is ready. Shroudly will restart to install it.",
+   "notifyUpdatePassword": "Version {version} is ready to install. Open Shroudly to install it (it asks for your password).",
+   "notifyUpdateAdmin": "Version {version} is ready to install. Open Shroudly to install it (it asks for administrator permission).",
+@@ -509,21 +509,21 @@
+   "notifySiteBlockedTitle": "A site is still blocked",
+   "notifySiteBlockedBody": "{host} would not open with any method. Advanced mode may get through on this network.",
+   "notifySiteBlockedBodyNoAdvanced": "{host} would not open with any method on this network. The Logs tab has the details.",
+-  "notifySiteBlockedBodyAdvancedOn": "{host} has not opened yet. Advanced mode is on, and Shroudly keeps trying other ways.",
+-  "notifySecurityEngine": "Your antivirus blocked Shroudly, so protection is off. Restore it from quarantine and add the Shroudly folder as an exception.",
+-  "notifySecurityEngineMaybe": "Protection stops right after it starts; your antivirus may be blocking Shroudly. Add the Shroudly folder as an exception.",
+-  "notifySecurityAdvanced": "Your antivirus blocked Advanced mode. Add the Shroudly folder as an exception, then turn Advanced mode on again.",
+-  "notifySecurityAdvancedMaybe": "Advanced mode stopped right after it started; your antivirus may be blocking it. Add the Shroudly folder as an exception, then turn Advanced mode on again.",
++  "notifySiteBlockedBodyAdvancedOn": "{host} has not opened yet. Advanced mode is on, and Raptor Shroudly keeps trying other ways.",
++  "notifySecurityEngine": "Your antivirus blocked Raptor Shroudly, so protection is off. Restore it from quarantine and add the Raptor Shroudly folder as an exception.",
++  "notifySecurityEngineMaybe": "Protection stops right after it starts; your antivirus may be blocking Raptor Shroudly. Add the Raptor Shroudly folder as an exception.",
++  "notifySecurityAdvanced": "Your antivirus blocked Advanced mode. Add the Raptor Shroudly folder as an exception, then turn Advanced mode on again.",
++  "notifySecurityAdvancedMaybe": "Advanced mode stopped right after it started; your antivirus may be blocking it. Add the Raptor Shroudly folder as an exception, then turn Advanced mode on again.",
+   "discordPickMessage": "macOS needs your permission to change Discord's settings. Discord's folder is already open: just click “Allow access”.",
+   "discordPickButton": "Allow access",
+-  "proxyAdminPrompt": "Shroudly needs an administrator's password to point this Mac's network proxy settings at it. Stopping protection will not ask again.",
+-  "proxyAdminPromptRestore": "Shroudly needs an administrator's password to put this Mac's network proxy settings back.",
+-  "proxyRecoverTitle": "This Mac's proxy settings still point at Shroudly",
+-  "proxyRecoverBody": "Shroudly could not put them back after the Mac restarted, because that needs an administrator's password. Some programs may not connect until they are back.",
++  "proxyAdminPrompt": "Raptor Shroudly needs an administrator's password to point this Mac's network proxy settings at it. Stopping protection will not ask again.",
++  "proxyAdminPromptRestore": "Raptor Shroudly needs an administrator's password to put this Mac's network proxy settings back.",
++  "proxyRecoverTitle": "This Mac's proxy settings still point at Raptor Shroudly",
++  "proxyRecoverBody": "Raptor Shroudly could not put them back after the Mac restarted, because that needs an administrator's password. Some programs may not connect until they are back.",
+   "proxyRecoverButton": "Put them back",
+-  "proxyEnvNotTakenFirefox": "Firefox goes through Shroudly. This session does not read the setting Shroudly writes for Chrome, Edge, Brave and other Chromium browsers at login, so they do not: start them with --proxy-pac-url={pac}, or set auto_proxy={pac} where your session sets its variables.",
+-  "proxyEnvNotTaken": "This session does not read the setting Shroudly writes for Chrome, Edge, Brave and other Chromium browsers at login: start them with --proxy-pac-url={pac}, or set auto_proxy={pac} where your session sets its variables. For Firefox, enter {pac} as the automatic proxy configuration URL in its network settings.",
+-  "proxyEnvChromiumRestart": "Chrome, Brave, VS Code and other Chromium-based apps that were already open before Shroudly started may connect directly until you close and reopen them.",
++  "proxyEnvNotTakenFirefox": "Firefox goes through Raptor Shroudly. This session does not read the setting Raptor Shroudly writes for Chrome, Edge, Brave and other Chromium browsers at login, so they do not: start them with --proxy-pac-url={pac}, or set auto_proxy={pac} where your session sets its variables.",
++  "proxyEnvNotTaken": "This session does not read the setting Raptor Shroudly writes for Chrome, Edge, Brave and other Chromium browsers at login: start them with --proxy-pac-url={pac}, or set auto_proxy={pac} where your session sets its variables. For Firefox, enter {pac} as the automatic proxy configuration URL in its network settings.",
++  "proxyEnvChromiumRestart": "Chrome, Brave, VS Code and other Chromium-based apps that were already open before Raptor Shroudly started may connect directly until you close and reopen them.",
+   "logProxyAdminCancelled": "Administrator password not given; the system proxy was not changed",
+   "logProxyAdminFailed": "Could not change the system proxy as administrator: {detail}",
+   "logProxyRestoreDeclined": "Administrator password not given; the proxy settings were not put back",
+@@ -549,27 +549,27 @@
+   "logEngineStoppedOnly": "Engine stopped",
+   "logDohUnavailable": "Encrypted DNS unavailable: {detail}",
+   "logEngineError": "The engine could not be started: {detail}",
+-  "autoDiscordOn": "Discord is blocked on this network, so Shroudly now takes the Discord app through itself.",
+-  "autoDiscordRestarted": "Discord was stuck, so Shroudly restarted it. It now opens through Shroudly.",
++  "autoDiscordOn": "Discord is blocked on this network, so Raptor Shroudly now takes the Discord app through itself.",
++  "autoDiscordRestarted": "Discord was stuck, so Raptor Shroudly restarted it. It now opens through Raptor Shroudly.",
+   "autoBrowserAround": "{browser} is not going through Shroudly: a proxy or VPN setting of its own, or an extension, is in the way. Turn it off in {browser}, or use another browser.",
+   "autoFirefoxClose": "Firefox is set not to use the system proxy, so it does not go through Shroudly. Close Firefox and Shroudly will set it back.",
+   "autoFirefoxFixed": "Firefox was set not to use the system proxy. Shroudly put it back to \"Use system proxy settings\".",
+-  "autoRobloxOn": "Roblox is blocked on this network, so Shroudly now takes Roblox and its installer through itself.",
+-  "autoRobloxRestarted": "Roblox was not getting through, so Shroudly restarted it. Join your game again.",
+-  "autoInstallerRestarted": "Roblox's installer was not getting through, so Shroudly started it again.",
+-  "autoStudioReopen": "Roblox Studio was opened before Shroudly could take it through. Save your work, then close Studio and open it again.",
+-  "autoStudioParent": "Roblox Studio went around Shroudly again: {app} opened it, and {app} was already running before Shroudly started. Save your work, close Studio, then open it from the Start menu, or restart {app} once and open Studio from it.",
+-  "autoStudioAgain": "Roblox Studio went around Shroudly again. Save your work, close Studio, then open it from the Start menu or from the Roblox website.",
++  "autoRobloxOn": "Roblox is blocked on this network, so Raptor Shroudly now takes Roblox and its installer through itself.",
++  "autoRobloxRestarted": "Roblox was not getting through, so Raptor Shroudly restarted it. Join your game again.",
++  "autoInstallerRestarted": "Roblox's installer was not getting through, so Raptor Shroudly started it again.",
++  "autoStudioReopen": "Roblox Studio was opened before Raptor Shroudly could take it through. Save your work, then close Studio and open it again.",
++  "autoStudioParent": "Roblox Studio went around Raptor Shroudly again: {app} opened it, and {app} was already running before Raptor Shroudly started. Save your work, close Studio, then open it from the Start menu, or restart {app} once and open Studio from it.",
++  "autoStudioAgain": "Roblox Studio went around Raptor Shroudly again. Save your work, close Studio, then open it from the Start menu or from the Roblox website.",
+   "autoInstallerAround": "Roblox's installer is not getting through. Close it and start it again.",
+   "autoRobloxAround": "Roblox is not getting through. Close Roblox and open it again.",
+-  "autoInstallerStopped": "Roblox's installer was not getting through, so Shroudly closed it, but could not start it again. Start it again yourself.",
+-  "autoRobloxStopped": "Roblox was not getting through, so Shroudly closed it, but could not open it again. Open Roblox again.",
++  "autoInstallerStopped": "Roblox's installer was not getting through, so Raptor Shroudly closed it, but could not start it again. Start it again yourself.",
++  "autoRobloxStopped": "Roblox was not getting through, so Raptor Shroudly closed it, but could not open it again. Open Roblox again.",
+   "autoAdvancedAsk": "{host} needs Advanced mode on this network. Allow it when your computer asks.",
+   "autoAdvancedOn": "Advanced mode is on, so {host} and sites like it can open on this network.",
+-  "autoAroundAsk": "{program} does not use Shroudly's proxy, and this network stops it. Advanced mode carries such programs too: allow it when your computer asks.",
++  "autoAroundAsk": "{program} does not use Raptor Shroudly's proxy, and this network stops it. Advanced mode carries such programs too: allow it when your computer asks.",
+   "autoAroundOn": "Advanced mode is on, so {program} gets through this network now. If it still waits, restart it.",
+-  "autoAroundAskAny": "A program that does not use Shroudly's proxy was sent to a block page by this network's DNS. Advanced mode carries such programs too: allow it when your computer asks.",
+-  "autoAroundAskHost": "A program that does not use Shroudly's proxy cannot reach {host} on this network. Advanced mode carries such programs too: allow it when your computer asks.",
++  "autoAroundAskAny": "A program that does not use Raptor Shroudly's proxy was sent to a block page by this network's DNS. Advanced mode carries such programs too: allow it when your computer asks.",
++  "autoAroundAskHost": "A program that does not use Raptor Shroudly's proxy cannot reach {host} on this network. Advanced mode carries such programs too: allow it when your computer asks.",
+   "autoAroundOnAny": "Advanced mode is on, so programs that do not use the proxy get through this network now. If one still waits, restart it.",
+   "autoAdvancedDeclined": "Advanced mode was not allowed, so {host} may not open.",
+   "logAutoDiscordOn": "Autopilot: Discord is blocked on this network; Discord app mode turned on",
+@@ -595,13 +595,13 @@
+   "logStudioInstalled": "Roblox Studio installer downloaded through Shroudly and started ({version})",
+   "logStudioDownloadFailed": "Roblox Studio could not be downloaded ({detail})",
+   "autoAdvancedFailed": "Advanced mode could not be turned on, so {host} may not open.",
+-  "autoSecurityAdvanced": "Your antivirus blocked Advanced mode, so {host} may not open. Add the Shroudly folder as an exception, then turn Advanced mode on in Settings.",
++  "autoSecurityAdvanced": "Your antivirus blocked Advanced mode, so {host} may not open. Add the Raptor Shroudly folder as an exception, then turn Advanced mode on in Settings.",
+   "storeAppsLabel": "Microsoft Store apps",
+-  "storeAppsDesc": "Lets Xbox, Microsoft Store and other Store apps go through Shroudly. Windows keeps these apps away from programs on this computer until an administrator allows it; Shroudly asks for that once, and turning this off takes it back.",
+-  "autoStoreAppsAsk": "Microsoft Store apps such as {apps} cannot reach Shroudly until Windows allows it. Allow it when your computer asks.",
+-  "autoStoreAppsOn": "Microsoft Store apps such as {apps} now go through Shroudly. If one is still stuck, close it and open it again.",
+-  "autoStoreAppsDeclined": "Permission was not given, so Microsoft Store apps such as {apps} cannot go through Shroudly and may not connect while protection is on.",
+-  "autoStoreAppsFailed": "Windows did not let Microsoft Store apps such as {apps} reach Shroudly, so they may not connect while protection is on.",
++  "storeAppsDesc": "Lets Xbox, Microsoft Store and other Store apps go through Raptor Shroudly. Windows keeps these apps away from programs on this computer until an administrator allows it; Raptor Shroudly asks for that once, and turning this off takes it back.",
++  "autoStoreAppsAsk": "Microsoft Store apps such as {apps} cannot reach Raptor Shroudly until Windows allows it. Allow it when your computer asks.",
++  "autoStoreAppsOn": "Microsoft Store apps such as {apps} now go through Raptor Shroudly. If one is still stuck, close it and open it again.",
++  "autoStoreAppsDeclined": "Permission was not given, so Microsoft Store apps such as {apps} cannot go through Raptor Shroudly and may not connect while protection is on.",
++  "autoStoreAppsFailed": "Windows did not let Microsoft Store apps such as {apps} reach Raptor Shroudly, so they may not connect while protection is on.",
+   "logStoreAppsAsk": "Store apps: {count} cannot reach Shroudly ({apps}); asking for permission",
+   "logStoreAppsOn": "Store apps: {count} can now reach Shroudly",
+   "logStoreAppsDeclined": "Store apps: permission was not given; Shroudly will not ask by itself again for two weeks",
+@@ -611,23 +611,23 @@
+   "logStoreAppsRemoveFailed": "Store apps: the exemptions Shroudly added could not be taken out",
+   "logStoreAppsNoAnswer": "Store apps: the permission prompt was not answered; Shroudly will ask again next time",
+   "logStoreAppsNoAdmin": "Store apps: {apps} cannot go through Shroudly until an administrator allows it (the Microsoft Store apps switch in Settings)",
+-  "androidAllApps": "Every app on this device goes through Shroudly.",
+-  "androidVpnDenied": "Shroudly needs the VPN permission to carry your apps' connections.",
++  "androidAllApps": "Every app on this device goes through Raptor Shroudly.",
++  "androidVpnDenied": "Raptor Shroudly needs the VPN permission to carry your apps' connections.",
+   "androidVpnRevoked": "Protection was switched off by Android, usually because another VPN app was turned on.",
+-  "androidKeepOnOffer": "Your phone turned Shroudly off. Tap to turn protection back on.",
++  "androidKeepOnOffer": "Your phone turned Raptor Shroudly off. Tap to turn protection back on.",
+   "androidUpdateImportant": "Version {version} is an important update",
+   "androidUpdateReadyTap": "Tap to restart Shroudly and finish the update. Protection comes back on by itself.",
+   "androidAlertsChannel": "Protection alerts",
+-  "androidProtectionLost": "Protection stopped because of an error, so your apps are connecting directly. Open Shroudly to start it again.",
+-  "androidProxyOnlyLost": "Proxy only stopped because of an error, so apps set to use Shroudly cannot connect. Open Shroudly to start it again.",
++  "androidProtectionLost": "Protection stopped because of an error, so your apps are connecting directly. Open Raptor Shroudly to start it again.",
++  "androidProxyOnlyLost": "Proxy only stopped because of an error, so apps set to use Raptor Shroudly cannot connect. Open Raptor Shroudly to start it again.",
+   "androidDetails": "Details",
+   "androidDownloadApk": "Download update",
+   "androidPrivacyPolicy": "Privacy policy",
+   "androidShareLogs": "Share logs",
+-  "androidNoInternet": "Protection stopped because Shroudly could not reach the internet on this network, so your apps are connecting directly. Open Shroudly to try again.",
+-  "androidBatteryHint": "Battery settings can stop Shroudly in the background and cut your connection. Let it run without battery restrictions.",
++  "androidNoInternet": "Protection stopped because Raptor Shroudly could not reach the internet on this network, so your apps are connecting directly. Open Raptor Shroudly to try again.",
++  "androidBatteryHint": "Battery settings can stop Raptor Shroudly in the background and cut your connection. Let it run without battery restrictions.",
+   "androidBatterySettings": "Battery settings",
+-  "androidLockdownOffline": "No internet: Shroudly cannot get through on this network right now, and Android is set to block connections without a VPN. Shroudly keeps trying.",
++  "androidLockdownOffline": "No internet: Raptor Shroudly cannot get through on this network right now, and Android is set to block connections without a VPN. Raptor Shroudly keeps trying.",
+   "copyLogs": "Copy logs",
+   "logsCopied": "Copied",
+   "saveLogs": "Save logs",
+@@ -642,7 +642,7 @@
+   "autoAdvancedFailedBefore": "{host} needs Advanced mode on this network, but it could not be turned on earlier. Try turning it on in Settings.",
+   "autoAdvancedNoAsk": "{host} needs Advanced mode on this network. Shroudly does not ask for permission by itself (your setting): turn it on in Settings.",
+   "autoAdvancedNoAdmin": "{host} needs Advanced mode on this network. This account cannot give administrator permission, so Shroudly does not ask by itself: an administrator can turn it on in Settings.",
+-  "autoAdvancedAntiCheat": "{host} needs Advanced mode on this network, but a game's anti-cheat ({program}) is running, so Shroudly does not start it by itself. Turn it on in Settings when you want it.",
++  "autoAdvancedAntiCheat": "{host} needs Advanced mode on this network, but a game's anti-cheat ({program}) is running, so Raptor Shroudly does not start it by itself. Turn it on in Settings when you want it.",
+   "autoAdvancedPausedForGame": "Advanced mode is paused while {program} runs: the game's anti-cheat does not allow the packet driver it uses. It comes back by itself when the game closes.",
+   "autoAdvancedBackAfterGame": "{program} has closed, so Advanced mode is coming back. Allow it when your computer asks.",
+   "autoAdvancedNoAskAfterGame": "{program} has closed. Shroudly does not ask for permission by itself (your setting), so Advanced mode stays off: turn it on in Settings.",
+@@ -650,32 +650,32 @@
+   "autoRobloxOffByHand": "Roblox is blocked on this network, but Games and apps mode was turned off on {date}. To use Roblox, turn it on in Settings.",
+   "autoStoreAppsOffBefore": "{apps} cannot reach Shroudly: Microsoft Store apps was turned off on {date}. To let them through, turn it on in Settings.",
+   "autoStoreAppsNoAsk": "{apps} cannot reach Shroudly. Shroudly does not ask for permission by itself (your setting): turn on Microsoft Store apps in Settings.",
+-  "autoStoreAppsDeclinedBefore": "{apps} cannot reach Shroudly: permission was not given on {date}. To let them through, turn on Microsoft Store apps in Settings.",
++  "autoStoreAppsDeclinedBefore": "{apps} cannot reach Raptor Shroudly: permission was not given on {date}. To let them through, turn on Microsoft Store apps in Settings.",
+   "logWake": "The computer woke up or its clock changed; waiting times start afresh",
+   "logHeldRestart": "{host}: held back while Shroudly restarts; the program will try again",
+   "autoDiscordFailed": "Discord is blocked on this network, but Discord app mode could not be turned on. Turn it on in Settings to try again.",
+   "autoRobloxFailed": "Roblox is blocked on this network, but Games and apps mode could not be turned on. Turn it on in Settings to try again.",
+-  "autoStoreAppsNoAdmin": "{apps} cannot reach Shroudly until an administrator allows it: an administrator can turn on Microsoft Store apps in Settings.",
++  "autoStoreAppsNoAdmin": "{apps} cannot reach Raptor Shroudly until an administrator allows it: an administrator can turn on Microsoft Store apps in Settings.",
+   "notifyLogsCopyFailed": "The log could not be put on the clipboard from here. The Logs panel is open: use Copy logs there.",
+   "notifyLogsSaved": "The whole log is saved as {file} in {folder}. Attach this file to your message or report.",
+   "notifyLogsSaveFailed": "The log could not be saved. Use Copy logs instead.",
+-  "autoRawUnreachable": "{app} cannot reach its servers: this network blocks their addresses, and Shroudly cannot get around that without a server elsewhere. Use {app}'s own proxy setting or a VPN.",
+-  "autoServiceUnreachable": "{app}'s servers do not answer on this network at all: it blocks their addresses, and Shroudly cannot get around that without a server elsewhere. Only a VPN gets {app} through here.",
+-  "autoSiteUnreachable": "{host}'s servers do not answer on this network at all: it blocks their addresses, and Shroudly cannot get around that without a server elsewhere. Only a VPN can open {host} here.",
++  "autoRawUnreachable": "{app} cannot reach its servers: this network blocks their addresses, and Raptor Shroudly cannot get around that without a server elsewhere. Use {app}'s own proxy setting or a VPN.",
++  "autoServiceUnreachable": "{app}'s servers do not answer on this network at all: it blocks their addresses, and Raptor Shroudly cannot get around that without a server elsewhere. Only a VPN gets {app} through here.",
++  "autoSiteUnreachable": "{host}'s servers do not answer on this network at all: it blocks their addresses, and Raptor Shroudly cannot get around that without a server elsewhere. Only a VPN can open {host} here.",
+   "autoRivalTool": "{rival} is running and changes the same connections Advanced mode does. Two programs doing that undo each other, so sites can stay closed. Turn one of them off.",
+-  "autoRawBlocked": "This network stops {app}'s connections, and none of Shroudly's techniques got through. Use {app}'s own proxy setting or a VPN.",
++  "autoRawBlocked": "This network stops {app}'s connections, and none of Raptor Shroudly's techniques got through. Use {app}'s own proxy setting or a VPN.",
+   "logRawUnreachable": "{app} cannot reach its servers ({addrs}): the network blocks those addresses themselves; only the app's own proxy setting or a VPN gets around that",
+   "logServiceUnreachable": "{app}: its servers ({addrs}) do not answer on this network at all, while the internet does; the network blocks their addresses, and only a VPN gets around that",
+   "logRawBlocked": "{app}: the network stops its connections ({addrs}) and no technique got through; only the app's own proxy setting or a VPN gets around that",
+   "logRawUnreachableAddr": "{addr}: could not be reached (not a web connection)",
+   "logRawStillBlockedAddr": "{addr}: still blocked after {tries} techniques (not a web connection)",
+   "adBlock": "Block ads and trackers",
+-  "adBlockDesc": "Names on a public ad and tracker list get no answer, in every app. The list is fetched through Shroudly and refreshed weekly.",
++  "adBlockDesc": "Names on a public ad and tracker list get no answer, in every app. The list is fetched through Raptor Shroudly and refreshed weekly.",
+   "adBlockAllow": "Sites never to block",
+   "adBlockAllowDesc": "If a site breaks, write its domain here, one per line: it and every name under it are never blocked.",
+   "adsBlocked": "Ads blocked",
+   "connsTitle": "Connections by site",
+-  "connsDesc": "What goes through Shroudly, by site, since protection started. Blocking a site ends its connections and refuses new ones; your list of blocks stays on this device.",
++  "connsDesc": "What goes through Raptor Shroudly, by site, since protection started. Blocking a site ends its connections and refuses new ones; your list of blocks stays on this device.",
+   "connsSearch": "Search or type a site to block",
+   "connsEmpty": "Nothing yet. Open a site and it shows up here.",
+   "connsBlock": "Block",
+@@ -683,8 +683,8 @@
+   "connsBlocked": "Blocked",
+   "connsRefused": "{count} refused",
+   "connsOpen": "{count} open",
+-  "connsSystem": "used by Shroudly",
+-  "connsSystemConfirm": "Shroudly itself uses {host}. Blocking it can break encrypted DNS, updates or the last way out, and sites may stop opening. Block it anyway?",
++  "connsSystem": "used by Raptor Shroudly",
++  "connsSystemConfirm": "Raptor Shroudly itself uses {host}. Blocking it can break encrypted DNS, updates or the last way out, and sites may stop opening. Block it anyway?",
+   "connsRouteTechnique": "technique",
+   "connsRouteServer": "own server",
+   "connsRouteTor": "Tor",
+@@ -695,38 +695,38 @@
+   "logAdblockFetchFailed": "Ad blocking: the list could not be fetched ({why}); Shroudly tries again later",
+   "logAdblockRejected": "Ad blocking: the list fetched is not one to use ({why})",
+   "androidAppsSection": "Apps",
+-  "excludedApps": "Apps that skip Shroudly",
+-  "excludedAppsDesc": "Their traffic goes straight out, past Shroudly: for example a game that does not need it.",
+-  "excludedAppsCount": "Apps that skip Shroudly: {count}",
++  "excludedApps": "Apps that skip Raptor Shroudly",
++  "excludedAppsDesc": "Their traffic goes straight out, past Raptor Shroudly: for example a game that does not need it.",
++  "excludedAppsCount": "Apps that skip Raptor Shroudly: {count}",
+   "androidNetworkSection": "Network",
+   "androidQuicOff": "Turn QUIC off",
+-  "androidQuicOffDesc": "Apps use TCP instead of QUIC (UDP port 443), which Shroudly gets through better. For networks that block QUIC or slow it down.",
++  "androidQuicOffDesc": "Apps use TCP instead of QUIC (UDP port 443), which Raptor Shroudly gets through better. For networks that block QUIC or slow it down.",
+   "androidIpv6Off": "Turn IPv6 off",
+-  "androidIpv6OffDesc": "Apps and Shroudly use IPv4 only, and apps learn at once that there is no IPv6 instead of waiting for it. For networks whose IPv6 is broken or slow.",
+-  "androidAppsModeSkip": "Every app goes through Shroudly, except the ones checked",
+-  "androidAppsModeOnly": "Only the apps checked go through Shroudly",
+-  "androidAppsOnly": "Apps that go through Shroudly",
++  "androidIpv6OffDesc": "Apps and Raptor Shroudly use IPv4 only, and apps learn at once that there is no IPv6 instead of waiting for it. For networks whose IPv6 is broken or slow.",
++  "androidAppsModeSkip": "Every app goes through Raptor Shroudly, except the ones checked",
++  "androidAppsModeOnly": "Only the apps checked go through Raptor Shroudly",
++  "androidAppsOnly": "Apps that go through Raptor Shroudly",
+   "androidAppsOnlyCount": "Chosen: {count}; every other app goes straight out",
+-  "androidAppsOnlyDesc": "Every other app, system apps too, goes straight out, past Shroudly. With none checked, every app goes through Shroudly.",
++  "androidAppsOnlyDesc": "Every other app, system apps too, goes straight out, past Raptor Shroudly. With none checked, every app goes through Raptor Shroudly.",
+   "searchApps": "Search apps",
+   "androidStartAtBoot": "Start when the phone starts",
+   "androidTileAdd": "Quick Settings tile",
+-  "androidTileAddDesc": "A Shroudly tile in the panel at the top of the screen turns protection on and off with one tap.",
++  "androidTileAddDesc": "A Raptor Shroudly tile in the panel at the top of the screen turns protection on and off with one tap.",
+   "androidBack": "Back",
+   "androidShowExplanation": "Show the explanations",
+   "androidHideExplanation": "Hide the explanations",
+-  "androidTileAdded": "The Shroudly tile is in Quick Settings.",
+-  "androidTileHowTo": "Pull the panel at the top of the screen all the way down, tap the pencil (edit), and drag the Shroudly tile up among the others.",
++  "androidTileAdded": "The Raptor Shroudly tile is in Quick Settings.",
++  "androidTileHowTo": "Pull the panel at the top of the screen all the way down, tap the pencil (edit), and drag the Raptor Shroudly tile up among the others.",
+   "androidStartAtBootDesc": "Protection comes on after every restart of the phone, even if it was off, once the VPN has been allowed. If it was on, it comes back anyway.",
+   "androidModeTitle": "Mode",
+   "androidModeVpn": "VPN (every app)",
+-  "androidModeVpnDesc": "Every app goes through Shroudly. Android allows one VPN at a time, so another VPN app is disconnected.",
++  "androidModeVpnDesc": "Every app goes through Raptor Shroudly. Android allows one VPN at a time, so another VPN app is disconnected.",
+   "androidModeProxy": "Proxy only (keeps your other VPN)",
+-  "androidModeProxyDesc": "Shroudly runs as a proxy on 127.0.0.1:{port} (SOCKS5 and HTTP) and leaves the VPN to another app. Only apps set to use it go through Shroudly: the Wi-Fi network's proxy (host 127.0.0.1, port {port}) or an app's own proxy setting.",
+-  "androidProxyOnlyOn": "Proxy only: apps set to use 127.0.0.1:{port} go through Shroudly",
+-  "androidProxyOnlyMoved": "Port {taken} is used by another app (v2rayNG, for example), so Shroudly is on 127.0.0.1:{port}. Set your proxy to port {port}.",
+-  "autoForgedDnsOn": "This network forges DNS answers, so Shroudly turned on Games and apps mode: programs that do not use the system proxy (command-line tools, bots, some games) now go through Shroudly too. Restart any that were already open.",
+-  "autoForgedDnsOffByHand": "This network forges DNS answers, so programs that do not use the system proxy go around Shroudly. Games and apps mode was turned off on {date}: turn it on in Settings for them.",
++  "androidModeProxyDesc": "Raptor Shroudly runs as a proxy on 127.0.0.1:{port} (SOCKS5 and HTTP) and leaves the VPN to another app. Only apps set to use it go through Raptor Shroudly: the Wi-Fi network's proxy (host 127.0.0.1, port {port}) or an app's own proxy setting.",
++  "androidProxyOnlyOn": "Proxy only: apps set to use 127.0.0.1:{port} go through Raptor Shroudly",
++  "androidProxyOnlyMoved": "Port {taken} is used by another app (v2rayNG, for example), so Raptor Shroudly is on 127.0.0.1:{port}. Set your proxy to port {port}.",
++  "autoForgedDnsOn": "This network forges DNS answers, so Raptor Shroudly turned on Games and apps mode: programs that do not use the system proxy (command-line tools, bots, some games) now go through Raptor Shroudly too. Restart any that were already open.",
++  "autoForgedDnsOffByHand": "This network forges DNS answers, so programs that do not use the system proxy go around Raptor Shroudly. Games and apps mode was turned off on {date}: turn it on in Settings for them.",
+   "logForgedDnsAppsOn": "Autopilot: this network forges DNS answers ({names}); Games and apps mode turned on, so programs that do not use the system proxy go through Shroudly too",
+   "logForgedDnsAppsOff": "Autopilot: this network forges DNS answers ({names}), so programs that do not use the system proxy go around Shroudly; Games and apps mode was turned off by hand on {date}; turn it on in Settings for them",
+   "logForgedDnsAppsFailed": "Autopilot: this network forges DNS answers ({names}), but Games and apps mode could not be turned on ({why}); turn it on in Settings to try again",
+@@ -734,10 +734,10 @@
+   "androidRemoteControlDesc": "Tasker, MacroDroid and similar apps can turn protection on and off with a broadcast to the package {package}, action {action}.START, .STOP or .TOGGLE. While this is off, no other app can.",
+   "androidAutomationNotStarted": "Protection was not turned on",
+   "androidAutomationTapVpn": "An automation app asked to turn protection on, but the VPN has not been allowed yet. Tap to allow it and turn protection on.",
+-  "androidAutomationTapBattery": "An automation app asked to turn protection on, but Android lets other apps start it only when Shroudly's battery use is unrestricted. Tap to turn it on now.",
++  "androidAutomationTapBattery": "An automation app asked to turn protection on, but Android lets other apps start it only when Raptor Shroudly's battery use is unrestricted. Tap to turn it on now.",
+   "androidAutomationBattery": "Battery settings",
+   "dnsServer": "DNS server",
+-  "dnsServerAuto": "Automatic (Shroudly's encrypted DNS)",
++  "dnsServerAuto": "Automatic (Raptor Shroudly's encrypted DNS)",
+   "dnsKindDoh": "DNS over HTTPS (DoH)",
+   "dnsKindDot": "DNS over TLS (DoT)",
+   "dnsKindTcp": "DNS over TCP",
+@@ -746,7 +746,7 @@
+   "dnsServerUseAnyway": "Use anyway",
+   "dnsServerOk": "Answered in {ms} ms (example.com: {address}). In use now.",
+   "dnsServerFails": "No answer ({error}). Not in use; check the address, or use it anyway.",
+-  "dnsServerDesc": "Every lookup Shroudly makes goes to this server. If it stops answering, Shroudly's encrypted DNS answers until it is back.",
++  "dnsServerDesc": "Every lookup Raptor Shroudly makes goes to this server. If it stops answering, Raptor Shroudly's encrypted DNS answers until it is back.",
+   "dnsServerProxy": "Through a proxy (optional)",
+   "dnsServerProxyDesc": "Only the connections to this DNS server go through it: for a server that is blocked by its address. A SOCKS5 or HTTP proxy, like socks5://127.0.0.1:1080.",
+   "dnsServerStrict": "Only this server",
+@@ -756,50 +756,50 @@
+   "dnsErrorHost": "That is not an IP address or a server name; type it like {example}.",
+   "dnsErrorPort": "The port must be a number from 1 to 65535.",
+   "dnsErrorProxy": "That is not a proxy address; type it like socks5://127.0.0.1:1080 or http://127.0.0.1:8080.",
+-  "autoDiscordDroverMoved": "Discord could not connect: Discord Drover sent it to a proxy at {addr} that is not running. Shroudly moved Drover's files (version.dll, drover.ini) to {backup} and restarted Discord. To use Drover again, move them back to {folder}.",
++  "autoDiscordDroverMoved": "Discord could not connect: Discord Drover sent it to a proxy at {addr} that is not running. Raptor Shroudly moved Drover's files (version.dll, drover.ini) to {backup} and restarted Discord. To use Drover again, move them back to {folder}.",
+   "autoDiscordDroverDead": "Discord cannot connect: Discord Drover sends it to a proxy at {addr} that is not running. Close Discord, move version.dll and drover.ini out of {folder} (to the desktop, for example), then open Discord.",
+   "autoAppProxyDead": "{app} cannot connect: it sends everything to a proxy at {addr} that is not running. Start that proxy program again, or remove the proxy from {app}'s settings.",
+-  "autoWinhttpDead": "An old proxy setting, left by a program that is no longer running, stops Windows Update, the Microsoft Store and some programs from connecting. Shroudly can clear it (Windows asks for an administrator).",
++  "autoWinhttpDead": "An old proxy setting, left by a program that is no longer running, stops Windows Update, the Microsoft Store and some programs from connecting. Raptor Shroudly can clear it (Windows asks for an administrator).",
+   "winhttpDeadTitle": "A leftover proxy is blocking Windows connections",
+   "winhttpReset": "Clear it",
+   "androidWifiProxyDeadTitle": "Leftover proxy in Wi-Fi settings",
+   "androidWifiProxyDead": "This network's proxy is set to {addr}, but nothing is running there, so apps that use it (Chrome among them) cannot connect. In Wi-Fi settings, open this network and set Proxy to None.",
+-  "androidWifiProxyShroudlyOff": "This network's proxy is set to Shroudly ({addr}), but Shroudly is off, so apps that use it (Chrome among them) cannot connect. Start protection, or set Proxy to None in Wi-Fi settings.",
+-  "androidWifiProxyOtherPort": "This network's proxy is set to {addr}, but Shroudly is now on 127.0.0.1:{port}, so apps that use it cannot connect. In Wi-Fi settings, open this network and set the proxy port to {port}.",
++  "androidWifiProxyShroudlyOff": "This network's proxy is set to Raptor Shroudly ({addr}), but Raptor Shroudly is off, so apps that use it (Chrome among them) cannot connect. Start protection, or set Proxy to None in Wi-Fi settings.",
++  "androidWifiProxyOtherPort": "This network's proxy is set to {addr}, but Raptor Shroudly is now on 127.0.0.1:{port}, so apps that use it cannot connect. In Wi-Fi settings, open this network and set the proxy port to {port}.",
+   "androidWifiSettings": "Wi-Fi settings",
+   "androidProxyOnlyOffWifi": "Proxy only is off. If this network's proxy is set to {addr}, set it back to None in Wi-Fi settings, or apps that use it cannot connect.",
+   "androidOffHint": "Tap the circle to open blocked sites and apps.",
+-  "androidSomeApps": "Only the apps you chose go through Shroudly ({count}).",
+-  "androidAppsSkipping": "Every app goes through Shroudly except the ones you chose to skip it ({count}).",
+-  "androidWorkApps": "Apps in your work profile do not go through Shroudly.",
++  "androidSomeApps": "Only the apps you chose go through Raptor Shroudly ({count}).",
++  "androidAppsSkipping": "Every app goes through Raptor Shroudly except the ones you chose to skip it ({count}).",
++  "androidWorkApps": "Apps in your work profile do not go through Raptor Shroudly.",
+   "androidBypassOff": "Bypass strategy is Off in Settings: only DNS is encrypted.",
+-  "androidNoNetwork": "No network: Shroudly is on and waits for Wi-Fi or mobile data.",
++  "androidNoNetwork": "No network: Raptor Shroudly is on and waits for Wi-Fi or mobile data.",
+   "androidProtectionLostHere": "Protection stopped because of an error, so your apps are connecting directly.",
+-  "androidProxyOnlyLostHere": "Proxy only stopped because of an error, so apps set to use Shroudly cannot connect.",
+-  "androidNoInternetHere": "Protection stopped because Shroudly could not reach the internet on this network, so your apps are connecting directly.",
+-  "androidProxyOnlyNotStarted": "Proxy only could not start, so apps set to use Shroudly cannot connect.",
+-  "androidVpnDeniedHere": "Shroudly needs the VPN permission to carry your apps' connections. Tap the circle and choose OK when Android asks.",
++  "androidProxyOnlyLostHere": "Proxy only stopped because of an error, so apps set to use Raptor Shroudly cannot connect.",
++  "androidNoInternetHere": "Protection stopped because Raptor Shroudly could not reach the internet on this network, so your apps are connecting directly.",
++  "androidProxyOnlyNotStarted": "Proxy only could not start, so apps set to use Raptor Shroudly cannot connect.",
++  "androidVpnDeniedHere": "Raptor Shroudly needs the VPN permission to carry your apps' connections. Tap the circle and choose OK when Android asks.",
+   "androidVpnBlocked": "Android did not ask for the VPN permission: another VPN app is set as always-on VPN, or this phone does not allow VPN changes. Turn always-on off for that app in Android's VPN settings, or use Proxy only, which keeps the other VPN.",
+   "androidVpnSettings": "VPN settings",
+   "androidUseProxyOnly": "Use Proxy only",
+-  "androidOtherVpn": "Another VPN is on. Android allows one VPN at a time, so turning Shroudly on disconnects it. To keep it, use Proxy only.",
++  "androidOtherVpn": "Another VPN is on. Android allows one VPN at a time, so turning Raptor Shroudly on disconnects it. To keep it, use Proxy only.",
+   "androidContinue": "Continue",
+   "androidProxyOnlyRunning": "Proxy only is on",
+-  "androidProxyNotSet": "No Wi-Fi proxy is set to Shroudly, so only apps with their own proxy set to 127.0.0.1:{port} go through it. To send more apps through it, set this Wi-Fi network's proxy to host 127.0.0.1, port {port}.",
+-  "androidLockdownStop": "Android is set to block connections without a VPN, so while Shroudly is off, apps have no internet.",
+-  "androidAppsLockdown": "Android is set to block connections without a VPN, so apps left out of Shroudly have no internet.",
+-  "androidNotificationsOff": "Notifications are off, so Shroudly cannot tell you when protection stops or needs a tap to come back.",
++  "androidProxyNotSet": "No Wi-Fi proxy is set to Raptor Shroudly, so only apps with their own proxy set to 127.0.0.1:{port} go through it. To send more apps through it, set this Wi-Fi network's proxy to host 127.0.0.1, port {port}.",
++  "androidLockdownStop": "Android is set to block connections without a VPN, so while Raptor Shroudly is off, apps have no internet.",
++  "androidAppsLockdown": "Android is set to block connections without a VPN, so apps left out of Raptor Shroudly have no internet.",
++  "androidNotificationsOff": "Notifications are off, so Raptor Shroudly cannot tell you when protection stops or needs a tap to come back.",
+   "androidBatterySteps": "On the next screen, open Battery (App battery usage on some phones) and choose Unrestricted.",
+   "androidAdvanced": "Advanced",
+-  "androidAdvancedDesc": "Change these only if someone helping you asks you to. Shroudly finds what works by itself.",
++  "androidAdvancedDesc": "Change these only if someone helping you asks you to. Raptor Shroudly finds what works by itself.",
+   "androidStrategyDesc": "Tries the techniques one by one and keeps what works for each site. Choose another only if someone helping you asks you to; Off only encrypts DNS.",
+   "androidAutomationSection": "Automation",
+-  "androidAppsVpnOnly": "Only in VPN mode. In Proxy only, each app's own proxy setting decides whether it goes through Shroudly.",
++  "androidAppsVpnOnly": "Only in VPN mode. In Proxy only, each app's own proxy setting decides whether it goes through Raptor Shroudly.",
+   "androidModeSwitching": "Protection is starting again in the new mode.",
+-  "androidShareLogsWho": "Send it to the person helping you, or attach it to a report on GitHub. It includes the names of sites Shroudly handled; you can leave them out.",
++  "androidShareLogsWho": "Send it to the person helping you, or attach it to a report on GitHub. It includes the names of sites Raptor Shroudly handled; you can leave them out.",
+   "androidShareLogsNoSites": "Without site names",
+-  "androidRateTitle": "Help others find Shroudly",
+-  "androidRateBody": "If Shroudly works for you, a rating on Google Play helps people who need it find it.",
++  "androidRateTitle": "Help others find Raptor Shroudly",
++  "androidRateBody": "If Raptor Shroudly works for you, a rating on Google Play helps people who need it find it.",
+   "androidRateOpen": "Rate on Google Play",
+   "androidMoveTitle": "Shroudly is on Google Play",
+   "androidMoveBody": "Get updates automatically from Google Play: on Shroudly's page there, tap Uninstall, then Install. Then turn protection on again; settings you changed start fresh.",
+@@ -807,7 +807,7 @@
+   "androidAccentSwatch": "Accent colour {n} of {total}",
+   "androidUpdateTap": "Tap to download and install it.",
+   "androidUpdateInstallTap": "Tap to install it.",
+-  "androidUnknownSources": "To install updates, Android needs your permission for Shroudly to install apps. On the next screen, turn on \"Allow from this source\", then come back here.",
++  "androidUnknownSources": "To install updates, Android needs your permission for Raptor Shroudly to install apps. On the next screen, turn on \"Allow from this source\", then come back here.",
+   "androidUpdateNotSigned": "The downloaded update is not signed like this copy of Shroudly, so it was not installed.",
+   "logCustomDnsRoutes": "Your DNS server is answering: {routes}",
+   "logCustomDnsDown": "Your DNS server {server} does not answer ({reason}); Shroudly's built-in encrypted DNS answers until it does",
+@@ -833,12 +833,12 @@
+   "languageSystem": "System default",
+   "appleKeepOn": "Keep protection on",
+   "appleKeepOnDesc": "If protection drops or the device restarts, it comes back on by itself until you stop it.",
+-  "appleLanguageDesc": "Shroudly uses your device's language. You can choose another language for Shroudly alone in the system settings.",
++  "appleLanguageDesc": "Raptor Shroudly uses your device's language. You can choose another language for Raptor Shroudly alone in the system settings.",
+   "appleOpenSettings": "Open Settings",
+   "appleVpnRevoked": "Protection was switched off by the system, usually because another VPN app was turned on.",
+-  "appleLocalNetworkUsage": "Shroudly carries your apps' connections, including those to devices on your local network, such as your router.",
++  "appleLocalNetworkUsage": "Raptor Shroudly carries your apps' connections, including those to devices on your local network, such as your router.",
+   "appleNoticeTitle": "Before you start",
+-  "appleNoticeBody": "Shroudly adds a VPN configuration so it can carry your apps' connections through its engine, which runs only on this device. There is no Shroudly server and no account, and Shroudly collects no data: the sites you visit are not recorded or sent to us. Names are looked up over encrypted DNS at public resolvers (Cloudflare, Google, AdGuard, OpenDNS, DNS.SB).",
++  "appleNoticeBody": "Raptor Shroudly adds a VPN configuration so it can carry your apps' connections through its engine, which runs only on this device. There is no Raptor Shroudly server and no account, and Raptor Shroudly collects no data: the sites you visit are not recorded or sent to us. Names are looked up over encrypted DNS at public resolvers (Cloudflare, Google, AdGuard, OpenDNS, DNS.SB).",
+   "appleNoticeContinue": "Continue",
+   "ownServer": "Your own server",
+   "ownServerDesc": "Every site goes through a server you name: paste its SOCKS5, HTTP or Shadowsocks link. In a shutdown, a server inside the country that still reaches the world is a way out. That server sees which sites you open: use only one you trust.",
+@@ -846,7 +846,7 @@
+   "ownServerOff": "Stop using",
+   "ownServerOk": "Works: a site opened through it in {ms} ms. In use.",
+   "ownServerFails": "Did not work: {why}. Not in use; check the link, or use it anyway.",
+-  "ownServerErrFormat": "Not a link Shroudly can use. It looks like socks5://1.2.3.4:1080, http://user:pass@host:3128 or ss://…",
++  "ownServerErrFormat": "Not a link Raptor Shroudly can use. It looks like socks5://1.2.3.4:1080, http://user:pass@host:3128 or ss://…",
+   "ownServerErrMethod": "This Shadowsocks method ({method}) is not supported; use chacha20-ietf-poly1305, aes-256-gcm or aes-128-gcm.",
+   "ownServerErrUser": "A user name cannot contain “:” or “@”.",
+   "ownServerDown": "Your own server is not working",
+@@ -863,7 +863,7 @@
+   "logOwnServerDown": "Your own server ({server}) could not be used: {why}",
+   "share": "Share my connection",
+   "shareOn": "Let the people I give the link to use my connection",
+-  "shareDesc": "People you give the link to use your internet through Shroudly, from any Shadowsocks app or Shroudly's “Your own server”. For someone in a shutdown, a friend whose connection still reaches the world is a way out. What they open goes out from your connection, so give the link only to people you trust; nothing is recorded of what they open. Your system may ask whether Shroudly may accept connections: allow it.",
++  "shareDesc": "People you give the link to use your internet through Raptor Shroudly, from any Shadowsocks app or Raptor Shroudly's “Your own server”. For someone in a shutdown, a friend whose connection still reaches the world is a way out. What they open goes out from your connection, so give the link only to people you trust; nothing is recorded of what they open. Your system may ask whether Raptor Shroudly may accept connections: allow it.",
+   "shareFailed": "Could not start: {error}",
+   "shareLinkInternet": "For anyone, over the internet ({address})",
+   "shareLinkNetwork": "For people on this network ({address})",
+@@ -871,7 +871,7 @@
+   "shareUpnpNone": "No way in from the internet: the router did not open one. Only people on this network can use it, unless the router forwards TCP port {port} to this computer.",
+   "shareUpnpPrivate": "The router opened a way in, but your provider shares this connection among customers, so it cannot be reached from the internet. Only people on this network can use it.",
+   "sharePeople": "Connected now: {people} · Open connections: {open} · Since it was turned on: {total}",
+-  "shareUnprotected": "Shroudly's protection is off: what they open goes out directly, without Shroudly's techniques.",
++  "shareUnprotected": "Raptor Shroudly's protection is off: what they open goes out directly, without Raptor Shroudly's techniques.",
+   "shareNewLink": "New link",
+   "shareNewLinkDesc": "The old link stops working at once.",
+   "logShareOn": "Sharing this connection: on (port {port})",
+@@ -880,15 +880,15 @@
+   "logShareUpnpPrivate": "Sharing: the router forwards port {port}, but its address ({address}) is not on the internet; people on this network can use it",
+   "logShareNoUpnp": "Sharing: no way in from the internet ({why}); people on this network can use it",
+   "logShareNewLink": "Sharing: a new link; the old one no longer works",
+-  "shareApp": "Share Shroudly",
+-  "shareAppText": "Shroudly {version} for Android, to open blocked sites and apps. To install it, open this file; if the phone asks, allow installing apps from this source.",
++  "shareApp": "Share Raptor Shroudly",
++  "shareAppText": "Raptor Shroudly {version} for Android, to open blocked sites and apps. To install it, open this file; if the phone asks, allow installing apps from this source.",
+   "snowflake": "Help people in censored countries",
+   "snowflakeDesc": "While this is on, people in countries that censor the internet use a little of this computer's connection to get past the blocks. It is safe for you: they cannot reach this computer or your network, what they open stays encrypted, and the sites they open never see your address. Nothing is recorded, and your connection is used only while someone is being helped.",
+   "snowflakeOn": "Help through this computer",
+   "snowflakeStarting": "Starting…",
+   "snowflakeWaiting": "Ready: waiting for someone to help",
+   "snowflakeCounts": "Helping now: {now} · Since it was turned on: {total}",
+-  "snowflakeUnreachable": "No one can be helped from this network right now: it blocks the way in. Shroudly keeps trying.",
++  "snowflakeUnreachable": "No one can be helped from this network right now: it blocks the way in. Raptor Shroudly keeps trying.",
+   "snowflakeFailed": "It could not start: {error}",
+   "logSnowflakeOn": "Helping people in censored countries: on (a Snowflake proxy for Tor)",
+   "logSnowflakeOff": "Helping people in censored countries: off",
+@@ -915,13 +915,13 @@
+   "helpNudgeThanks": "Thank you: you are helping now. To turn it off: {path}.",
+   "whatsNewTitle": "What's new in {version}",
+   "whatsNewOk": "Got it",
+-  "whatsNewDesktop": "Connections by site: see what goes through Shroudly, with the data each way, and block any site (#74).\nBlocking a site ends its connections at once; the list stays on your device.",
+-  "whatsNewAndroid": "Connections by site: see what goes through Shroudly, with the data each way, and block any site (#74).\nBlocking a site ends its connections at once; the list stays on your device.",
+-  "whatsNewApple": "Connections by site: see what goes through Shroudly, with the data each way, and block any site (#74).\nBlocking a site ends its connections at once; the list stays on your device.",
+-  "appleVpnNotSigned": "This copy of Shroudly is signed without Apple's permission for VPNs, so iOS does not let it start one, and never asks. Copies signed with a free Apple ID (AltStore, SideStore, Sideloadly and the like) never have it. Install it with TrollStore, or sign it with a paid Apple developer account.",
++  "whatsNewDesktop": "Connections by site: see what goes through Raptor Shroudly, with the data each way, and block any site (#74).\nBlocking a site ends its connections at once; the list stays on your device.",
++  "whatsNewAndroid": "Connections by site: see what goes through Raptor Shroudly, with the data each way, and block any site (#74).\nBlocking a site ends its connections at once; the list stays on your device.",
++  "whatsNewApple": "Connections by site: see what goes through Raptor Shroudly, with the data each way, and block any site (#74).\nBlocking a site ends its connections at once; the list stays on your device.",
++  "appleVpnNotSigned": "This copy of Raptor Shroudly is signed without Apple's permission for VPNs, so iOS does not let it start one, and never asks. Copies signed with a free Apple ID (AltStore, SideStore, Sideloadly and the like) never have it. Install it with TrollStore, or sign it with a paid Apple developer account.",
+   "appleInstallHelp": "How to install it",
+   "snowflakeHow": "How it works: they come through the Tor network's Snowflake, so what they open leaves from Tor's servers, not from yours.",
+   "snowflakeDevice": "Help through this device",
+-  "snowflakeWhenApple": "Shroudly helps while it is open on iPhone and iPad, and while it runs on a Mac. Off until you turn it on.",
+-  "snowflakeWhenAndroid": "Shroudly helps while protection is on and the phone is charging on Wi-Fi, so it costs no battery and no mobile data. Off until you turn it on."
++  "snowflakeWhenApple": "Raptor Shroudly helps while it is open on iPhone and iPad, and while it runs on a Mac. Off until you turn it on.",
++  "snowflakeWhenAndroid": "Raptor Shroudly helps while protection is on and the phone is charging on Wi-Fi, so it costs no battery and no mobile data. Off until you turn it on."
+ }
