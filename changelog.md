@@ -62,6 +62,23 @@ Major update to the V3 line — the Raptor apps got a full fix round, plus other
 ### Bluetooth resume
 - Bluetooth no longer restarts from scratch every time you open the lid. The adapter name is re-applied on resume instead of only at boot, and the resume check waits 2 seconds instead of 4, so paired devices reconnect faster. Duplicate entries for the same device are still left alone — those are Bluetooth LE and classic showing up as two identities, not a bug.
 
+### Bluetooth audio
+- Bluetooth headsets no longer get stuck sounding like a phone call. The automatic switch from high-quality A2DP stereo to the low-quality headset (HSP/HFP) profile is off now — it used to trigger whenever an app opened the mic, and the switch back to A2DP could get stuck until the headset was reconnected. The mic still works: pick the headset profile by hand in KDE audio settings when you need it, then switch back to A2DP for music and games.
+
+### Low-end and older hardware
+- Wine no longer ships in the base image. Wine, Winetricks, Protontricks, and umu-launcher moved to the first-run app picker, which keeps the image smaller. Steam and Proton still work out of the box — Proton ships its own runtime, so nothing about playing games changes unless you actually need Wine for a Windows program.
+- The low-end vs average split is by which ISO you install, not a question in the picker. The Plasma image is the main one for machines with 8 GB RAM or more; a separate Xfce image covers old PCs and craptops (4 GB RAM, dated CPU/GPU) with X11 and the NVIDIA 470 driver for Kepler cards.
+- Raptor Wine and Raptor Proton are more forgiving now. Proton checks the GPU's Vulkan version and picks a renderer that actually works — OpenGL-based Wine on Vulkan 1.2-only hardware like Kepler cards, the usual DXVK path on 1.3 and newer — instead of failing on a renderer the card can't run. Both wrappers say plainly what's missing when something isn't installed, and a broken Wine prefix gets set aside (never deleted) with a note instead of crashing.
+- Old AMD GCN 1.0/1.1 cards (HD 7000, R9 200/300) now get the amdgpu kernel parameters set automatically at boot, so they use the amdgpu driver and RADV Vulkan instead of falling back to the radeon driver with no Vulkan at all.
+- CI now reports the image size after each build, so growth in the image is visible instead of guessed at.
+- The README now spells out the old-hardware limits in one place: the Vulkan 1.2 ceiling on Kepler cards, the x86-64-v2 CPU floor, UEFI-only install, and the fact that pre-Broadwell Intel graphics and pre-GCN AMD graphics are OpenGL-only with no Vulkan or Proton path.
+
+### Windows-like window behaviour
+- Windows feel more like Windows now. The title bar keeps the app menu on the left and minimize, maximize, and close on the right, and maximized windows keep their title bar instead of going borderless.
+- Dragging a window to a screen edge or corner snaps it to that half or quarter of the screen, and windows snap to each other and to screen edges while you drag them. Focus follows the click, and double-clicking a title bar maximizes the window.
+- Files and folders open on a double-click, the way Windows does it. That is also Plasma 6's default, and the image pins it so a base update can't quietly change it.
+- These are the image's defaults, so they are in place from the first login with nothing to turn on. The panel and the app launcher are untouched — still Plasma's own — and anything here can be changed in System Settings afterwards.
+
 ### Raptor Music
 
 - Added Audius search for tracks, artists, albums, and playlists. Independent sort combines relevance-ranked and recent results.

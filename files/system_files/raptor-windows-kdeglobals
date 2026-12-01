@@ -1,0 +1,37 @@
+# Raptor OS — Windows-like window behaviour defaults.
+#
+# Staged to /etc/xdg/kdeglobals (system defaults) and
+# /etc/skel/.config/kdeglobals (new-user skeleton), so this is active from
+# the first login with no user action. A user can change it in System
+# Settings afterwards; their own ~/.config/kdeglobals always wins over
+# this file.
+#
+# The only Raptor change here is [KDE] SingleClick=false: files and folders
+# open on a double-click, the way Windows does it. That is also Plasma 6's
+# own default; the line pins it so a base update can't quietly change it.
+#
+# Everything else in this file is Bazzite's desktop preset
+# (steamdeck-kde-presets-desktop, spec_files/steamdeck-kde-presets/
+# kdeglobals-desktop), kept verbatim. Staging this file replaces the base
+# image's /etc/xdg/kdeglobals, so dropping those keys would silently lose
+# the base fonts, look-and-feel, update restriction, and Konsole profile.
+
+[KDE]
+LookAndFeelPackage=com.valve.vapor.desktop
+SingleClick=false
+
+[KDE Control Module Restrictions][$i]
+kcm_updates=false
+
+[General]
+fixed=Fira Code,10,-1,5,50,0,0,0,0,0
+font=Noto Sans,10,-1,5,50,0,0,0,0,0
+menuFont=Noto Sans,10,-1,5,50,0,0,0,0,0
+smallestReadableFont=Noto Sans,8,-1,5,50,0,0,0,0,0
+toolBarFont=Noto Sans,9,-1,5,50,0,0,0,0,0
+
+# This is a konsole specific setting belonging to /etc/xdg/konsolerc
+# However we cannot ship this file anymore since upstream konsole ships now this file
+# https://gitlab.steamos.cloud/jupiter/tasks/-/issues/854
+[Desktop Entry]
+DefaultProfile=Vapor.profile
