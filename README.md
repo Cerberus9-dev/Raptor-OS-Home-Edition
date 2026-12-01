@@ -50,7 +50,7 @@ Raptor Update Manager can stage a rollback to the previous OSTree deployment whe
 
 ### Raptor desktop apps
 
-Raptor Tasks stores tasks locally with search and filters. Raptor Wallpaper provides a searchable gallery and can set the desktop or lock-screen image. Raptor Music is moving to a wrapper-first design: Raptor provides the unified interface, library, queue, metadata model and playback controls, while provider adapters connect supported Spotify, YouTube and Bandcamp experiences. The UI stays independent of provider APIs and audio-engine details. Local files remain a first-class source. Existing Audius, Jamendo and Apple Music discovery/playback integrations are optional catalogue connectors rather than requirements for the core app; they can remain available where useful, but they are not the foundation of the wrapper architecture. Provider linking or metadata access does not grant full-track playback rights, so each integration must use the provider's supported player, handoff or authorized stream path. The normalized `UnifiedTrack`, `AudioSource` and `AudioBackend` layers keep those differences behind the app's provider and playback boundaries.
+Raptor Tasks stores tasks locally with search and filters. Raptor Wallpaper provides a searchable gallery and can set the desktop or lock-screen image. Raptor Music uses a wrapper-first design: Raptor provides the unified interface, library, queue, metadata model and playback controls, while provider adapters connect Spotify, YouTube, SoundCloud, Bandcamp, and Audius. The UI stays independent of provider APIs and audio-engine details. Local files remain a first-class source. Existing Jamendo and Apple Music discovery/playback integrations are optional catalogue connectors rather than requirements for the core app; they can remain available where useful, but they are not the foundation of the wrapper architecture. Provider linking or metadata access does not grant full-track playback rights, so each integration must use the provider's supported player, handoff or authorized stream path. The normalized `UnifiedTrack`, `AudioSource` and `AudioBackend` layers keep those differences behind the app's provider and playback boundaries.
 
 ---
 
@@ -60,7 +60,7 @@ When a game requests GameMode, Raptor OS suppresses notification popups and redu
 
 ## Raptor Update Manager
 
-System updates use rpm-ostree's local status and cached update information rather than resolving an image on every manual check. System and user Flatpak update checks run concurrently with bounded timeouts. Choose **Update & Reboot** to start a system update; the machine restarts after the new deployment is staged. Flatpak-only updates do not require a reboot.
+System updates use rpm-ostree's local status and cached update information rather than resolving an image on every manual check, with a fast live check when the cache has nothing to say. System and user Flatpak update checks run concurrently with bounded timeouts. Choose **Update & Reboot** to start a system update; a confirmation comes first, then a 30-second countdown with a working Cancel button, and the machine restarts after the new deployment is staged. Flatpak-only updates do not require a reboot.
 
 
 
@@ -183,13 +183,13 @@ A one-time **Welcome to Raptor OS Home** dialog appears before the browser, chat
 
 ## Raptor Cortex
 
-Cortex is organized into Overview, Graphics, Games, Optimize, and Settings tabs. The Graphics tab groups live GPU temperature, model/load/clock/VRAM telemetry, read-only fan sensors, and GPU performance profiles in one place. Unsupported readings are omitted rather than fabricated; fan controls remain with firmware and supported kernel interfaces. Memory compression uses ZRAM with conservative sizing.
+Cortex is organized into Overview, Graphics, Games, Optimize, and Settings tabs. The Graphics tab groups live GPU temperature, model/load/clock/VRAM telemetry, and GPU performance profiles in one place, while the Overview tab carries the read-only fan sensors next to the CPU temperature. Unsupported readings are omitted rather than fabricated; fan controls remain with firmware and supported kernel interfaces. Memory compression uses ZRAM with conservative sizing.
 
 **Performance and memory manager**
 
 GTK4/Adwaita app with Power Saving / Balanced / Performance modes. **power-profiles-daemon is the sole owner of CPU governor, boost, EPP, frequency and firmware power policy**, keeping KDE Powerdevil's battery slider functional. Cortex applies separate device-level tuning (such as PCIe/NVMe where supported) and reports failures instead of silently claiming success.
 
-- **Live stats** — RAM, swap, ZRAM, CPU boost, CPU temperature (colour-coded), CPU frequency, memory/swap state, and time since the last optimization run. GPU temperature, adapter model/load/clock/VRAM, and read-only fan RPM/percent sensors live in the Graphics tab when the driver exposes them
+- **Live stats** — RAM, swap, ZRAM, CPU boost, CPU temperature (colour-coded), CPU frequency, memory/swap state, and time since the last optimization run. GPU temperature, adapter model/load/clock/VRAM live in the Graphics tab when the driver exposes them, and the read-only fan row sits on Overview next to the CPU temperature
 - **Optimize Memory Now** — performs bounded, pressure-aware reclaim; it does not indiscriminately flush useful file/game caches
 - **Quick Actions** — One-Click Boost (Performance profile, supported GPU profile, optional indexer pause and pressure-aware memory reclaim), Restore Desktop, Clear Shader Cache
 - **Persistent Settings** — apply saved mode on every boot, auto-switch to Performance for games launched from the Game Library, auto-restore the previous mode when they exit
@@ -202,17 +202,19 @@ GPU profile selection is part of **Raptor Cortex → Graphics**. The available c
 
 ## Raptor Tasks
 
-A GTK4/Libadwaita task list with category filters, keyboard shortcuts, an empty-state message, and per-user JSON storage. Saves are atomic so an interrupted write cannot truncate the previous task list; damaged data is preserved for recovery rather than silently discarded.
+A GTK4/Libadwaita task list with category filters, keyboard shortcuts, an empty-state message, and per-user JSON storage. Newest tasks show up first, deleting one offers an Undo, and a damaged entry is skipped with a note instead of wiping the list. Saves are atomic so an interrupted write cannot truncate the previous task list; damaged data is preserved for recovery rather than silently discarded.
 
 ## Raptor Wallpaper
 
-Wallpaper picker with a thumbnail grid. Select an image to apply it; the gallery includes five Raptor wallpapers and images from your Pictures folder. Fit mode control (Fill/Fit/Stretch/Center/Tile). Right-click any image file in Dolphin → **Set as Raptor Wallpaper** to apply it directly with no window opening. Settings are saved atomically, damaged preferences are preserved for recovery, and inaccessible image folders no longer prevent the rest of the gallery from loading.
+Wallpaper picker with a thumbnail grid. Select an image to apply it; the gallery includes five Raptor wallpapers and images from your Pictures folder. Fit mode control (Fill/Fit/Stretch/Center/Tile). Right-click any image file in Dolphin → **Set as Raptor Wallpaper** to apply it directly with no window opening. Add the Raptor Wallpaper widget from **Add Widgets** and right-click the desktop to open the picker or jump to the next or a random wallpaper. Settings are saved atomically, damaged preferences are preserved for recovery, and inaccessible image folders no longer prevent the rest of the gallery from loading.
 
 ## Raptor Music
 
 Raptor Music uses a provider-neutral `UnifiedTrack` model for online discovery state, persistent provider-track records and queue playback resolution. Slint receives lightweight display rows derived from those records; the queue resolves IDs back through the normalized model before handing a source to the current audio engine. A small compatibility conversion remains at the CPAL player boundary while the decoder API is migrated.
 
-Spotify catalogue search uses the Web API and the official Spotify handoff. Expired OAuth grants are refreshed through the provider token endpoint, with access and refresh tokens kept in the operating-system credential store. YouTube Data API search requires `RAPTOR_YOUTUBE_API_KEY`; selected videos open in a Raptor Music-owned WebKit window containing YouTube's official embedded player and controls. Bandcamp search uses the public autocomplete endpoint served by Bandcamp's website. That endpoint is undocumented and can change; playback uses Bandcamp's official embedded player and respects the artist's streaming and purchase settings. Raptor does not extract protected media URLs or bypass provider restrictions.
+Raptor Music searches Spotify, YouTube, SoundCloud, Audius, and Bandcamp all at once and mixes the results together, so tiny artists, mid-size indie acts, and the big names show up side by side. The same song from two places collapses into one row. No ads, no tracking, nothing about your listening leaves the machine.
+
+Spotify works without a developer app: search uses the same public session the web player hands out to logged-out visitors, and signing in uses the web player's own public client, so your library and playlists sync without registering anything. Tokens stay in the operating-system credential store. YouTube is keyless too, through yt-dlp — no API key to set up — and audio comes straight from the video. SoundCloud uses its public API. Bandcamp search uses the public autocomplete endpoint served by Bandcamp's website. That endpoint is undocumented and can change; playback uses Bandcamp's official embedded player and respects the artist's streaming and purchase settings. Raptor does not extract protected media URLs or bypass provider restrictions.
 
 Rodio now copies authorized HTTPS responses to an unnamed temporary file in 64 KiB chunks, then decodes from that file. This bounds application RAM use rather than allocating a full-track byte vector; it is disk-backed buffering, not progressive network playback. The existing CPAL streaming paths also use temporary disk files. Audius remains available as an independent catalogue source. Apple Music and Jamendo catalogue searches are optional and off by default; enable either in Raptor Music Settings. Apple Music search returns short previews when a developer token is configured; full tracks remain on Apple Music. Library access still depends on the user's MusicKit authorization. MusicBrainz is a metadata-only discovery source; it does not provide audio playback. Raptor Music does not bypass subscriptions, ads, DRM or playback restrictions. The database is stored under `$XDG_DATA_HOME/raptor-music/` or `~/.local/share/raptor-music/`.
 
@@ -228,7 +230,7 @@ The first-boot chooser offers the official Discord client, Vesktop, Equibop, and
 
 ## Raptor Shroudly
 
-Raptor Shroudly is a ported version of Shroudly, ported and updated for compatibility by Cerberus. The upstream Shroudly desktop app by **umutxyp / Codeshare Technology Ltd** is bundled in the image as the functional core (engine + UI), with the original project credited; Raptor's own changes are applied as a patch at build time, and upstream is not claimed as Raptor's work. It routes supported apps' traffic through the Shroudly engine — Games and apps mode covers Roblox (via Sober) and other Flatpak programs — and Advanced mode adds packet-layer handling for game UDP. The separate Rust/Slint dashboard (`files/scripts/shroudly-raptor/crates/shroudly-raptor`) is a future native layer and is not the shipped app.
+Raptor Shroudly is a ported version of Shroudly, ported and updated for compatibility by Cerberus. The upstream Shroudly desktop app by **umutxyp / Codeshare Technology Ltd** is bundled in the image as the functional core (engine + UI), with the original project credited; Raptor's own changes are applied as a patch at build time, and upstream is not claimed as Raptor's work. It routes supported apps' traffic through the Shroudly engine — Games and apps mode covers Roblox (via Sober) and other Flatpak programs, running the packet engine for UDP only so game and voice traffic get decoy handling while regular web traffic stays on the proxy — and Advanced mode adds packet-layer handling for game UDP. The separate Rust/Slint dashboard (`files/scripts/shroudly-raptor/crates/shroudly-raptor`) is a future native layer and is not the shipped app.
 
 ---
 
