@@ -29,17 +29,6 @@ fn refresh_provider_tokens_if_needed(
     Ok(())
 }
 
-/// Returns a usable provider token, refreshing it in the OS credential store
-/// before it is handed to an API adapter. Callers never receive refresh tokens.
-fn load_valid_provider_access_token(
-    provider: provider_auth::OAuthProvider,
-    provider_key: &str,
-) -> Result<String, String> {
-    let bundle = token_store::load_token_bundle(provider_key)?;
-    refresh_provider_tokens_if_needed(provider, provider_key, bundle)?;
-    token_store::load_tokens(provider_key).map(|tokens| tokens.access_token)
-}
-
 fn restore_provider_connections(ui: slint::Weak<MainWindow>) {
     std::thread::spawn(move || {
         let providers = [
@@ -284,13 +273,13 @@ struct AudiusArtistProfile {
 }
 
 use raptor_audio::player::AudioPlayer;
-use raptor_audio::adapters::{BandcampAdapter, SpotifyAdapter, YouTubeAdapter};
+use raptor_audio::adapters::{BandcampAdapter, SoundCloudAdapter, SpotifyAdapter, YouTubeAdapter};
 use raptor_audio::backend::AudioSource;
 use raptor_audio::decoder::AudioDecoder;
 use raptor_library::{LibraryDatabase, QueueEntry};
-use raptor_core::models::{Track, PlaybackSource, PlayerState, PlayerEvent, UnifiedTrack, PlaybackTarget};
+use raptor_core::models::{Track, PlaybackSource, PlayerState, PlayerEvent, UnifiedTrack, PlaybackTarget, AudioSourceKind, PlaybackAccess};
 use std::sync::{Arc, Mutex};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::io::{Read, Write};
 #[cfg(unix)]
@@ -476,6 +465,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         let ui_weak = ui_handle_provider_connect.clone();
         let db_for_connect = Arc::clone(&db);
         move || start_provider_connection(provider_auth::OAuthProvider::YoutubeData, ui_weak.clone(), Arc::clone(&db_for_connect))
+    });
+    ui.on_connect_tidal_clicked({
+        let ui_weak = ui_handle_provider_connect.clone();
+        let db_for_connect = Arc::clone(&db);
+        move || start_provider_connection(provider_auth::OAuthProvider::Tidal, ui_weak.clone(), Arc::clone(&db_for_connect))
     });
     ui.on_disconnect_spotify_clicked({
         let ui_weak = ui_handle_provider_connect.clone();
@@ -791,6 +785,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             let youtube_worker = std::thread::spawn(move || search_youtube_tracks(&youtube_query));
             let bandcamp_query = query_for_thread.clone();
             let bandcamp_worker = std::thread::spawn(move || search_bandcamp_tracks(&bandcamp_query));
+            let soundcloud_query = query_for_thread.clone();
+            let soundcloud_worker = std::thread::spawn(move || search_soundcloud_tracks(&soundcloud_query));
             let audius_result = if sort_method == "independent" {
                 // Blend relevance-ranked and recent uploads instead of letting
                 // play counts dominate discovery. Alternate sources and dedupe
@@ -836,35 +832,48 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 .unwrap_or_else(|_| Err("YouTube search worker stopped unexpectedly".to_string()));
             let bandcamp_result = bandcamp_worker.join()
                 .unwrap_or_else(|_| Err("Bandcamp search worker stopped unexpectedly".to_string()));
+            let soundcloud_result = soundcloud_worker.join()
+                .unwrap_or_else(|_| Err("SoundCloud search worker stopped unexpectedly".to_string()));
             if generation.load(Ordering::Acquire) != request_generation {
                 return;
             }
 
-            let audius_tracks = audius_result.unwrap_or_default();
+            let (audius_tracks, audius_error) = split_result(audius_result);
             let audius_count = audius_tracks.len();
-            let mut tracks = audius_tracks.iter()
+            let audius_unified: Vec<UnifiedTrack> = audius_tracks.iter()
                 .map(raptor_library::normalize_legacy_track)
-                .collect::<Vec<_>>();
-            let apple_error = apple_result.is_err();
-            let apple_tracks = apple_result.unwrap_or_default();
+                .collect();
+            let (apple_tracks, apple_error) = split_result(apple_result);
             let apple_count = apple_tracks.len();
-            tracks.extend(apple_tracks.iter().map(raptor_library::normalize_legacy_track));
-            let jamendo_error = jamendo_result.is_err();
-            let jamendo_tracks = jamendo_result.unwrap_or_default();
+            let apple_unified: Vec<UnifiedTrack> = apple_tracks.iter()
+                .map(raptor_library::normalize_legacy_track)
+                .collect();
+            let (jamendo_tracks, jamendo_error) = split_result(jamendo_result);
             let jamendo_count = jamendo_tracks.len();
-            tracks.extend(jamendo_tracks.iter().map(raptor_library::normalize_legacy_track));
-            let spotify_error = spotify_result.is_err();
-            let spotify_tracks = spotify_result.unwrap_or_default();
+            let jamendo_unified: Vec<UnifiedTrack> = jamendo_tracks.iter()
+                .map(raptor_library::normalize_legacy_track)
+                .collect();
+            let (spotify_tracks, spotify_error) = split_result(spotify_result);
             let spotify_count = spotify_tracks.len();
-            tracks.extend(spotify_tracks);
-            let youtube_error = youtube_result.is_err();
-            let youtube_tracks = youtube_result.unwrap_or_default();
+            let (youtube_tracks, youtube_error) = split_result(youtube_result);
             let youtube_count = youtube_tracks.len();
-            tracks.extend(youtube_tracks);
-            let bandcamp_error = bandcamp_result.is_err();
-            let bandcamp_tracks = bandcamp_result.unwrap_or_default();
+            let (soundcloud_tracks, soundcloud_error) = split_result(soundcloud_result);
+            let soundcloud_count = soundcloud_tracks.len();
+            let (bandcamp_tracks, bandcamp_error) = split_result(bandcamp_result);
             let bandcamp_count = bandcamp_tracks.len();
-            tracks.extend(bandcamp_tracks);
+            // Merge round-robin across providers so no single catalogue can
+            // bury the rest: a mainstream hit, a SoundCloud upload, a
+            // Bandcamp release and an Audius track sit side by side instead
+            // of one provider's first fifty rows filling the whole list.
+            let tracks = merge_provider_tracks(vec![
+                spotify_tracks,
+                soundcloud_tracks,
+                youtube_tracks,
+                audius_unified,
+                bandcamp_tracks,
+                jamendo_unified,
+                apple_unified,
+            ]);
             let count = tracks.len();
             let rows = unified_tracks_to_slint(&tracks);
             let collection_result = collection_worker.join()
@@ -933,40 +942,72 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             }
             if apple_catalog_enabled && apple_count == 0 && apple_artist_count == 0 && std::env::var("RAPTOR_APPLE_MUSIC_DEVELOPER_TOKEN").is_err() {
                 status.push_str(" · Apple Music catalog not configured");
-            } else if apple_error || apple_artist_error {
+            } else if apple_error.is_some() || apple_artist_error {
                 status.push_str(" · Apple Music search unavailable");
             }
             if !jamendo_catalog_enabled {
                 status.push_str(" · Jamendo catalog disabled in Settings");
             } else if jamendo_count > 0 {
                 status.push_str(&format!(" · {jamendo_count} Jamendo tracks"));
-            } else if jamendo_error && std::env::var("RAPTOR_JAMENDO_CLIENT_ID").is_err() {
+            } else if jamendo_error.is_some() && std::env::var("RAPTOR_JAMENDO_CLIENT_ID").is_err() {
                 status.push_str(" · Jamendo not configured");
-            } else if jamendo_error {
+            } else if jamendo_error.is_some() {
                 status.push_str(" · Jamendo search unavailable");
             }
             if spotify_count > 0 {
                 status.push_str(&format!(" · {spotify_count} Spotify tracks"));
-            } else if spotify_error && token_store::load_token_bundle("spotify").is_err() {
-                status.push_str(" · Connect Spotify to search its catalogue");
-            } else if spotify_error {
-                status.push_str(" · Spotify search unavailable");
+            } else if let Some(error) = &spotify_error {
+                status.push_str(&format!(" · Spotify search failed: {}", short_error(error)));
             }
             if youtube_count > 0 {
                 status.push_str(&format!(" · {youtube_count} YouTube videos"));
-            } else if youtube_error && std::env::var("RAPTOR_YOUTUBE_API_KEY").is_err() {
-                status.push_str(" · YouTube search not configured");
-            } else if youtube_error {
-                status.push_str(" · YouTube search unavailable");
+            } else if let Some(error) = &youtube_error {
+                status.push_str(&format!(" · YouTube search failed: {}", short_error(error)));
+            }
+            if soundcloud_count > 0 {
+                status.push_str(&format!(" · {soundcloud_count} SoundCloud tracks"));
+            } else if let Some(error) = &soundcloud_error {
+                status.push_str(&format!(" · SoundCloud search failed: {}", short_error(error)));
             }
             if bandcamp_count > 0 {
                 status.push_str(&format!(" · {bandcamp_count} Bandcamp tracks"));
-            } else if bandcamp_error {
-                status.push_str(" · Bandcamp search unavailable");
+            } else if let Some(error) = &bandcamp_error {
+                status.push_str(&format!(" · Bandcamp search failed: {}", short_error(error)));
             }
-            if audius_count == 0 && apple_count == 0 && jamendo_count == 0 && spotify_count == 0 && youtube_count == 0 && bandcamp_count == 0 && artist_count == 0
-                && collection_count == 0 && apple_collection_count == 0 && mb_collection_count == 0 && mb_artist_count == 0 {
-                status = "No matching tracks, artists, albums or playlists found".to_string();
+            if audius_count > 0 {
+                status.push_str(&format!(" · {audius_count} Audius tracks"));
+            } else if let Some(error) = &audius_error {
+                status.push_str(&format!(" · Audius search failed: {}", short_error(error)));
+            }
+            if count == 0 && artist_count == 0 && collection_count == 0 {
+                // Never leave a bare "no results": name the providers that
+                // failed and the ones that simply are not configured, so a
+                // broken source does not look like an empty catalogue.
+                let mut problems = Vec::new();
+                for (label, error) in [
+                    ("Spotify", &spotify_error),
+                    ("YouTube", &youtube_error),
+                    ("SoundCloud", &soundcloud_error),
+                    ("Bandcamp", &bandcamp_error),
+                    ("Audius", &audius_error),
+                    ("Apple Music", &apple_error),
+                    ("Jamendo", &jamendo_error),
+                ] {
+                    if let Some(error) = error {
+                        problems.push(format!("{label} search failed ({})", short_error(error)));
+                    }
+                }
+                if !jamendo_catalog_enabled {
+                    problems.push("Jamendo catalog disabled in Settings".to_string());
+                }
+                if !apple_catalog_enabled {
+                    problems.push("Apple Music catalog disabled in Settings".to_string());
+                }
+                if problems.is_empty() {
+                    status = "No matching tracks, artists, albums or playlists found".to_string();
+                } else {
+                    status = format!("No matching tracks found · {}", problems.join(" · "));
+                }
             }
             if artist_error {
                 status.push_str(" · Some artist results are unavailable");
@@ -1546,7 +1587,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
         manual_stopped_for_play.store(false, Ordering::Release);
 
-        let (target_source, target_id, target_queue_entry_id) = {
+        let (target_source, target_id, target_queue_entry_id, target_track) = {
             let db_lock = db_for_play.lock().unwrap();
             let queue_entries = db_lock.get_queue().unwrap_or_default();
             // The queue resolves every row through UnifiedTrack. The CPAL
@@ -1573,7 +1614,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 }
                 ui.set_selected_queue_index((queue.len() - 1) as i32);
                 let engine_track = unified_track_to_legacy_track(track.clone());
-                (engine_track.source, track.id, entry.queue_entry_id)
+                (engine_track.source, track.id, entry.queue_entry_id, track)
             } else if !queue_entries.is_empty() {
                 let qidx = ui.get_selected_queue_index();
                 let target_qidx = if qidx >= 0 && (qidx as usize) < queue_entries.len() { qidx as usize } else { 0 };
@@ -1582,7 +1623,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 match track {
                     Some(t) => {
                         let engine_track = unified_track_to_legacy_track(t.clone());
-                        (engine_track.source, t.id, entry.queue_entry_id)
+                        (engine_track.source, t.id, entry.queue_entry_id, t)
                     },
                     None => return,
                 }
@@ -1600,6 +1641,29 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         ui.set_selected_online_track_index(-1);
         refresh_queue_list(&ui, &db_for_play);
         ui.set_player_state_label("Loading".into());
+        // A Spotify result is metadata only, so play it through YouTube
+        // first — the way Spotube does — and only fall back to opening the
+        // Spotify page when no matching audio can be found.
+        if target_track.source == AudioSourceKind::Spotify {
+            if let PlaybackSource::Unknown { raw_type } = &target_source {
+                if let Some(url) = raw_type.strip_prefix("external-handoff:") {
+                    if url.starts_with("https://open.spotify.com/track/") {
+                        play_spotify_track_with_youtube_audio(
+                            &player_for_play,
+                            ui_handle_play.clone(),
+                            target_track.title.clone(),
+                            target_track.artists.join(", "),
+                            url.to_owned(),
+                            target_id,
+                            target_queue_entry_id,
+                            session_token,
+                        );
+                        return;
+                    }
+                }
+            }
+        }
+
         if let PlaybackSource::Unknown { raw_type } = &target_source {
             if let Some(url) = raw_type.strip_prefix("external-handoff:") {
                 let parsed = match url::Url::parse(url) {
@@ -1819,7 +1883,27 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                                         let new_token = Uuid::new_v4();
                                         *session_token_for_poll.lock().unwrap() = Some(new_token);
                                         *active_entry_for_poll.lock().unwrap() = Some(next_entry.queue_entry_id);
-                                        let _ = player_for_adv.play(t.source.clone(), t.id, next_entry.queue_entry_id, new_token);
+                                        let spotify_handoff = match &t.source {
+                                            PlaybackSource::Unknown { raw_type } => raw_type
+                                                .strip_prefix("external-handoff:")
+                                                .filter(|url| url.starts_with("https://open.spotify.com/track/"))
+                                                .map(str::to_owned),
+                                            _ => None,
+                                        };
+                                        if let Some(url) = spotify_handoff {
+                                            play_spotify_track_with_youtube_audio(
+                                                &player_for_adv,
+                                                ui_handle_poll.clone(),
+                                                t.title.clone(),
+                                                t.artist.clone(),
+                                                url,
+                                                t.id,
+                                                next_entry.queue_entry_id,
+                                                new_token,
+                                            );
+                                        } else {
+                                            let _ = player_for_adv.play(t.source.clone(), t.id, next_entry.queue_entry_id, new_token);
+                                        }
                                     }
                                 }
                             }
@@ -3398,6 +3482,116 @@ fn merge_independent_discovery(relevant: Vec<Track>, recent: Vec<Track>) -> Vec<
     merged
 }
 
+/// Splits a provider search result into its tracks and its failure, if any.
+/// Failures are kept so the status line can name them instead of silently
+/// treating a broken provider as an empty catalogue.
+fn split_result<T>(result: Result<Vec<T>, String>) -> (Vec<T>, Option<String>) {
+    match result {
+        Ok(tracks) => (tracks, None),
+        Err(error) => (Vec::new(), Some(error)),
+    }
+}
+
+/// Shortens a provider error for the status line.
+fn short_error(error: &str) -> String {
+    let trimmed = error.trim();
+    if trimmed.chars().count() <= 100 {
+        trimmed.to_owned()
+    } else {
+        format!("{}…", trimmed.chars().take(97).collect::<String>())
+    }
+}
+
+/// How well a result can actually be played in the app. When the same
+/// track turns up on more than one provider, the merge keeps the variant
+/// that plays best: native audio first, then an embedded player, then a
+/// short preview, then opening another app.
+fn playback_access_rank(access: PlaybackAccess) -> u8 {
+    match access {
+        PlaybackAccess::DirectStream => 3,
+        PlaybackAccess::EmbeddedPlayer => 2,
+        PlaybackAccess::PreviewOnly => 1,
+        PlaybackAccess::ExternalHandoff | PlaybackAccess::Unavailable => 0,
+    }
+}
+
+/// Normalizes a title/artist pair for dedup: lowercase, letters and digits
+/// only, single spaces. "KATAMARI" by "femtanyl" and "Katamari" by
+/// "Femtanyl" are the same track. Duration joins the key so a different
+/// version of the same song does not swallow the original.
+fn dedup_key(track: &UnifiedTrack) -> String {
+    fn normalize(value: &str) -> String {
+        value.to_lowercase()
+            .chars()
+            .filter(|ch| ch.is_alphanumeric() || *ch == ' ')
+            .collect::<String>()
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ")
+    }
+    let duration = track.duration_secs
+        .map(|secs| secs.to_string())
+        .unwrap_or_else(|| "?".to_string());
+    format!(
+        "{}\u{1f}{}\u{1f}{}",
+        normalize(&track.title),
+        normalize(&track.artists.join(" ")),
+        duration
+    )
+}
+
+/// Merges one result list per provider into a single list, taking one track
+/// from each provider in turn. No catalogue can bury the others: a
+/// mainstream hit, a SoundCloud upload, a Bandcamp release and an Audius
+/// track sit side by side in the order the providers were given.
+///
+/// The same track on several providers collapses into one row — matched by
+/// ISRC when both rows carry one, otherwise by title, artist and duration.
+/// The surviving row is the one that plays best, and a track that only
+/// exists on one provider is never dropped.
+fn merge_provider_tracks(lists: Vec<Vec<UnifiedTrack>>) -> Vec<UnifiedTrack> {
+    let mut merged: Vec<UnifiedTrack> = Vec::new();
+    let mut by_key: HashMap<String, usize> = HashMap::new();
+    let mut by_isrc: HashMap<String, usize> = HashMap::new();
+    let mut indexes = vec![0usize; lists.len()];
+    loop {
+        let mut progressed = false;
+        for (list_index, list) in lists.iter().enumerate() {
+            let Some(track) = list.get(indexes[list_index]) else { continue };
+            indexes[list_index] += 1;
+            progressed = true;
+            let isrc = track.isrc.as_deref()
+                .map(str::trim)
+                .filter(|isrc| !isrc.is_empty())
+                .map(str::to_ascii_lowercase);
+            let existing = isrc.as_ref()
+                .and_then(|isrc| by_isrc.get(isrc).copied())
+                .or_else(|| by_key.get(&dedup_key(track)).copied());
+            match existing {
+                Some(index) => {
+                    if playback_access_rank(track.access)
+                        > playback_access_rank(merged[index].access)
+                    {
+                        merged[index] = track.clone();
+                    }
+                }
+                None => {
+                    let index = merged.len();
+                    if let Some(isrc) = isrc {
+                        by_isrc.insert(isrc, index);
+                    }
+                    by_key.insert(dedup_key(track), index);
+                    merged.push(track.clone());
+                }
+            }
+        }
+        if !progressed {
+            break;
+        }
+    }
+    merged
+}
+
 fn search_audius_tracks(query: &str, sort_method: &str) -> Result<Vec<Track>, String> {
     let query = query.trim();
     if query.is_empty() {
@@ -3655,6 +3849,117 @@ mod independent_discovery_tests {
 }
 
 #[cfg(test)]
+mod merged_provider_search_tests {
+    use super::*;
+    use raptor_core::models::{AudioSourceKind, PlaybackAccess, PlaybackTarget, ProviderTrackRecord};
+
+    fn unified(
+        source: AudioSourceKind,
+        title: &str,
+        artist: &str,
+        access: PlaybackAccess,
+        duration_secs: Option<u64>,
+        isrc: Option<&str>,
+    ) -> UnifiedTrack {
+        UnifiedTrack::from_provider(
+            ProviderTrackRecord {
+                source,
+                source_track_id: format!("{}-{}", title.to_lowercase(), artist.to_lowercase()),
+                title: title.to_string(),
+                artists: vec![artist.to_string()],
+                album: None,
+                artwork_url: None,
+                duration_secs,
+                isrc: isrc.map(str::to_string),
+            },
+            access,
+            match access {
+                PlaybackAccess::DirectStream => PlaybackTarget::Native(PlaybackSource::RemoteStream {
+                    provider_id: "test".into(),
+                    provider_track_id: "test".into(),
+                }),
+                PlaybackAccess::ExternalHandoff => PlaybackTarget::ExternalHandoff {
+                    url: "https://open.spotify.com/track/test".into(),
+                },
+                _ => PlaybackTarget::Unavailable,
+            },
+        )
+    }
+
+    #[test]
+    fn merge_interleaves_providers_instead_of_stacking_one_catalogue() {
+        let spotify = vec![
+            unified(AudioSourceKind::Spotify, "Big Hit", "Famous Artist", PlaybackAccess::ExternalHandoff, Some(200), None),
+            unified(AudioSourceKind::Spotify, "Big Hit 2", "Famous Artist", PlaybackAccess::ExternalHandoff, Some(210), None),
+        ];
+        let soundcloud = vec![
+            unified(AudioSourceKind::SoundCloud, "KATAMARI", "femtanyl", PlaybackAccess::DirectStream, Some(121), None),
+        ];
+        let bandcamp = vec![
+            unified(AudioSourceKind::Bandcamp, "Tiny Release", "Bedroom Artist", PlaybackAccess::EmbeddedPlayer, Some(180), None),
+        ];
+        let merged = merge_provider_tracks(vec![spotify, soundcloud, bandcamp]);
+        assert_eq!(merged.len(), 4);
+        assert_eq!(merged[0].title, "Big Hit");
+        assert_eq!(merged[1].title, "KATAMARI");
+        assert_eq!(merged[2].title, "Tiny Release");
+        assert_eq!(merged[3].title, "Big Hit 2");
+    }
+
+    #[test]
+    fn merge_collapses_the_same_track_and_keeps_the_best_playing_copy() {
+        let spotify = vec![
+            unified(AudioSourceKind::Spotify, "KATAMARI", "Femtanyl", PlaybackAccess::ExternalHandoff, Some(121), None),
+        ];
+        let soundcloud = vec![
+            unified(AudioSourceKind::SoundCloud, "katamari", "femtanyl", PlaybackAccess::DirectStream, Some(121), None),
+        ];
+        let bandcamp = vec![
+            unified(AudioSourceKind::Bandcamp, "Only On Bandcamp", "Bedroom Artist", PlaybackAccess::EmbeddedPlayer, Some(180), None),
+        ];
+        let merged = merge_provider_tracks(vec![spotify, soundcloud, bandcamp]);
+        assert_eq!(merged.len(), 2);
+        let katamari = merged.iter().find(|track| track.title.eq_ignore_ascii_case("katamari")).unwrap();
+        assert_eq!(katamari.source, AudioSourceKind::SoundCloud);
+        assert_eq!(katamari.access, PlaybackAccess::DirectStream);
+        assert!(merged.iter().any(|track| track.title == "Only On Bandcamp"));
+    }
+
+    #[test]
+    fn merge_matches_by_isrc_even_when_titles_differ() {
+        let first = vec![
+            unified(AudioSourceKind::Spotify, "KATAMARI", "femtanyl", PlaybackAccess::ExternalHandoff, Some(121), Some("USABC2600001")),
+        ];
+        let second = vec![
+            unified(AudioSourceKind::SoundCloud, "KATAMARI (Single)", "femtanyl", PlaybackAccess::DirectStream, Some(121), Some("usabc2600001")),
+        ];
+        let merged = merge_provider_tracks(vec![first, second]);
+        assert_eq!(merged.len(), 1);
+        assert_eq!(merged[0].access, PlaybackAccess::DirectStream);
+    }
+
+    #[test]
+    fn merge_keeps_different_versions_of_the_same_song() {
+        let first = vec![
+            unified(AudioSourceKind::Spotify, "KATAMARI", "femtanyl", PlaybackAccess::ExternalHandoff, Some(121), None),
+        ];
+        let second = vec![
+            unified(AudioSourceKind::SoundCloud, "KATAMARI", "femtanyl", PlaybackAccess::DirectStream, Some(240), None),
+        ];
+        let merged = merge_provider_tracks(vec![first, second]);
+        assert_eq!(merged.len(), 2);
+    }
+
+    #[test]
+    fn short_error_keeps_short_messages_and_trims_long_ones() {
+        assert_eq!(short_error("Spotify search failed"), "Spotify search failed");
+        let long = "x".repeat(200);
+        assert_eq!(short_error(&long).chars().count(), 98);
+        assert!(short_error(&long).ends_with('…'));
+    }
+}
+
+#[cfg(test)]
 mod audius_collection_search_tests {
     use super::*;
 
@@ -3851,6 +4156,70 @@ mod audius_search_tests {
     }
 }
 
+/// Plays a Spotify metadata result natively through YouTube when a match
+/// can be found, and opens the Spotify page only when it cannot. The
+/// YouTube lookup runs on a worker thread so the UI never waits on it.
+/// Nothing here sends listening data anywhere: the lookup is one search
+/// for the track's own title, and playback stays in the local player.
+fn play_spotify_track_with_youtube_audio(
+    player: &Arc<AudioPlayer>,
+    ui_weak: slint::Weak<MainWindow>,
+    title: String,
+    artists: String,
+    handoff_url: String,
+    track_id: Uuid,
+    queue_entry_id: Uuid,
+    session_token: Uuid,
+) {
+    let player = Arc::clone(player);
+    let query = if artists.trim().is_empty() {
+        title.clone()
+    } else {
+        format!("{artists} {title}")
+    };
+    let ui_for_status = ui_weak.clone();
+    let _ = slint::invoke_from_event_loop(move || {
+        if let Some(ui) = ui_for_status.upgrade() {
+            ui.set_player_state_label("Finding audio on YouTube…".into());
+        }
+    });
+    std::thread::spawn(move || {
+        let found = YouTubeAdapter::search_best_match(&query);
+        let (played, failure) = match found {
+            Ok(Some(video_id)) => (
+                player
+                    .play(
+                        PlaybackSource::RemoteStream {
+                            provider_id: "youtube".into(),
+                            provider_track_id: video_id,
+                        },
+                        track_id,
+                        queue_entry_id,
+                        session_token,
+                    )
+                    .is_ok(),
+                None,
+            ),
+            Ok(None) => (false, None),
+            Err(error) => (false, Some(error.to_string())),
+        };
+        if !played {
+            let _ = std::process::Command::new("gio").arg("open").arg(&handoff_url).spawn();
+            let label = match failure {
+                Some(error) if error.contains("yt-dlp is not installed") => {
+                    "yt-dlp is not installed, so this opened in Spotify instead".to_string()
+                }
+                _ => "Opened in the official Spotify player".to_string(),
+            };
+            let _ = slint::invoke_from_event_loop(move || {
+                if let Some(ui) = ui_weak.upgrade() {
+                    ui.set_player_state_label(label.into());
+                }
+            });
+        }
+    });
+}
+
 fn unified_track_to_legacy_track(track: UnifiedTrack) -> Track {
     let source = match track.target {
         PlaybackTarget::Native(source) => source,
@@ -3875,23 +4244,30 @@ fn unified_track_to_legacy_track(track: UnifiedTrack) -> Track {
     }
 }
 
+/// Spotify metadata search needs no account and no developer app: the
+/// adapter mints the same anonymous token the official web player uses for
+/// a logged-out visitor and reads its public search.
 fn search_spotify_tracks(query: &str) -> Result<Vec<UnifiedTrack>, String> {
-    let access_token = load_valid_provider_access_token(
-        provider_auth::OAuthProvider::Spotify, "spotify"
-    )?;
-    let adapter = SpotifyAdapter::new(access_token).map_err(|error| error.to_string())?;
+    let adapter = SpotifyAdapter::new().map_err(|error| error.to_string())?;
     adapter.search(query).map_err(|error| error.to_string())
 }
 
+/// YouTube search needs no API key: the adapter asks yt-dlp for the same
+/// public search results a browser would see.
 fn search_youtube_tracks(query: &str) -> Result<Vec<UnifiedTrack>, String> {
-    let api_key = std::env::var("RAPTOR_YOUTUBE_API_KEY")
-        .map_err(|_| "YouTube search is not configured · set RAPTOR_YOUTUBE_API_KEY".to_string())?;
-    let adapter = YouTubeAdapter::new(api_key).map_err(|error| error.to_string())?;
+    let adapter = YouTubeAdapter::new();
     adapter.search(query).map_err(|error| error.to_string())
 }
 
 fn search_bandcamp_tracks(query: &str) -> Result<Vec<UnifiedTrack>, String> {
     let adapter = BandcampAdapter::new().map_err(|error| error.to_string())?;
+    adapter.search(query).map_err(|error| error.to_string())
+}
+
+/// SoundCloud search needs no account: the adapter reads the public client
+/// id out of SoundCloud's own web player and uses its public search API.
+fn search_soundcloud_tracks(query: &str) -> Result<Vec<UnifiedTrack>, String> {
+    let adapter = SoundCloudAdapter::new().map_err(|error| error.to_string())?;
     adapter.search(query).map_err(|error| error.to_string())
 }
 

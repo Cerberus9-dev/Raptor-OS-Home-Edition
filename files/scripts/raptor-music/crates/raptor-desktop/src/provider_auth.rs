@@ -6,6 +6,13 @@ use sha2::{Digest, Sha256};
 use uuid::Uuid;
 use url::Url;
 
+/// Spotify's own public web-player client id. The official web player
+/// signs in with this client and no secret, using PKCE; Raptor Music does
+/// the same, so a normal Spotify account (free or Premium) can connect
+/// without anyone registering a developer app. A user who prefers their
+/// own app can still set RAPTOR_SPOTIFY_CLIENT_ID to override it.
+pub const SPOTIFY_WEB_CLIENT_ID: &str = "d8a5ed958d274c2e8ee717e6a4b0971d";
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum OAuthProvider {
     Spotify,
@@ -33,7 +40,7 @@ pub enum AuthorizationError {
 impl std::fmt::Display for AuthorizationError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::MissingClientId(name) => write!(f, "Set {name} in the app environment"),
+            Self::MissingClientId(name) => write!(f, "This provider needs a developer app client ID first — set {name} in the app environment"),
             Self::MissingRedirectUri(name) => write!(f, "Set {name} to the redirect URI registered with the provider"),
             Self::InvalidRedirectUri => write!(f, "The configured redirect URI is invalid"),
             Self::InvalidCallbackState => write!(f, "The authorization response state did not match the request"),
@@ -140,22 +147,70 @@ pub fn create_pkce_pair() -> (String, String) {
     (verifier, challenge)
 }
 
+/// Resolves the OAuth client id for a provider. Spotify falls back to the
+/// public web-player client id; TIDAL and YouTube still need a developer
+/// app client id of their own, since neither publishes a reusable public
+/// client the way Spotify does.
+fn client_id_for(provider: OAuthProvider, client_env: &'static str) -> Result<String, AuthorizationError> {
+    if let Some(id) = std::env::var(client_env).ok()
+        .filter(|value| !value.trim().is_empty())
+    {
+        return Ok(id);
+    }
+    match provider {
+        OAuthProvider::Spotify => Ok(SPOTIFY_WEB_CLIENT_ID.to_string()),
+        _ => Err(AuthorizationError::MissingClientId(client_env)),
+    }
+}
+
+/// Resolves the OAuth redirect URI for a provider. An explicit override or
+/// a configured URI wins; Spotify otherwise uses a loopback address on a
+/// free local port, which the local callback listener binds before the
+/// browser opens.
+fn redirect_uri_for(
+    provider: OAuthProvider,
+    redirect_env: &'static str,
+    redirect_override: Option<&str>,
+) -> Result<String, AuthorizationError> {
+    if let Some(uri) = redirect_override.map(str::to_owned)
+        .or_else(|| std::env::var(redirect_env).ok())
+        .filter(|value| !value.trim().is_empty())
+    {
+        return Ok(uri);
+    }
+    match provider {
+        OAuthProvider::Spotify => loopback_redirect_uri(),
+        _ => Err(AuthorizationError::MissingRedirectUri(redirect_env)),
+    }
+}
+
+/// Picks a free loopback port for the OAuth callback and returns its URI.
+/// The listener binds this port after authorization starts; the port is
+/// only a reservation until then, and a collision surfaces as the usual
+/// "close another app using it" error from the callback listener.
+fn loopback_redirect_uri() -> Result<String, AuthorizationError> {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0")
+        .map_err(|_| AuthorizationError::InvalidRedirectUri)?;
+    let port = listener.local_addr()
+        .map_err(|_| AuthorizationError::InvalidRedirectUri)?
+        .port();
+    Ok(format!("http://127.0.0.1:{port}/callback"))
+}
+
 /// Prepares the provider's official authorization URL. The app must register
 /// the exact redirect URI with that provider before this can be used.
+///
+/// Spotify is the exception: it uses the public web-player client id and a
+/// loopback redirect on a free local port, exactly like the official web
+/// player. Spotify accepts loopback redirects for public clients without
+/// registration, so connecting a Spotify account needs no developer app.
 pub fn begin_authorization(
     provider: OAuthProvider,
     redirect_override: Option<&str>,
 ) -> Result<(Url, PendingAuthorization), AuthorizationError> {
     let (client_env, redirect_env, endpoint, _token_endpoint, default_scopes) = provider.settings();
-    let client_id = std::env::var(client_env)
-        .ok()
-        .filter(|value| !value.trim().is_empty())
-        .ok_or(AuthorizationError::MissingClientId(client_env))?;
-    let redirect_uri = redirect_override
-        .map(str::to_owned)
-        .or_else(|| std::env::var(redirect_env).ok())
-        .filter(|value| !value.trim().is_empty())
-        .ok_or(AuthorizationError::MissingRedirectUri(redirect_env))?;
+    let client_id = client_id_for(provider, client_env)?;
+    let redirect_uri = redirect_uri_for(provider, redirect_env, redirect_override)?;
     let redirect = Url::parse(&redirect_uri).map_err(|_| AuthorizationError::InvalidRedirectUri)?;
     if redirect.scheme() != "http" && redirect.scheme() != "https" {
         return Err(AuthorizationError::InvalidRedirectUri);
@@ -254,11 +309,11 @@ pub fn refresh_access_token(
     // authorization state. Requiring begin_authorization here made a valid
     // saved refresh token fail whenever the desktop redirect setting was
     // missing, even though the user had already authorized the account.
+    // Spotify refreshes with the same public web-player client id used to
+    // sign in, so a saved connection keeps working without any setup.
     let (client_env, _redirect_env, _authorize_endpoint, token_endpoint, _) = provider.settings();
-    let client_id = std::env::var(client_env)
-        .ok()
-        .filter(|value| !value.trim().is_empty())
-        .ok_or_else(|| format!("Set {client_env} to refresh this provider connection"))?;
+    let client_id = client_id_for(provider, client_env)
+        .map_err(|error| error.to_string())?;
 
     let client = reqwest::blocking::Client::builder()
         .timeout(std::time::Duration::from_secs(20))
@@ -912,6 +967,37 @@ mod tests {
         std::env::remove_var("RAPTOR_SPOTIFY_CLIENT_ID");
     }
 
+
+    #[test]
+    fn spotify_sign_in_falls_back_to_the_public_web_client_and_loopback() {
+        // Uses a variable name nothing else sets, so this never depends on
+        // the process environment or on other tests mutating it.
+        assert_eq!(
+            client_id_for(OAuthProvider::Spotify, "RAPTOR_MUSIC_TEST_UNSET_VAR").unwrap(),
+            SPOTIFY_WEB_CLIENT_ID
+        );
+        assert!(client_id_for(OAuthProvider::Tidal, "RAPTOR_MUSIC_TEST_UNSET_VAR").is_err());
+        assert!(client_id_for(OAuthProvider::YoutubeData, "RAPTOR_MUSIC_TEST_UNSET_VAR").is_err());
+
+        let redirect = redirect_uri_for(OAuthProvider::Spotify, "RAPTOR_MUSIC_TEST_UNSET_VAR", None)
+            .expect("Spotify sign-in must work with no developer setup");
+        assert!(redirect.starts_with("http://127.0.0.1:"));
+        assert!(redirect.ends_with("/callback"));
+        assert!(redirect_uri_for(OAuthProvider::Tidal, "RAPTOR_MUSIC_TEST_UNSET_VAR", None).is_err());
+    }
+
+    #[test]
+    fn loopback_redirect_picks_a_usable_local_port() {
+        let first = loopback_redirect_uri().expect("loopback redirect");
+        let second = loopback_redirect_uri().expect("loopback redirect");
+        for uri in [&first, &second] {
+            let parsed = Url::parse(uri).expect("valid redirect URI");
+            assert_eq!(parsed.scheme(), "http");
+            assert_eq!(parsed.host_str(), Some("127.0.0.1"));
+            assert!(parsed.port().unwrap_or(0) != 0);
+            assert_eq!(parsed.path(), "/callback");
+        }
+    }
 
     #[test]
     fn spotify_profile_and_playlist_metadata_are_normalized() {

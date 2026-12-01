@@ -112,6 +112,10 @@ modules:
       - kcalc
       - liberation-fonts
       - power-profiles-daemon
+      # lm_sensors: `sensors` CLI, the last-resort fan/temperature source for
+      # Raptor Cortex when hwmon exposes no fan (2026-12-01). The app never
+      # runs sensors-detect; the package only provides the reader.
+      - lm_sensors
 
       # Desktop runtime libraries used by the Raptor application suite.
       - gtk3
@@ -128,6 +132,11 @@ modules:
 
       # Media
       - mpv
+      # yt-dlp + ffmpeg: Raptor Music's keyless playback engine (2026-12-01).
+      # YouTube audio is fetched via yt-dlp (no API key), and ffmpeg remuxes
+      # HLS streams (SoundCloud) into playable files.
+      - yt-dlp
+      - ffmpeg
 
       # Gaming
       - irqbalance
@@ -154,6 +163,9 @@ modules:
       - python3-gobject
       - gtk4
       - libadwaita
+      # librsvg2: SVG gdk-pixbuf loader the Raptor Wallpaper gallery needs
+      # for its thumbnails (bundled wallpapers are SVG, 2026-12-01).
+      - librsvg2
 
       # Theming
       - kde-partitionmanager
@@ -214,6 +226,13 @@ modules:
         # remains as the last resort, and ZRAM plus the Raptor memory
         # tuning in raptor-gaming handle pressure instead.
         - systemd-oomd.service
+        # DrKonqi is permanently masked at the crash-processor level
+        # (2026-12-01, gaming): masking the template blocks every instance
+        # systemd-coredump would spawn, so no crash popup interrupts a game.
+        # The old HUD suppression (kcrashrc + drkonqi.service mask) targeted
+        # things that do not exist on Plasma 6 and never worked. Cores are
+        # still collected; only the popup path is stopped.
+        - drkonqi-coredump-processor@.service
     user:
       enabled:
         - raptor-firstboot.service

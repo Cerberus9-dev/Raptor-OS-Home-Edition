@@ -87,6 +87,12 @@ echo "=== Checking memory, audio and browser contracts ==="
 # systemd-oomd is permanently masked per user request (2026-11-18): it must
 # stay in the recipe's systemd masked list so no rebuild silently re-enables it.
 assert_contains recipes/recipe.yml "- systemd-oomd.service"
+# DrKonqi is masked at the crash-processor level (2026-12-01): the old HUD
+# suppression wrote a kcrashrc KCrash never reads and masked a user unit that
+# does not exist on Plasma 6, so it never worked. The mask is the real fix.
+assert_contains recipes/recipe.yml "- drkonqi-coredump-processor@.service"
+assert_not_contains files/scripts/raptor-hud/install.sh "AlwaysDirectly"
+assert_not_contains files/scripts/raptor-hud/install.sh "mask --now drkonqi.service"
 assert_contains files/system_files/99-raptor-wireplumber-alsa.conf "resample.quality                = 10"
 assert_contains files/scripts/raptor-gaming/install.sh "org.mozilla.firefox/.mozilla/firefox"
 assert_contains files/scripts/raptor-gaming/install.sh "flatpak run com.brave.Browser"
@@ -146,10 +152,10 @@ assert_contains files/scripts/raptor-wine/install.sh "umu-run --version"
 assert_contains files/scripts/raptor-wine/install.sh "stat -Lc 'Permissions: %A (%a)  Size: %s bytes'"
 
 echo "=== Checking Raptor Music wrapper adapters and Rodio backend ==="
-assert_contains files/scripts/raptor-music/crates/raptor-audio/src/adapters/spotify.rs 'https://api.spotify.com/v1/search'
+assert_contains files/scripts/raptor-music/crates/raptor-audio/src/adapters/spotify.rs 'https://api-partner.spotify.com/pathfinder/v1/query'
 assert_contains files/scripts/raptor-music/crates/raptor-audio/src/adapters/spotify.rs 'PlaybackAccess::ExternalHandoff'
-assert_contains files/scripts/raptor-music/crates/raptor-audio/src/adapters/youtube.rs 'https://www.googleapis.com/youtube/v3/search'
-assert_contains files/scripts/raptor-music/crates/raptor-audio/src/adapters/youtube.rs 'PlaybackAccess::EmbeddedPlayer'
+assert_contains files/scripts/raptor-music/crates/raptor-audio/src/adapters/youtube.rs 'ytdlp::search_video_ids'
+assert_contains files/scripts/raptor-music/crates/raptor-audio/src/adapters/youtube.rs 'PlaybackAccess::DirectStream'
 assert_contains files/scripts/raptor-music/crates/raptor-audio/src/adapters/bandcamp.rs 'Bandcamp playback must use its official HTTPS embedded player'
 assert_contains files/scripts/raptor-music/crates/raptor-audio/src/backend/rodio.rs 'raptor-rodio-output'
 assert_contains files/scripts/raptor-music/crates/raptor-audio/src/backend/rodio.rs 'MAX_STREAM_BYTES'
@@ -175,9 +181,8 @@ assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs "on
 assert_contains files/scripts/raptor-music/crates/raptor-desktop/ui/main.slint "Open TIDAL"
 assert_contains files/scripts/raptor-music/crates/raptor-desktop/ui/main.slint "Open YouTube Music"
 assert_contains files/scripts/raptor-music/crates/raptor-desktop/ui/main.slint "Open Jamendo"
-assert_not_contains files/scripts/raptor-music/crates/raptor-desktop/ui/main.slint "Connect TIDAL"
 assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs "creativecommons.org"
-assert_contains files/scripts/raptor-music/crates/raptor-desktop/ui/main.slint "Audius, Jamendo and Apple Music retain their provider-authorized playback limits."
+assert_contains files/scripts/raptor-music/crates/raptor-desktop/ui/main.slint "Jamendo and Apple Music keep their provider-authorized playback limits"
 
 assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/provider_auth.rs "parse_authorization_callback"
 assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/callback_listener.rs "address.is_loopback()"
@@ -228,8 +233,9 @@ assert_contains files/scripts/raptor-update/install.sh "UPDATE_MANAGER_SHELL_SYN
 assert_contains files/scripts/raptor-update/install.sh "def stream_process"
 assert_contains files/scripts/raptor-update/install.sh "ThreadPoolExecutor(max_workers=2)"
 assert_contains files/scripts/raptor-update/install.sh "timeout=8"
-assert_contains files/scripts/raptor-update/install.sh 'self._on_confirm_response(None, "go")'
-assert_contains files/scripts/raptor-update/install.sh "Rebooting now"
+assert_contains files/scripts/raptor-update/install.sh 'Install Update and Reboot?'
+assert_contains files/scripts/raptor-update/install.sh 'REBOOT_COUNTDOWN_SECS = 30'
+assert_contains files/scripts/raptor-update/install.sh 'self._countdown(REBOOT_COUNTDOWN_SECS)'
 assert_contains files/scripts/raptor-update/install.sh "start_new_session=True"
 assert_contains files/scripts/raptor-update/install.sh "os.killpg"
 assert_contains files/scripts/raptor-update/install.sh "timeout=3 * 60 * 60"
@@ -304,7 +310,7 @@ assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'fe
 assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'on_connect_spotify_clicked'
 assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs '("Spotify", "spotify", provider_auth::OAuthProvider::Spotify)'
 assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'save_imported_profile'
-assert_not_contains files/scripts/raptor-music/crates/raptor-desktop/ui/main.slint 'SoundCloud'
+assert_contains files/scripts/raptor-music/crates/raptor-desktop/ui/main.slint 'SoundCloud'
 assert_contains files/scripts/raptor-music/crates/raptor-desktop/ui/main.slint 'artist_profile_bio'
 assert_contains files/scripts/raptor-music/crates/raptor-desktop/ui/main.slint 'online_artist_list'
 assert_contains files/scripts/raptor-music/crates/raptor-desktop/ui/main.slint 'Search matches across local titles, artists and album names.'
@@ -367,7 +373,7 @@ grep -Fq 'os.fsync(stream.fileno())' "$wallpaper_tmp"
 grep -Fq 'CONFIG_FILE.replace(backup)' "$wallpaper_tmp"
 grep -Fq 'if not os.path.isfile(image_path)' "$wallpaper_tmp"
 grep -Fq 'Search wallpapers' "$wallpaper_tmp"
-grep -Fq 'self.preview.set_filename' "$wallpaper_tmp"
+grep -Fq 'load_picture_async(self.preview,' "$wallpaper_tmp"
 grep -Fq 'selected_path = self._selected_path' "$wallpaper_tmp"
 grep -Fq 'Choose a supported image file' "$wallpaper_tmp"
 grep -Fq 'stream.write("\n")' "$wallpaper_tmp"
@@ -426,7 +432,12 @@ assert_contains .github/workflows/build.yml '/usr/bin/raptor-shroudly'
 assert_contains files/scripts/shroudly-raptor/upstream/app/page.js 'export default function Home()'
 assert_contains files/scripts/shroudly-raptor/upstream/app/globals.css '--bg:            #0b0f17;'
 assert_contains files/scripts/shroudly-raptor/install.sh '/usr/lib/raptor-shroudly'
-assert_contains files/scripts/shroudly-raptor/install.sh 'Name=Shroudly'
+assert_contains files/scripts/shroudly-raptor/install.sh 'Name=Raptor Shroudly'
+# Display-only rename (2026-12-01): the visible name is Raptor Shroudly, but
+# the internal Electron identity must not move — renaming productName/appId
+# would orphan existing users' settings in ~/.config/Shroudly.
+assert_contains files/scripts/shroudly-raptor/upstream/package.json '"productName": "Shroudly"'
+assert_contains files/scripts/shroudly-raptor/upstream/package.json '"appId": "me.codeshare.shroudly"'
 assert_contains files/scripts/shroudly-raptor/install.sh 'me.codeshare.shroudly.policy'
 # Raptor Shroudly port: the patch, the Advanced engine build, and the ported-version README
 assert_contains .github/workflows/build.yml 'raptor-shroudly.patch'
@@ -447,7 +458,6 @@ assert_contains files/scripts/shroudly-raptor/raptor-shroudly.patch 'startUdpOnl
 assert_contains files/scripts/shroudly-raptor/raptor-shroudly.patch 'startAppUdpEngine'
 assert_contains files/scripts/raptor-cortex/install.sh 'gamemode-desktop-start'
 assert_contains files/scripts/raptor-cortex/install.sh 'gamemode-desktop-end'
-assert_not_contains files/scripts/shroudly-raptor/install.sh 'Name=Raptor Shroudly'
 assert_contains files/scripts/raptor-hardware-fixes/install.sh 'Raptor Proton'
 assert_contains files/scripts/raptor-hardware-fixes/install.sh 'standard Wine'
 
@@ -490,7 +500,7 @@ assert_contains .github/workflows/build.yml '/usr/bin/raptor-music'
 assert_contains .github/workflows/build.yml '/usr/bin/raptor-shroudly'
 assert_contains .github/workflows/build.yml 'npm ci'
 assert_not_contains .github/workflows/build.yml 'files/staging/shroudly-app'
-assert_contains files/scripts/shroudly-raptor/install.sh 'Name=Shroudly'
+assert_contains files/scripts/shroudly-raptor/install.sh 'Name=Raptor Shroudly'
 assert_not_contains files/scripts/shroudly-raptor/install.sh 'systemctl enable'
 echo "All custom Raptor app release contracts passed."
 
@@ -529,8 +539,10 @@ test -s "$cortex_tmp"
 python3 -c 'import ast, sys; ast.parse(open(sys.argv[1], encoding="utf-8").read())' "$cortex_tmp"
 python3 - "$cortex_tmp" <<'PY'
 import ast
+import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -546,7 +558,7 @@ top_imports = {
 }
 assert "re" in top_imports, "Cortex must import re at module scope for GPU discovery"
 
-wanted = {"get_gpu_usage", "get_gpu_summary", "get_fan_info"}
+wanted = {"get_gpu_usage", "get_gpu_summary", "get_fan_info", "get_fan_info_detailed", "_get_ibm_fan_info", "_get_sensors_fan_info", "_get_thermal_fan_info", "_read_int_file"}
 functions = [
     node for node in tree.body
     if isinstance(node, ast.FunctionDef) and node.name in wanted
@@ -561,7 +573,7 @@ class FakeSubprocess:
     def run(*_args, **_kwargs):
         return SimpleNamespace(returncode=1, stdout="")
 
-namespace = {"os": os, "re": re, "subprocess": FakeSubprocess}
+namespace = {"os": os, "re": re, "shutil": shutil, "json": json, "subprocess": FakeSubprocess}
 exec(compile(ast.Module(body=functions, type_ignores=[]), "<cortex-telemetry>", "exec"), namespace)
 
 # Exercise real AMD sysfs parsing, including the regex-dependent card matcher.
@@ -645,42 +657,17 @@ assert_not_contains files/system_files/zram-generator.conf 'compression-algorith
 
 echo "=== Raptor Update Manager cached update detection and reboot validation ==="
 bash -n files/scripts/raptor-update/install.sh
-assert_contains files/scripts/raptor-update/install.sh 'exec timeout 8 rpm-ostree status --json'
+assert_not_contains files/scripts/raptor-update/install.sh 'check-helper'
 assert_contains files/scripts/raptor-update/install.sh 'def _read_ostree_status'
 assert_contains files/scripts/raptor-update/install.sh 'The rpm-ostreed automatic check timer refreshes remote metadata'
 assert_contains files/scripts/raptor-update/install.sh 'ThreadPoolExecutor(max_workers=2)'
-assert_contains files/scripts/raptor-update/install.sh 'self._on_confirm_response(None, "go")'
-assert_contains files/scripts/raptor-update/install.sh 'Update installed. Rebooting now…'
+assert_contains files/scripts/raptor-update/install.sh 'Install Update and Reboot?'
+assert_contains files/scripts/raptor-update/install.sh 'self._countdown(REBOOT_COUNTDOWN_SECS)'
 assert_not_contains files/scripts/raptor-update/install.sh 'rpm-ostree upgrade --download-only --unchanged-exit-77'
 assert_not_contains files/scripts/raptor-update/install.sh 'CHECK_TIMEOUT'
 
-# The privileged check helper must read the cached status only. A fake rpm-ostree
-# verifies it never starts an upgrade or downloads an image.
-check_tmp="$(mktemp --suffix=.sh)"
-awk "/^cat << 'EOF' > \/usr\/lib\/raptor\/check-helper$/ { inside=1; next } /^EOF$/ && inside { exit } inside { print }" files/scripts/raptor-update/install.sh > "$check_tmp"
-test -s "$check_tmp"
-bash -n "$check_tmp"
-check_test_dir="$(mktemp -d)"
-mkdir -p "$check_test_dir/bin"
-cat > "$check_test_dir/bin/rpm-ostree" <<'RPMOSTREE'
-#!/bin/bash
-printf '%s\\n' "$*" >> "$RAPTOR_TEST_CALLS"
-echo '{"deployments":[{"booted":true}],"cached-update":{"ref-has-new-commit":true}}'
-RPMOSTREE
-chmod +x "$check_test_dir/bin/rpm-ostree"
-export PATH="$check_test_dir/bin:$PATH"
-export RAPTOR_TEST_CALLS="$check_test_dir/calls"
-bash "$check_tmp" > "$check_test_dir/status.json"
-grep -Fq 'status --json' "$RAPTOR_TEST_CALLS"
-if grep -Fq 'upgrade' "$RAPTOR_TEST_CALLS"; then
-  echo "Manual update check unexpectedly started an upgrade" >&2
-  exit 1
-fi
-grep -Fq '"ref-has-new-commit":true' "$check_test_dir/status.json"
-unset RAPTOR_TEST_CALLS
-rm -f "$check_tmp"
-rm -rf "$check_test_dir"
-echo "Cached Update Manager detection tests passed."
+# The check-helper was deleted 2026-12-01 (dead code — the GUI reads the cached
+# rpm-ostree status directly). There is no helper to test here anymore.
 update_tmp="$(mktemp --suffix=.py)"
 awk "/^cat << 'PYEOF' > \/usr\/bin\/raptor-update$/ { inside=1; next } /^PYEOF$/ && inside { exit } inside { print }" files/scripts/raptor-update/install.sh > "$update_tmp"
 test -s "$update_tmp"
@@ -704,9 +691,85 @@ PY
 grep -Fq 'ROLLBACK_HELPER       = "/usr/lib/raptor/rollback-helper"' "$update_tmp"
 grep -Fq 'def on_rollback_clicked(self, _btn):' "$update_tmp"
 grep -Fq 'def _run_rollback(self):' "$update_tmp"
-grep -Fq 'GLib.idle_add(self.rollback_btn.set_sensitive, available)' "$update_tmp"
+grep -Fq 'GLib.idle_add(self._set_rollback_available, available)' "$update_tmp"
 grep -Fq 'no automatic restart was performed.' "$update_tmp"
 rm -f "$update_tmp"
+
+# Name-resolution smoke test (2026-12-01): ast.parse cannot see a NameError.
+# The Update Manager shipped with an undefined CHECK_HELPER that crashed it
+# on every launch. This flags any name that is read but never defined in the
+# embedded app Pythons (Update Manager, Tasks, Wallpaper).
+namecheck_tmp="$(mktemp --suffix=.py)"
+cat > "$namecheck_tmp" <<'NAMECHECK'
+import builtins
+import symtable
+import sys
+
+BUILTINS = set(dir(builtins))
+
+
+def module_defined(table):
+    defined = set()
+    for sym in table.get_symbols():
+        if (
+            sym.is_assigned()
+            or sym.is_imported()
+            or sym.is_parameter()
+            or sym.is_namespace()
+        ):
+            defined.add(sym.get_name())
+    return defined
+
+
+def check_table(table, defined, path, problems):
+    for sym in table.get_symbols():
+        ident = sym.get_name()
+        if sym.is_namespace():
+            continue
+        if sym.is_free():
+            continue
+        if (
+            sym.is_referenced()
+            and not sym.is_assigned()
+            and not sym.is_parameter()
+            and not sym.is_imported()
+        ):
+            if ident not in defined and ident not in BUILTINS and not ident.startswith("__"):
+                problems.append(
+                    f"{path}:{table.get_lineno()}: undefined name '{ident}'"
+                )
+    for child in table.get_children():
+        check_table(child, defined, path, problems)
+
+
+def main(files):
+    problems = []
+    for fname in files:
+        src = open(fname, encoding="utf-8").read()
+        table = symtable.symtable(src, fname, "exec")
+        check_table(table, module_defined(table), fname, problems)
+    if problems:
+        print("\n".join(sorted(set(problems))), file=sys.stderr)
+        return 1
+    print("No undefined names.")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))
+NAMECHECK
+update_nc_tmp="$(mktemp --suffix=.py)"
+tasks_nc_tmp="$(mktemp --suffix=.py)"
+wallpaper_nc_tmp="$(mktemp --suffix=.py)"
+awk "/^cat << 'PYEOF' > \/usr\/bin\/raptor-update$/ { inside=1; next } /^PYEOF$/ && inside { exit } inside { print }" files/scripts/raptor-update/install.sh > "$update_nc_tmp"
+awk "/^cat << 'PYEOF' > \/usr\/bin\/raptor-tasks$/ { inside=1; next } /^PYEOF$/ && inside { exit } inside { print }" files/scripts/raptor-tasks/install.sh > "$tasks_nc_tmp"
+awk "/^cat << 'PYEOF' > \/usr\/bin\/raptor-wallpaper$/ { inside=1; next } /^PYEOF$/ && inside { exit } inside { print }" files/scripts/raptor-wallpaper-manager/install.sh > "$wallpaper_nc_tmp"
+test -s "$update_nc_tmp"
+test -s "$tasks_nc_tmp"
+test -s "$wallpaper_nc_tmp"
+python3 "$namecheck_tmp" "$update_nc_tmp" "$tasks_nc_tmp" "$wallpaper_nc_tmp"
+rm -f "$namecheck_tmp" "$update_nc_tmp" "$tasks_nc_tmp" "$wallpaper_nc_tmp"
+echo "Embedded app Python name-resolution checks passed."
 assert_contains files/scripts/raptor-update/install.sh 'cat << '\''EOF'\'' > /usr/lib/raptor/rollback-helper'
 assert_contains files/scripts/raptor-update/install.sh 'rpm-ostree rollback'
 assert_contains files/scripts/raptor-update/install.sh 'ROLLBACK_ACTION'
@@ -718,6 +781,15 @@ assert_contains files/scripts/raptor-wallpaper-manager/install.sh 'WallpaperPlug
 assert_contains files/scripts/raptor-wallpaper-manager/install.sh 'PreviewImage'
 assert_contains files/scripts/raptor-wallpaper-manager/install.sh 'Apply to Lock Screen'
 assert_contains files/scripts/raptor-wallpaper-manager/install.sh 'import shutil'
+# Wallpaper crash + fit-mode fixes (2026-12-01): FlowBox has no set_placeholder
+# (that one call killed the window on launch), and the fill-mode numbers are
+# Qt's QQuickImage::FillMode values with a v2 migration for old configs.
+assert_not_contains files/scripts/raptor-wallpaper-manager/install.sh 'flow_box.set_placeholder'
+assert_contains files/scripts/raptor-wallpaper-manager/install.sh 'FILL_MODE_VERSION = 2'
+assert_contains files/scripts/raptor-wallpaper-manager/install.sh '_LEGACY_FILL_MODES = {0: 2, 1: 0, 2: 1, 3: 6, 4: 3}'
+assert_contains files/scripts/raptor-wallpaper-manager/install.sh 'Gdk.Display.get_default()'
+assert_contains files/scripts/raptor-wallpaper-manager/install.sh 'ADW_DISABLE_PORTAL=1'
+assert_contains files/scripts/raptor-wallpaper-manager/install.sh 'org.raptor.wallpaper'
 echo "Raptor recovery and lock-screen contracts passed."
 
 echo "=== Checking GPU vendor-safe defaults ==="

@@ -421,6 +421,7 @@ pub enum AudioSourceKind {
     AppleMusic,
     Audius,
     Jamendo,
+    SoundCloud,
     Tidal,
     MusicBrainz,
     Local,

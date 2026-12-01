@@ -99,6 +99,7 @@ export component MainWindow inherits Window {
     callback refresh_apple_music_clicked();
     callback open_external_service_clicked(string);
     callback connect_youtube_clicked();
+    callback connect_tidal_clicked();
     callback disconnect_spotify_clicked();
     callback disconnect_apple_music_clicked();
     callback disconnect_tidal_clicked();
@@ -464,7 +465,7 @@ export component MainWindow inherits Window {
                             Button { text: "Disconnect"; clicked => { root.disconnect_apple_music_clicked(); } }
                         }
                         Text {
-                            text: "Spotify connects through user-approved OAuth. Raptor refreshes saved grants through the provider token endpoint and keeps credentials in the OS credential store. Spotify audio remains in the official Spotify player or handoff path; metadata access does not grant a raw audio stream.";
+                            text: "Spotify connects with your normal Spotify account — no developer app, no key to set up. Sign-in works the same way the official web player does, and your tokens stay in the OS credential store. Spotify tracks play in Raptor Music through YouTube audio when a match is found, and open in Spotify only when no match turns up.";
                             color: #879487; font-size: 11px; wrap: word-wrap;
                         }
                         HorizontalLayout {
@@ -473,7 +474,7 @@ export component MainWindow inherits Window {
                             Button { text: "Disconnect"; clicked => { root.disconnect_spotify_clicked(); } }
                         }
                         Text {
-                            text: "Discover also searches Bandcamp's public catalogue and YouTube when RAPTOR_YOUTUBE_API_KEY is configured. Both open in Raptor Music's in-app embedded-player window; Bandcamp playback uses its official player and respects the artist's streaming settings. Audius, Jamendo and Apple Music retain their provider-authorized playback limits.";
+                            text: "Discover searches Spotify, YouTube, SoundCloud, Bandcamp and Audius together — no keys to set up for any of them. YouTube and SoundCloud play right in Raptor Music; Bandcamp uses its official player and respects the artist's streaming settings. Jamendo and Apple Music keep their provider-authorized playback limits, and still need their own setup first.";
                             color: #879487; font-size: 11px; wrap: word-wrap;
                         }
                         HorizontalLayout {
@@ -482,11 +483,12 @@ export component MainWindow inherits Window {
                             Button { text: "Open Jamendo (optional)"; clicked => { root.open_external_service_clicked("jamendo"); } }
                         }
                         Text {
-                            text: "TIDAL remains an official-service handoff unless a supported integration agreement permits more. Raptor does not extract or proxy subscription audio.";
+                            text: "TIDAL remains an official-service handoff unless a supported integration agreement permits more. Raptor does not extract or proxy subscription audio. Connecting a TIDAL account still needs a TIDAL developer app client ID set up first.";
                             color: #879487; font-size: 11px; wrap: word-wrap;
                         }
                         HorizontalLayout {
                             spacing: 8px;
+                            Button { text: "Connect TIDAL"; clicked => { root.connect_tidal_clicked(); } }
                             Button { text: "Open TIDAL"; clicked => { root.open_external_service_clicked("tidal"); } }
                             Button { text: "Disconnect"; clicked => { root.disconnect_tidal_clicked(); } }
                         }

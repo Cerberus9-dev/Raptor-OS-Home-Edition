@@ -63,6 +63,7 @@ pub trait AudioSource: Send + Sync {
             AudioSourceKind::AppleMusic => "apple_music",
             AudioSourceKind::Audius => "audius",
             AudioSourceKind::Jamendo => "jamendo",
+            AudioSourceKind::SoundCloud => "soundcloud",
             AudioSourceKind::Tidal => "tidal",
             AudioSourceKind::MusicBrainz => "musicbrainz",
             AudioSourceKind::Local => "local",
