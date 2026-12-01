@@ -285,12 +285,12 @@ grep -Fxq 'IdleExitTimeout=60' "$ostree_config_tmp"
 grep -Fxq '[Experimental]' "$ostree_config_tmp"
 grep -Fxq 'Feature=true' "$ostree_config_tmp"
 rm -f "$ostree_script_tmp" "$ostree_config_tmp"
-assert_contains .github/workflows/build-plasma.yml 'cargo build --release --workspace --manifest-path files/scripts/raptor-music/Cargo.toml'
-assert_contains .github/workflows/build-plasma.yml 'cargo test --workspace --manifest-path files/scripts/raptor-music/Cargo.toml'
-assert_contains .github/workflows/build-plasma.yml 'test -x files/staging/raptor-music'
-assert_contains .github/workflows/build-plasma.yml 'test -x files/staging/raptor-shroudly'
-assert_contains .github/workflows/build-plasma.yml 'Verify both apps inside the published image'
-assert_not_contains .github/workflows/build-plasma.yml 'PR validation only: built Raptor Music without staging it into the image.'
+assert_contains .github/workflows/build-images.yml 'cargo build --release --workspace --manifest-path files/scripts/raptor-music/Cargo.toml'
+assert_contains .github/workflows/build-images.yml 'cargo test --workspace --manifest-path files/scripts/raptor-music/Cargo.toml'
+assert_contains .github/workflows/build-images.yml 'test -x files/staging/raptor-music'
+assert_contains .github/workflows/build-images.yml 'test -x files/staging/raptor-shroudly'
+assert_contains .github/workflows/build-images.yml 'Verify both apps inside the published image'
+assert_not_contains .github/workflows/build-images.yml 'PR validation only: built Raptor Music without staging it into the image.'
 assert_not_contains files/scripts/raptor-update/install.sh "for line in user_proc.stdout"
 assert_not_contains files/scripts/raptor-update/install.sh "for line in fp_proc.stdout"
 
@@ -405,7 +405,7 @@ rm -f "$wallpaper_tmp"
 echo "All validations passed."
 
 echo "=== Checking v3.0.0 release integration ==="
-assert_contains .github/workflows/build-plasma.yml 'REF_NAME: ${{ github.ref_name }}'
+assert_contains .github/workflows/build-images.yml 'REF_NAME: ${{ github.ref_name }}'
 assert_contains files/scripts/raptor-cortex/install.sh 'auto|on)'
 assert_contains files/scripts/raptor-cortex/install.sh '/sys/class/nvme/nvme*/power/control'
 assert_not_contains files/scripts/raptor-cortex/install.sh '_apply_nvme_power      min_power'
@@ -442,16 +442,16 @@ assert_contains files/system_files/raptor-browser-choice.sh 'Waterfox'
 assert_not_contains files/system_files/raptor-browser-choice.sh 'Helium'
 
 echo "=== Checking original Shroudly desktop integration ==="
-assert_contains .github/workflows/build-plasma.yml 'submodules: recursive'
-assert_contains .github/workflows/build-plasma.yml 'Build original Shroudly desktop app'
-assert_contains .github/workflows/build-plasma.yml 'npm ci'
-assert_contains .github/workflows/build-plasma.yml 'npm run build:core'
-assert_contains .github/workflows/build-plasma.yml 'npm run check:translations'
-assert_contains .github/workflows/build-plasma.yml 'npm run test:net'
-assert_contains .github/workflows/build-plasma.yml 'npx electron-builder --linux dir --x64 --publish never'
-assert_contains .github/workflows/build-plasma.yml 'files/staging/raptor-shroudly-app/resources/app.asar'
-assert_contains .github/workflows/build-plasma.yml 'Verify both apps inside the published image'
-assert_contains .github/workflows/build-plasma.yml '/usr/bin/raptor-shroudly'
+assert_contains .github/workflows/build-images.yml 'submodules: recursive'
+assert_contains .github/workflows/build-images.yml 'Build original Shroudly desktop app'
+assert_contains .github/workflows/build-images.yml 'npm ci'
+assert_contains .github/workflows/build-images.yml 'npm run build:core'
+assert_contains .github/workflows/build-images.yml 'npm run check:translations'
+assert_contains .github/workflows/build-images.yml 'npm run test:net'
+assert_contains .github/workflows/build-images.yml 'npx electron-builder --linux dir --x64 --publish never'
+assert_contains .github/workflows/build-images.yml 'files/staging/raptor-shroudly-app/resources/app.asar'
+assert_contains .github/workflows/build-images.yml 'Verify both apps inside the published image'
+assert_contains .github/workflows/build-images.yml '/usr/bin/raptor-shroudly'
 assert_contains files/scripts/shroudly-raptor/upstream/app/page.js 'export default function Home()'
 assert_contains files/scripts/shroudly-raptor/upstream/app/globals.css '--bg:            #0b0f17;'
 assert_contains files/scripts/shroudly-raptor/install.sh '/usr/lib/raptor-shroudly'
@@ -463,9 +463,9 @@ assert_contains files/scripts/shroudly-raptor/upstream/package.json '"productNam
 assert_contains files/scripts/shroudly-raptor/upstream/package.json '"appId": "me.codeshare.shroudly"'
 assert_contains files/scripts/shroudly-raptor/install.sh 'me.codeshare.shroudly.policy'
 # Raptor Shroudly port: the patch, the Advanced engine build, and the ported-version README
-assert_contains .github/workflows/build-plasma.yml 'raptor-shroudly.patch'
-assert_contains .github/workflows/build-plasma.yml 'npm run build:core:advanced'
-assert_contains .github/workflows/build-plasma.yml 'shroudly-core-adv'
+assert_contains .github/workflows/build-images.yml 'raptor-shroudly.patch'
+assert_contains .github/workflows/build-images.yml 'npm run build:core:advanced'
+assert_contains .github/workflows/build-images.yml 'shroudly-core-adv'
 assert_contains files/scripts/shroudly-raptor/raptor-shroudly.patch 'Ported and updated for compatibility by cerberus'
 assert_contains files/scripts/shroudly-raptor/raptor-shroudly.patch 'Raptor: other UDP on the queued ports'
 assert_contains files/scripts/shroudly-raptor/raptor-shroudly.patch '49152:65535'
@@ -517,12 +517,12 @@ python3 -m py_compile "$wine_tmp/desktop-writer.py"
 rm -rf "$wine_tmp"
 
 assert_contains files/scripts/raptor-music/install.sh 'RAPTOR_MUSIC_PAYLOAD_MISSING'
-assert_contains .github/workflows/build-plasma.yml 'git add -f -- files/staging'
-assert_contains .github/workflows/build-plasma.yml 'Verify both apps inside the published image'
-assert_contains .github/workflows/build-plasma.yml '/usr/bin/raptor-music'
-assert_contains .github/workflows/build-plasma.yml '/usr/bin/raptor-shroudly'
-assert_contains .github/workflows/build-plasma.yml 'npm ci'
-assert_not_contains .github/workflows/build-plasma.yml 'files/staging/shroudly-app'
+assert_contains .github/workflows/build-images.yml 'git add -f -- files/staging'
+assert_contains .github/workflows/build-images.yml 'Verify both apps inside the published image'
+assert_contains .github/workflows/build-images.yml '/usr/bin/raptor-music'
+assert_contains .github/workflows/build-images.yml '/usr/bin/raptor-shroudly'
+assert_contains .github/workflows/build-images.yml 'npm ci'
+assert_not_contains .github/workflows/build-images.yml 'files/staging/shroudly-app'
 assert_contains files/scripts/shroudly-raptor/install.sh 'Name=Raptor Shroudly'
 assert_not_contains files/scripts/shroudly-raptor/install.sh 'systemctl enable'
 echo "All custom Raptor app release contracts passed."
@@ -827,11 +827,11 @@ assert_not_contains files/scripts/raptor-gpu-profile/install.sh '__GL_THREADED_O
 echo "GPU vendor-safe defaults passed."
 
 echo "=== Checking CI image tag and generated app payload staging ==="
-assert_contains .github/workflows/build-plasma.yml 'IMAGE_VERSION_SUFFIX="${IMAGE_VERSION##*-}"'
-assert_contains .github/workflows/build-plasma.yml 'IMAGE_TAG="pr-$PR_NUMBER-$IMAGE_VERSION_SUFFIX"'
-assert_contains .github/workflows/build-plasma.yml 'IMAGE_TAG="${GITHUB_SHA:0:7}-$IMAGE_VERSION_SUFFIX"'
-assert_contains .github/workflows/build-plasma.yml 'BlueBuild publishes the short commit-SHA tag for push,'
-assert_not_contains .github/workflows/build-plasma.yml 'IMAGE_TAG="${REF_TAG}-$IMAGE_VERSION_SUFFIX"'
+assert_contains .github/workflows/build-images.yml 'IMAGE_VERSION_SUFFIX="${IMAGE_VERSION##*-}"'
+assert_contains .github/workflows/build-images.yml 'IMAGE_TAG="pr-$PR_NUMBER-$IMAGE_VERSION_SUFFIX"'
+assert_contains .github/workflows/build-images.yml 'IMAGE_TAG="${GITHUB_SHA:0:7}-$IMAGE_VERSION_SUFFIX"'
+assert_contains .github/workflows/build-images.yml 'BlueBuild publishes the short commit-SHA tag for push,'
+assert_not_contains .github/workflows/build-images.yml 'IMAGE_TAG="${REF_TAG}-$IMAGE_VERSION_SUFFIX"'
 assert_contains files/scripts/raptor-music/install.sh 'if [[ ! -x "$SRC_BIN" && -x "/tmp/files/staging/raptor-music" ]]; then'
 assert_contains files/scripts/shroudly-raptor/install.sh 'STAGE_DIR="/tmp/files/staging"'
 assert_contains files/scripts/raptor-music/install.sh 'STAGE_DIR="/tmp/files/staging"'
@@ -1287,26 +1287,29 @@ assert_contains files/system_files/xfwm4.xml 'name="double_click_action" type="s
 assert_contains files/system_files/xfwm4.xml 'name="borderless_maximize" type="bool" value="false"'
 assert_contains files/system_files/xfwm4.xml 'name="titleless_maximize" type="bool" value="false"'
 assert_contains files/system_files/thunar.xml 'name="misc-single-click" type="bool" value="false"'
-# The two workflows: Plasma builds recipe.yml, Xfce builds recipe-xfce.yml,
+# One image workflow builds both recipes through a matrix: Plasma builds
+# recipe.yml as raptor-os, Xfce builds recipe-xfce.yml as raptor-os-xfce,
 # each with its own image tag and the same quality gates.
-assert_contains .github/workflows/build-plasma.yml "name: Build Raptor OS"
-assert_contains .github/workflows/build-plasma.yml "recipe: recipe.yml"
-assert_contains .github/workflows/build-xfce.yml "name: Build Raptor OS (Xfce)"
-assert_contains .github/workflows/build-xfce.yml "recipe: recipe-xfce.yml"
-assert_contains .github/workflows/build-xfce.yml 'REPO = "raptor-os-xfce"'
-assert_contains .github/workflows/build-xfce.yml "raptor-os-xfce:"
-assert_contains .github/workflows/build-xfce.yml 'cargo build --release --workspace --manifest-path files/scripts/raptor-music/Cargo.toml'
-assert_contains .github/workflows/build-xfce.yml 'cargo test --workspace --manifest-path files/scripts/raptor-music/Cargo.toml'
-assert_contains .github/workflows/build-xfce.yml "Build original Shroudly desktop app"
-assert_contains .github/workflows/build-xfce.yml "npm run test:net"
-assert_contains .github/workflows/build-xfce.yml "Verify both apps inside the published image"
-assert_contains .github/workflows/build-xfce.yml "/usr/bin/raptor-music"
-assert_contains .github/workflows/build-xfce.yml "/usr/bin/raptor-shroudly"
-# The old workflow name must be gone: build.yml is renamed, not duplicated.
+assert_contains .github/workflows/build-images.yml "name: Build Raptor OS"
+assert_contains .github/workflows/build-images.yml "recipe: recipe.yml"
+assert_contains .github/workflows/build-images.yml "image: raptor-os"
+assert_contains .github/workflows/build-images.yml "recipe: recipe-xfce.yml"
+assert_contains .github/workflows/build-images.yml "image: raptor-os-xfce"
+assert_contains .github/workflows/build-images.yml 'cargo build --release --workspace --manifest-path files/scripts/raptor-music/Cargo.toml'
+assert_contains .github/workflows/build-images.yml 'cargo test --workspace --manifest-path files/scripts/raptor-music/Cargo.toml'
+assert_contains .github/workflows/build-images.yml "Build original Shroudly desktop app"
+assert_contains .github/workflows/build-images.yml "npm run test:net"
+assert_contains .github/workflows/build-images.yml "Verify both apps inside the published image"
+assert_contains .github/workflows/build-images.yml "/usr/bin/raptor-music"
+assert_contains .github/workflows/build-images.yml "/usr/bin/raptor-shroudly"
+# The split image workflows and the one-time cosign bootstrap are gone.
 test ! -e .github/workflows/build.yml
+test ! -e .github/workflows/build-plasma.yml
+test ! -e .github/workflows/build-xfce.yml
+test ! -e .github/workflows/cosign.yml
 # Changelog and README carry the Xfce image.
 assert_contains changelog.md "### Raptor OS (Xfce) — the old-PC image"
 assert_contains README.md "Raptor OS (Xfce) — the old-PC image"
 assert_contains README.md "Build Raptor OS"
-assert_contains README.md "Build Raptor OS (Xfce)"
+assert_contains README.md "raptor-os-xfce"
 echo "Raptor OS (Xfce) checks passed."
