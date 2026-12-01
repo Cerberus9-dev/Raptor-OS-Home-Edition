@@ -308,8 +308,9 @@ BT
 chmod +x /usr/lib/raptor/bt-recover
 
 # ── Bluetooth adapter identity ────────────────────────────────────────────────
-# Give BlueZ controllers a stable friendly alias so KDE does not expose the
-# kernel interface label (for example, hci0) as the adapter's display name.
+# Give BlueZ controllers a stable friendly alias so desktops show a
+# friendly name instead of the kernel interface label (for example, hci0)
+# as the adapter's display name.
 # This does not delete or rewrite paired-device records: duplicate device rows
 # can represent separate BLE/classic identities and must not be pruned blindly.
 cat << 'BTNAME' > /usr/lib/raptor/bt-name
