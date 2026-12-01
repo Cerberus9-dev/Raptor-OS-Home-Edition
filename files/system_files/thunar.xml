@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Raptor OS default for Thunar — double-click to open.
+     Ported from the [KDE] SingleClick=false line in
+     files/system_files/raptor-windows-kdeglobals: files and folders open
+     on a double-click, the way Windows does it. The property is Thunar's
+     own (misc-single-click, from thunar-preferences.c). This is a
+     system-wide default — a user's own setting always wins over it.
+     Only this one property is set here; everything else in Thunar keeps
+     its own default. -->
+<channel name="thunar" version="1.0">
+  <property name="misc-single-click" type="bool" value="false"/>
+</channel>
