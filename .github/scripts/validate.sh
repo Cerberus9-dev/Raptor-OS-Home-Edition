@@ -196,6 +196,14 @@ assert_contains files/scripts/raptor-music/crates/raptor-desktop/ui/main.slint "
 assert_contains files/scripts/raptor-music/crates/raptor-desktop/ui/main.slint "CheckBox { text: \"Jamendo catalogue\""
 assert_contains files/scripts/raptor-music/crates/raptor-audio/src/player.rs "download_jamendo_track"
 assert_contains files/scripts/raptor-music/crates/raptor-audio/src/player.rs "is_jamendo_stream_url"
+assert_contains files/scripts/raptor-music/crates/raptor-desktop/ui/main.slint "if root.active_view == \"discover\" || root.active_view == \"library\" : Rectangle {"
+assert_contains files/scripts/raptor-music/crates/raptor-desktop/ui/main.slint "Search artists, songs and keywords"
+assert_not_contains files/scripts/raptor-music/crates/raptor-desktop/ui/main.slint "visible: root.active_view == \"settings\""
+assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs "search_spotify_tracks"
+assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs "search_youtube_tracks"
+assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs "search_soundcloud_tracks"
+assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs "search_bandcamp_tracks"
+assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs "merge_provider_tracks"
 assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs "on_open_external_service_clicked"
 assert_contains files/scripts/raptor-music/crates/raptor-desktop/ui/main.slint "Open TIDAL"
 assert_contains files/scripts/raptor-music/crates/raptor-desktop/ui/main.slint "Open YouTube Music"
@@ -265,6 +273,15 @@ assert_contains files/scripts/raptor-update/install.sh "/etc/rpm-ostreed.conf"
 assert_contains files/scripts/raptor-update/install.sh "AutomaticUpdatePolicy=check"
 assert_contains files/scripts/raptor-update/install.sh "systemctl enable rpm-ostreed-automatic.timer"
 assert_not_contains files/scripts/raptor-update/install.sh "rpm-ostreed.conf.d"
+# Broken third-party repos (e.g. Cloudflare WARP's 404'd pkg.cloudflareclient.com)
+# abort every rpm-ostree transaction. The Update Manager repairs them, protecting
+# Fedora and RPM Fusion repos from being auto-disabled.
+assert_contains files/scripts/raptor-update/install.sh "repo-repair-helper"
+assert_contains files/scripts/raptor-update/install.sh "io.github.cerberus9dev.raptorupdate.repair"
+assert_contains files/scripts/raptor-update/install.sh "def _repair_broken_repositories"
+assert_contains files/scripts/raptor-update/install.sh "__repo_error__"
+assert_contains files/scripts/raptor-update/install.sh "PROTECTED_RE="
+assert_contains files/scripts/raptor-update/install.sh "RAPTOR_YUM_REPOS_DIR"
 
 # Exercise the exact embedded config writer against a temporary rpm-ostreed.conf.
 ostree_config_tmp="$(mktemp)"
@@ -553,6 +570,17 @@ assert_contains files/scripts/raptor-cortex/install.sh 'def get_fan_info(hwmon_r
 assert_contains files/scripts/raptor-cortex/install.sh 'vendor == "0x1002"'
 assert_contains files/scripts/raptor-cortex/install.sh 'vendor == "0x8086"'
 assert_contains files/scripts/raptor-cortex/install.sh 'NVIDIA GPU {index}'
+# Motherboard fan chips are modules; load them and let them claim the I/O
+# region ACPI also lists, otherwise /sys/class/hwmon has no fan RPM at all.
+assert_contains files/scripts/raptor-cortex/install.sh '/etc/modules-load.d/raptor-hwmon.conf'
+assert_contains files/scripts/raptor-cortex/install.sh 'nct6775'
+assert_contains recipes/recipe.yml 'acpi_enforce_resources=lax'
+assert_contains recipes/recipe-xfce.yml 'acpi_enforce_resources=lax'
+# Advanced memory is automatic: no manual switches, one shared policy for
+# 1-tap and the scheduled cleanup.
+assert_contains files/scripts/raptor-cortex/install.sh 'AUTO_MEMORY_ARGS = ("1", "0", "1", "1", "0", "0", "0", "0")'
+assert_not_contains files/scripts/raptor-cortex/install.sh 'Advanced Options'
+assert_not_contains files/scripts/raptor-cortex/install.sh 'self.opt_caches'
 echo "=== Shell syntax: Raptor Cortex installer ==="
 bash -n files/scripts/raptor-cortex/install.sh
 echo "=== Python syntax: embedded Raptor Cortex application ==="
@@ -710,6 +738,50 @@ check = namespace["_local_update_signal"]
 assert check({"cached-update": {"ref-has-new-commit": True}, "deployments": [{"booted": True}]})[0]
 assert not check({"cached-update": None, "deployments": [{"booted": True}]})[0]
 assert check({"cached-update": None, "deployments": [{"booted": False}, {"booted": True}]})[0]
+PY
+# A 404'd third-party repo must surface as its own signal (so the GUI can
+# repair it), not as a generic "could not check" error.
+python3 - "$update_tmp" <<'PY'
+import ast
+import re
+import sys
+import time
+from types import SimpleNamespace
+
+tree = ast.parse(open(sys.argv[1], encoding="utf-8").read())
+function = next(
+    node for node in tree.body
+    if isinstance(node, ast.FunctionDef) and node.name == "_live_ostree_check"
+)
+
+class FakeSubprocess:
+    fail_output = ""
+
+    class TimeoutExpired(Exception):
+        pass
+
+    @staticmethod
+    def run(*_args, **_kwargs):
+        return SimpleNamespace(returncode=1, stdout="", stderr=FakeSubprocess.fail_output)
+
+namespace = {
+    "re": re, "time": time, "subprocess": FakeSubprocess, "LIVE_CHECK_SECS": 5,
+}
+exec(compile(ast.Module(body=[function], type_ignores=[]), "<update-manager-repo>", "exec"), namespace)
+check = namespace["_live_ostree_check"]
+
+FakeSubprocess.fail_output = (
+    "error: Loading sack: Updating rpm-md repo 'cloudflare-warp': cannot update "
+    "repo 'cloudflare-warp': repodata/repomd.xml - Status code: 404 for "
+    "https://pkg.cloudflareclient.com/rpm/repodata/repomd.xml"
+)
+assert check() == ("__repo_error__", "cloudflare-warp"), check()
+
+FakeSubprocess.fail_output = "error: Loading sack: Updating rpm-md repo 'updates': timeout"
+assert check()[0] == "__repo_error__", check()
+
+FakeSubprocess.fail_output = "error: some unrelated failure"
+assert check()[0] is None, check()
 PY
 grep -Fq 'ROLLBACK_HELPER       = "/usr/lib/raptor/rollback-helper"' "$update_tmp"
 grep -Fq 'def on_rollback_clicked(self, _btn):' "$update_tmp"
@@ -1177,9 +1249,16 @@ assert_contains recipes/recipe-xfce.yml "- xfce4-panel"
 assert_contains recipes/recipe-xfce.yml "- thunar"
 assert_contains recipes/recipe-xfce.yml "- xfce4-whiskermenu-plugin"
 assert_contains recipes/recipe-xfce.yml "- gnome-calculator"
-assert_contains recipes/recipe-xfce.yml "- NetworkManager-applet"
+assert_contains recipes/recipe-xfce.yml "- network-manager-applet"
 # NVIDIA 470 legacy driver for Kepler (GTX 780): full 3D via reclocking,
-# X11-only, Vulkan 1.2. The driver packages come from RPM Fusion nonfree.
+# X11-only, Vulkan 1.2. The driver packages come from RPM Fusion free +
+# nonfree, which the recipe enables explicitly (the container build does
+# not inherit Bazzite's host repos).
+assert_contains recipes/recipe-xfce.yml "- rpmfusion-free.repo"
+assert_contains recipes/recipe-xfce.yml "- rpmfusion-nonfree.repo"
+assert_contains recipes/recipe-xfce.yml "RPM-GPG-KEY-rpmfusion-nonfree-fedora-2020"
+test -f files/rpm-ostree/rpmfusion-free.repo
+test -f files/rpm-ostree/rpmfusion-nonfree.repo
 assert_contains recipes/recipe-xfce.yml "- akmod-nvidia-470xx"
 assert_contains recipes/recipe-xfce.yml "- xorg-x11-drv-nvidia-470xx"
 assert_contains recipes/recipe-xfce.yml "- xorg-x11-drv-nvidia-470xx-cuda"

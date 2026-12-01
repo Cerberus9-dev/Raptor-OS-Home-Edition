@@ -12,6 +12,26 @@ set -e
 # • One-tap boost with a before/after summary
 # =============================================================================
 
+# ── Motherboard fan sensors ───────────────────────────────────────────────────
+# Most desktop motherboards expose fan RPM through a Super I/O chip
+# (Nuvoton NCT67xx, ITE IT87xx) or, on ASUS boards, the embedded controller.
+# Those are kernel modules, and on a stock Fedora/Bazzite install they are
+# often not loaded, so /sys/class/hwmon has no fan*_input at all and Cortex
+# has nothing to read. Load them at boot. A module that does not match the
+# hardware simply binds to nothing; it never changes fan speed or curves.
+# The companion kernel argument acpi_enforce_resources=lax (set in both
+# recipes) is what lets these drivers claim the ACPI-declared I/O region —
+# without it nct6775 refuses with a resource conflict and fans stay hidden.
+mkdir -p /etc/modules-load.d
+cat << 'EOF' > /etc/modules-load.d/raptor-hwmon.conf
+# Raptor OS: fan/temperature sensors for Raptor Cortex and lm-sensors.
+nct6775
+nct6683
+it87
+asus_ec_sensors
+dell_smm_hwmon
+EOF
+
 # ── Custom icon ───────────────────────────────────────────────────────────────
 mkdir -p /usr/share/icons/hicolor/scalable/apps
 cat << 'SVGEOF' > /usr/share/icons/hicolor/scalable/apps/raptor-cortex.svg
@@ -914,6 +934,17 @@ CORTEX_CONFIG  = "/etc/raptor/cortex-suspend.conf"
 HELPER         = "/usr/lib/raptor/cortex-helper"
 MODE_STATE_FILE = os.path.expanduser("~/.config/raptor-cortex-mode")
 
+# The memory policy 1-tap and the scheduled cleanup both apply. There are no
+# manual switches any more: Cortex decides these itself so the user never has
+# to understand kernel knobs to get a working boost.
+#   cache  compact zram oom deep swap thp cpu
+# caches: pressure-aware reclaim of the user's own apps only
+# compact: skipped — it can stall the desktop with a CPU spike
+# zram: bounded recompress of idle pages, no disk writeback
+# oom: keep the desktop alive first, browsers last, on low-memory machines
+# deep/swap: covered by the bounded pressure-aware reclaim above
+AUTO_MEMORY_ARGS = ("1", "0", "1", "1", "0", "0", "0", "0")
+
 
 def run_cortex_helper(*args, timeout=30):
     """Run the privileged helper with bounded wait and a uniform error result."""
@@ -1616,6 +1647,10 @@ def get_fan_info_detailed(hwmon_root="/sys/class/hwmon",
         "ibm_fan": False,
         "nvidia_smi_found": shutil.which("nvidia-smi") is not None,
         "sensors_found": False,
+        "hwmon_driver_loaded": any(
+            os.path.exists(f"/sys/module/{name}")
+            for name in ("nct6775", "nct6683", "it87", "asus_ec_sensors",
+                         "dell_smm_hwmon")),
     }
     try:
         hwmons = sorted(os.listdir(hwmon_root))
@@ -1747,6 +1782,8 @@ def describe_fan_absence(diag):
     if diag.get("ibm_fan"):
         checked.append("the ThinkPad fan file (no speed in it)")
     missing = []
+    if not diag.get("hwmon_driver_loaded", True):
+        missing.append("no motherboard fan driver is loaded")
     if not diag.get("nvidia_smi_found"):
         missing.append("nvidia-smi is not installed")
     if not diag.get("sensors_found"):
@@ -2501,6 +2538,12 @@ class RaptorCortexWindow(Adw.ApplicationWindow):
             ("Memory reclaim, only under pressure",
              "Reclaims up to 256 MiB from your own apps when RAM is actually "
              "low; useful file and game caches stay put"),
+            ("zram recompress",
+             "Recompresses a bounded number of idle zram pages when supported — "
+             "no disk writeback and no cache flush"),
+            ("Protect the desktop from OOM",
+             "Keeps the desktop and window manager alive first and lets "
+             "browsers give up memory before they do on low-RAM machines"),
             ("Restores itself",
              "Services resume when the game exits — or use Restore Desktop any time"),
         ):
@@ -2508,34 +2551,11 @@ class RaptorCortexWindow(Adw.ApplicationWindow):
             _what_row.set_subtitle(_sub)
             what_expander.add_row(_what_row)
 
-        advanced_expander = Adw.ExpanderRow(title="Advanced Options")
-        advanced_expander.set_subtitle("Manual memory options for the advanced run below — 1-tap uses pressure-aware reclaim only")
-        opts_group.add(advanced_expander)
-
-        self.opt_caches  = self._switch_row("Pressure-aware app memory reclaim",
-                                             "Requests up to 256 MiB only when available RAM is low; keeps useful file/game caches",
-                                             True)
-        advanced_expander.add_row(self.opt_caches)
-        self.opt_compact = self._switch_row("Memory compaction",                 "Manual only; can briefly use CPU and is disabled in Quick Optimize", False)
-        advanced_expander.add_row(self.opt_compact)
-        self.opt_zram    = self._switch_row("zram recompress",                   "Recompress up to 128 idle pages when supported; no disk writeback", False)
-        advanced_expander.add_row(self.opt_zram)
-        self.opt_swap    = self._switch_row("Extra pressure reclaim",               "Request a larger reclaim only when available RAM is low",
-                                             False)
-        advanced_expander.add_row(self.opt_swap)
-        self.opt_oom     = self._switch_row("Adjust OOM scores",                 "Optional process-priority policy; disabled by default", False)
-        advanced_expander.add_row(self.opt_oom)
-        self.opt_deep    = self._switch_row("Deep Clean (slow)",                 "Advanced manual operation; can interrupt responsiveness", False)
-        advanced_expander.add_row(self.opt_deep)
-
-        # The manual run, kept for the switches above. The Quick Optimize
-        # button at the bottom of this page is the one-tap boost instead.
-        run_advanced_row = Adw.ActionRow(title="Run advanced options")
-        run_advanced_row.set_subtitle(
-            "Run a memory-only optimize with the switches above — mode and GPU profile stay as they are")
-        run_advanced_row.set_activatable(True)
-        run_advanced_row.connect("activated", self.on_optimize)
-        advanced_expander.add_row(run_advanced_row)
+        # There used to be a collapsed "Advanced Options" expander with six
+        # manual memory switches and a separate run button. That put kernel
+        # tuning decisions on the user and made the same page behave two
+        # different ways. Cortex now picks the safe policy itself (see
+        # AUTO_MEMORY_ARGS) and every control on this page is one tap.
 
         cortex_group = Adw.PreferencesGroup(title="Raptor Cortex — Game Mode")
         cortex_group.set_description(
@@ -2740,7 +2760,7 @@ class RaptorCortexWindow(Adw.ApplicationWindow):
 
         # Reclaim only the current user's cgroup, and only when MemAvailable
         # is genuinely low. Useful file/game caches and system services remain.
-        memory = run_cortex_helper("1", "0", "0", "0", "0", "0", "0", "0")
+        memory = run_cortex_helper(*AUTO_MEMORY_ARGS)
         if memory.returncode != 0:
             err = (memory.stderr or memory.stdout or "Memory reclaim failed").strip()
             run_cortex_helper("set-mode", "balanced")
@@ -2986,20 +3006,10 @@ class RaptorCortexWindow(Adw.ApplicationWindow):
             self._sched_cleanup_id = None
 
     def _run_sched_cleanup(self):
-        """Called by GLib timer — run the enabled optimize options silently."""
-        opts = {
-            "caches":  self.opt_caches.get_active(),
-            "compact": self.opt_compact.get_active(),
-            "zram":    self.opt_zram.get_active(),
-            "swap":    False,   # never auto-swap-flush
-            "oom":     self.opt_oom.get_active(),
-            "deep":    False,   # never auto deep-clean
-            "thp":     False,
-            "cpu":     False,
-        }
+        """Called by GLib timer — apply the same automatic memory policy as 1-tap."""
         before, total = mem_used_mb()
         threading.Thread(
-            target=self._do_optimize, args=(opts, before, total), daemon=True
+            target=self._do_optimize, args=(before, total), daemon=True
         ).start()
         interval_min = self._settings.get("sched_cleanup_interval_min", 30)
         GLib.idle_add(
@@ -3528,36 +3538,13 @@ class RaptorCortexWindow(Adw.ApplicationWindow):
             format_relative_time(self._settings.get("last_optimize_timestamp")))
         return False
 
-    def on_optimize(self, btn):
-        if self._running:
-            return
-        self._running = True
-        self.run_btn.set_sensitive(False)
-        self.spinner.start()
-        opts = {
-            "caches":  self.opt_caches.get_active(),
-            "compact": self.opt_compact.get_active(),
-            "zram":    self.opt_zram.get_active(),
-            "oom":     self.opt_oom.get_active(),
-            "deep":    self.opt_deep.get_active(),
-            "swap":    self.opt_swap.get_active(),
-        }
-        before_used, before_total = mem_used_mb()
-        threading.Thread(target=self._do_optimize, args=(opts, before_used, before_total), daemon=True).start()
-
-    def _do_optimize(self, opts, before_used, before_total):
-        # Manual, memory-only run (Advanced options). Telemetry is
-        # snapshotted here in the worker thread for the before/after line.
+    def _do_optimize(self, before_used, before_total):
+        # Automatic memory-only run used by the scheduled cleanup. It applies
+        # the same policy as 1-tap; there are no manual switches any more.
+        # Telemetry is snapshotted here in the worker thread for the
+        # before/after line.
         before_telemetry = _snapshot_telemetry()
-        result = run_cortex_helper(
-            "1" if opts["caches"]  else "0",
-            "1" if opts["compact"] else "0",
-            "1" if opts["zram"]    else "0",
-            "1" if opts["oom"]     else "0",
-            "1" if opts["deep"]    else "0",
-            "1" if opts["swap"]    else "0",
-            "0", "0"
-        )
+        result = run_cortex_helper(*AUTO_MEMORY_ARGS)
 
         # Memory cleanup must never freeze desktop services. Game Mode owns
         # suspension through trim-background/restore-background exclusively.
