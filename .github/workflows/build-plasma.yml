@@ -1,4 +1,4 @@
-name: Update Plasma
+name: Build Raptor OS
 
 on:
   push:

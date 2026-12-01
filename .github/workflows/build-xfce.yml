@@ -1,4 +1,4 @@
-name: Update Xfce
+name: Build Raptor OS (Xfce)
 
 on:
   push:
