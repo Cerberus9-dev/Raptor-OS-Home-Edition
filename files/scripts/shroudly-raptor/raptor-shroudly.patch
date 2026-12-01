@@ -11,14 +11,31 @@ index a7b1429..ba18560 100644
    );
  }
 diff --git a/core/src/main.c b/core/src/main.c
-index 38192b5..dcdee96 100644
+index 38192b5..0674c64 100644
 --- a/core/src/main.c
 +++ b/core/src/main.c
-@@ -162,9 +162,9 @@ static void usage(void) {
+@@ -63,6 +63,7 @@ static int g_queue = 200;
+ static int g_fake_ttl = 4;
+ static int g_quic_block = 1;    /* Advanced mode: drop QUIC Initial -> TCP */
+ static int g_udp_fake = 1;      /* Advanced mode: decoys for Discord voice UDP */
++static int g_udp_only = 0;      /* Raptor: only queue UDP (Games and apps mode); TCP stays with the proxy */
+ static int g_dns_gate = 0;      /* Advanced mode: other programs' DNS from the forwarder on this port */
+ static int g_tlsrec   = 0;      /* Advanced mode: split the TLS record of a ClientHello (#48) */
+ static int g_keep_driver = 0;   /* Advanced mode, Windows: leave the WinDivert driver loaded at stop */
+@@ -112,6 +113,7 @@ static void defaults(void) {
+   g_fake_ttl = 4;
+   g_quic_block = 1;
+   g_udp_fake = 1;
++  g_udp_only = 0;
+   g_dns_gate = 0;
+   g_fake_repeats = 6;
+   g_status_file[0] = 0;
+@@ -162,9 +164,10 @@ static void usage(void) {
      "  --allow <domain>      never block it, nor a name under it (repeatable)\n"
      "  --raw-local           tests: search techniques for non-TLS streams on local addresses too\n"
      "  --advanced            packet-layer backend (needs elevation)\n"
 -    "  --fake-repeats <n>    Advanced: decoy datagrams per Discord voice flow\n"
++    "  --udp-only            Advanced: only queue UDP (decoys, QUIC, DNS); leave TCP alone\n"
 +    "  --fake-repeats <n>    Advanced: decoy datagrams per voice or game UDP flow\n"
      "  --no-quic-block       Advanced: keep QUIC (do not force browsers to TCP)\n"
 -    "  --no-udp-fake         Advanced: no decoys for Discord voice UDP\n"
@@ -26,8 +43,47 @@ index 38192b5..dcdee96 100644
      "  --dns-gate <port>     Advanced: answer other programs' DNS from the\n"
      "                        encrypted-DNS forwarder on 127.0.0.1:<port>\n"
      "  --tlsrec <0|1>        Advanced: split the ClientHello's TLS record (#48)\n"
+@@ -228,6 +231,7 @@ int engine_main(int argc, char **argv, FILE *in, FILE *out, int embedded) {
+     else if (!strcmp(argv[i], "--dns-strict")) dns_strict = 1;
+     else if (!strcmp(argv[i], "--block-ip") && i+1<argc) doh_add_block_ip(argv[++i]);
+     else if (!strcmp(argv[i], "--advanced")) g_advanced = 1;
++    else if (!strcmp(argv[i], "--udp-only")) g_udp_only = 1;
+     else if (!strcmp(argv[i], "--queue") && i+1<argc) g_queue = atoi(argv[++i]);
+     else if (!strcmp(argv[i], "--fake-ttl") && i+1<argc) g_fake_ttl = atoi(argv[++i]);
+     else if (!strcmp(argv[i], "--fake-repeats") && i+1<argc) g_fake_repeats = atoi(argv[++i]);
+@@ -304,6 +308,7 @@ int engine_main(int argc, char **argv, FILE *in, FILE *out, int embedded) {
+     rc.fake_pattern = (uint8_t)g_fake_pat;
+     rc.quic_block = g_quic_block;
+     rc.udp_fake = g_udp_fake;
++    rc.udp_only = g_udp_only;
+     rc.dns_gate = g_dns_gate;
+     rc.tlsrec = g_tlsrec;
+     rc.keep_driver = g_keep_driver;
+diff --git a/core/src/raw_desync.h b/core/src/raw_desync.h
+index 7742446..0098dba 100644
+--- a/core/src/raw_desync.h
++++ b/core/src/raw_desync.h
+@@ -46,6 +46,10 @@ typedef struct {
+                            * the connection's later sequence numbers. */
+   int     keep_driver;    /* Windows: 1 leaves the WinDivert driver loaded at
+                            * stop (another program uses it); 0 unloads it */
++  int     udp_only;       /* Raptor: 1 installs only the UDP queue rules
++                           * (game/voice decoys, QUIC, DNS) and leaves TCP
++                           * alone — Games and apps mode, where the proxy
++                           * handles TCP and only strict UDP needs the engine */
+ } raw_config;
+ 
+ /* Sensible defaults: the strictly-additive, always-safe protections are on:
+@@ -88,6 +92,7 @@ static inline void raw_config_defaults(raw_config *c, int fake_ttl) {
+   c->fake_repeats = 6;
+   c->dns_gate = 0;
+   c->tlsrec = 0;
++  c->udp_only = 0;
+ }
+ 
+ #endif
 diff --git a/core/src/raw_linux.c b/core/src/raw_linux.c
-index a5d773d..888681c 100644
+index a5d773d..651b96f 100644
 --- a/core/src/raw_linux.c
 +++ b/core/src/raw_linux.c
 @@ -193,7 +193,16 @@ static void iptables_udp_install(void) {
@@ -48,7 +104,40 @@ index a5d773d..888681c 100644
    for (int k = UDPR_QUIC; k <= UDPR_STUN; k++) iptables_udp_drain(k);
    iptables_udp_rule("-I", UDPR_PORTS);
  }
-@@ -314,7 +323,18 @@ static int install_rule(void) {
+@@ -264,6 +273,15 @@ static void ipt_clean_all(void) {
+ static int install_rule(void) {
+   build_udp_ports();
+   ipt_clean_all();
++  if (g_cfg.udp_only) {
++    /* Raptor: Games and apps mode only needs the packet engine for UDP
++     * (game/voice decoys, QUIC, DNS). TCP is the proxy's job, so no TCP
++     * rule is installed and no TCP packet ever reaches the queue. */
++    iptables_udp_install();
++    if (g_cfg.dns_gate > 0 && ipt_dns("-I") != 0) g_cfg.dns_gate = 0;
++    g_rule = RULE_IPTABLES;
++    return 0;
++  }
+   if (ipt_out("-I") == 0) {
+     g_rule = RULE_IPTABLES;
+     if (g_cfg.tlsrec)   ipt_in_all443("-I");      /* every inbound 443 segment, for ack translation */
+@@ -282,10 +300,12 @@ static int install_rule(void) {
+   nft("delete table ip shroudly");
+   if (nft("add table ip shroudly") != 0) return -1;
+   if (nft("add chain ip shroudly out { type filter hook output priority -150 ; }") != 0) { nft("delete table ip shroudly"); return -1; }
+-  snprintf(rule, sizeof(rule),
+-    "add rule ip shroudly out tcp dport { 80, 443 } meta mark and 0x%x == 0 queue num %d bypass",
+-    SHROUDLY_FWMARK, g_queue_num);
+-  if (nft(rule) != 0) { nft("delete table ip shroudly"); return -1; }
++  if (!g_cfg.udp_only) {
++    snprintf(rule, sizeof(rule),
++      "add rule ip shroudly out tcp dport { 80, 443 } meta mark and 0x%x == 0 queue num %d bypass",
++      SHROUDLY_FWMARK, g_queue_num);
++    if (nft(rule) != 0) { nft("delete table ip shroudly"); return -1; }
++  }
+   if (g_cfg.dns_gate > 0) {
+     snprintf(rule, sizeof(rule),
+       "add rule ip shroudly out udp dport 53 ip daddr != 127.0.0.0/8 meta mark and 0x%x == 0 queue num %d bypass",
+@@ -314,7 +334,18 @@ static int install_rule(void) {
          SHROUDLY_FWMARK, g_queue_num);
        ok = ok && nft(rule) == 0;
      }
@@ -68,7 +157,20 @@ index a5d773d..888681c 100644
      else {
        snprintf(rule, sizeof(rule),
          "add rule ip shroudly out udp dport { %s } meta mark and 0x%x == 0 queue num %d bypass",
-@@ -722,6 +742,17 @@ static uint32_t judge(const nfq_packet *q) {
+@@ -322,6 +353,12 @@ static int install_rule(void) {
+       nft(rule);
+     }
+   }
++  if (g_cfg.udp_only) {
++    /* Raptor: UDP only (see the iptables branch above): no input chain, no
++     * TCP rules. The UDP queue rules and the DNS gate are already in. */
++    g_rule = RULE_NFT;
++    return 0;
++  }
+   if (nft("add chain ip shroudly in { type filter hook input priority -150 ; }") != 0) {
+     if (g_cfg.drop_rst || g_cfg.autottl || g_cfg.tlsrec) { nft("delete table ip shroudly"); return -1; }
+   } else if (g_cfg.tlsrec) {
+@@ -722,6 +759,17 @@ static uint32_t judge(const nfq_packet *q) {
        else if (udp_flow_note(&g_flows, ip->saddr, udp->source, ip->daddr, udp->dest, (uint32_t)now_ms()))
          send_udp_decoys(ip, udp, plen);
      }
@@ -140,3 +242,150 @@ index 5495f5e..789cff2 100644
    CHECK(discord_voice_port(3478) == 1);
    CHECK(discord_voice_port(3479) == 0);
    CHECK(discord_voice_port(19302) == 1);
+diff --git a/electron/advanced-mode.js b/electron/advanced-mode.js
+index bfc6e71..10a85b1 100644
+--- a/electron/advanced-mode.js
++++ b/electron/advanced-mode.js
+@@ -188,6 +188,9 @@ function buildArgs(o) {
+   // the engine leaves it loaded at stop instead of unloading it (#56).
+   if (o.platform === 'win32' && o.opts && o.opts.keepDriver) args.push('--keep-driver', '1');
+   if (o.platform === 'linux') args.push('--queue', String(o.queueNum != null ? o.queueNum : QUEUE_NUM));
++  // Raptor: Games and apps mode runs the engine for UDP only (game/voice
++  // decoys, QUIC, DNS). TCP stays with the proxy, so no TCP rule is installed.
++  if (o.udpOnly) args.push('--udp-only');
+   if (o.quicBlock === false) args.push('--no-quic-block');
+   if (o.udpFake === false) args.push('--no-udp-fake');
+   if (Number(o.fakeRepeats) > 0) args.push('--fake-repeats', String(Math.floor(Number(o.fakeRepeats))));
+@@ -265,6 +268,7 @@ class AdvancedMode {
+     this.log = log || (() => {});
+     this.platform = process.platform;
+     this.active = false;
++    this.mode = null;      // 'advanced' or 'udp-only': which engine is running
+     this.dir = null;
+     this.statusFile = null;
+     this.child = null;      // pkexec / direct child on Linux; none on Windows
+@@ -499,6 +503,14 @@ class AdvancedMode {
+     return this._starting;
+   }
+ 
++  /* Raptor: Games and apps mode — the packet engine for UDP only. Same binary
++   * and elevation as Advanced mode, but the engine installs no TCP rules. */
++  startUdpOnly(fakeTtl, opts) {
++    if (this.active) return Promise.resolve({ success: true, alreadyActive: true });
++    if (!this._starting) this._starting = this._start(fakeTtl, { ...(opts || {}), udpOnly: true }).finally(() => { this._starting = null; });
++    return this._starting;
++  }
++
+   async _start(fakeTtl, opts) {
+     if (this.active) return { success: true, alreadyActive: true };
+     const code = this.reasonCode();
+@@ -515,7 +527,7 @@ class AdvancedMode {
+     this.statusFile = path.join(this.dir, 'status.log');
+     const args = buildArgs({
+       ttl, statusFile: this.statusFile, parentPid: process.pid, platform: this.platform,
+-      queueNum: QUEUE_NUM, quicBlock: o.quicBlock, udpFake: o.udpFake, fakeRepeats: o.fakeRepeats, dnsGate: o.dnsGate, decoyNames: o.decoyNames, opts: o,
++      queueNum: QUEUE_NUM, quicBlock: o.quicBlock, udpFake: o.udpFake, fakeRepeats: o.fakeRepeats, dnsGate: o.dnsGate, decoyNames: o.decoyNames, udpOnly: o.udpOnly, opts: o,
+     });
+ 
+     this.log('info', 'Advanced mode: asking for administrator permission');
+@@ -524,7 +536,8 @@ class AdvancedMode {
+       else await this._launchLinux(advBinaryPath(), args);
+       const ready = await this._waitReady();
+       this.active = true;
+-      this.log('success', `Advanced backend active (fake TTL ${ready.ttl})`);
++      this.mode = o.udpOnly ? 'udp-only' : 'advanced';
++      this.log('success', this.mode === 'udp-only' ? 'Games and apps UDP engine active' : `Advanced backend active (fake TTL ${ready.ttl})`);
+       // The engine takes only the first datagrams of a call where the
+       // system's packet filter can look inside them (udpdpi.h); where it
+       // cannot, every datagram on the voice ports passes through the engine.
+@@ -595,9 +608,11 @@ class AdvancedMode {
+   async stop() {
+     clearInterval(this.monitor);
+     await this._requestStop();
++    const wasUdpOnly = this.mode === 'udp-only';
+     this.active = false;
++    this.mode = null;
+     this._removeDir();
+-    this.log('success', 'Advanced mode stopped');
++    this.log('success', wasUdpOnly ? 'Games and apps UDP engine stopped' : 'Advanced mode stopped');
+     return { success: true };
+   }
+ 
+diff --git a/electron/main.js b/electron/main.js
+index b8a07c5..aa9660d 100644
+--- a/electron/main.js
++++ b/electron/main.js
+@@ -1727,7 +1727,7 @@ ipcMain.handle('advanced:start', async () => {
+ ipcMain.handle('advanced:stop', async () => {
+   advancedProtection.offByHand();
+   if (autopilot) autopilot.userSet('advancedMode', false);
+-  try { await advanced.stop(); advancedState(false); return { success: true }; }
++  try { await advanced.stop(); advancedState(false); if (store.get('appMode') === true) await startAppUdpEngine(); return { success: true }; }
+   catch (e) { return { success: false, error: e.message }; }
+ });
+ ipcMain.handle('app:placement', () => ({ move: outsideApplications() }));
+@@ -2362,6 +2362,30 @@ function applyAppMode(on) {
+   return run;
+ }
+ 
++/* Raptor: Games and apps mode also runs the packet engine for UDP only, so
++ * strict-UDP games (Roblox and the like) get decoys even though the proxy
++ * only handles HTTPS. The full Advanced engine already covers UDP, so this
++ * only starts when it is off; Advanced mode takes over when it turns on. */
++async function startAppUdpEngine() {
++  try {
++    if (!advanced || advanced.active) return;
++    const ttl = Number(store.get('fakeTtl', 4)) || 4;
++    const opts = {
++      quicBlock: store.get('advancedQuicBlock', true) !== false,
++      udpFake: store.get('advancedUdpFake', true) !== false,
++      dnsGate: engine && engine.dohPort ? engine.dohPort : 0,
++    };
++    await advanced.startUdpOnly(ttl, opts);
++  } catch (e) {
++    addLog('warning', `Games and apps: the UDP engine could not start (${e.message})`);
++  }
++}
++async function stopAppUdpEngine() {
++  try {
++    if (advanced && advanced.active && advanced.mode === 'udp-only') await advanced.stop();
++  } catch {}
++}
++
+ async function applyAppModeNow(on) {
+   if (!appModeSupported()) return { success: false, code: 'unsupported' };
+   appState.failed = false;
+@@ -2369,6 +2393,7 @@ async function applyAppModeNow(on) {
+     try { appEnv.clearSync(); } catch {}
+     if (flatpakEnv) { try { await flatpakEnv.clear(); } catch {} }
+     appProxy.stop();
++    await stopAppUdpEngine();
+     store.set('appMode', false);
+     appState.foreign = false;
+     appState.studioReopenAt = 0;
+@@ -2413,6 +2438,7 @@ async function applyAppModeNow(on) {
+     }
+     appState.foreign = false;
+     store.set('appMode', true);
++    await startAppUdpEngine();
+     addLog('success', `Games and apps mode on: ${done.join(', ')} go through Shroudly`);
+     sendAppState();
+     return { success: true };
+@@ -2434,6 +2460,7 @@ async function applyAppModeNow(on) {
+   }
+   appState.foreign = false;
+   store.set('appMode', true);
++  await startAppUdpEngine();
+   announceLater();
+   // Another program's proxy for programs that points at nothing any more
+   // (app-env.js _gone): set over, and said once.
+@@ -2879,6 +2906,9 @@ async function startAdvanced() {
+     let rival = [];
+     try { rival = await Rivals.running(); } catch {}
+     opts.keepDriver = rival.length > 0;
++    // Raptor: a UDP-only engine from Games and apps mode is already running:
++    // stop it first, so the full engine can take over the queue.
++    if (advanced.active && advanced.mode === 'udp-only') { try { await advanced.stop(); } catch {} }
+     const r = await advanced.start(ttl, opts);
+     addLog('success', 'Advanced mode enabled');
+     // Running: an antivirus block told earlier is over.
