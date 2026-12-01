@@ -2,7 +2,7 @@
 set -euo pipefail
 
 # Raptor Wallpaper v2.1
-# GTK4/Adwaita wallpaper picker with KDE Plasma integration.
+# GTK4/Adwaita wallpaper picker with KDE Plasma and Xfce integration.
 #
 # The gallery shows images from the user's Pictures folder and bundled Raptor
 # wallpapers. It supports Fill/Fit/Stretch/Center/Tile modes, a Dolphin
@@ -472,10 +472,9 @@ def apply_lockscreen_wallpaper(image_path):
 
 
 def apply_wallpaper(image_path, fill_mode):
-    """Apply the wallpaper via KDE's scripting bridge (sets both Image and
-    FillMode together). Falls back to plasma-apply-wallpaperimage, passing
-    --fill-mode too (Plasma 6.2+); on older Plasma the plain call runs instead
-    and the fit mode stays whatever it already was."""
+    """Apply the wallpaper. On Xfce set the desktop backdrop directly with
+    xfconf-query; on Plasma use KDE's scripting bridge (sets both Image and
+    FillMode together), falling back to plasma-apply-wallpaperimage."""
     image_path = os.path.abspath(os.fspath(image_path))
     if not os.path.isfile(image_path) or Path(image_path).suffix.lower() not in IMAGE_EXTS:
         return False, "Select an existing supported image file"
@@ -489,6 +488,34 @@ def apply_wallpaper(image_path, fill_mode):
         fill = int(fill_mode)
     except (TypeError, ValueError):
         fill = 2
+    # Xfce path: xfconf-query sets the backdrop image and style for the
+    # primary monitor (screen0/monitor0, workspace0). xfconf image-style
+    # values are 0 Auto, 1 Centered, 2 Tiled, 3 Stretched, 4 Scaled,
+    # 5 Zoomed; Raptor's fill modes map Fill->Zoomed, Fit->Scaled,
+    # Stretch->Stretched, Center->Centered, Tile->Tiled. Only the primary
+    # monitor is set — multi-monitor setups can set the rest in Xfce's
+    # Desktop settings. xfconf-query is absent on Plasma, so this branch
+    # is skipped there and the Plasma path below runs instead.
+    xfconf = shutil.which("xfconf-query")
+    if xfconf:
+        style = {2: 5, 1: 4, 0: 3, 6: 1, 3: 2}.get(fill, 5)
+        try:
+            image_result = subprocess.run(
+                [xfconf, "-c", "xfce4-desktop",
+                 "-p", "/backdrop/screen0/monitor0/workspace0/last-image",
+                 "-n", "-t", "string", "-s", image_path],
+                capture_output=True, text=True, timeout=5,
+            )
+            if image_result.returncode == 0:
+                subprocess.run(
+                    [xfconf, "-c", "xfce4-desktop",
+                     "-p", "/backdrop/screen0/monitor0/workspace0/image-style",
+                     "-n", "-t", "int", "-s", str(style)],
+                    capture_output=True, text=True, timeout=5,
+                )
+                return True, "Wallpaper applied"
+        except Exception:
+            pass
     script = f"""
 var allDesktops = desktops();
 for (var i = 0; i < allDesktops.length; i++) {{
