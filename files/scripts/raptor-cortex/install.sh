@@ -2551,8 +2551,8 @@ class RaptorCortexWindow(Adw.ApplicationWindow):
             _what_row.set_subtitle(_sub)
             what_expander.add_row(_what_row)
 
-        # There used to be a collapsed "Advanced Options" expander with six
-        # manual memory switches and a separate run button. That put kernel
+        # There used to be a collapsed expander with six manual memory
+        # switches and a separate run button. That put kernel
         # tuning decisions on the user and made the same page behave two
         # different ways. Cortex now picks the safe policy itself (see
         # AUTO_MEMORY_ARGS) and every control on this page is one tap.
