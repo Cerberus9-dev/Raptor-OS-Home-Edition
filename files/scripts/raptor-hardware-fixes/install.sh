@@ -271,31 +271,36 @@ healthy() {
     grep -q '^Powered: yes$' <<<"$info"
 }
 power_on() { rfkill unblock bluetooth 2>/dev/null; timeout 8 bluetoothctl power on >/dev/null 2>&1; sleep 2; }
+# Re-apply the friendly adapter alias ("Raptor OS Bluetooth") whenever the
+# adapter is confirmed working. bt-name only runs at boot otherwise, so after
+# a resume the adapter comes back showing its kernel name (hci0) until the
+# next reboot. Safe to run repeatedly; it only sets the alias.
+set_name() { [[ -x /usr/lib/raptor/bt-name ]] && /usr/lib/raptor/bt-name >/dev/null 2>&1 || true; }
 
 case "$MODE" in
     pre)
         p="$(powered)"; echo "${p:-no}" > "$STATE"; exit 0 ;;
     resume)
         [[ "$(cat "$STATE" 2>/dev/null)" == yes ]] || exit 0     # was off on purpose
-        sleep 4 ;;
+        sleep 2 ;;
     force) ;;
     *) exit 2 ;;
 esac
 
-healthy && { log "$MODE: Bluetooth healthy"; exit 0; }
+healthy && { set_name; log "$MODE: Bluetooth healthy"; exit 0; }
 
 log "$MODE: L1 unblock + power on"
-power_on; healthy && { log "$MODE: recovered at L1"; exit 0; }
+power_on; healthy && { set_name; log "$MODE: recovered at L1"; exit 0; }
 
 log "$MODE: L2 restart bluetooth.service"
 systemctl restart bluetooth.service 2>/dev/null; sleep 3; power_on
-healthy && { log "$MODE: recovered at L2"; exit 0; }
+healthy && { set_name; log "$MODE: recovered at L2"; exit 0; }
 
 log "$MODE: L3 reload btusb driver"
 systemctl stop bluetooth.service 2>/dev/null
 modprobe -r btusb 2>/dev/null; sleep 2; modprobe btusb 2>/dev/null; sleep 3
 systemctl start bluetooth.service 2>/dev/null; sleep 3; power_on
-healthy && { log "$MODE: recovered at L3"; exit 0; }
+healthy && { set_name; log "$MODE: recovered at L3"; exit 0; }
 
 log "$MODE: Bluetooth still not working after all recovery steps"
 exit 1
