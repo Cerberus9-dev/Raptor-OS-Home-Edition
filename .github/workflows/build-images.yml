@@ -1,4 +1,4 @@
-name: Update Xfce
+name: Build Raptor OS
 
 on:
   push:
@@ -8,7 +8,7 @@ on:
       - "recipes/**"
       - "files/**"
       - ".github/scripts/**"
-      - ".github/workflows/build-xfce.yml"
+      - ".github/workflows/build-images.yml"
       - "changelog.md"
   pull_request:
     branches:
@@ -17,7 +17,7 @@ on:
       - "recipes/**"
       - "files/**"
       - ".github/scripts/**"
-      - ".github/workflows/build-xfce.yml"
+      - ".github/workflows/build-images.yml"
   schedule:
     - cron: "0 4 * * 0"
   workflow_dispatch:
@@ -61,12 +61,25 @@ jobs:
   build:
     needs: check-latest-push
     if: ${{ needs.check-latest-push.outputs.should_build == 'true' }}
-    name: Build & Push Image
+    name: Build & Push ${{ matrix.label }} Image
     runs-on: ubuntu-latest
     permissions:
       contents: read
       packages: write
       id-token: write
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - label: Plasma
+            recipe: recipe.yml
+            image: raptor-os
+          - label: Xfce
+            recipe: recipe-xfce.yml
+            image: raptor-os-xfce
+    env:
+      RECIPE: ${{ matrix.recipe }}
+      IMAGE: ${{ matrix.image }}
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -268,7 +281,7 @@ jobs:
       - name: Build and push image
         uses: blue-build/github-action@v1
         with:
-          recipe: recipe-xfce.yml
+          recipe: ${{ matrix.recipe }}
           registry_token: ${{ secrets.GITHUB_TOKEN }}
           pr_event_number: ${{ github.event.number }}
           cosign_private_key: ${{ secrets.SIGNING_SECRET }}
@@ -294,9 +307,9 @@ jobs:
           # Budget: 6 GB compressed (see the comment on this step).
           export SIZE_BUDGET_BYTES=6000000000
 
-          IMAGE_VERSION="$(sed -nE 's/^image-version:[[:space:]]*([^[:space:]#]+).*/\1/p' recipes/recipe-xfce.yml | head -n1)"
+          IMAGE_VERSION="$(sed -nE 's/^image-version:[[:space:]]*([^[:space:]#]+).*/\1/p' "recipes/$RECIPE" | head -n1)"
           if [[ -z "$IMAGE_VERSION" ]]; then
-            echo "::warning::Could not read image-version from recipes/recipe-xfce.yml; skipping image size report."
+            echo "::warning::Could not read image-version from recipes/$RECIPE; skipping image size report."
             exit 0
           fi
 
@@ -317,7 +330,7 @@ jobs:
 
           export REPO_OWNER="${GITHUB_REPOSITORY_OWNER,,}"
           export IMAGE_TAG
-          echo "Checking published image size for ghcr.io/${REPO_OWNER}/raptor-os-xfce:${IMAGE_TAG} ..."
+          echo "Checking published image size for ghcr.io/${REPO_OWNER}/${IMAGE}:${IMAGE_TAG} ..."
 
           python3 - <<'PYEOF' || echo "::warning::Image size check failed unexpectedly; continuing without a size report."
           import base64
@@ -327,7 +340,7 @@ jobs:
           import urllib.request
 
           OWNER = os.environ["REPO_OWNER"]
-          REPO = "raptor-os-xfce"
+          REPO = os.environ["IMAGE"]
           TAG = os.environ["IMAGE_TAG"]
           ACTOR = os.environ["GH_ACTOR"]
           TOKEN_PW = os.environ["GH_TOKEN"]
@@ -484,9 +497,9 @@ jobs:
           PR_NUMBER: ${{ github.event.number }}
         run: |
           set -euo pipefail
-          IMAGE_VERSION="$(sed -nE 's/^image-version:[[:space:]]*([^[:space:]#]+).*/\1/p' recipes/recipe-xfce.yml | head -n1)"
+          IMAGE_VERSION="$(sed -nE 's/^image-version:[[:space:]]*([^[:space:]#]+).*/\1/p' "recipes/$RECIPE" | head -n1)"
           if [[ -z "$IMAGE_VERSION" ]]; then
-            echo "::error::Could not read image-version from recipes/recipe-xfce.yml"
+            echo "::error::Could not read image-version from recipes/$RECIPE"
             exit 1
           fi
 
@@ -506,7 +519,7 @@ jobs:
           fi
 
           echo "Verifying BlueBuild image tag: $IMAGE_TAG"
-          IMAGE_REF="ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/raptor-os-xfce:$IMAGE_TAG"
+          IMAGE_REF="ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/${IMAGE}:$IMAGE_TAG"
 
           echo "$GH_TOKEN" | docker login ghcr.io -u "$GH_ACTOR" --password-stdin
 
