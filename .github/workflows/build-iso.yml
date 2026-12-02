@@ -32,6 +32,8 @@ jobs:
       KS_FILE: raptor-ks-${{ matrix.variant }}.cfg
       FEDORA_RELEASE: "44"
       FEDORA_ARCH: x86_64
+      # Fedora 44's primary signing key, used to pin the CHECKSUM trust anchor.
+      FEDORA_GPG_FINGERPRINT: "36F612DCF27F7D1A48A835E4DBFCF71C6D9F90A6"
       # Fallback only: the download step resolves the current point release
       # from Fedora's mirror index and uses this name if the index is
       # unreachable. The signed CHECKSUM below is always the trust anchor.
@@ -121,8 +123,8 @@ jobs:
           # Fedora 44 primary key fingerprint so a replaced keyring cannot
           # vouch for a different CHECKSUM.
           gpgv --keyring ./fedora.gpg --status-fd 1 "$CHECKSUM_NAME" > gpgv-status.txt
-          if ! grep -q '^\[GNUPG:\] VALIDSIG 36F612DCF27F7D1A48A835E4DBFCF71C6D9F90A6 ' gpgv-status.txt; then
-            echo "::error::The Fedora CHECKSUM was not signed by the pinned Fedora 44 key (36F612DCF27F7D1A48A835E4DBFCF71C6D9F90A6)."
+          if ! grep -q "^\[GNUPG:\] VALIDSIG ${FEDORA_GPG_FINGERPRINT} " gpgv-status.txt; then
+            echo "::error::The Fedora CHECKSUM was not signed by the pinned Fedora 44 key (${FEDORA_GPG_FINGERPRINT})."
             cat gpgv-status.txt
             exit 1
           fi
