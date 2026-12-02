@@ -1510,19 +1510,28 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             None => return,
         };
         let selected_id = *selected_id_for_queue_add.lock().unwrap();
+        let Some(selected_id) = selected_id else {
+            ui.set_player_state_label("Select a track to add to the queue".into());
+            return;
+        };
         let db_lock = db_for_add.lock().unwrap();
-        let tracks = db_lock.get_all_tracks().unwrap_or_default();
-        if let Some(track) = tracks.iter().find(|track| Some(track.id) == selected_id) {
-            let mut current_queue = db_lock.get_queue().unwrap_or_default();
-            let new_entry = QueueEntry {
-                queue_entry_id: Uuid::new_v4(),
-                track_id: track.id,
-                position: current_queue.len() as i32,
-            };
-            current_queue.push(new_entry);
-            let _ = db_lock.save_queue(&current_queue);
-            drop(db_lock);
+        let Some(track) = db_lock.get_unified_track(selected_id).ok().flatten() else {
+            ui.set_player_state_label("That track is no longer in your library".into());
+            return;
+        };
+        let mut current_queue = db_lock.get_queue().unwrap_or_default();
+        current_queue.push(QueueEntry {
+            queue_entry_id: Uuid::new_v4(),
+            track_id: track.id,
+            position: current_queue.len() as i32,
+        });
+        let saved = db_lock.save_queue(&current_queue).is_ok();
+        drop(db_lock);
+        if saved {
             refresh_queue_list(&ui, &db_for_add);
+            ui.set_player_state_label(format!("Added {} to the queue", track.title).into());
+        } else {
+            ui.set_player_state_label("Could not add this track to the queue".into());
         }
     });
 
