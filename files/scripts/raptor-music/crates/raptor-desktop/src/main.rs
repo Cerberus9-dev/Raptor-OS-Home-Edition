@@ -1876,12 +1876,12 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
                         let (title, artist, qpos) = {
                             let db_l = db_for_poll.lock().unwrap();
-                            let tracks = db_l.get_all_tracks().unwrap_or_default();
+                            let tracks = db_l.get_all_unified_tracks().unwrap_or_default();
                             let queue_entries = db_l.get_queue().unwrap_or_default();
                             let track = tracks.iter().find(|t| t.id == track_id);
-                            
+
                             let t_title = track.map(|t| t.title.clone()).unwrap_or_default();
-                            let t_artist = track.map(|t| t.artist.clone()).unwrap_or_default();
+                            let t_artist = track.map(|t| t.artists.join(", ")).unwrap_or_default();
                             let _ = db_l.set_state_value("current_track_id", &track_id.to_string());
 
                             let qpos = queue_entries.iter()
@@ -1951,13 +1951,14 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                         if !manual_stopped_for_poll.load(Ordering::Acquire) {
                             let db_l2 = db_for_poll.lock().unwrap();
                             let q_entries = db_l2.get_queue().unwrap_or_default();
-                            let a_tracks = db_l2.get_all_tracks().unwrap_or_default();
+                            let a_tracks = db_l2.get_all_unified_tracks().unwrap_or_default();
                             drop(db_l2);
 
                             if let Some(current_idx) = q_entries.iter().position(|e| e.queue_entry_id == queue_entry_id) {
                                 if current_idx + 1 < q_entries.len() {
                                     let next_entry = &q_entries[current_idx + 1];
-                                    if let Some(t) = a_tracks.iter().find(|tr| tr.id == next_entry.track_id) {
+                                    if let Some(unified) = a_tracks.iter().find(|tr| tr.id == next_entry.track_id).cloned() {
+                                        let t = unified_track_to_legacy_track(unified);
                                         let new_token = Uuid::new_v4();
                                         *session_token_for_poll.lock().unwrap() = Some(new_token);
                                         *active_entry_for_poll.lock().unwrap() = Some(next_entry.queue_entry_id);
