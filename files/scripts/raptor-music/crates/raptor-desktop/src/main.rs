@@ -1160,7 +1160,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                     Ok(releases) => {
                         let count = releases.len();
                         let bio = if provider == "musicbrainz" {
-                            "Discography metadata from MusicBrainz. Select a release to open its official credits and track listing. These entries do not contain playable audio.".to_string()
+                            "MusicBrainz is metadata-only in Raptor Music. Artist discographies and release details stay inside the app; these entries do not contain playable audio.".to_string()
                         } else {
                             "Apple Music catalog releases. Select a release to open its official Apple Music page; subscription playback is not provided here.".to_string()
                         };
