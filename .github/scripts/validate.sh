@@ -1306,9 +1306,10 @@ assert_contains recipes/recipe-xfce.yml "- raptor-build-akmods/install.sh"
 python3 - <<'PY'
 from pathlib import Path
 recipe = Path("recipes/recipe-xfce.yml").read_text()
-patch = recipe.index("raptor-build-akmods/install.sh")
-driver = recipe.index("akmod-nvidia-470xx", patch)
-assert patch < driver, "akmods patch must run before the NVIDIA driver install"
+akmods = recipe.index("\\n      - akmods")
+patch = recipe.index("\\n      - raptor-build-akmods/install.sh")
+driver = recipe.index("\\n      - akmod-nvidia-470xx", patch)
+assert akmods < patch < driver, "akmods must be installed first, then patched, before the NVIDIA driver install"
 PY
 # Low-end round pieces that carry over to Xfce.
 assert_contains recipes/recipe-xfce.yml "- vulkan-tools"
