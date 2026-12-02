@@ -2096,6 +2096,21 @@ fn read_discord_frame(stream: &mut UnixStream) -> Result<(u32, serde_json::Value
 }
 
 #[cfg(unix)]
+fn read_discord_response(stream: &mut UnixStream) -> Result<(u32, serde_json::Value), String> {
+    loop {
+        let (opcode, payload) = read_discord_frame(stream)?;
+        // Discord RPC clients may ping at any point, including during the
+        // handshake or while an activity update is awaiting acknowledgement.
+        if opcode == 3 {
+            write_discord_frame(stream, 4, &payload)
+                .map_err(|error| format!("Could not answer Discord RPC ping: {error}"))?;
+            continue;
+        }
+        return Ok((opcode, payload));
+    }
+}
+
+#[cfg(unix)]
 fn append_discord_socket_candidates(candidates: &mut Vec<PathBuf>, root: &Path) {
     // Native installs expose the socket directly in the runtime directory.
     // Flatpak clients commonly place it inside their application runtime dir.
@@ -2157,18 +2172,22 @@ fn connect_discord_rpc(client_id: &str) -> Result<DiscordConnection, String> {
                 stream.set_read_timeout(Some(Duration::from_secs(2))).ok();
                 stream.set_write_timeout(Some(Duration::from_secs(2))).ok();
                 let handshake = serde_json::json!({"v": 1, "client_id": client_id});
-                write_discord_frame(&mut stream, 0, &handshake)?;
-                match read_discord_frame(&mut stream) {
+                if let Err(error) = write_discord_frame(&mut stream, 0, &handshake) {
+                    last_error = Some(format!("Could not start Discord RPC handshake at {}: {error}", path.display()));
+                    continue;
+                }
+                match read_discord_response(&mut stream) {
                     Ok((2, response)) if response.get("evt").and_then(serde_json::Value::as_str) == Some("READY") => {
                         return Ok(DiscordConnection { client_id: client_id.to_string(), stream });
                     }
                     Ok((_, response)) => {
                         last_error = Some(format!(
-                            "Discord-compatible client did not send READY: {}",
+                            "Discord-compatible client at {} did not send READY: {}",
+                            path.display(),
                             response.get("evt").and_then(serde_json::Value::as_str).unwrap_or("unknown response")
                         ));
                     }
-                    Err(error) => last_error = Some(error),
+                    Err(error) => last_error = Some(format!("Discord RPC handshake at {} failed: {error}", path.display())),
                 }
             }
             Err(error) => last_error = Some(error.to_string()),
@@ -2220,7 +2239,7 @@ fn send_discord_presence(
     });
     let current = connection.as_mut().expect("Discord connection was initialized");
     let result = write_discord_frame(&mut current.stream, 1, &payload)
-        .and_then(|()| read_discord_frame(&mut current.stream))
+        .and_then(|()| read_discord_response(&mut current.stream))
         .and_then(|(opcode, response)| {
             if opcode != 1 || response.get("nonce").and_then(serde_json::Value::as_str) != Some(nonce.as_str()) {
                 return Err("Discord RPC acknowledgement did not match the activity update".into());
@@ -3869,6 +3888,26 @@ mod discord_rpc_tests {
         let (opcode, decoded) = read_discord_frame(&mut reader).unwrap();
         assert_eq!(opcode, 2);
         assert_eq!(decoded, payload);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn discord_rpc_automatically_answers_ping_during_handshake() {
+        let (mut client, mut server) = UnixStream::pair().unwrap();
+        let server_thread = std::thread::spawn(move || {
+            let ping = serde_json::json!({"nonce": "ping-1"});
+            write_discord_frame(&mut server, 3, &ping).unwrap();
+            let (opcode, pong) = read_discord_frame(&mut server).unwrap();
+            assert_eq!(opcode, 4);
+            assert_eq!(pong, ping);
+            let ready = serde_json::json!({"evt": "READY"});
+            write_discord_frame(&mut server, 2, &ready).unwrap();
+        });
+
+        let (opcode, response) = read_discord_response(&mut client).unwrap();
+        assert_eq!(opcode, 2);
+        assert_eq!(response.get("evt").and_then(serde_json::Value::as_str), Some("READY"));
+        server_thread.join().unwrap();
     }
 }
 
