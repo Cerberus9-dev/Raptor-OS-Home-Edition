@@ -1176,17 +1176,19 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                     }
                     Err(error) => (Vec::new(), "Artist discography is temporarily unavailable.".to_string(), String::new(), error),
                 };
-                let rows = releases.iter().map(|release| TrackData {
-                    id: release.id.clone().into(),
-                    title: release.title.clone().into(),
-                    artist: release.creator.clone().into(),
-                    album: release.kind.clone().into(),
-                    duration: "Open".into(),
-                    cover: slint::Image::default(),
-                }).collect::<Vec<_>>();
                 let _ = slint::invoke_from_event_loop(move || {
                     if let Some(ui) = ui_weak.upgrade() {
                         if generation.load(Ordering::Acquire) == request_generation {
+                            // Slint Image is not Send/Sync; build TrackData rows only
+                            // after this closure reaches the UI event-loop thread.
+                            let rows = releases.iter().map(|release| TrackData {
+                                id: release.id.clone().into(),
+                                title: release.title.clone().into(),
+                                artist: release.creator.clone().into(),
+                                album: release.kind.clone().into(),
+                                duration: "Open".into(),
+                                cover: slint::Image::default(),
+                            }).collect::<Vec<_>>();
                             *collections_state.lock().unwrap() = releases;
                             *tracks_state.lock().unwrap() = Vec::new();
                             ui.set_online_collection_list(slint::ModelRc::new(slint::VecModel::from(rows)));
