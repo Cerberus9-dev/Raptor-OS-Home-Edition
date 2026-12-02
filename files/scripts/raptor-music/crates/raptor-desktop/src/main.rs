@@ -2030,8 +2030,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     Ok(())
 }
 
-fn render_presence_template(template: &str, title: &str, artist: &str) -> String {
-    template.replace("{title}", title).replace("{artist}", artist)
+fn render_presence_template(template: &str, title: &str, artist: &str, playback_state: &str) -> String {
+    template
+        .replace("{title}", title)
+        .replace("{artist}", artist)
+        .replace("{status}", playback_state)
 }
 
 #[cfg(unix)]
@@ -2169,8 +2172,8 @@ fn send_discord_presence(
     if connection.as_ref().map_or(true, |current| current.client_id != client_id) {
         *connection = Some(connect_discord_rpc(client_id)?);
     }
-    let track_details = render_presence_template(details_template, title, artist);
-    let phrase = render_presence_template(custom_phrase, title, artist);
+    let track_details = render_presence_template(details_template, title, artist, playback_state);
+    let phrase = render_presence_template(custom_phrase, title, artist, playback_state);
     let details = if phrase.trim().is_empty() {
         track_details
     } else if track_details.trim().is_empty() {
@@ -2178,8 +2181,8 @@ fn send_discord_presence(
     } else {
         format!("{phrase} {track_details}")
     };
-    let mut state = render_presence_template(state_template, title, artist);
-    if playback_state == "Paused" {
+    let mut state = render_presence_template(state_template, title, artist, playback_state);
+    if playback_state == "Paused" && !state_template.contains("{status}") {
         state = if state.trim().is_empty() { "Paused".into() } else { format!("{state} · Paused") };
     }
     let activity = serde_json::json!({
@@ -3814,7 +3817,7 @@ mod discord_rpc_tests {
     #[test]
     fn discord_presence_templates_replace_track_fields() {
         assert_eq!(
-            render_presence_template("Now playing {title} — {artist}", "Nightcall", "Kavinsky"),
+            render_presence_template("Now playing {title} — {artist}", "Nightcall", "Kavinsky", "Playing"),
             "Now playing Nightcall — Kavinsky"
         );
     }
@@ -3822,8 +3825,16 @@ mod discord_rpc_tests {
     #[test]
     fn discord_presence_template_leaves_unknown_placeholders_untouched() {
         assert_eq!(
-            render_presence_template("{title} {unknown}", "Track", "Artist"),
+            render_presence_template("{title} {unknown}", "Track", "Artist", "Playing"),
             "Track {unknown}"
+        );
+    }
+
+    #[test]
+    fn discord_presence_templates_replace_playback_state() {
+        assert_eq!(
+            render_presence_template("{title} · {status}", "Track", "Artist", "Paused"),
+            "Track · Paused"
         );
     }
 }
