@@ -1151,7 +1151,7 @@ assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'ap
 assert_contains files/scripts/raptor-music/crates/raptor-audio/src/player.rs 'fn download_apple_music_preview'
 assert_contains files/scripts/raptor-music/crates/raptor-audio/src/player.rs 'is_apple_preview_url'
 assert_contains files/scripts/raptor-music/crates/raptor-audio/src/player.rs 'accepts_only_https_apple_preview_hosts'
-assert_contains files/scripts/raptor-music/crates/raptor-desktop/ui/main.slint 'Music providers'
+assert_not_contains files/scripts/raptor-music/crates/raptor-desktop/ui/main.slint 'Music providers'
 assert_contains README.md 'short previews when a developer token is configured'
 echo "Raptor Music provider checks passed."
 
