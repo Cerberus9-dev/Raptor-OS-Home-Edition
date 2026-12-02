@@ -437,8 +437,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         let db_for_connect = Arc::clone(&db);
         move || start_provider_connection(provider_auth::OAuthProvider::YoutubeData, ui_weak.clone(), Arc::clone(&db_for_connect))
     });
-    ui.on_connect_youtube_music_clicked({
-        let ui_weak = ui_handle_provider_connect.clone();
+    ui.on_connect_youtube_music_clicked(move || {
         if let Err(error) = std::process::Command::new("gio").arg("open").arg("https://music.youtube.com/").spawn() {
             eprintln!("Raptor Music could not open YouTube Music: {error}");
         }
@@ -767,7 +766,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             let apple_result = apple_worker.join()
                 .unwrap_or_else(|_| Ok(Vec::new()));
             let jamendo_result = jamendo_worker.join()
-                .unwrap_or_else(|| Ok(Vec::new()));
+                .unwrap_or_else(|_| Ok(Vec::new()));
             let spotify_result = spotify_worker.join()
                 .unwrap_or_else(|_| Err("Spotify search worker stopped unexpectedly".to_string()));
             let youtube_result = youtube_worker.join()
@@ -854,7 +853,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             let mut collections = collection_result.unwrap_or_default();
             let audius_collection_count = collections.len();
             let apple_collection_result = apple_collection_worker.join()
-                .unwrap_or_else(|| Ok(Vec::new()));
+                .unwrap_or_else(|_| Ok(Vec::new()));
             let apple_collection_error = apple_collection_result.is_err();
             let apple_collections = apple_collection_result.unwrap_or_default();
             let apple_collection_count = apple_collections.len();
