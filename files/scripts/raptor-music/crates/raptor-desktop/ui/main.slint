@@ -510,7 +510,7 @@ export component MainWindow inherits Window {
                                 text: root.discord_presence_enabled ? "Turn Rich Presence off" : "Turn Rich Presence on";
                                 clicked => { root.discord_presence_enabled = !root.discord_presence_enabled; root.save_discord_presence_clicked(); }
                             }
-                            Button { text: "Save settings"; clicked => { root.save_discord_presence_clicked(); } }
+                            Button { text: "Save & Test Connection"; clicked => { root.save_discord_presence_clicked(); } }
                         }
                         Text { text: root.discord_presence_status; color: #a5b2a3; font-size: 11px; wrap: word-wrap; }
                         }
