@@ -1227,6 +1227,13 @@ export component MainWindow inherits Window {
                         root.menu_track_index = -1;
                     }
                 }
+                Button {
+                    text: "Save to library";
+                    clicked => {
+                        root.track_menu_action(root.menu_track_index, root.menu_track_source, "library", -1);
+                        root.menu_track_index = -1;
+                    }
+                }
                 Text { text: "Save to playlist"; color: #a5b2a3; font-size: 11px; }
                 if root.playlist_list.length == 0 : Text {
                     text: "Create a playlist first to save tracks.";
