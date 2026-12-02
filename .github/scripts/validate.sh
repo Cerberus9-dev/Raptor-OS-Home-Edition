@@ -1475,3 +1475,13 @@ assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 're
 assert_contains files/scripts/raptor-music/crates/raptor-desktop/ui/main.slint 'Open Discord Developer Portal'
 assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'discord_developer_portal'
 assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'https://discord.com/developers/applications'
+
+echo "=== Checking persistent completed-update history ==="
+assert_contains files/scripts/raptor-update/install.sh 'UPDATE_HISTORY_FILE = os.path.join(UPDATE_HISTORY_DIR, "history.log")'
+assert_contains files/scripts/raptor-update/install.sh 'def append_update_history(outcome, details):'
+assert_contains files/scripts/raptor-update/install.sh 'os.replace(temporary, UPDATE_HISTORY_FILE)'
+assert_contains files/scripts/raptor-update/install.sh 'Update History'
+assert_contains files/scripts/raptor-update/install.sh 'def on_update_history_clicked(self, _btn):'
+assert_contains files/scripts/raptor-update/install.sh 'def _record_update_history(self, outcome, extra_text=""):'
+assert_contains files/scripts/raptor-update/install.sh 'System update staged — reboot required'
+assert_contains files/scripts/raptor-update/install.sh 'Flatpak update completed'
