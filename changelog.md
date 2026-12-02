@@ -122,7 +122,7 @@ Major update to the V3 line — the Raptor apps got a full fix round, plus other
 - Added Spotify export and supported Raptor profile imports. You can review data before importing and keep playlists, saved tracks, followed artists, and listening history in separate saved profiles. Importing metadata does not create local audio files.
 - Improved playlist merging, artist pages, search for short queries, queue controls, direct track selection, and the three-dot add-to-queue/playlist menu.
 - Added optional Discord Rich Presence with a user-supplied application ID and custom details. Sharing is off by default; playback title and artist can be inserted into the activity text.
-- Expanded Discord IPC discovery for native and common Flatpak socket locations, with an optional explicit socket path.
+- Expanded Discord IPC discovery for native and common Flatpak socket locations, with an optional explicit socket path. Raptor Music now answers RPC PING frames during both handshakes and activity acknowledgements, and skips stale socket candidates instead of abandoning discovery.
 - Kept local files and online provider results separate. MusicBrainz supplies release metadata, not audio; Spotify and Google account connections support metadata import; TIDAL remains an external handoff. These integrations do not provide full subscription streaming from those services.
 
 ### Desktop and system
