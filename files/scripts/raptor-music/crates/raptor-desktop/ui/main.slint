@@ -478,6 +478,10 @@ export component MainWindow inherits Window {
                             text <=> root.discord_client_id;
                             font-size: 13px;
                         }
+                        Text {
+                            text: "Setup: create an application in the Discord Developer Portal and copy its Application ID here. You do not need a bot token. The same ID works with Discord and compatible RPC clients.";
+                            color: #879487; font-size: 11px; wrap: word-wrap;
+                        }
                         Text { text: "Personal phrase · shown before the track title"; color: #d4ed9c; font-size: 12px; font-weight: 700; }
                         LineEdit {
                             placeholder-text: "Jamming out to";
