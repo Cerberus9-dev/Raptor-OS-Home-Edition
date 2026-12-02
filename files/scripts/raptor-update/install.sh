@@ -533,7 +533,8 @@ def append_update_history(outcome, details):
                 previous = current.read().decode("utf-8", errors="replace")
         except FileNotFoundError:
             previous = ""
-        combined = (previous + entry)[-UPDATE_HISTORY_MAX_BYTES:]
+        combined_bytes = (previous + entry).encode("utf-8")[-UPDATE_HISTORY_MAX_BYTES:]
+        combined = combined_bytes.decode("utf-8", errors="ignore")
         descriptor = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
         with os.fdopen(descriptor, "w", encoding="utf-8") as history:
             history.write(combined)
@@ -1632,8 +1633,9 @@ class RaptorUpdateWindow(Adw.ApplicationWindow):
 
     def on_update_history_clicked(self, _btn):
         try:
-            with open(UPDATE_HISTORY_FILE, encoding="utf-8") as history:
-                text = history.read(UPDATE_HISTORY_MAX_BYTES + 1)[-UPDATE_HISTORY_MAX_BYTES:]
+            with open(UPDATE_HISTORY_FILE, "rb") as history:
+                history.seek(max(0, os.path.getsize(UPDATE_HISTORY_FILE) - UPDATE_HISTORY_MAX_BYTES))
+                text = history.read(UPDATE_HISTORY_MAX_BYTES).decode("utf-8", errors="replace")
         except FileNotFoundError:
             text = "No completed update history has been saved yet."
         except OSError as error:
