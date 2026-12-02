@@ -5131,11 +5131,11 @@ mod local_library_visibility_tests {
     #[test]
     fn discord_presence_templates_replace_track_placeholders() {
         assert_eq!(
-            render_presence_template("Listening to {title}", "Night Drive", "Example Artist"),
+            render_presence_template("Listening to {title}", "Night Drive", "Example Artist", "Playing"),
             "Listening to Night Drive"
         );
         assert_eq!(
-            render_presence_template("by {artist} · {title}", "Night Drive", "Example Artist"),
+            render_presence_template("by {artist} · {title}", "Night Drive", "Example Artist", "Playing"),
             "by Example Artist · Night Drive"
         );
     }
