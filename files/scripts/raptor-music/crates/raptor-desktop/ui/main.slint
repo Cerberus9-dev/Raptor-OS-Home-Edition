@@ -47,6 +47,7 @@ export component MainWindow inherits Window {
     in-out property <int> selected_playlist_index: -1;
     in-out property <int> selected_track_index: -1;
     in-out property <string> search_query: "";
+    in-out property <string> active_search_filter: "all";
     in-out property <int> selected_queue_index: -1;
     in-out property <int> playing_queue_index: -1;
     in-out property <int> menu_track_index: -1;
@@ -534,10 +535,63 @@ export component MainWindow inherits Window {
 
                     if root.active_view == "discover" || root.active_view == "library" : Text {
                         text: root.active_view == "discover"
-                            ? "Search online catalog results here — Spotify, YouTube, SoundCloud, Bandcamp and Audius — your local files remain in Your Library. Tip: artist:, album: or song: narrows the search."
+                            ? "Search every available catalogue together. Use artist:, album: or song: to narrow results."
                             : "Search matches across local titles, artists and album names.";
                         color: #879487;
                         font-size: 11px;
+                    }
+
+                    // Spotify-style live suggestions: the same unified search
+                    // results appear immediately below the search field while
+                    // the user types, with direct artist and track actions.
+                    if root.active_view == "discover" && root.search_query != "" && (root.online_artist_list.length > 0 || root.online_track_list.length > 0) : Rectangle {
+                        background: #202b21;
+                        border-radius: 8px;
+                        VerticalLayout {
+                            padding: 10px;
+                            spacing: 5px;
+                            Text { text: "QUICK RESULTS"; color: #879487; font-size: 10px; font-weight: 700; }
+                            if root.online_artist_list.length > 0 : ListView {
+                                height: 34px * min(root.online_artist_list.length, 3);
+                                for a[index] in root.online_artist_list : Rectangle {
+                                    visible: index < 3;
+                                    height: 34px;
+                                    HorizontalLayout {
+                                        padding-left: 6px; padding-right: 6px; spacing: 8px;
+                                        Text { text: "♪"; color: #b4d66d; width: 20px; vertical-alignment: center; }
+                                        Text { text: a.title; color: #edf5fb; font-size: 12px; horizontal-stretch: 1; vertical-alignment: center; overflow: elide; }
+                                        Text { text: "Artist"; color: #879487; font-size: 10px; vertical-alignment: center; }
+                                    }
+                                    TouchArea { clicked => { root.artist_selected(index); } }
+                                }
+                            }
+                            if root.online_track_list.length > 0 : ListView {
+                                height: 34px * min(root.online_track_list.length, 4);
+                                for t[index] in root.online_track_list : Rectangle {
+                                    visible: index < 4;
+                                    height: 34px;
+                                    HorizontalLayout {
+                                        padding-left: 6px; padding-right: 6px; spacing: 8px;
+                                        Text { text: "♫"; color: #b4d66d; width: 20px; vertical-alignment: center; }
+                                        VerticalLayout {
+                                            horizontal-stretch: 1; spacing: 0px;
+                                            Text { text: t.title; color: #edf5fb; font-size: 12px; vertical-alignment: center; overflow: elide; }
+                                            Text { text: t.artist; color: #879487; font-size: 10px; vertical-alignment: center; overflow: elide; }
+                                        }
+                                        Text { text: "Song"; color: #879487; font-size: 10px; vertical-alignment: center; }
+                                    }
+                                    TouchArea { clicked => { root.online_track_selected(index); root.play_clicked(); } }
+                                }
+                            }
+                        }
+                    }
+
+                    if root.active_view == "discover" : HorizontalLayout {
+                        spacing: 6px;
+                        Button { text: "All"; clicked => { root.active_search_filter = "all"; } }
+                        Button { text: "Songs"; clicked => { root.active_search_filter = "songs"; } }
+                        Button { text: "Artists"; clicked => { root.active_search_filter = "artists"; } }
+                        Button { text: "Albums & playlists"; clicked => { root.active_search_filter = "collections"; } }
                     }
 
                     if root.active_view == "discover" && root.recent_track_list.length > 0 : Text {
@@ -860,8 +914,8 @@ export component MainWindow inherits Window {
                         Button { text: "Recent"; clicked => { root.online_sort_method = "recent"; root.search_changed(root.search_query); } }
                         Button { text: "Independent"; clicked => { root.online_sort_method = "independent"; root.search_changed(root.search_query); } }
                     }
-                    if root.active_view == "discover" : Text { text: "Artists"; color: #f2f5ec; font-size: 18px; font-weight: 700; }
-                    if root.active_view == "discover" && root.online_artist_list.length > 0 : ListView {
+                    if root.active_view == "discover" && (root.active_search_filter == "all" || root.active_search_filter == "artists") : Text { text: "Artists"; color: #f2f5ec; font-size: 18px; font-weight: 700; }
+                    if root.active_view == "discover" && (root.active_search_filter == "all" || root.active_search_filter == "artists") && root.online_artist_list.length > 0 : ListView {
                         height: 104px;
                         for a[index] in root.online_artist_list : Rectangle {
                             height: 48px; border-radius: 6px; background: #202b21;
@@ -879,8 +933,8 @@ export component MainWindow inherits Window {
                             TouchArea { clicked => { root.artist_selected(index); } }
                         }
                     }
-                    if root.active_view == "discover" && root.online_collection_list.length > 0 : Text { text: "Albums & playlists"; color: #f2f5ec; font-size: 18px; font-weight: 700; }
-                    if root.active_view == "discover" && root.online_collection_list.length > 0 : ListView {
+                    if root.active_view == "discover" && (root.active_search_filter == "all" || root.active_search_filter == "collections") && root.online_collection_list.length > 0 : Text { text: "Albums & playlists"; color: #f2f5ec; font-size: 18px; font-weight: 700; }
+                    if root.active_view == "discover" && (root.active_search_filter == "all" || root.active_search_filter == "collections") && root.online_collection_list.length > 0 : ListView {
                         height: 150px;
                         for c[index] in root.online_collection_list : Rectangle {
                             height: 48px; border-radius: 6px; background: #202b21;
@@ -898,8 +952,8 @@ export component MainWindow inherits Window {
                             TouchArea { clicked => { root.collection_selected(index); } }
                         }
                     }
-                    if root.active_view == "discover" : Text { text: "Tracks"; color: #f2f5ec; font-size: 18px; font-weight: 700; }
-                    if root.active_view == "discover" && root.online_track_list.length > 0 : ListView {
+                    if root.active_view == "discover" && (root.active_search_filter == "all" || root.active_search_filter == "songs") : Text { text: "Tracks"; color: #f2f5ec; font-size: 18px; font-weight: 700; }
+                    if root.active_view == "discover" && (root.active_search_filter == "all" || root.active_search_filter == "songs") && root.online_track_list.length > 0 : ListView {
                         height: 340px;
                         for t[index] in root.online_track_list : Rectangle {
                             height: 48px;
