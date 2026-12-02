@@ -1904,6 +1904,7 @@ class RaptorUpdateWindow(Adw.ApplicationWindow):
         self._set_status("Flatpak apps updated. No reboot required.",
                          "emblem-ok-symbolic", "success")
         self.subtitle.set_text("Apps updated successfully.")
+        self.on_update_history_clicked(None)
         self.update_btn.set_sensitive(False)
         self.check_btn.set_sensitive(True)
 
@@ -1928,10 +1929,7 @@ class RaptorUpdateWindow(Adw.ApplicationWindow):
             return
         self.update_spinner.stop()
         self._append_log("\n✓ System update staged.\n")
-        self._record_update_history(
-            "System update staged — reboot required",
-            "✓ System update staged. A reboot is required to apply it.",
-        )
+        self._record_update_history("System update staged — reboot required")
         self.on_update_history_clicked(None)
         self._set_status(
             "Update installed.",
