@@ -1525,3 +1525,17 @@ assert_contains files/scripts/raptor-update/install.sh 'def _record_update_histo
 assert_contains files/scripts/raptor-update/install.sh 'System update staged — reboot required'
 assert_contains files/scripts/raptor-update/install.sh 'self.on_update_history_clicked(None)'
 assert_contains files/scripts/raptor-update/install.sh 'Flatpak update completed'
+
+echo "=== Checking XFCE akmods build patch is removed before image publication ==="
+test -f files/scripts/raptor-build-akmods/restore.sh
+assert_contains files/scripts/raptor-build-akmods/restore.sh 'cp -p "$BACKUP" "$AKMODSBUILD"'
+assert_contains files/scripts/raptor-build-akmods/restore.sh 'rm -f "$BACKUP"'
+assert_contains recipes/recipe-xfce.yml "- raptor-build-akmods/restore.sh"
+python3 - <<'PY'
+from pathlib import Path
+recipe = Path("recipes/recipe-xfce.yml").read_text()
+patch = recipe.index("\\n      - raptor-build-akmods/install.sh")
+driver = recipe.index("\\n      - akmod-nvidia-470xx", patch)
+restore = recipe.index("\\n      - raptor-build-akmods/restore.sh", driver)
+assert patch < driver < restore, "temporary akmodsbuild patch must be restored after the driver transaction"
+PY
