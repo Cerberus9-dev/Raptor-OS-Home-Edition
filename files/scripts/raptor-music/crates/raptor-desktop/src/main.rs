@@ -1552,6 +1552,16 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
 
         let db_lock = db_for_track_menu.lock().unwrap();
+        if action == "library" {
+            let result = db_lock.upsert_unified_track(&track);
+            drop(db_lock);
+            if result.is_ok() {
+                ui.set_player_state_label(format!("Saved {} to your library", track.title).into());
+            } else {
+                ui.set_player_state_label("Could not save this track to your library".into());
+            }
+            return;
+        }
         if source == "online" && db_lock.upsert_unified_track(&track).is_err() {
             drop(db_lock);
             ui.set_player_state_label("Could not save this online track".into());
