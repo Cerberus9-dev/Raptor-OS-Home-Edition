@@ -2250,3 +2250,5 @@ Major update to the V3 line — the Raptor apps got a full fix round, plus other
 - The song-options panel now shrinks to fit narrower and shorter windows instead of clipping off-screen. Play now also refreshes the visible queue immediately when it successfully adds the selected track.
 
 - The Update Manager now keeps a bounded, private local history of completed and failed update transactions, including actual rpm-ostree and Flatpak command output. The Update History popup remains available after reboot; the existing What's New preview still shows pending changes before installation.
+
+- Discord Rich Presence now reports connection and reconnect failures in the settings panel during playback, rather than leaving a stale “connected” status in the UI.
