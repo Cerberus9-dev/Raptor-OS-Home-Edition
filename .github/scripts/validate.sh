@@ -1547,7 +1547,7 @@ sed -i '/if \[\[ -w \/var \]\] ; then/,/^[[:space:]]*fi$/d' "$akmods_fixture"
 ! grep -q '\[\[ -w /var \]\]' "$akmods_fixture"
 cp -p "$akmods_backup" "$akmods_fixture"
 rm -f "$akmods_backup"
-cmp -s "$akmods_fixture" <(printf '%s\\n' '#!/bin/bash' 'if [[ -w /var ]] ; then' '    echo "ERROR: Not to be used as root" >&2' '    exit 1' 'fi' 'exec "$@"')
+cmp -s "$akmods_fixture" <(printf '%s\n' '#!/bin/bash' 'if [[ -w /var ]] ; then' '    echo "ERROR: Not to be used as root" >&2' '    exit 1' 'fi' 'exec "$@"')
 rm -f "$akmods_fixture"
 
 assert_contains recipes/recipe-xfce.yml "- raptor-build-akmods/restore.sh"
