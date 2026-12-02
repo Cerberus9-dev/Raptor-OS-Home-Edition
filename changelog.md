@@ -9,13 +9,10 @@
 - MusicBrainz results no longer open a browser. MusicBrainz is metadata-only, so its releases and artist entries were removed from the playable search results instead of sending you to its website.
 - The home screen has Recently played and Recommended for you shelves. Listening history stays on the machine and is stored with the local library.
 - Search is more specific: title and artist matches rank above loose keyword matches, and `artist:`, `album:`, `song:` and `track:` prefixes narrow a search to that field.
-- Account connections moved into Imported profiles, where Spotify, Apple Music, YouTube, and TIDAL sign-in also imports the account's playlists and saved music. The separate Open Audius and Open Jamendo buttons in Settings are gone.
+- Spotify and YouTube account connections are available from Imported profiles, where supported account data can be imported alongside playlists and saved music. Apple Music and TIDAL connection options are not exposed because their authorization requires credentials the app cannot safely provide as a built-in public client. The separate Open Audius and Open Jamendo buttons in Settings are gone.
 
 ### Raptor Update Manager
 - Added a What's New button. When an update is waiting, it shows the pending system version and commit, the package changes from `rpm-ostree db diff`, and the Flatpak apps with newer builds, without downloading or installing anything until you confirm.
-
-### Raptor OS (Xfce)
-- Fixed the Xfce image build by patching `akmodsbuild`'s root guard during the image build, before NVIDIA 470's akmod runs. The installed system is unchanged.
 
 ## [v3.0.0] - 2026-11-12
 
