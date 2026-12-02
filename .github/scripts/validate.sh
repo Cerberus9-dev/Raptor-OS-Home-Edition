@@ -759,6 +759,8 @@ with tempfile.TemporaryDirectory() as directory:
     assert "System update staged" in content
     assert "app.one updated" in content
     assert stat.S_IMODE(os.stat(namespace["UPDATE_HISTORY_FILE"]).st_mode) == 0o600
+    append("Unicode history cap", "é" * 3000)
+    assert os.path.getsize(namespace["UPDATE_HISTORY_FILE"]) <= namespace["UPDATE_HISTORY_MAX_BYTES"]
     assert not os.path.exists(namespace["UPDATE_HISTORY_FILE"] + ".tmp")
 print("Persistent update-history write, append, and permissions tests passed.")
 PY
