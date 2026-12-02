@@ -2252,3 +2252,5 @@ Major update to the V3 line — the Raptor apps got a full fix round, plus other
 - The Update Manager now keeps a bounded, private local history of completed and failed update transactions, including actual rpm-ostree and Flatpak command output. The Update History popup remains available after reboot; the existing What's New preview still shows pending changes before installation.
 
 - Discord Rich Presence now reports connection and reconnect failures in the settings panel during playback, rather than leaving a stale “connected” status in the UI.
+
+- The Discord Rich Presence settings button now makes it clear that saving also tests the IPC connection, so setup feedback is immediate.
