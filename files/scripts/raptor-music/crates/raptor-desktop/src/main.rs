@@ -762,14 +762,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             let collection_worker = std::thread::spawn(move || search_audius_collections(&collection_query));
             let artist_result = artist_worker.join()
                 .unwrap_or_else(|_| Err("Artist search worker stopped unexpectedly".to_string()));
-            let apple_artist_result = apple_artist_worker.map(|worker| worker.join()
-                .unwrap_or_else(|_| Err("Apple Music artist search worker stopped unexpectedly".to_string())))
-                .unwrap_or_else(|| Ok(Vec::new()));
-            let apple_result = apple_worker.map(|worker| worker.join()
-                .unwrap_or_else(|_| Err("Apple Music search worker stopped unexpectedly".to_string())))
-                .unwrap_or_else(|| Ok(Vec::new()));
-            let jamendo_result = jamendo_worker.map(|worker| worker.join()
-                .unwrap_or_else(|_| Err("Jamendo search worker stopped unexpectedly".to_string())))
+            let apple_artist_result = apple_artist_worker.join()
+                .unwrap_or_else(|_| Err("Apple Music artist search worker stopped unexpectedly".to_string()));
+            let apple_result = apple_worker.join()
+                .unwrap_or_else(|_| Ok(Vec::new()));
+            let jamendo_result = jamendo_worker.join()
                 .unwrap_or_else(|| Ok(Vec::new()));
             let spotify_result = spotify_worker.join()
                 .unwrap_or_else(|_| Err("Spotify search worker stopped unexpectedly".to_string()));
@@ -856,8 +853,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 .unwrap_or_else(|_| Err("Collection search worker stopped unexpectedly".to_string()));
             let mut collections = collection_result.unwrap_or_default();
             let audius_collection_count = collections.len();
-            let apple_collection_result = apple_collection_worker.map(|worker| worker.join()
-                .unwrap_or_else(|_| Err("Apple Music collection search worker stopped unexpectedly".to_string())))
+            let apple_collection_result = apple_collection_worker.join()
                 .unwrap_or_else(|| Ok(Vec::new()));
             let apple_collection_error = apple_collection_result.is_err();
             let apple_collections = apple_collection_result.unwrap_or_default();
