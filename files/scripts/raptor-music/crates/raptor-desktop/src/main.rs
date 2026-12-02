@@ -1583,6 +1583,19 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             let mut queue = db_lock.get_queue().unwrap_or_default();
             queue.push(QueueEntry { queue_entry_id: Uuid::new_v4(), track_id: track.id, position: queue.len() as i32 });
             db_lock.save_queue(&queue)
+        } else if action == "next" {
+            let mut queue = db_lock.get_queue().unwrap_or_default();
+            let insert_at = (ui.get_playing_queue_index() + 1).max(0) as usize;
+            let insert_at = insert_at.min(queue.len());
+            queue.insert(insert_at, QueueEntry {
+                queue_entry_id: Uuid::new_v4(),
+                track_id: track.id,
+                position: insert_at as i32,
+            });
+            for (position, entry) in queue.iter_mut().enumerate() {
+                entry.position = position as i32;
+            }
+            db_lock.save_queue(&queue)
         } else if action == "playlist" {
             let playlists = db_lock.get_playlists().unwrap_or_default();
             match playlists.get(playlist_index as usize) {
