@@ -294,6 +294,12 @@ modules:
       - xorg-x11-drv-nvidia-470xx
       - xorg-x11-drv-nvidia-470xx-cuda
 
+  # Restore the original akmodsbuild helper after the NVIDIA akmod %post
+  # has completed. The root-guard patch is build-only and must not ship.
+  - type: script
+    scripts:
+      - raptor-build-akmods/restore.sh
+
   # ── Flatpaks ─────────────────────────────────────────────────────────────
   - type: default-flatpaks
     configurations:
