@@ -146,8 +146,8 @@ modules:
       - zenity
       - liberation-fonts
       - power-profiles-daemon
-      # akmods: installed in its own transaction, before the NVIDIA driver
-      # module, so the build script can patch akmodsbuild's root guard first.
+      # akmods is installed before the build-only root-guard patch; the
+      # NVIDIA driver packages are installed in a separate module afterwards.
       - akmods
       # lm_sensors: `sensors` CLI, the last-resort fan/temperature source for
       # Raptor Cortex when hwmon exposes no fan (2026-12-01). The app never
@@ -206,10 +206,10 @@ modules:
       # kernel update (slow updates). Secure Boot needs the akmods key
       # enrolled. Vulkan 1.2 only, so modern Proton/DXVK still won't run —
       # Raptor Proton falls back to OpenGL-based Wine on these cards.
-      # The packages are installed in their own rpm-ostree module below, after
-      # raptor-build-akmods patches akmodsbuild's Fedora 44 root guard. In the
-      # same transaction as akmods itself, the akmod %post would run before the
-      # patch and abort the build with "Not to be used as root".
+      # The NVIDIA 470 packages are installed in their own rpm-ostree
+      # module after raptor-build-akmods patches Fedora 44's akmodsbuild
+      # root guard. Installing them in this transaction would run the akmod
+      # %post before the patch and abort the build.
 
       # Desktop runtime libraries used by the Raptor application suite.
       - gtk3
@@ -273,18 +273,15 @@ modules:
   # Fedora 44's akmodsbuild refuses to run as root when /var is writable, and
   # a container build always has a writable /var. Patch the guard out before
   # any akmod package is installed, otherwise akmod-nvidia-470xx's %post
-  # aborts the transaction ("Not to be used as root"). Safe in this sandbox:
-  # the %post builds and extracts the kmod into the image as intended.
+  # aborts the transaction ("Not to be used as root").
   - type: script
     scripts:
       - raptor-build-akmods/install.sh
 
   # ── NVIDIA 470 legacy driver (Kepler / GTX 780) ──────────────────────────
-  # RPM Fusion is enabled again here because this is a separate module; the
-  # repo files from the module above persist, but naming them keeps the
-  # dependency explicit. akmod-nvidia-470xx compiles during %post (now that
-  # the guard is patched) and lands in the image. Verified present for
-  # Fedora 44: akmod-nvidia-470xx 470.256.02.
+  # RPM Fusion repo files from the module above persist; naming them here
+  # keeps the dependency explicit. The akmod %post compiles and extracts the
+  # kernel module after the build-only guard has been patched.
   - type: rpm-ostree
     repos:
       - rpmfusion-free.repo
@@ -296,6 +293,12 @@ modules:
       - akmod-nvidia-470xx
       - xorg-x11-drv-nvidia-470xx
       - xorg-x11-drv-nvidia-470xx-cuda
+
+  # Restore the original akmodsbuild helper after the NVIDIA akmod %post
+  # has completed. The root-guard patch is build-only and must not ship.
+  - type: script
+    scripts:
+      - raptor-build-akmods/restore.sh
 
   # ── Flatpaks ─────────────────────────────────────────────────────────────
   - type: default-flatpaks
