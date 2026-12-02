@@ -188,12 +188,17 @@ assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/provider_au
 assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs "search_jamendo_tracks"
 assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs "parse_jamendo_tracks"
 assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs "RAPTOR_JAMENDO_CLIENT_ID"
-assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs "provider_apple_catalog_enabled"
-assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs "provider_jamendo_catalog_enabled"
-assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs "if apple_catalog_enabled"
-assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs "if jamendo_catalog_enabled"
-assert_contains files/scripts/raptor-music/crates/raptor-desktop/ui/main.slint "CheckBox { text: \"Apple Music catalogue\""
-assert_contains files/scripts/raptor-music/crates/raptor-desktop/ui/main.slint "CheckBox { text: \"Jamendo catalogue\""
+assert_not_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs "provider_apple_catalog_enabled"
+assert_not_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs "provider_jamendo_catalog_enabled"
+assert_not_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs "if apple_catalog_enabled"
+assert_not_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs "if jamendo_catalog_enabled"
+assert_not_contains files/scripts/raptor-music/crates/raptor-desktop/ui/main.slint "CheckBox { text: \"Apple Music catalogue\""
+assert_not_contains files/scripts/raptor-music/crates/raptor-desktop/ui/main.slint "CheckBox { text: \"Jamendo catalogue\""
+assert_not_contains files/scripts/raptor-music/crates/raptor-desktop/ui/main.slint "Connect Apple Music"
+assert_not_contains files/scripts/raptor-music/crates/raptor-desktop/ui/main.slint "Connect TIDAL"
+assert_contains files/scripts/raptor-music/crates/raptor-desktop/ui/main.slint "Connect YouTube Music"
+assert_not_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs "start_apple_music_connection"
+assert_not_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs "start_apple_music_library_refresh"
 assert_contains files/scripts/raptor-music/crates/raptor-audio/src/player.rs "download_jamendo_track"
 assert_contains files/scripts/raptor-music/crates/raptor-audio/src/player.rs "is_jamendo_stream_url"
 assert_contains files/scripts/raptor-music/crates/raptor-desktop/ui/main.slint "if root.active_view == \"discover\" || root.active_view == \"library\" : Rectangle {"
@@ -205,11 +210,11 @@ assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs "se
 assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs "search_bandcamp_tracks"
 assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs "merge_provider_tracks"
 assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs "on_open_external_service_clicked"
-assert_contains files/scripts/raptor-music/crates/raptor-desktop/ui/main.slint "Open TIDAL"
 assert_contains files/scripts/raptor-music/crates/raptor-desktop/ui/main.slint "Open YouTube Music"
-assert_contains files/scripts/raptor-music/crates/raptor-desktop/ui/main.slint "Open Jamendo"
+assert_not_contains files/scripts/raptor-music/crates/raptor-desktop/ui/main.slint "Open TIDAL"
+assert_not_contains files/scripts/raptor-music/crates/raptor-desktop/ui/main.slint "Open Jamendo"
+assert_not_contains files/scripts/raptor-music/crates/raptor-desktop/ui/main.slint "Open Audius"
 assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs "creativecommons.org"
-assert_contains files/scripts/raptor-music/crates/raptor-desktop/ui/main.slint "Jamendo and Apple Music keep their provider-authorized playback limits"
 
 assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/provider_auth.rs "parse_authorization_callback"
 assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/callback_listener.rs "address.is_loopback()"
@@ -222,9 +227,6 @@ assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs "ap
 assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'Some("connected-account")'
 assert_contains files/scripts/raptor-music/crates/raptor-library/tests/database_regression_tests.rs "apple_music_library_refresh_updates_the_existing_connected_profile"
 assert_contains files/scripts/raptor-music/crates/raptor-library/tests/database_regression_tests.rs "assert_eq!(version, 4)"
-
-assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs "start_apple_music_library_refresh"
-assert_contains files/scripts/raptor-music/crates/raptor-desktop/ui/main.slint "refresh_apple_music_clicked"
 
 assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs "recent/played/tracks?limit=30&types=songs"
 assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs "parses_library_and_recent_played_track_resources_without_inventing_timestamps"
@@ -346,7 +348,7 @@ assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'fe
 assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'on_connect_spotify_clicked'
 assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs '("Spotify", "spotify", provider_auth::OAuthProvider::Spotify)'
 assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'save_imported_profile'
-assert_contains files/scripts/raptor-music/crates/raptor-desktop/ui/main.slint 'SoundCloud'
+assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'search_soundcloud_tracks'
 assert_contains files/scripts/raptor-music/crates/raptor-desktop/ui/main.slint 'artist_profile_bio'
 assert_contains files/scripts/raptor-music/crates/raptor-desktop/ui/main.slint 'online_artist_list'
 assert_contains files/scripts/raptor-music/crates/raptor-desktop/ui/main.slint 'Search matches across local titles, artists and album names.'
@@ -725,6 +727,45 @@ test -s "$update_tmp"
 python3 -c 'import ast, sys; ast.parse(open(sys.argv[1], encoding="utf-8").read())' "$update_tmp"
 python3 - "$update_tmp" <<'PY'
 import ast
+import os
+import stat
+import sys
+import tempfile
+import time
+
+tree = ast.parse(open(sys.argv[1], encoding="utf-8").read())
+function = next(
+    node for node in tree.body
+    if isinstance(node, ast.FunctionDef) and node.name == "append_update_history"
+)
+with tempfile.TemporaryDirectory() as directory:
+    history_dir = os.path.join(directory, "state", "raptor-update")
+    namespace = {
+        "os": os,
+        "time": time,
+        "UPDATE_HISTORY_DIR": history_dir,
+        "UPDATE_HISTORY_FILE": os.path.join(history_dir, "history.log"),
+        "UPDATE_HISTORY_MAX_BYTES": 4096,
+        "UPDATE_HISTORY_MAX_ENTRY_CHARS": 2048,
+    }
+    exec(compile(ast.Module(body=[function], type_ignores=[]),
+                 "<update-history-test>", "exec"), namespace)
+    append = namespace["append_update_history"]
+    assert append("Flatpak update completed", "app.one updated") is None
+    assert append("System update staged", "package-a upgraded") is None
+    with open(namespace["UPDATE_HISTORY_FILE"], encoding="utf-8") as history:
+        content = history.read()
+    assert "Flatpak update completed" in content
+    assert "System update staged" in content
+    assert "app.one updated" in content
+    assert stat.S_IMODE(os.stat(namespace["UPDATE_HISTORY_FILE"]).st_mode) == 0o600
+    append("Unicode history cap", "é" * 3000)
+    assert os.path.getsize(namespace["UPDATE_HISTORY_FILE"]) <= namespace["UPDATE_HISTORY_MAX_BYTES"]
+    assert not os.path.exists(namespace["UPDATE_HISTORY_FILE"] + ".tmp")
+print("Persistent update-history write, append, and permissions tests passed.")
+PY
+python3 - "$update_tmp" <<'PY'
+import ast
 import sys
 
 tree = ast.parse(open(sys.argv[1], encoding="utf-8").read())
@@ -1070,6 +1111,21 @@ assert_contains files/scripts/raptor-music/crates/raptor-desktop/ui/main.slint '
 assert_contains files/scripts/raptor-music/crates/raptor-desktop/ui/main.slint 'root.track_selected(index); root.play_clicked();'
 assert_contains files/scripts/raptor-music/crates/raptor-desktop/ui/main.slint 'callback track_menu_action(int, string, string, int);'
 assert_contains files/scripts/raptor-music/crates/raptor-desktop/ui/main.slint 'text: "Song options"'
+assert_contains files/scripts/raptor-music/crates/raptor-desktop/ui/main.slint 'text: "Save to library"'
+assert_contains files/scripts/raptor-music/crates/raptor-desktop/ui/main.slint 'text: "Find artist"'
+assert_contains files/scripts/raptor-music/crates/raptor-desktop/ui/main.slint 'text: "Play next"'
+assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'action == "next"'
+assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'ui.on_clear_queue_clicked'
+assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'ui.on_add_to_queue_clicked'
+assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'get_unified_track(selected_id)'
+assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'let tracks = db_l.get_all_unified_tracks()'
+assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'let a_tracks = db_l2.get_all_unified_tracks()'
+assert_contains files/scripts/raptor-music/crates/raptor-desktop/ui/main.slint 'callback clear_queue_clicked();'
+assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs '"next" => {'
+assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'will play next'
+assert_contains files/scripts/raptor-music/crates/raptor-desktop/ui/main.slint 'text: "Find album"'
+assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'ui.invoke_search_changed(query.into())'
+assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'if action == "library"'
 assert_contains files/scripts/raptor-music/crates/raptor-desktop/ui/main.slint 'root.skip_backward_clicked();'
 assert_contains files/scripts/raptor-music/crates/raptor-desktop/ui/main.slint 'root.skip_forward_clicked();'
 assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'ui.on_track_menu_action'
@@ -1149,7 +1205,7 @@ assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'ap
 assert_contains files/scripts/raptor-music/crates/raptor-audio/src/player.rs 'fn download_apple_music_preview'
 assert_contains files/scripts/raptor-music/crates/raptor-audio/src/player.rs 'is_apple_preview_url'
 assert_contains files/scripts/raptor-music/crates/raptor-audio/src/player.rs 'accepts_only_https_apple_preview_hosts'
-assert_contains files/scripts/raptor-music/crates/raptor-desktop/ui/main.slint 'Music providers'
+assert_not_contains files/scripts/raptor-music/crates/raptor-desktop/ui/main.slint 'Music providers'
 assert_contains README.md 'short previews when a developer token is configured'
 echo "Raptor Music provider checks passed."
 
@@ -1164,6 +1220,17 @@ assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'di
 assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'fn send_discord_presence'
 assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'append_discord_socket_candidates'
 assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'DISCORD_IPC_PATH'
+assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'fn read_discord_frame'
+assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'response.get("evt")'
+assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'response.get("nonce")'
+assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'std::fs::read_dir(app_root)'
+assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'mod discord_rpc_tests'
+assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs '.replace("{status}", playback_state)'
+assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'discord_presence_templates_replace_playback_state'
+assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'discord_rpc_frames_round_trip_json_payloads'
+assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'Could not save Rich Presence settings'
+assert_contains files/scripts/raptor-music/crates/raptor-desktop/ui/main.slint '{status} (Playing / Paused)'
+assert_contains files/scripts/raptor-music/crates/raptor-desktop/ui/main.slint 'You do not need a bot token'
 assert_not_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'chars().count() < 2'
 assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'fn update_discord_from_database'
 assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'discord_presence_templates_replace_track_placeholders'
@@ -1274,13 +1341,15 @@ assert_contains recipes/recipe-xfce.yml "- xorg-x11-drv-nvidia-470xx-cuda"
 test -f files/scripts/raptor-build-akmods/install.sh
 assert_contains files/scripts/raptor-build-akmods/install.sh "if [[ -w /var ]] ; then"
 assert_contains files/scripts/raptor-build-akmods/install.sh "akmodsbuild.raptor-orig"
+assert_contains files/scripts/raptor-build-akmods/install.sh 'ERROR: akmodsbuild is missing after the akmods package install.'
 assert_contains recipes/recipe-xfce.yml "- raptor-build-akmods/install.sh"
 python3 - <<'PY'
 from pathlib import Path
 recipe = Path("recipes/recipe-xfce.yml").read_text()
-patch = recipe.index("raptor-build-akmods/install.sh")
-driver = recipe.index("akmod-nvidia-470xx", patch)
-assert patch < driver, "akmods patch must run before the NVIDIA driver install"
+akmods = recipe.index("\n      - akmods")
+patch = recipe.index("\n      - raptor-build-akmods/install.sh")
+driver = recipe.index("\n      - akmod-nvidia-470xx", patch)
+assert akmods < patch < driver, "akmods must be installed first, then patched, before the NVIDIA driver install"
 PY
 # Low-end round pieces that carry over to Xfce.
 assert_contains recipes/recipe-xfce.yml "- vulkan-tools"
@@ -1412,3 +1481,88 @@ assert_contains README.md "Raptor OS (Xfce) — the old-PC image"
 assert_contains README.md "Build Raptor OS"
 assert_contains README.md "raptor-os-xfce"
 echo "Raptor OS (Xfce) checks passed."
+
+echo "=== Checking Raptor Music playback diagnostics and queue progression ==="
+assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'track.artists.join(", ")'
+assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'track.album.clone().unwrap_or_default()'
+assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'if let Some(ui) = ui_weak.upgrade()'
+assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'Use the same routing as one-tap playback'
+assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'play_track_now('
+assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'manual_stopped_for_poll.store(false, Ordering::Release)'
+assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'PlaybackFailed { session_token, error_message }'
+assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'Playback failed: {}'
+
+echo "=== Checking MusicBrainz stays in-app and metadata-only ==="
+assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'Artist discographies and release details stay inside the app'
+assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'MusicBrainz metadata and has no playable audio'
+assert_not_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'musicbrainz_web_url'
+assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'musicbrainz_artist_results_have_no_external_destination'
+
+echo "=== Checking successful-playback listening history ==="
+assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'remember_recent_track(&db_l, track_id)'
+assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'refresh_home_sections(&ui, &db_for_recent_refresh)'
+
+echo "=== Checking Discord RPC client compatibility ==="
+assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'fn read_discord_response'
+assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'write_discord_frame(stream, 4, &payload)'
+assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'discord_rpc_automatically_answers_ping_during_handshake'
+assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'Could not start Discord RPC handshake at {}'
+
+echo "=== Checking Discord Rich Presence setup shortcut ==="
+echo "=== Checking song options fit and play-now queue refresh ==="
+assert_contains files/scripts/raptor-music/crates/raptor-desktop/ui/main.slint 'parent.width < 444px ? parent.width - 24px : 420px'
+assert_contains files/scripts/raptor-music/crates/raptor-desktop/ui/main.slint 'parent.height < 584px ? parent.height - 24px : 560px'
+assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'refresh_queue_list(&ui, &db_for_track_menu)'
+
+assert_contains files/scripts/raptor-music/crates/raptor-desktop/ui/main.slint 'Open Discord Developer Portal'
+assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'discord_developer_portal'
+assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'https://discord.com/developers/applications'
+
+echo "=== Checking persistent completed-update history ==="
+assert_contains files/scripts/raptor-update/install.sh 'UPDATE_HISTORY_FILE = os.path.join(UPDATE_HISTORY_DIR, "history.log")'
+assert_contains files/scripts/raptor-update/install.sh 'def append_update_history(outcome, details):'
+assert_contains files/scripts/raptor-update/install.sh 'os.replace(temporary, UPDATE_HISTORY_FILE)'
+assert_contains files/scripts/raptor-update/install.sh 'Update History'
+assert_contains files/scripts/raptor-update/install.sh 'def on_update_history_clicked(self, _btn):'
+assert_contains files/scripts/raptor-update/install.sh 'def _record_update_history(self, outcome, extra_text=""):'
+assert_contains files/scripts/raptor-update/install.sh 'System update staged — reboot required'
+assert_contains files/scripts/raptor-update/install.sh 'self.on_update_history_clicked(None)'
+assert_contains files/scripts/raptor-update/install.sh 'Flatpak update completed'
+
+echo "=== Checking XFCE akmods build patch is removed before image publication ==="
+test -f files/scripts/raptor-build-akmods/restore.sh
+assert_contains files/scripts/raptor-build-akmods/restore.sh 'cp -p "$BACKUP" "$AKMODSBUILD"'
+assert_contains files/scripts/raptor-build-akmods/restore.sh 'rm -f "$BACKUP"'
+akmods_fixture="$(mktemp)"
+akmods_backup="${akmods_fixture}.original"
+cat > "$akmods_fixture" <<'AKMODS_FIXTURE'
+#!/bin/bash
+if [[ -w /var ]] ; then
+    echo "ERROR: Not to be used as root" >&2
+    exit 1
+fi
+exec "$@"
+AKMODS_FIXTURE
+cp -p "$akmods_fixture" "$akmods_backup"
+grep -q '\[\[ -w /var \]\]' "$akmods_fixture"
+sed -i '/if \[\[ -w \/var \]\] ; then/,/^[[:space:]]*fi$/d' "$akmods_fixture"
+! grep -q '\[\[ -w /var \]\]' "$akmods_fixture"
+cp -p "$akmods_backup" "$akmods_fixture"
+rm -f "$akmods_backup"
+cmp -s "$akmods_fixture" <(printf '%s\n' '#!/bin/bash' 'if [[ -w /var ]] ; then' '    echo "ERROR: Not to be used as root" >&2' '    exit 1' 'fi' 'exec "$@"')
+rm -f "$akmods_fixture"
+
+assert_contains recipes/recipe-xfce.yml "- raptor-build-akmods/restore.sh"
+python3 - <<'PY'
+from pathlib import Path
+recipe = Path("recipes/recipe-xfce.yml").read_text()
+patch = recipe.index("\n      - raptor-build-akmods/install.sh")
+driver = recipe.index("\n      - akmod-nvidia-470xx", patch)
+restore = recipe.index("\n      - raptor-build-akmods/restore.sh", driver)
+assert patch < driver < restore, "temporary akmodsbuild patch must be restored after the driver transaction"
+PY
+echo "=== Checking Discord RPC connection status feedback ==="
+assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'ui: &slint::Weak<MainWindow>'
+assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'Rich Presence is waiting: {error}'
+assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'Connected to a compatible Discord client.'
+assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'ui.set_discord_presence_status(status.into())'

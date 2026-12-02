@@ -1,5 +1,24 @@
 # Changelog
 
+## [Unreleased]
+
+### Raptor Music
+- Songs actually play when you click them. YouTube results now go through the built-in player instead of a separate embedded window, queue rows play on the first click, and a search result stays playable even if saving it to the local library fails.
+- The song menu is a centered popup now, so it always fits on screen and no longer pushes the queue around. It has Play now, Play next, Add to queue, Find artist, Find album, and Save to library.
+- The queue sidebar now has a Clear queue action. Clearing it stops the active queue item and resets the selected and playing positions.
+- Starting any new playback session clears a previous manual-stop flag, so tracks launched from home shelves or song menus still advance the queue at the end. Playback failures now show a concise reason in the player status instead of only saying “Error”. Automatic queue advancement now uses the same playback router as direct song selection, including provider-specific playback handling and visible failure reasons. The Find artist and Find album actions now read the unified track metadata fields correctly.
+- The Add to queue button now resolves tracks through the unified library, so imported and provider-backed tracks work the same way as local tracks.
+- Playback status and automatic next-track playback now resolve against the unified library instead of the legacy track table, keeping imported/provider tracks in sync with the queue.
+- Discord Rich Presence now discovers additional Flatpak Discord-compatible clients automatically, validates the RPC handshake, and waits for matching activity acknowledgements so stale or broken IPC connections are detected and retried cleanly. Presence templates also accept `{status}` so the activity can show Playing or Paused without manually appending a duplicate status. Settings now report local database write failures instead of silently claiming the preferences were saved. The settings page now explains where to find the Application ID and confirms that no bot token is needed.
+- Online results show cover art. Covers are cached locally in `~/.local/share/raptor-music/artwork`, and the app still works offline when a cover is not cached.
+- MusicBrainz results no longer open a browser. MusicBrainz is metadata-only, so its releases and artist entries were removed from the playable search results instead of sending you to its website.
+- The home screen has Recently played and Recommended for you shelves. Listening history stays on the machine and is stored with the local library. Recently played is updated only after the audio player confirms a session started, so failed attempts do not pollute listening history.
+- Search is more specific: title and artist matches rank above loose keyword matches, and `artist:`, `album:`, `song:` and `track:` prefixes narrow a search to that field.
+- Spotify and YouTube account connections are available from Imported profiles, where supported account data can be imported alongside playlists and saved music. Apple Music and TIDAL connection options are not exposed because their authorization requires credentials the app cannot safely provide as a built-in public client. The separate Open Audius and Open Jamendo buttons in Settings are gone.
+
+### Raptor Update Manager
+- Added a What's New button. When an update is waiting, it shows the pending system version and commit, the package changes from `rpm-ostree db diff`, and the Flatpak apps with newer builds, without downloading or installing anything until you confirm.
+
 ## [v3.0.0] - 2026-11-12
 
 Raptor OS v3.0.0 updates the desktop apps, gaming and Windows compatibility, hardware recovery, performance defaults, first-run setup, and image build.
@@ -86,7 +105,7 @@ Major update to the V3 line — the Raptor apps got a full fix round, plus other
 - There's a second image now for old PCs: Raptor OS (Xfce). Same Raptor apps and gaming setup as the Plasma image, but with the Xfce desktop on X11 instead of Plasma. It is the one to grab for 4 GB machines, dated CPUs and GPUs, and Kepler cards like the GTX 780.
 - The Xfce image ships the NVIDIA 470 driver, which is the only way to get full 3D out of a Kepler card — it can reclock the GPU, where the open driver is stuck at boot clocks. The 470 driver needs a real X11 session and has none on Plasma 6.8, which is why this image exists at all. It is end-of-life from NVIDIA, tops out at Vulkan 1.2, and the driver rebuilds on every kernel update, so updates take longer and Secure Boot needs the driver key enrolled. Modern Proton still won't run on these cards; Raptor Proton falls back to OpenGL-based Wine there.
 - The Xfce image enables RPM Fusion during the build instead of assuming the base container has it, using Fedora 44's current `-updates-released` repo names. That was one of the things stopping the Xfce image from building: the 470 driver packages live in RPM Fusion, and the older `-updates` metalink is now a 404 that aborts the whole transaction.
-- The 470 driver is now actually compiled into the Xfce image. Fedora 44's akmodsbuild refuses to run as root whenever `/var` is writable, which is always true in a container build, so installing `akmod-nvidia-470xx` aborted the entire transaction. The build now patches that guard out in its own step before the driver is installed, and the akmod's post-install compiles and extracts the kernel module as intended.
+- The 470 driver is now actually compiled into the Xfce image. The temporary akmodsbuild root-guard patch is restored immediately after the NVIDIA package transaction, so the modified build helper is not left in the shipped image. Fedora 44's akmodsbuild refuses to run as root whenever `/var` is writable, which is always true in a container build, so installing `akmod-nvidia-470xx` aborted the entire transaction. The build now patches that guard out in its own step before the driver is installed, and the akmod's post-install compiles and extracts the kernel module as intended.
 - Plasma is stripped out of the Xfce image, not just hidden. The Plasma desktop, KWin, and the KDE apps it replaces (Dolphin, Konsole, Kate, Gwenview, Ark, KCalc) are removed at build time, and Thunar, the Xfce terminal, Mousepad, and Ristretto take their place. SDDM stays as the login screen, and Xfce is the only session it offers.
 - Everything from the low-end round that applies carries over: Wine in the app picker, the Bluetooth headset fix, Raptor Wine and Proton picking the right renderer for the card, and the memory guard staying off while you game.
 - The first-boot setup works the same on Xfce: the welcome dialog, browser choice, chat choice, and the app picker all run at first login, and the picker now offers GNOME Disks and GParted too. Vesktop no longer gets forced onto Wayland on this image — Electron picks its backend from the session, so it works on X11. File Roller ships in the base image, so the Thunar archive plugin has a backend and right-click Extract works.
@@ -103,7 +122,7 @@ Major update to the V3 line — the Raptor apps got a full fix round, plus other
 - Added Spotify export and supported Raptor profile imports. You can review data before importing and keep playlists, saved tracks, followed artists, and listening history in separate saved profiles. Importing metadata does not create local audio files.
 - Improved playlist merging, artist pages, search for short queries, queue controls, direct track selection, and the three-dot add-to-queue/playlist menu.
 - Added optional Discord Rich Presence with a user-supplied application ID and custom details. Sharing is off by default; playback title and artist can be inserted into the activity text.
-- Expanded Discord IPC discovery for native and common Flatpak socket locations, with an optional explicit socket path.
+- Expanded Discord IPC discovery for native and common Flatpak socket locations, with an optional explicit socket path. Raptor Music now answers RPC PING frames during both handshakes and activity acknowledgements, and skips stale socket candidates instead of abandoning discovery.
 - Kept local files and online provider results separate. MusicBrainz supplies release metadata, not audio; Spotify and Google account connections support metadata import; TIDAL remains an external handoff. These integrations do not provide full subscription streaming from those services.
 
 ### Desktop and system
@@ -2225,3 +2244,11 @@ Major update to the V3 line — the Raptor apps got a full fix round, plus other
 
 ### Raptor app visual consistency
 - Aligned the Raptor Cortex, Raptor Wallpaper, and Raptor Update Manager application icons with the Raptor green-on-graphite identity. App glyphs remain distinct while sharing a consistent accent palette.
+
+- Added a one-click Discord Developer Portal shortcut to Rich Presence settings so users can create or copy an Application ID without hunting for the setup page.
+
+- The song-options panel now shrinks to fit narrower and shorter windows instead of clipping off-screen. Play now also refreshes the visible queue immediately when it successfully adds the selected track.
+
+- The Update Manager now keeps a bounded, private local history of completed and failed update transactions, including actual rpm-ostree and Flatpak command output. The Update History popup remains available after reboot; the existing What's New preview still shows pending changes before installation.
+
+- Discord Rich Presence now reports connection and reconnect failures in the settings panel during playback, rather than leaving a stale “connected” status in the UI.

@@ -33,14 +33,10 @@ fn restore_provider_connections(ui: slint::Weak<MainWindow>) {
     std::thread::spawn(move || {
         let providers = [
             ("Spotify", "spotify", provider_auth::OAuthProvider::Spotify),
-            ("TIDAL", "tidal", provider_auth::OAuthProvider::Tidal),
             ("YouTube account", "youtube", provider_auth::OAuthProvider::YoutubeData),
         ];
         let mut connected = Vec::new();
         let mut needs_attention = Vec::new();
-        if token_store::load_music_user_token().is_ok() {
-            connected.push("Apple Music");
-        }
         for (label, key, provider) in providers {
             if let Ok(bundle) = token_store::load_token_bundle(key) {
                 match refresh_provider_tokens_if_needed(provider, key, bundle) {
@@ -276,7 +272,7 @@ use raptor_audio::player::AudioPlayer;
 use raptor_audio::adapters::{BandcampAdapter, SoundCloudAdapter, SpotifyAdapter, YouTubeAdapter};
 use raptor_audio::backend::AudioSource;
 use raptor_audio::decoder::AudioDecoder;
-use raptor_library::{LibraryDatabase, QueueEntry};
+use raptor_library::{LibraryDatabase, Playlist, QueueEntry};
 use raptor_core::models::{Track, PlaybackSource, PlayerState, PlayerEvent, UnifiedTrack, PlaybackTarget, AudioSourceKind, PlaybackAccess};
 use std::sync::{Arc, Mutex};
 use std::collections::{HashMap, HashSet};
@@ -287,6 +283,7 @@ use std::os::unix::net::UnixStream;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 use uuid::Uuid;
+use sha2::{Digest, Sha256};
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
@@ -303,8 +300,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         ui.set_discord_details_template(db_lock.get_state_value("discord_details_template").ok().flatten().unwrap_or_else(|| "{title}".into()).into());
         ui.set_discord_state_template(db_lock.get_state_value("discord_state_template").ok().flatten().unwrap_or_else(|| "by {artist}".into()).into());
         ui.set_discord_custom_phrase(db_lock.get_state_value("discord_custom_phrase").ok().flatten().unwrap_or_else(|| "Jamming out to".into()).into());
-        ui.set_apple_catalog_enabled(db_lock.get_state_value("provider_apple_catalog_enabled").ok().flatten().as_deref() == Some("true"));
-        ui.set_jamendo_catalog_enabled(db_lock.get_state_value("provider_jamendo_catalog_enabled").ok().flatten().as_deref() == Some("true"));
+
     }
     let discord_connection: Arc<Mutex<Option<DiscordConnection>>> = Arc::new(Mutex::new(None));
     let visible_track_ids = Arc::new(Mutex::new(
@@ -316,6 +312,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     refresh_queue_list(&ui, &db);
     refresh_playlist_list(&ui, &db);
     refresh_imported_profile_list(&ui, &db);
+    refresh_home_sections(&ui, &db);
 
     let manual_stopped = Arc::new(AtomicBool::new(false));
     let active_session_token: Arc<Mutex<Option<Uuid>>> = Arc::new(Mutex::new(None));
@@ -360,12 +357,13 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                         .into_iter().filter(is_local_track).collect::<Vec<_>>();
                     *visible_ids.lock().unwrap() = updated_tracks.iter().map(|track| track.id).collect();
                     *selected_id.lock().unwrap() = None;
-                    let new_slint_tracks = tracks_to_slint(&updated_tracks);
+                    let updated_tracks_for_ui = updated_tracks;
 
                     let _ = slint::invoke_from_event_loop(move || {
                         if let Some(ui) = ui_weak.upgrade() {
                             ui.set_search_query("".into());
                             ui.set_selected_track_index(-1);
+                            let new_slint_tracks = tracks_to_slint(&updated_tracks_for_ui);
                             ui.set_track_list(slint::ModelRc::new(slint::VecModel::from(new_slint_tracks)));
                         }
                     });
@@ -374,22 +372,6 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
     });
 
-    let db_for_provider_settings = Arc::clone(&db);
-    let ui_handle_provider_settings = ui.as_weak();
-    ui.on_save_provider_catalog_settings_clicked(move || {
-        let ui = match ui_handle_provider_settings.upgrade() { Some(ui) => ui, None => return };
-        let apple = ui.get_apple_catalog_enabled();
-        let jamendo = ui.get_jamendo_catalog_enabled();
-        let db_lock = db_for_provider_settings.lock().unwrap();
-        let apple_result = db_lock.set_state_value("provider_apple_catalog_enabled", if apple { "true" } else { "false" });
-        let jamendo_result = db_lock.set_state_value("provider_jamendo_catalog_enabled", if jamendo { "true" } else { "false" });
-        let status = if apple_result.is_ok() && jamendo_result.is_ok() {
-            "Provider preferences saved. Run a new search to apply them."
-        } else {
-            "Could not save provider preferences to the local library database."
-        };
-        ui.set_provider_connection_status(status.into());
-    });
 
     let db_for_discord_settings = Arc::clone(&db);
     let connection_for_discord_settings = Arc::clone(&discord_connection);
@@ -401,13 +383,23 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         let details = ui.get_discord_details_template().to_string();
         let state = ui.get_discord_state_template().to_string();
         let custom_phrase = ui.get_discord_custom_phrase().to_string();
-        {
+        let save_error = {
             let db_lock = db_for_discord_settings.lock().unwrap();
-            let _ = db_lock.set_state_value("discord_presence_enabled", if enabled { "true" } else { "false" });
-            let _ = db_lock.set_state_value("discord_client_id", &client_id);
-            let _ = db_lock.set_state_value("discord_details_template", &details);
-            let _ = db_lock.set_state_value("discord_state_template", &state);
-            let _ = db_lock.set_state_value("discord_custom_phrase", &custom_phrase);
+            [
+                ("discord_presence_enabled", if enabled { "true" } else { "false" }),
+                ("discord_client_id", client_id.as_str()),
+                ("discord_details_template", details.as_str()),
+                ("discord_state_template", state.as_str()),
+                ("discord_custom_phrase", custom_phrase.as_str()),
+            ]
+            .into_iter()
+            .find_map(|(key, value)| {
+                db_lock.set_state_value(key, value).err().map(|error| error.to_string())
+            })
+        };
+        if let Some(error) = save_error {
+            ui.set_discord_presence_status(format!("Could not save Rich Presence settings: {error}").into());
+            return;
         }
         if !enabled {
             clear_discord_presence(&mut connection_for_discord_settings.lock().unwrap());
@@ -434,22 +426,12 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         let db_for_connect = Arc::clone(&db);
         move || start_provider_connection(provider_auth::OAuthProvider::Spotify, ui_weak.clone(), Arc::clone(&db_for_connect))
     });
-    ui.on_connect_apple_music_clicked({
-        let ui_weak = ui_handle_provider_connect.clone();
-        let db_for_connect = Arc::clone(&db);
-        move || start_apple_music_connection(ui_weak.clone(), Arc::clone(&db_for_connect))
-    });
-    ui.on_refresh_apple_music_clicked({
-        let ui_weak = ui_handle_provider_connect.clone();
-        let db_for_refresh = Arc::clone(&db);
-        move || start_apple_music_library_refresh(ui_weak.clone(), Arc::clone(&db_for_refresh))
-    });
     ui.on_open_external_service_clicked(move |service| {
         let url = match service.as_str() {
             "spotify" => "https://open.spotify.com/",
-            "tidal" => "https://tidal.com/",
             "apple_music" => "https://music.apple.com/",
             "youtube_music" => "https://music.youtube.com/",
+            "discord_developer_portal" => "https://discord.com/developers/applications",
             "jamendo" => "https://www.jamendo.com/",
             "audius" => "https://audius.co/",
             _ => {
@@ -466,22 +448,14 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         let db_for_connect = Arc::clone(&db);
         move || start_provider_connection(provider_auth::OAuthProvider::YoutubeData, ui_weak.clone(), Arc::clone(&db_for_connect))
     });
-    ui.on_connect_tidal_clicked({
-        let ui_weak = ui_handle_provider_connect.clone();
-        let db_for_connect = Arc::clone(&db);
-        move || start_provider_connection(provider_auth::OAuthProvider::Tidal, ui_weak.clone(), Arc::clone(&db_for_connect))
+    ui.on_connect_youtube_music_clicked(move || {
+        if let Err(error) = std::process::Command::new("gio").arg("open").arg("https://music.youtube.com/").spawn() {
+            eprintln!("Raptor Music could not open YouTube Music: {error}");
+        }
     });
     ui.on_disconnect_spotify_clicked({
         let ui_weak = ui_handle_provider_connect.clone();
         move || disconnect_provider("spotify", ui_weak.clone())
-    });
-    ui.on_disconnect_apple_music_clicked({
-        let ui_weak = ui_handle_provider_connect.clone();
-        move || disconnect_provider("apple-music-user", ui_weak.clone())
-    });
-    ui.on_disconnect_tidal_clicked({
-        let ui_weak = ui_handle_provider_connect.clone();
-        move || disconnect_provider("tidal", ui_weak.clone())
     });
     ui.on_disconnect_youtube_clicked({
         let ui_weak = ui_handle_provider_connect.clone();
@@ -692,13 +666,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         };
         let query = query.to_string();
         let request_generation = online_generation_for_search.fetch_add(1, Ordering::AcqRel) + 1;
-        let (apple_catalog_enabled, jamendo_catalog_enabled) = {
-            let db_lock = db_for_search.lock().unwrap();
-            (
-                db_lock.get_state_value("provider_apple_catalog_enabled").ok().flatten().as_deref() == Some("true"),
-                db_lock.get_state_value("provider_jamendo_catalog_enabled").ok().flatten().as_deref() == Some("true"),
-            )
-        };
+
+
 
         let all_tracks = db_for_search.lock().unwrap().get_all_tracks().unwrap_or_default()
             .into_iter().filter(is_local_track).collect::<Vec<_>>();
@@ -746,7 +715,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
 
         ui.set_online_search_status("Searching…".into());
-        let query_for_thread = query.trim().to_string();
+        let (query_scope, query_for_thread) = split_scoped_query(&query);
         let sort_method = ui.get_online_sort_method().to_string();
         let ui_weak = ui_handle_search.clone();
         let online_tracks = Arc::clone(&online_tracks_for_search);
@@ -765,20 +734,12 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             let artist_query = query_for_thread.clone();
             let artist_sort_method = sort_method.clone();
             let artist_worker = std::thread::spawn(move || search_audius_artists(&artist_query, &artist_sort_method));
-            let apple_artist_worker = if apple_catalog_enabled {
-                let apple_artist_query = query_for_thread.clone();
-                Some(std::thread::spawn(move || search_apple_music_artists(&apple_artist_query)))
-            } else { None };
-            let mb_artist_query = query_for_thread.clone();
-            let mb_artist_worker = std::thread::spawn(move || search_musicbrainz_artists(&mb_artist_query));
-            let apple_worker = if apple_catalog_enabled {
-                let apple_query = query_for_thread.clone();
-                Some(std::thread::spawn(move || search_apple_music_tracks(&apple_query)))
-            } else { None };
-            let jamendo_worker = if jamendo_catalog_enabled {
-                let jamendo_query = query_for_thread.clone();
-                Some(std::thread::spawn(move || search_jamendo_tracks(&jamendo_query)))
-            } else { None };
+            let apple_artist_query = query_for_thread.clone();
+            let apple_artist_worker = std::thread::spawn(move || search_apple_music_artists(&apple_artist_query));
+            let apple_query = query_for_thread.clone();
+            let apple_worker = std::thread::spawn(move || search_apple_music_tracks(&apple_query));
+            let jamendo_query = query_for_thread.clone();
+            let jamendo_worker = std::thread::spawn(move || search_jamendo_tracks(&jamendo_query));
             let spotify_query = query_for_thread.clone();
             let spotify_worker = std::thread::spawn(move || search_spotify_tracks(&spotify_query));
             let youtube_query = query_for_thread.clone();
@@ -806,26 +767,17 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 search_audius_tracks(&query_for_thread, &sort_method)
             };
             let collection_query = query_for_thread.clone();
-            let apple_collection_worker = if apple_catalog_enabled {
-                let apple_collection_query = query_for_thread.clone();
-                Some(std::thread::spawn(move || search_apple_music_collections(&apple_collection_query)))
-            } else { None };
-            let mb_collection_query = query_for_thread.clone();
-            let mb_collection_worker = std::thread::spawn(move || search_musicbrainz_collections(&mb_collection_query));
+            let apple_collection_query = query_for_thread.clone();
+            let apple_collection_worker = std::thread::spawn(move || search_apple_music_collections(&apple_collection_query));
             let collection_worker = std::thread::spawn(move || search_audius_collections(&collection_query));
             let artist_result = artist_worker.join()
                 .unwrap_or_else(|_| Err("Artist search worker stopped unexpectedly".to_string()));
-            let apple_artist_result = apple_artist_worker.map(|worker| worker.join()
-                .unwrap_or_else(|_| Err("Apple Music artist search worker stopped unexpectedly".to_string())))
-                .unwrap_or_else(|| Ok(Vec::new()));
-            let mb_artist_result = mb_artist_worker.join()
-                .unwrap_or_else(|_| Err("MusicBrainz artist search worker stopped unexpectedly".to_string()));
-            let apple_result = apple_worker.map(|worker| worker.join()
-                .unwrap_or_else(|_| Err("Apple Music search worker stopped unexpectedly".to_string())))
-                .unwrap_or_else(|| Ok(Vec::new()));
-            let jamendo_result = jamendo_worker.map(|worker| worker.join()
-                .unwrap_or_else(|_| Err("Jamendo search worker stopped unexpectedly".to_string())))
-                .unwrap_or_else(|| Ok(Vec::new()));
+            let apple_artist_result = apple_artist_worker.join()
+                .unwrap_or_else(|_| Err("Apple Music artist search worker stopped unexpectedly".to_string()));
+            let apple_result = apple_worker.join()
+                .unwrap_or_else(|_| Ok(Vec::new()));
+            let jamendo_result = jamendo_worker.join()
+                .unwrap_or_else(|_| Ok(Vec::new()));
             let spotify_result = spotify_worker.join()
                 .unwrap_or_else(|_| Err("Spotify search worker stopped unexpectedly".to_string()));
             let youtube_result = youtube_worker.join()
@@ -865,58 +817,66 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             // bury the rest: a mainstream hit, a SoundCloud upload, a
             // Bandcamp release and an Audius track sit side by side instead
             // of one provider's first fifty rows filling the whole list.
-            let tracks = merge_provider_tracks(vec![
-                spotify_tracks,
-                soundcloud_tracks,
-                youtube_tracks,
-                audius_unified,
-                bandcamp_tracks,
-                jamendo_unified,
-                apple_unified,
-            ]);
+            let tracks = refine_online_results(
+                merge_provider_tracks(vec![
+                    spotify_tracks,
+                    soundcloud_tracks,
+                    youtube_tracks,
+                    audius_unified,
+                    bandcamp_tracks,
+                    jamendo_unified,
+                    apple_unified,
+                ]),
+                &query_for_thread,
+                query_scope,
+            );
             let count = tracks.len();
-            let rows = unified_tracks_to_slint(&tracks);
+            // Cached covers render immediately. Fill in the rest in the
+            // background and refresh the list without delaying search.
+            {
+                let tracks_for_prefetch = tracks.clone();
+                let tracks_for_ui = tracks.clone();
+                let ui_for_art = ui_weak.clone();
+                let generation_for_art = Arc::clone(&generation);
+                let generation_value = request_generation;
+                std::thread::spawn(move || {
+                    // Cached covers render immediately. Fill in the rest in the
+                    // background and refresh the list without delaying search.
+                    // slint::Image is not Send, so TrackData is built on the
+                    // event loop thread after the artwork has been cached.
+                    prefetch_track_artwork(&tracks_for_prefetch);
+                    if generation_for_art.load(Ordering::Acquire) != generation_value {
+                        return;
+                    }
+                    let generation_inner = Arc::clone(&generation_for_art);
+                    let _ = slint::invoke_from_event_loop(move || {
+                        if let Some(ui) = ui_for_art.upgrade() {
+                            if generation_inner.load(Ordering::Acquire) == generation_value {
+                                let rows = unified_tracks_to_slint(&tracks_for_ui);
+                                ui.set_online_track_list(slint::ModelRc::new(slint::VecModel::from(rows)));
+                            }
+                        }
+                    });
+                });
+            }
             let collection_result = collection_worker.join()
                 .unwrap_or_else(|_| Err("Collection search worker stopped unexpectedly".to_string()));
             let mut collections = collection_result.unwrap_or_default();
             let audius_collection_count = collections.len();
-            let apple_collection_result = apple_collection_worker.map(|worker| worker.join()
-                .unwrap_or_else(|_| Err("Apple Music collection search worker stopped unexpectedly".to_string())))
-                .unwrap_or_else(|| Ok(Vec::new()));
+            let apple_collection_result = apple_collection_worker.join()
+                .unwrap_or_else(|_| Ok(Vec::new()));
             let apple_collection_error = apple_collection_result.is_err();
             let apple_collections = apple_collection_result.unwrap_or_default();
             let apple_collection_count = apple_collections.len();
             collections.extend(apple_collections);
-            let mb_collection_result = mb_collection_worker.join().unwrap_or_else(|_| Err("MusicBrainz release search worker stopped unexpectedly".to_string()));
-            let mb_collection_error = mb_collection_result.is_err();
-            let mb_collections = mb_collection_result.unwrap_or_default();
-            let mb_collection_count = mb_collections.len();
-            collections.extend(mb_collections);
             let collection_count = collections.len();
-            let collection_rows = collections.iter().map(|item| TrackData {
-                id: item.id.clone().into(),
-                title: item.title.clone().into(),
-                artist: format!("{} · {} · {}", collection_provider_label(&item.provider), item.creator, item.kind).into(),
-                album: item.kind.clone().into(),
-                duration: "Open".into(),
-            }).collect::<Vec<_>>();
             let apple_artist_error = apple_artist_result.is_err();
-            let mb_artist_error = mb_artist_result.is_err();
-            let artist_error = artist_result.is_err() || apple_artist_error || mb_artist_error;
+            let artist_error = artist_result.is_err() || apple_artist_error;
             let mut artists = artist_result.unwrap_or_default();
             let apple_artists = apple_artist_result.unwrap_or_default();
             let apple_artist_count = apple_artists.len();
             artists.extend(apple_artists);
-            let mb_artists = mb_artist_result.unwrap_or_default();
-            let mb_artist_count = mb_artists.len();
-            artists.extend(mb_artists);
             let artist_count = artists.len();
-            let artist_rows = artists.iter().map(|artist| TrackData {
-                id: artist.id.clone().into(), title: artist.name.clone().into(),
-                artist: match artist.provider.as_str() { "apple_music" => "Apple Music artist".into(), "musicbrainz" => "MusicBrainz artist".into(), _ => format!("@{}", artist.handle).into() },
-                album: match artist.provider.as_str() { "apple_music" => "Apple Music".into(), "musicbrainz" => "Discography metadata".into(), _ => "Audius artist profile".into() },
-                duration: "Open".into(),
-            }).collect::<Vec<_>>();
             // All provider workers have now completed. Recheck before publishing any
             // shared models so a newly typed query cannot inherit stale search state.
             if generation.load(Ordering::Acquire) != request_generation {
@@ -925,13 +885,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             *online_tracks.lock().unwrap() = tracks;
             *online_collections.lock().unwrap() = collections;
             *online_artists.lock().unwrap() = artists;
-            let mut status = format!("{count} tracks · {artist_count} artists · {audius_collection_count} Audius collections · {apple_collection_count} Apple Music albums/playlists · {mb_collection_count} MusicBrainz releases");
-            if mb_artist_count > 0 { status.push_str(&format!(" · {mb_artist_count} MusicBrainz artists")); }
-            if mb_collection_error { status.push_str(" · MusicBrainz release search unavailable"); }
-            if mb_artist_error { status.push_str(" · MusicBrainz artist search unavailable"); }
-            if !apple_catalog_enabled {
-                status.push_str(" · Apple Music catalog disabled in Settings");
-            } else if apple_collection_error && std::env::var("RAPTOR_APPLE_MUSIC_DEVELOPER_TOKEN").is_ok() {
+            let mut status = format!("{count} tracks · {artist_count} artists · {audius_collection_count} Audius collections · {apple_collection_count} Apple Music albums/playlists");
+            if apple_collection_error && std::env::var("RAPTOR_APPLE_MUSIC_DEVELOPER_TOKEN").is_ok() {
                 status.push_str(" · Apple Music collections unavailable");
             }
             if apple_count > 0 {
@@ -940,17 +895,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             if apple_artist_count > 0 {
                 status.push_str(&format!(" · {apple_artist_count} Apple Music artists"));
             }
-            if apple_catalog_enabled && apple_count == 0 && apple_artist_count == 0 && std::env::var("RAPTOR_APPLE_MUSIC_DEVELOPER_TOKEN").is_err() {
-                status.push_str(" · Apple Music catalog not configured");
-            } else if apple_error.is_some() || apple_artist_error {
+            if apple_error.is_some() || apple_artist_error {
                 status.push_str(" · Apple Music search unavailable");
             }
-            if !jamendo_catalog_enabled {
-                status.push_str(" · Jamendo catalog disabled in Settings");
-            } else if jamendo_count > 0 {
+            if jamendo_count > 0 {
                 status.push_str(&format!(" · {jamendo_count} Jamendo tracks"));
-            } else if jamendo_error.is_some() && std::env::var("RAPTOR_JAMENDO_CLIENT_ID").is_err() {
-                status.push_str(" · Jamendo not configured");
             } else if jamendo_error.is_some() {
                 status.push_str(" · Jamendo search unavailable");
             }
@@ -997,12 +946,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                         problems.push(format!("{label} search failed ({})", short_error(error)));
                     }
                 }
-                if !jamendo_catalog_enabled {
-                    problems.push("Jamendo catalog disabled in Settings".to_string());
-                }
-                if !apple_catalog_enabled {
-                    problems.push("Apple Music catalog disabled in Settings".to_string());
-                }
+
+
                 if problems.is_empty() {
                     status = "No matching tracks, artists, albums or playlists found".to_string();
                 } else {
@@ -1015,6 +960,24 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             let _ = slint::invoke_from_event_loop(move || {
                 if let Some(ui) = ui_weak.upgrade() {
                     if generation.load(Ordering::Acquire) == request_generation {
+                        // TrackData contains slint::Image which is not Send, so
+                        // it must be built on the event loop thread.
+                        let rows = unified_tracks_to_slint(&tracks);
+                        let collection_rows = collections.iter().map(|item| TrackData {
+                            id: item.id.clone().into(),
+                            title: item.title.clone().into(),
+                            artist: format!("{} · {} · {}", collection_provider_label(&item.provider), item.creator, item.kind).into(),
+                            album: item.kind.clone().into(),
+                            duration: "Open".into(),
+                            cover: slint::Image::default(),
+                        }).collect::<Vec<_>>();
+                        let artist_rows = artists.iter().map(|artist| TrackData {
+                            id: artist.id.clone().into(), title: artist.name.clone().into(),
+                            artist: match artist.provider.as_str() { "apple_music" => "Apple Music artist".into(), "musicbrainz" => "MusicBrainz artist".into(), _ => format!("@{}", artist.handle).into() },
+                            album: match artist.provider.as_str() { "apple_music" => "Apple Music".into(), "musicbrainz" => "Discography metadata".into(), _ => "Audius artist profile".into() },
+                            duration: "Open".into(),
+                            cover: slint::Image::default(),
+                        }).collect::<Vec<_>>();
                         ui.set_online_track_list(slint::ModelRc::new(slint::VecModel::from(rows)));
                         ui.set_online_artist_list(slint::ModelRc::new(slint::VecModel::from(artist_rows)));
                         ui.set_online_collection_list(slint::ModelRc::new(slint::VecModel::from(collection_rows)));
@@ -1046,18 +1009,18 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     ui.on_online_track_selected(move |idx| {
         let track = online_tracks_for_select.lock().unwrap().get(idx as usize).cloned();
         if let Some(track) = track {
+            // Keep the selection even if the library write fails: a search
+            // result must remain playable while the database catches up.
             let saved = db_for_online_select.lock().unwrap().upsert_unified_track(&track).is_ok();
-            if !saved {
-                if let Some(ui) = ui_handle_online_select.upgrade() {
-                    ui.set_player_state_label("Could not add online track to your library".into());
-                }
-                return;
-            }
             *selected_id_for_online_select.lock().unwrap() = Some(track.id);
             if let Some(ui) = ui_handle_online_select.upgrade() {
                 ui.set_selected_online_track_index(idx);
                 ui.set_selected_track_index(-1);
-                ui.set_player_state_label("Online track selected · Add selected to queue".into());
+                ui.set_player_state_label(if saved {
+                    "Online track selected · Add selected to queue".into()
+                } else {
+                    "Online track selected · it could not be saved to your library".into()
+                });
             }
         }
     });
@@ -1070,11 +1033,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         let collection = collections_for_select.lock().unwrap().get(idx as usize).cloned();
         let Some(collection) = collection else { return; };
         if collection.provider == "musicbrainz" {
-            let result = collection.external_url.as_deref()
-                .ok_or_else(|| "MusicBrainz release has no verified destination".to_string())
-                .and_then(open_musicbrainz_link);
+            // MusicBrainz is metadata only. Opening its website from a music
+            // player was confusing, so it no longer appears in search results;
+            // a stale row is explained instead of being sent to a browser.
             if let Some(ui) = ui_handle_collection.upgrade() {
-                ui.set_online_search_status(match result { Ok(()) => format!("Opened {} release details on MusicBrainz", collection.title).into(), Err(error) => error.into() });
+                ui.set_online_search_status(format!("{} is MusicBrainz metadata and has no playable audio", collection.title).into());
             }
             return;
         }
@@ -1101,7 +1064,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                         return;
                     }
                 };
-                let rows = tracks_to_slint(&tracks);
+                let tracks_for_ui = tracks.clone();
                 let normalized_tracks = tracks.iter().map(raptor_library::normalize_legacy_track).collect::<Vec<_>>();
                 let title = collection.title.clone();
                 let count = tracks.len();
@@ -1109,6 +1072,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                     if let Some(ui) = ui_weak.upgrade() {
                         if generation_state.load(Ordering::Acquire) == request_generation {
                             *tracks_state.lock().unwrap() = normalized_tracks;
+                            let rows = tracks_to_slint(&tracks_for_ui);
                             ui.set_online_track_list(slint::ModelRc::new(slint::VecModel::from(rows)));
                             ui.set_selected_online_track_index(-1);
                             ui.set_online_search_status(format!("{title} · {count} playable previews loaded (up to 4 catalog pages); full tracks remain on Apple Music").into());
@@ -1140,7 +1104,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                     return;
                 }
             };
-            let rows = tracks_to_slint(&tracks);
+            let tracks_for_ui = tracks.clone();
             let normalized_tracks = tracks.iter().map(raptor_library::normalize_legacy_track).collect::<Vec<_>>();
             let title = collection.title.clone();
             let count = tracks.len();
@@ -1148,6 +1112,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 if let Some(ui) = ui_weak.upgrade() {
                     if generation_state.load(Ordering::Acquire) == request_generation {
                         *tracks_state.lock().unwrap() = normalized_tracks;
+                        let rows = tracks_to_slint(&tracks_for_ui);
                         ui.set_online_track_list(slint::ModelRc::new(slint::VecModel::from(rows)));
                         ui.set_selected_online_track_index(-1);
                         ui.set_online_search_status(format!("{title} · {count} tracks").into());
@@ -1196,7 +1161,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                     Ok(releases) => {
                         let count = releases.len();
                         let bio = if provider == "musicbrainz" {
-                            "Discography metadata from MusicBrainz. Select a release to open its official credits and track listing. These entries do not contain playable audio.".to_string()
+                            "MusicBrainz is metadata-only in Raptor Music. Artist discographies and release details stay inside the app; these entries do not contain playable audio.".to_string()
                         } else {
                             "Apple Music catalog releases. Select a release to open its official Apple Music page; subscription playback is not provided here.".to_string()
                         };
@@ -1217,6 +1182,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                     artist: release.creator.clone().into(),
                     album: release.kind.clone().into(),
                     duration: "Open".into(),
+                    cover: slint::Image::default(),
                 }).collect::<Vec<_>>();
                 let _ = slint::invoke_from_event_loop(move || {
                     if let Some(ui) = ui_weak.upgrade() {
@@ -1250,34 +1216,37 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             if generation.load(Ordering::Acquire) != request_generation { return; }
             match result {
                 Ok(profile) => {
-                    let tracks = profile.tracks.clone();
-                    let rows = tracks_to_slint(&tracks);
-                    let normalized_tracks = tracks.iter().map(raptor_library::normalize_legacy_track).collect::<Vec<_>>();
-                    let album_count = profile.albums.len();
+                    let tracks_for_ui = profile.tracks.clone();
+                    let albums_for_ui = profile.albums.clone();
+                    let normalized_tracks = tracks_for_ui.iter().map(raptor_library::normalize_legacy_track).collect::<Vec<_>>();
+                    let album_count = albums_for_ui.len();
                     let bio = profile.bio.clone();
-                    let album_rows = profile.albums.iter().map(|album| TrackData {
-                        id: album.id.clone().into(),
-                        title: album.title.clone().into(),
-                        artist: album.creator.clone().into(),
-                        album: album.kind.clone().into(),
-                        duration: "Open".into(),
-                    }).collect::<Vec<_>>();
                     let stats = format!("{} tracks · {} followers · {} albums", profile.track_count, profile.follower_count, album_count);
-                    let status = if rows.is_empty() {
+                    let status = if tracks_for_ui.is_empty() {
                         format!("No playable tracks available · {album_count} albums listed")
                     } else {
-                        format!("{} tracks available · {} albums listed", rows.len(), album_count)
+                        format!("{} tracks available · {} albums listed", tracks_for_ui.len(), album_count)
                     };
                     let _ = slint::invoke_from_event_loop(move || {
                         if let Some(ui) = ui_weak.upgrade() {
                             if generation.load(Ordering::Acquire) == request_generation {
                                 *tracks_state.lock().unwrap() = normalized_tracks;
-                                *collections_state.lock().unwrap() = profile.albums.clone();
+                                *collections_state.lock().unwrap() = albums_for_ui.clone();
                                 ui.set_artist_profile_name(profile.name.into());
                                 ui.set_artist_profile_handle(format!("@{}", profile.handle).into());
                                 ui.set_artist_profile_bio(bio.into());
                                 ui.set_artist_profile_stats(stats.into());
                                 ui.set_artist_profile_status(status.into());
+                                // TrackData contains slint::Image which is not Send, so build it here.
+                                let album_rows = albums_for_ui.iter().map(|album| TrackData {
+                                    id: album.id.clone().into(),
+                                    title: album.title.clone().into(),
+                                    artist: album.creator.clone().into(),
+                                    album: album.kind.clone().into(),
+                                    duration: "Open".into(),
+                                    cover: slint::Image::default(),
+                                }).collect::<Vec<_>>();
+                                let rows = tracks_to_slint(&tracks_for_ui);
                                 ui.set_online_collection_list(slint::ModelRc::new(slint::VecModel::from(album_rows)));
                                 ui.set_online_track_list(slint::ModelRc::new(slint::VecModel::from(rows)));
                             }
@@ -1300,8 +1269,15 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     });
 
     let ui_handle_qselect = ui.as_weak();
+    let selected_id_for_queue = Arc::clone(&selected_track_id);
     ui.on_queue_selected(move |qidx| {
         if let Some(ui) = ui_handle_qselect.upgrade() {
+            // Selecting a queue row is also the one-tap play gesture. Clear
+            // any track selected in the library/search lists so the play
+            // button resolves the queue row the user just clicked.
+            ui.set_selected_track_index(-1);
+            ui.set_selected_online_track_index(-1);
+            *selected_id_for_queue.lock().unwrap() = None;
             ui.set_selected_queue_index(qidx);
         }
     });
@@ -1391,11 +1367,32 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             position: position as i32,
         }).collect::<Vec<_>>();
         if db_lock.save_queue(&queue).is_ok() {
+            remember_recent_playlist(&db_lock, playlist.id);
             drop(db_lock);
             refresh_queue_list(&ui, &db_for_playlist_load);
+            refresh_home_sections(&ui, &db_for_playlist_load);
             ui.set_selected_queue_index(-1);
             ui.set_playing_queue_index(-1);
             ui.set_player_state_label("Playlist loaded into queue".into());
+        }
+    });
+
+    let db_for_recent_playlist = Arc::clone(&db);
+    let ui_handle_recent_playlist = ui.as_weak();
+    ui.on_recent_playlist_selected(move |index| {
+        let ui = match ui_handle_recent_playlist.upgrade() {
+            Some(ui) => ui,
+            None => return,
+        };
+        let playlist_id = recent_playlists(&db_for_recent_playlist).get(index as usize)
+            .map(|playlist| playlist.id);
+        let Some(playlist_id) = playlist_id else { return };
+        let position = db_for_recent_playlist.lock().unwrap()
+            .get_playlists().unwrap_or_default().iter()
+            .position(|playlist| playlist.id == playlist_id);
+        if let Some(position) = position {
+            ui.set_selected_playlist_index(position as i32);
+            ui.invoke_load_playlist_clicked();
         }
     });
 
@@ -1484,6 +1481,37 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
     });
 
+    let db_for_clear_queue = Arc::clone(&db);
+    let player_for_clear_queue = Arc::clone(&player);
+    let session_for_clear_queue = Arc::clone(&active_session_token);
+    let entry_for_clear_queue = Arc::clone(&active_playing_queue_entry_id);
+    let ui_handle_clear_queue = ui.as_weak();
+    ui.on_clear_queue_clicked(move || {
+        let ui = match ui_handle_clear_queue.upgrade() {
+            Some(ui) => ui,
+            None => return,
+        };
+        let queue = db_for_clear_queue.lock().unwrap().get_queue().unwrap_or_default();
+        if queue.is_empty() {
+            return;
+        }
+        if entry_for_clear_queue.lock().unwrap().take().is_some() {
+            if let Some(token) = session_for_clear_queue.lock().unwrap().take() {
+                player_for_clear_queue.stop(token);
+            }
+            ui.set_player_state_label("Queue cleared · playback stopped".into());
+        } else {
+            ui.set_player_state_label("Queue cleared".into());
+        }
+        if db_for_clear_queue.lock().unwrap().save_queue(&[]).is_ok() {
+            ui.set_playing_queue_index(-1);
+            ui.set_selected_queue_index(-1);
+            refresh_queue_list(&ui, &db_for_clear_queue);
+        } else {
+            ui.set_player_state_label("Could not clear the queue".into());
+        }
+    });
+
     let db_for_add = Arc::clone(&db);
     let selected_id_for_queue_add = Arc::clone(&selected_track_id);
     let ui_handle_add = ui.as_weak();
@@ -1493,43 +1521,136 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             None => return,
         };
         let selected_id = *selected_id_for_queue_add.lock().unwrap();
+        let Some(selected_id) = selected_id else {
+            ui.set_player_state_label("Select a track to add to the queue".into());
+            return;
+        };
         let db_lock = db_for_add.lock().unwrap();
-        let tracks = db_lock.get_all_tracks().unwrap_or_default();
-        if let Some(track) = tracks.iter().find(|track| Some(track.id) == selected_id) {
-            let mut current_queue = db_lock.get_queue().unwrap_or_default();
-            let new_entry = QueueEntry {
-                queue_entry_id: Uuid::new_v4(),
-                track_id: track.id,
-                position: current_queue.len() as i32,
-            };
-            current_queue.push(new_entry);
-            let _ = db_lock.save_queue(&current_queue);
-            drop(db_lock);
+        let Some(track) = db_lock.get_unified_track(selected_id).ok().flatten() else {
+            ui.set_player_state_label("That track is no longer in your library".into());
+            return;
+        };
+        let mut current_queue = db_lock.get_queue().unwrap_or_default();
+        current_queue.push(QueueEntry {
+            queue_entry_id: Uuid::new_v4(),
+            track_id: track.id,
+            position: current_queue.len() as i32,
+        });
+        let saved = db_lock.save_queue(&current_queue).is_ok();
+        drop(db_lock);
+        if saved {
             refresh_queue_list(&ui, &db_for_add);
+            ui.set_player_state_label(format!("Added {} to the queue", track.title).into());
+        } else {
+            ui.set_player_state_label("Could not add this track to the queue".into());
         }
     });
 
     let db_for_track_menu = Arc::clone(&db);
+    let player_for_track_menu = Arc::clone(&player);
+    let session_for_track_menu = Arc::clone(&active_session_token);
+    let active_entry_for_track_menu = Arc::clone(&active_playing_queue_entry_id);
     let online_for_track_menu = Arc::clone(&online_tracks);
     let visible_for_track_menu = Arc::clone(&visible_track_ids);
     let ui_handle_track_menu = ui.as_weak();
     ui.on_track_menu_action(move |index, source, action, playlist_index| {
         let ui = match ui_handle_track_menu.upgrade() { Some(ui) => ui, None => return };
-        let db_lock = db_for_track_menu.lock().unwrap();
-        let track = if source == "online" {
-            online_for_track_menu.lock().unwrap().get(index as usize).cloned()
-        } else {
-            let id = visible_for_track_menu.lock().unwrap().get(index as usize).copied();
-            id.and_then(|id| db_lock.get_unified_track(id).ok().flatten())
+        let track = {
+            let db_lock = db_for_track_menu.lock().unwrap();
+            if source == "online" {
+                online_for_track_menu.lock().unwrap().get(index as usize).cloned()
+            } else {
+                let id = visible_for_track_menu.lock().unwrap().get(index as usize).copied();
+                id.and_then(|id| db_lock.get_unified_track(id).ok().flatten())
+            }
         };
-        let track = match track { Some(track) => track, None => return };
+        let Some(track) = track else { return; };
+
+        if action == "artist" || action == "album" {
+            let query = if action == "artist" {
+                track.artists.join(", ")
+            } else {
+                track.album.clone().unwrap_or_default()
+            };
+            if query.trim().is_empty() {
+                ui.set_player_state_label("No artist or album metadata is available for this track".into());
+                return;
+            }
+            ui.set_active_view("discover".into());
+            ui.set_search_query(query.clone().into());
+            ui.invoke_search_changed(query.into());
+            return;
+        }
+
+        if action == "play" {
+            // Play now must work even when an online result cannot be saved.
+            let entry_id = Uuid::new_v4();
+            let mut selected_queue = None;
+            {
+                let db_lock = db_for_track_menu.lock().unwrap();
+                let saved = source != "online" || db_lock.upsert_unified_track(&track).is_ok();
+                if saved {
+                    let mut queue = db_lock.get_queue().unwrap_or_default();
+                    queue.push(QueueEntry {
+                        queue_entry_id: entry_id,
+                        track_id: track.id,
+                        position: queue.len() as i32,
+                    });
+                    if db_lock.save_queue(&queue).is_ok() {
+                        selected_queue = Some((queue.len() - 1) as i32);
+                    }
+                }
+            }
+            if let Some(qidx) = selected_queue {
+                refresh_queue_list(&ui, &db_for_track_menu);
+                ui.set_selected_queue_index(qidx);
+            }
+            let session_token = Uuid::new_v4();
+            play_track_now(
+                &ui,
+                &player_for_track_menu,
+                &db_for_track_menu,
+                track,
+                entry_id,
+                session_token,
+                &session_for_track_menu,
+                &active_entry_for_track_menu,
+            );
+            return;
+        }
+
+        let db_lock = db_for_track_menu.lock().unwrap();
+        if action == "library" {
+            let result = db_lock.upsert_unified_track(&track);
+            drop(db_lock);
+            if result.is_ok() {
+                ui.set_player_state_label(format!("Saved {} to your library", track.title).into());
+            } else {
+                ui.set_player_state_label("Could not save this track to your library".into());
+            }
+            return;
+        }
         if source == "online" && db_lock.upsert_unified_track(&track).is_err() {
+            drop(db_lock);
             ui.set_player_state_label("Could not save this online track".into());
             return;
         }
         let result = if action == "queue" {
             let mut queue = db_lock.get_queue().unwrap_or_default();
             queue.push(QueueEntry { queue_entry_id: Uuid::new_v4(), track_id: track.id, position: queue.len() as i32 });
+            db_lock.save_queue(&queue)
+        } else if action == "next" {
+            let mut queue = db_lock.get_queue().unwrap_or_default();
+            let insert_at = (ui.get_playing_queue_index() + 1).max(0) as usize;
+            let insert_at = insert_at.min(queue.len());
+            queue.insert(insert_at, QueueEntry {
+                queue_entry_id: Uuid::new_v4(),
+                track_id: track.id,
+                position: insert_at as i32,
+            });
+            for (position, entry) in queue.iter_mut().enumerate() {
+                entry.position = position as i32;
+            }
             db_lock.save_queue(&queue)
         } else if action == "playlist" {
             let playlists = db_lock.get_playlists().unwrap_or_default();
@@ -1542,11 +1663,19 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         };
         drop(db_lock);
         if result.is_ok() {
-            if action == "queue" {
-                refresh_queue_list(&ui, &db_for_track_menu);
-                ui.set_player_state_label(format!("Added {} to the queue", track.title).into());
-            } else {
-                ui.set_player_state_label(format!("Added {} to playlist", track.title).into());
+            match action.as_str() {
+                "queue" => {
+                    refresh_queue_list(&ui, &db_for_track_menu);
+                    ui.set_player_state_label(format!("Added {} to the queue", track.title).into());
+                }
+                "next" => {
+                    refresh_queue_list(&ui, &db_for_track_menu);
+                    ui.set_player_state_label(format!("{} will play next", track.title).into());
+                }
+                "playlist" => {
+                    ui.set_player_state_label(format!("Added {} to playlist", track.title).into());
+                }
+                _ => {}
             }
         } else {
             ui.set_player_state_label("Could not update your music collection".into());
@@ -1560,6 +1689,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let session_token_for_play = Arc::clone(&active_session_token);
     let active_entry_for_play = Arc::clone(&active_playing_queue_entry_id);
     let selected_id_for_play = Arc::clone(&selected_track_id);
+    let online_tracks_for_play = Arc::clone(&online_tracks);
 
     ui.on_play_clicked(move || {
         let ui = match ui_handle_play.upgrade() {
@@ -1587,7 +1717,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
         manual_stopped_for_play.store(false, Ordering::Release);
 
-        let (target_source, target_id, target_queue_entry_id, target_track) = {
+        let (_, _, target_queue_entry_id, target_track) = {
             let db_lock = db_for_play.lock().unwrap();
             let queue_entries = db_lock.get_queue().unwrap_or_default();
             // The queue resolves every row through UnifiedTrack. The CPAL
@@ -1597,9 +1727,15 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
             if direct_selection {
                 let selected_id = *selected_id_for_play.lock().unwrap();
-                let track = match all_tracks.iter().find(|track| Some(track.id) == selected_id) {
-                    Some(track) => track.clone(),
-                    None => { ui.set_player_state_label("Select a track first".into()); return; }
+                // Online results are normally saved to the library first, but
+                // playback must not depend on that write succeeding. Fall back
+                // to the live search results when the database has no row yet.
+                let track = all_tracks.iter().find(|track| Some(track.id) == selected_id).cloned()
+                    .or_else(|| online_tracks_for_play.lock().unwrap().iter()
+                        .find(|track| Some(track.id) == selected_id).cloned());
+                let Some(track) = track else {
+                    ui.set_player_state_label("Select a track first".into());
+                    return;
                 };
                 let mut queue = queue_entries;
                 let entry = QueueEntry {
@@ -1608,11 +1744,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                     position: queue.len() as i32,
                 };
                 queue.push(entry.clone());
-                if db_lock.save_queue(&queue).is_err() {
-                    ui.set_player_state_label("Could not update the queue".into());
-                    return;
+                if db_lock.save_queue(&queue).is_ok() {
+                    ui.set_selected_queue_index((queue.len() - 1) as i32);
                 }
-                ui.set_selected_queue_index((queue.len() - 1) as i32);
                 let engine_track = unified_track_to_legacy_track(track.clone());
                 (engine_track.source, track.id, entry.queue_entry_id, track)
             } else if !queue_entries.is_empty() {
@@ -1634,83 +1768,43 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         };
 
         let session_token = Uuid::new_v4();
-        *session_token_for_play.lock().unwrap() = Some(session_token);
-        *active_entry_for_play.lock().unwrap() = Some(target_queue_entry_id);
+        play_track_now(
+            &ui,
+            &player_for_play,
+            &db_for_play,
+            target_track,
+            target_queue_entry_id,
+            session_token,
+            &session_token_for_play,
+            &active_entry_for_play,
+        );
+    });
 
-        ui.set_selected_track_index(-1);
-        ui.set_selected_online_track_index(-1);
-        refresh_queue_list(&ui, &db_for_play);
-        ui.set_player_state_label("Loading".into());
-        // A Spotify result is metadata only, so play it through YouTube
-        // first — the way Spotube does — and only fall back to opening the
-        // Spotify page when no matching audio can be found.
-        if target_track.source == AudioSourceKind::Spotify {
-            if let PlaybackSource::Unknown { raw_type } = &target_source {
-                if let Some(url) = raw_type.strip_prefix("external-handoff:") {
-                    if url.starts_with("https://open.spotify.com/track/") {
-                        play_spotify_track_with_youtube_audio(
-                            &player_for_play,
-                            ui_handle_play.clone(),
-                            target_track.title.clone(),
-                            target_track.artists.join(", "),
-                            url.to_owned(),
-                            target_id,
-                            target_queue_entry_id,
-                            session_token,
-                        );
-                        return;
-                    }
-                }
+    let db_for_home = Arc::clone(&db);
+    let player_for_home = Arc::clone(&player);
+    let session_for_home = Arc::clone(&active_session_token);
+    let entry_for_home = Arc::clone(&active_playing_queue_entry_id);
+    let ui_handle_home = ui.as_weak();
+    ui.on_recent_track_selected(move |index| {
+        if let Some(ui) = ui_handle_home.upgrade() {
+            if let Some(track) = home_recent_tracks(&db_for_home).get(index as usize).cloned() {
+                play_from_home(&ui, &player_for_home, &db_for_home, track,
+                               &session_for_home, &entry_for_home);
             }
         }
+    });
 
-        if let PlaybackSource::Unknown { raw_type } = &target_source {
-            if let Some(url) = raw_type.strip_prefix("external-handoff:") {
-                let parsed = match url::Url::parse(url) {
-                    Ok(parsed) if parsed.scheme() == "https"
-                        && parsed.host_str() == Some("open.spotify.com")
-                        && parsed.path().starts_with("/track/") => parsed,
-                    _ => {
-                        ui.set_player_state_label("Spotify returned an invalid handoff URL".into());
-                        return;
-                    }
-                };
-                match std::process::Command::new("gio").arg("open").arg(parsed.as_str()).spawn() {
-                    Ok(_) => ui.set_player_state_label("Opened in the official Spotify player".into()),
-                    Err(_) => ui.set_player_state_label("Could not open Spotify in the system browser".into()),
-                }
-                *session_token_for_play.lock().unwrap() = None;
-                *active_entry_for_play.lock().unwrap() = Some(target_queue_entry_id);
-                return;
+    let db_for_recommended = Arc::clone(&db);
+    let player_for_recommended = Arc::clone(&player);
+    let session_for_recommended = Arc::clone(&active_session_token);
+    let entry_for_recommended = Arc::clone(&active_playing_queue_entry_id);
+    let ui_handle_recommended = ui.as_weak();
+    ui.on_recommended_track_selected(move |index| {
+        if let Some(ui) = ui_handle_recommended.upgrade() {
+            if let Some(track) = home_recommended_tracks(&db_for_recommended).get(index as usize).cloned() {
+                play_from_home(&ui, &player_for_recommended, &db_for_recommended, track,
+                               &session_for_recommended, &entry_for_recommended);
             }
-        }
-
-        let embedded_target = match &target_source {
-            PlaybackSource::RemoteStream { provider_id, provider_track_id }
-                if provider_id == "youtube" || provider_id == "bandcamp" =>
-                Some((provider_id.clone(), provider_track_id.clone())),
-            _ => None,
-        };
-        if let Some((provider_id, provider_track_id)) = embedded_target {
-            let content_id = if provider_id == "bandcamp" {
-                format!("https://bandcamp.com/EmbeddedPlayer/track={provider_track_id}/size=large/bgcol=333333/linkcol=0f91ff/tracklist=false/transparent=true/")
-            } else {
-                provider_track_id
-            };
-            *session_token_for_play.lock().unwrap() = None;
-            match embedded_player::open_provider_player(&provider_id, &content_id) {
-                Ok(()) => {
-                    *active_entry_for_play.lock().unwrap() = Some(target_queue_entry_id);
-                    ui.set_player_state_label(format!("Playing in the {provider_id} embedded player").into());
-                }
-                Err(error) => ui.set_player_state_label(format!("Could not open embedded player: {error}").into()),
-            }
-            return;
-        }
-
-        if let Err(e) = player_for_play.play(target_source, target_id, target_queue_entry_id, session_token) {
-            eprintln!("Playback error: {}", e);
-            ui.set_player_state_label("Error".into());
         }
     });
 
@@ -1794,17 +1888,23 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                         if Some(session_token) != active_token {
                             continue;
                         }
+                        // Every successfully started session clears a prior manual stop,
+                        // including tracks launched from home shelves and song menus.
+                        manual_stopped_for_poll.store(false, Ordering::Release);
                         *active_entry_for_poll.lock().unwrap() = Some(queue_entry_id);
 
                         let (title, artist, qpos) = {
                             let db_l = db_for_poll.lock().unwrap();
-                            let tracks = db_l.get_all_tracks().unwrap_or_default();
+                            let tracks = db_l.get_all_unified_tracks().unwrap_or_default();
                             let queue_entries = db_l.get_queue().unwrap_or_default();
                             let track = tracks.iter().find(|t| t.id == track_id);
-                            
+
                             let t_title = track.map(|t| t.title.clone()).unwrap_or_default();
-                            let t_artist = track.map(|t| t.artist.clone()).unwrap_or_default();
+                            let t_artist = track.map(|t| t.artists.join(", ")).unwrap_or_default();
                             let _ = db_l.set_state_value("current_track_id", &track_id.to_string());
+                            // Record a song only after the player confirms the
+                            // session started; failed attempts are not listening history.
+                            remember_recent_track(&db_l, track_id);
 
                             let qpos = queue_entries.iter()
                                 .position(|e| e.queue_entry_id == queue_entry_id)
@@ -1816,11 +1916,12 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                         current_presence_title = title.clone();
                         current_presence_artist = artist.clone();
                         update_discord_from_database(
-                            &db_for_poll, &discord_for_poll,
+                            &db_for_poll, &discord_for_poll, &ui_handle_poll,
                             &current_presence_title, &current_presence_artist, "Playing",
                         );
 
                         let ui_weak = ui_handle_poll.clone();
+                        let db_for_recent_refresh = Arc::clone(&db_for_poll);
                         let _ = slint::invoke_from_event_loop(move || {
                             if let Some(ui) = ui_weak.upgrade() {
                                 ui.set_current_track_title(title.into());
@@ -1828,12 +1929,13 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                                 ui.set_playing_queue_index(qpos);
                                 ui.set_selected_queue_index(qpos);
                                 ui.set_player_state_label("Playing".into());
+                                refresh_home_sections(&ui, &db_for_recent_refresh);
                             }
                         });
                     }
                     PlayerEvent::Paused { session_token } => {
                         if Some(session_token) != *session_token_for_poll.lock().unwrap() { continue; }
-                        update_discord_from_database(&db_for_poll, &discord_for_poll, &current_presence_title, &current_presence_artist, "Paused");
+                        update_discord_from_database(&db_for_poll, &discord_for_poll, &ui_handle_poll, &current_presence_title, &current_presence_artist, "Paused");
                         let ui_weak = ui_handle_poll.clone();
                         let _ = slint::invoke_from_event_loop(move || {
                             if let Some(ui) = ui_weak.upgrade() {
@@ -1843,7 +1945,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                     }
                     PlayerEvent::Resumed { session_token } => {
                         if Some(session_token) != *session_token_for_poll.lock().unwrap() { continue; }
-                        update_discord_from_database(&db_for_poll, &discord_for_poll, &current_presence_title, &current_presence_artist, "Playing");
+                        update_discord_from_database(&db_for_poll, &discord_for_poll, &ui_handle_poll, &current_presence_title, &current_presence_artist, "Playing");
                         let ui_weak = ui_handle_poll.clone();
                         let _ = slint::invoke_from_event_loop(move || {
                             if let Some(ui) = ui_weak.upgrade() {
@@ -1859,12 +1961,13 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                             *active_entry_for_poll.lock().unwrap() = None;
                         }
                     }
-                    PlayerEvent::PlaybackFailed { session_token, error_message: _ } => {
+                    PlayerEvent::PlaybackFailed { session_token, error_message } => {
                         if Some(session_token) != *session_token_for_poll.lock().unwrap() { continue; }
+                        let message = format!("Playback failed: {}", short_error(&error_message));
                         let ui_weak = ui_handle_poll.clone();
                         let _ = slint::invoke_from_event_loop(move || {
                             if let Some(ui) = ui_weak.upgrade() {
-                                ui.set_player_state_label("Error".into());
+                                ui.set_player_state_label(message.into());
                             }
                         });
                     }
@@ -1873,37 +1976,37 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                         if !manual_stopped_for_poll.load(Ordering::Acquire) {
                             let db_l2 = db_for_poll.lock().unwrap();
                             let q_entries = db_l2.get_queue().unwrap_or_default();
-                            let a_tracks = db_l2.get_all_tracks().unwrap_or_default();
+                            let a_tracks = db_l2.get_all_unified_tracks().unwrap_or_default();
                             drop(db_l2);
 
                             if let Some(current_idx) = q_entries.iter().position(|e| e.queue_entry_id == queue_entry_id) {
-                                if current_idx + 1 < q_entries.len() {
-                                    let next_entry = &q_entries[current_idx + 1];
-                                    if let Some(t) = a_tracks.iter().find(|tr| tr.id == next_entry.track_id) {
-                                        let new_token = Uuid::new_v4();
-                                        *session_token_for_poll.lock().unwrap() = Some(new_token);
-                                        *active_entry_for_poll.lock().unwrap() = Some(next_entry.queue_entry_id);
-                                        let spotify_handoff = match &t.source {
-                                            PlaybackSource::Unknown { raw_type } => raw_type
-                                                .strip_prefix("external-handoff:")
-                                                .filter(|url| url.starts_with("https://open.spotify.com/track/"))
-                                                .map(str::to_owned),
-                                            _ => None,
-                                        };
-                                        if let Some(url) = spotify_handoff {
-                                            play_spotify_track_with_youtube_audio(
-                                                &player_for_adv,
-                                                ui_handle_poll.clone(),
-                                                t.title.clone(),
-                                                t.artist.clone(),
-                                                url,
-                                                t.id,
-                                                next_entry.queue_entry_id,
-                                                new_token,
-                                            );
-                                        } else {
-                                            let _ = player_for_adv.play(t.source.clone(), t.id, next_entry.queue_entry_id, new_token);
-                                        }
+                                if let Some(next_entry) = q_entries.get(current_idx + 1).cloned() {
+                                    if let Some(unified) = a_tracks.iter()
+                                        .find(|track| track.id == next_entry.track_id)
+                                        .cloned()
+                                    {
+                                        // Use the same routing as one-tap playback so queue
+                                        // advancement preserves Spotify matching, Bandcamp's
+                                        // official player, history, artwork, and error feedback.
+                                        let ui_weak = ui_handle_poll.clone();
+                                        let player = Arc::clone(&player_for_adv);
+                                        let db = Arc::clone(&db_for_poll);
+                                        let session = Arc::clone(&session_token_for_poll);
+                                        let active_entry = Arc::clone(&active_entry_for_poll);
+                                        let _ = slint::invoke_from_event_loop(move || {
+                                            if let Some(ui) = ui_weak.upgrade() {
+                                                play_track_now(
+                                                    &ui,
+                                                    &player,
+                                                    &db,
+                                                    unified,
+                                                    next_entry.queue_entry_id,
+                                                    Uuid::new_v4(),
+                                                    &session,
+                                                    &active_entry,
+                                                );
+                                            }
+                                        });
                                     }
                                 }
                             }
@@ -1951,8 +2054,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     Ok(())
 }
 
-fn render_presence_template(template: &str, title: &str, artist: &str) -> String {
-    template.replace("{title}", title).replace("{artist}", artist)
+fn render_presence_template(template: &str, title: &str, artist: &str, playback_state: &str) -> String {
+    template
+        .replace("{title}", title)
+        .replace("{artist}", artist)
+        .replace("{status}", playback_state)
 }
 
 #[cfg(unix)]
@@ -1974,6 +2080,39 @@ fn write_discord_frame(stream: &mut UnixStream, opcode: u32, payload: &serde_jso
 }
 
 #[cfg(unix)]
+fn read_discord_frame(stream: &mut UnixStream) -> Result<(u32, serde_json::Value), String> {
+    let mut header = [0u8; 8];
+    stream.read_exact(&mut header)
+        .map_err(|error| format!("Discord RPC response was not received: {error}"))?;
+    let opcode = u32::from_le_bytes([header[0], header[1], header[2], header[3]]);
+    let length = u32::from_le_bytes([header[4], header[5], header[6], header[7]]) as usize;
+    if length == 0 || length > 64 * 1024 {
+        return Err("Discord RPC response had an invalid payload size".into());
+    }
+    let mut bytes = vec![0u8; length];
+    stream.read_exact(&mut bytes)
+        .map_err(|error| format!("Discord RPC response was incomplete: {error}"))?;
+    let payload = serde_json::from_slice(&bytes)
+        .map_err(|_| "Discord RPC returned invalid JSON".to_string())?;
+    Ok((opcode, payload))
+}
+
+#[cfg(unix)]
+fn read_discord_response(stream: &mut UnixStream) -> Result<(u32, serde_json::Value), String> {
+    loop {
+        let (opcode, payload) = read_discord_frame(stream)?;
+        // Discord RPC clients may ping at any point, including during the
+        // handshake or while an activity update is awaiting acknowledgement.
+        if opcode == 3 {
+            write_discord_frame(stream, 4, &payload)
+                .map_err(|error| format!("Could not answer Discord RPC ping: {error}"))?;
+            continue;
+        }
+        return Ok((opcode, payload));
+    }
+}
+
+#[cfg(unix)]
 fn append_discord_socket_candidates(candidates: &mut Vec<PathBuf>, root: &Path) {
     // Native installs expose the socket directly in the runtime directory.
     // Flatpak clients commonly place it inside their application runtime dir.
@@ -1991,6 +2130,20 @@ fn append_discord_socket_candidates(candidates: &mut Vec<PathBuf>, root: &Path) 
         for client_id in CLIENT_IDS {
             let nested = root.join("app").join(client_id).join(&socket);
             if !candidates.contains(&nested) { candidates.push(nested); }
+        }
+    }
+
+    // Discover other Flatpak-packaged Discord-compatible clients without
+    // hard-coding their application IDs (Vesktop forks, Equibop, ArmCord, etc.).
+    let app_root = root.join("app");
+    if let Ok(apps) = std::fs::read_dir(app_root) {
+        for app in apps.flatten() {
+            for index in 0..10 {
+                let socket = app.path().join(format!("discord-ipc-{index}"));
+                if !candidates.contains(&socket) {
+                    candidates.push(socket);
+                }
+            }
         }
     }
 }
@@ -2021,23 +2174,23 @@ fn connect_discord_rpc(client_id: &str) -> Result<DiscordConnection, String> {
                 stream.set_read_timeout(Some(Duration::from_secs(2))).ok();
                 stream.set_write_timeout(Some(Duration::from_secs(2))).ok();
                 let handshake = serde_json::json!({"v": 1, "client_id": client_id});
-                write_discord_frame(&mut stream, 0, &handshake)?;
-                let mut header = [0u8; 8];
-                if let Err(error) = stream.read_exact(&mut header) {
-                    last_error = Some(error.to_string());
+                if let Err(error) = write_discord_frame(&mut stream, 0, &handshake) {
+                    last_error = Some(format!("Could not start Discord RPC handshake at {}: {error}", path.display()));
                     continue;
                 }
-                let length = u32::from_le_bytes([header[4], header[5], header[6], header[7]]) as usize;
-                if length > 64 * 1024 {
-                    last_error = Some("Discord RPC handshake response was unexpectedly large".into());
-                    continue;
+                match read_discord_response(&mut stream) {
+                    Ok((2, response)) if response.get("evt").and_then(serde_json::Value::as_str) == Some("READY") => {
+                        return Ok(DiscordConnection { client_id: client_id.to_string(), stream });
+                    }
+                    Ok((_, response)) => {
+                        last_error = Some(format!(
+                            "Discord-compatible client at {} did not send READY: {}",
+                            path.display(),
+                            response.get("evt").and_then(serde_json::Value::as_str).unwrap_or("unknown response")
+                        ));
+                    }
+                    Err(error) => last_error = Some(format!("Discord RPC handshake at {} failed: {error}", path.display())),
                 }
-                let mut response = vec![0u8; length];
-                if let Err(error) = stream.read_exact(&mut response) {
-                    last_error = Some(error.to_string());
-                    continue;
-                }
-                return Ok(DiscordConnection { client_id: client_id.to_string(), stream });
             }
             Err(error) => last_error = Some(error.to_string()),
         }
@@ -2062,8 +2215,8 @@ fn send_discord_presence(
     if connection.as_ref().map_or(true, |current| current.client_id != client_id) {
         *connection = Some(connect_discord_rpc(client_id)?);
     }
-    let track_details = render_presence_template(details_template, title, artist);
-    let phrase = render_presence_template(custom_phrase, title, artist);
+    let track_details = render_presence_template(details_template, title, artist, playback_state);
+    let phrase = render_presence_template(custom_phrase, title, artist, playback_state);
     let details = if phrase.trim().is_empty() {
         track_details
     } else if track_details.trim().is_empty() {
@@ -2071,8 +2224,8 @@ fn send_discord_presence(
     } else {
         format!("{phrase} {track_details}")
     };
-    let mut state = render_presence_template(state_template, title, artist);
-    if playback_state == "Paused" {
+    let mut state = render_presence_template(state_template, title, artist, playback_state);
+    if playback_state == "Paused" && !state_template.contains("{status}") {
         state = if state.trim().is_empty() { "Paused".into() } else { format!("{state} · Paused") };
     }
     let activity = serde_json::json!({
@@ -2080,13 +2233,29 @@ fn send_discord_presence(
         "state": state.chars().take(128).collect::<String>(),
         "instance": false
     });
+    let nonce = Uuid::new_v4().to_string();
     let payload = serde_json::json!({
         "cmd": "SET_ACTIVITY",
         "args": { "pid": std::process::id(), "activity": activity },
-        "nonce": Uuid::new_v4().to_string()
+        "nonce": nonce
     });
     let current = connection.as_mut().expect("Discord connection was initialized");
-    if let Err(error) = write_discord_frame(&mut current.stream, 1, &payload) {
+    let result = write_discord_frame(&mut current.stream, 1, &payload)
+        .and_then(|()| read_discord_response(&mut current.stream))
+        .and_then(|(opcode, response)| {
+            if opcode != 1 || response.get("nonce").and_then(serde_json::Value::as_str) != Some(nonce.as_str()) {
+                return Err("Discord RPC acknowledgement did not match the activity update".into());
+            }
+            if response.get("evt").and_then(serde_json::Value::as_str) == Some("ERROR") {
+                let message = response.get("data")
+                    .and_then(|data| data.get("message"))
+                    .and_then(serde_json::Value::as_str)
+                    .unwrap_or("The client rejected the activity");
+                return Err(format!("Discord RPC rejected the activity: {message}"));
+            }
+            Ok(())
+        });
+    if let Err(error) = result {
         *connection = None;
         return Err(format!("Could not update Discord status: {error}"));
     }
@@ -2126,6 +2295,7 @@ fn clear_discord_presence(_connection: &mut Option<DiscordConnection>) {}
 fn update_discord_from_database(
     db: &Arc<Mutex<LibraryDatabase>>,
     connection: &Arc<Mutex<Option<DiscordConnection>>>,
+    ui: &slint::Weak<MainWindow>,
     title: &str,
     artist: &str,
     playback_state: &str,
@@ -2139,13 +2309,24 @@ fn update_discord_from_database(
     drop(db_lock);
 
     let mut connection = connection.lock().unwrap();
-    if enabled {
-        if let Err(error) = send_discord_presence(&mut connection, &client_id, &details, &state, &custom_phrase, title, artist, playback_state) {
-            eprintln!("Raptor Music Discord Rich Presence: {error}");
+    let status = if enabled {
+        match send_discord_presence(&mut connection, &client_id, &details, &state, &custom_phrase, title, artist, playback_state) {
+            Ok(()) => "Connected to a compatible Discord client.".to_string(),
+            Err(error) => {
+                eprintln!("Raptor Music Discord Rich Presence: {error}");
+                format!("Rich Presence is waiting: {error}")
+            }
         }
     } else {
         clear_discord_presence(&mut connection);
-    }
+        "Rich Presence is off.".to_string()
+    };
+    let ui_weak = ui.clone();
+    let _ = slint::invoke_from_event_loop(move || {
+        if let Some(ui) = ui_weak.upgrade() {
+            ui.set_discord_presence_status(status.into());
+        }
+    });
 }
 
 fn audius_flag(value: &serde_json::Value, key: &str, default: bool) -> bool {
@@ -2630,43 +2811,6 @@ fn save_apple_music_library_import(
     ))
 }
 
-fn start_apple_music_connection(ui: slint::Weak<MainWindow>, db: Arc<Mutex<LibraryDatabase>>) {
-    std::thread::spawn(move || {
-        let result = (|| -> Result<String, String> {
-            let developer_token = std::env::var("RAPTOR_APPLE_MUSIC_DEVELOPER_TOKEN")
-                .map_err(|_| "Set RAPTOR_APPLE_MUSIC_DEVELOPER_TOKEN before connecting Apple Music".to_string())?;
-            let listener = apple_music_auth::AppleMusicAuthListener::bind(&developer_token)?;
-            std::process::Command::new("gio").arg("open").arg(listener.authorization_url()).spawn()
-                .map_err(|_| "Could not open the system browser for Apple Music authorization".to_string())?;
-            let user_token = listener.wait_for_user_token(Duration::from_secs(240))?;
-            token_store::save_music_user_token(&user_token)?;
-            let (imported, warnings) = fetch_apple_music_library_import(&developer_token, &user_token)
-                .map_err(|error| format!("Authorization was saved securely, but library import failed: {error}"))?;
-            save_apple_music_library_import(imported, warnings, &db, &ui, "connected and imported")
-        })();
-        let status = result.unwrap_or_else(|error| format!("Apple Music connection failed: {error}"));
-        let _ = slint::invoke_from_event_loop(move || {
-            if let Some(ui) = ui.upgrade() { ui.set_provider_connection_status(status.into()); }
-        });
-    });
-}
-
-fn start_apple_music_library_refresh(ui: slint::Weak<MainWindow>, db: Arc<Mutex<LibraryDatabase>>) {
-    std::thread::spawn(move || {
-        let result = (|| -> Result<String, String> {
-            let developer_token = std::env::var("RAPTOR_APPLE_MUSIC_DEVELOPER_TOKEN")
-                .map_err(|_| "Set RAPTOR_APPLE_MUSIC_DEVELOPER_TOKEN before refreshing Apple Music".to_string())?;
-            let user_token = token_store::load_music_user_token()
-                .map_err(|_| "Connect Apple Music before refreshing its library".to_string())?;
-            let (imported, warnings) = fetch_apple_music_library_import(&developer_token, &user_token)?;
-            save_apple_music_library_import(imported, warnings, &db, &ui, "library refreshed")
-        })();
-        let status = result.unwrap_or_else(|error| format!("Apple Music refresh failed: {error}"));
-        let _ = slint::invoke_from_event_loop(move || {
-            if let Some(ui) = ui.upgrade() { ui.set_provider_connection_status(status.into()); }
-        });
-    });
-}
 
 fn normalized_sort_method(value: &str) -> &'static str {
     match value {
@@ -3099,26 +3243,6 @@ fn search_apple_music_artists(query: &str) -> Result<Vec<AudiusArtist>, String> 
     }).collect())
 }
 
-fn musicbrainz_web_url(value: &str) -> Option<String> {
-    let url = reqwest::Url::parse(value).ok()?;
-    let path = url.path();
-    if url.scheme() == "https" && url.host_str() == Some("musicbrainz.org")
-        && url.port_or_known_default() == Some(443)
-        && url.username().is_empty() && url.password().is_none()
-        && (path.starts_with("/artist/") || path.starts_with("/release-group/"))
-    {
-        Uuid::parse_str(path.rsplit('/').next()?).ok()?;
-        Some(url.to_string())
-    } else { None }
-}
-
-fn open_musicbrainz_link(url: &str) -> Result<(), String> {
-    let safe_url = musicbrainz_web_url(url).ok_or_else(|| "MusicBrainz returned an untrusted destination".to_string())?;
-    std::process::Command::new("gio").arg("open").arg(safe_url).spawn()
-        .map_err(|_| "Could not open MusicBrainz in the system browser".to_string())?;
-    Ok(())
-}
-
 fn musicbrainz_search(query: &str, entity: &str) -> Result<serde_json::Value, String> {
     musicbrainz_search_page(query, entity, 0)
 }
@@ -3166,7 +3290,7 @@ fn search_musicbrainz_artists(query: &str) -> Result<Vec<AudiusArtist>, String> 
         Some(AudiusArtist { id: id.into(), name: name.into(),
             handle: if disambiguation.is_empty() { "MusicBrainz".into() } else { format!("MusicBrainz · {disambiguation}") },
             provider: "musicbrainz".into(),
-            external_url: musicbrainz_web_url(&format!("https://musicbrainz.org/artist/{id}")) })
+            external_url: None })
     }).collect())
 }
 
@@ -3255,7 +3379,7 @@ fn parse_musicbrainz_release_groups(payload: &serde_json::Value) -> Result<Vec<A
         Some(AudiusCollection { id: id.into(), title: title.into(),
             creator: if date.is_empty() { creator.into() } else { format!("{creator} · {date}") },
             kind: kind.into(), provider: "musicbrainz".into(),
-            external_url: musicbrainz_web_url(&format!("https://musicbrainz.org/release-group/{id}")) })
+            external_url: None })
     }).collect())
 }
 
@@ -3549,6 +3673,83 @@ fn dedup_key(track: &UnifiedTrack) -> String {
 /// ISRC when both rows carry one, otherwise by title, artist and duration.
 /// The surviving row is the one that plays best, and a track that only
 /// exists on one provider is never dropped.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum SearchScope {
+    All,
+    Artist,
+    Album,
+    Title,
+}
+
+/// Let people narrow a search without a settings screen: `artist:`, `album:`,
+/// `song:` and `track:` prefixes only affect how results are filtered. The
+/// plain text after the prefix is what providers are asked for, so a scoped
+/// search does not send the literal `artist:` text to every API.
+fn split_scoped_query(input: &str) -> (SearchScope, String) {
+    let trimmed = input.trim();
+    let lower = trimmed.to_ascii_lowercase();
+    for (prefix, scope) in [
+        ("artist:", SearchScope::Artist),
+        ("album:", SearchScope::Album),
+        ("song:", SearchScope::Title),
+        ("track:", SearchScope::Title),
+    ] {
+        if lower.starts_with(prefix) {
+            return (scope, trimmed[prefix.len()..].trim().to_string());
+        }
+    }
+    (SearchScope::All, trimmed.to_string())
+}
+
+fn search_relevance_score(track: &UnifiedTrack, needle: &str) -> u8 {
+    let title = track.title.to_lowercase();
+    let artist = track.artists.join(" ").to_lowercase();
+    let album = track.album.as_deref().unwrap_or("").to_lowercase();
+    if title == needle {
+        4
+    } else if artist == needle {
+        3
+    } else if title.starts_with(needle) {
+        2
+    } else if title.contains(needle) || artist.contains(needle) || album.contains(needle) {
+        1
+    } else {
+        0
+    }
+}
+
+/// Rank title/artist matches above loose keyword matches and honour an
+/// explicit field scope. Provider order is preserved for equal scores, so a
+/// broad search still mixes catalogues instead of becoming one-provider-only.
+fn refine_online_results(
+    tracks: Vec<UnifiedTrack>,
+    query: &str,
+    scope: SearchScope,
+) -> Vec<UnifiedTrack> {
+    let needle = query.trim().to_lowercase();
+    if needle.is_empty() {
+        return tracks;
+    }
+    let tokens = needle.split_whitespace().collect::<Vec<_>>();
+    let mut refined = tracks;
+    if scope != SearchScope::All {
+        refined.retain(|track| {
+            let field = match scope {
+                SearchScope::Artist => track.artists.join(" ").to_lowercase(),
+                SearchScope::Album => track.album.as_deref().unwrap_or("").to_lowercase(),
+                SearchScope::Title => track.title.to_lowercase(),
+                SearchScope::All => String::new(),
+            };
+            tokens.iter().all(|token| field.contains(token))
+        });
+    }
+    refined.sort_by(|left, right| {
+        search_relevance_score(right, &needle)
+            .cmp(&search_relevance_score(left, &needle))
+    });
+    refined
+}
+
 fn merge_provider_tracks(lists: Vec<Vec<UnifiedTrack>>) -> Vec<UnifiedTrack> {
     let mut merged: Vec<UnifiedTrack> = Vec::new();
     let mut by_key: HashMap<String, usize> = HashMap::new();
@@ -3649,6 +3850,66 @@ fn search_audius_tracks(query: &str, sort_method: &str) -> Result<Vec<Track>, St
         }
     }
     Ok(tracks)
+}
+
+#[cfg(test)]
+mod discord_rpc_tests {
+    use super::*;
+
+    #[test]
+    fn discord_presence_templates_replace_track_fields() {
+        assert_eq!(
+            render_presence_template("Now playing {title} — {artist}", "Nightcall", "Kavinsky", "Playing"),
+            "Now playing Nightcall — Kavinsky"
+        );
+    }
+
+    #[test]
+    fn discord_presence_template_leaves_unknown_placeholders_untouched() {
+        assert_eq!(
+            render_presence_template("{title} {unknown}", "Track", "Artist", "Playing"),
+            "Track {unknown}"
+        );
+    }
+
+    #[test]
+    fn discord_presence_templates_replace_playback_state() {
+        assert_eq!(
+            render_presence_template("{title} · {status}", "Track", "Artist", "Paused"),
+            "Track · Paused"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn discord_rpc_frames_round_trip_json_payloads() {
+        let (mut writer, mut reader) = UnixStream::pair().unwrap();
+        let payload = serde_json::json!({"evt": "READY"});
+        write_discord_frame(&mut writer, 2, &payload).unwrap();
+        let (opcode, decoded) = read_discord_frame(&mut reader).unwrap();
+        assert_eq!(opcode, 2);
+        assert_eq!(decoded, payload);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn discord_rpc_automatically_answers_ping_during_handshake() {
+        let (mut client, mut server) = UnixStream::pair().unwrap();
+        let server_thread = std::thread::spawn(move || {
+            let ping = serde_json::json!({"nonce": "ping-1"});
+            write_discord_frame(&mut server, 3, &ping).unwrap();
+            let (opcode, pong) = read_discord_frame(&mut server).unwrap();
+            assert_eq!(opcode, 4);
+            assert_eq!(pong, ping);
+            let ready = serde_json::json!({"evt": "READY"});
+            write_discord_frame(&mut server, 2, &ready).unwrap();
+        });
+
+        let (opcode, response) = read_discord_response(&mut client).unwrap();
+        assert_eq!(opcode, 2);
+        assert_eq!(response.get("evt").and_then(serde_json::Value::as_str), Some("READY"));
+        server_thread.join().unwrap();
+    }
 }
 
 #[cfg(test)]
@@ -4156,6 +4417,135 @@ mod audius_search_tests {
     }
 }
 
+/// Play a home-shelf track by appending it to the queue first, so skipping and
+/// the persistent queue continue to work exactly as they do from search.
+fn play_from_home(
+    ui: &MainWindow,
+    player: &Arc<AudioPlayer>,
+    db: &Arc<Mutex<LibraryDatabase>>,
+    track: UnifiedTrack,
+    active_session_token: &Arc<Mutex<Option<Uuid>>>,
+    active_entry: &Arc<Mutex<Option<Uuid>>>,
+) {
+    let entry_id = Uuid::new_v4();
+    {
+        let db_lock = db.lock().unwrap();
+        let _ = db_lock.upsert_unified_track(&track);
+        let mut queue = db_lock.get_queue().unwrap_or_default();
+        queue.push(QueueEntry {
+            queue_entry_id: entry_id,
+            track_id: track.id,
+            position: queue.len() as i32,
+        });
+        let _ = db_lock.save_queue(&queue);
+    }
+    play_track_now(
+        ui,
+        player,
+        db,
+        track,
+        entry_id,
+        Uuid::new_v4(),
+        active_session_token,
+        active_entry,
+    );
+}
+
+/// Resolve and start one track. The transport button and the song menu both
+/// use this path so "Play now" means the same thing everywhere.
+///
+/// YouTube audio is played by the native CPAL player (yt-dlp fetches the
+/// stream), not the separate embedded window. That is what makes a YouTube
+/// result actually play inside Raptor Music instead of appearing to do
+/// nothing. Bandcamp keeps its official embedded player because its terms
+/// require it. Spotify metadata is matched to YouTube audio first, then
+/// handed off to Spotify only when no local match exists.
+fn play_track_now(
+    ui: &MainWindow,
+    player: &Arc<AudioPlayer>,
+    db: &Arc<Mutex<LibraryDatabase>>,
+    track: UnifiedTrack,
+    queue_entry_id: Uuid,
+    session_token: Uuid,
+    active_session_token: &Arc<Mutex<Option<Uuid>>>,
+    active_entry: &Arc<Mutex<Option<Uuid>>>,
+) {
+    let engine_track = unified_track_to_legacy_track(track.clone());
+    let target_source = engine_track.source;
+    let target_id = track.id;
+
+    *active_session_token.lock().unwrap() = Some(session_token);
+    *active_entry.lock().unwrap() = Some(queue_entry_id);
+    ui.set_selected_track_index(-1);
+    ui.set_selected_online_track_index(-1);
+    refresh_queue_list(ui, db);
+    ui.set_player_state_label("Loading".into());
+
+    // A Spotify result is metadata only. Match it to YouTube audio first,
+    // the way Spotube does, and hand off to Spotify only if nothing matches.
+    if track.source == AudioSourceKind::Spotify {
+        if let PlaybackSource::Unknown { raw_type } = &target_source {
+            if let Some(url) = raw_type.strip_prefix("external-handoff:") {
+                if url.starts_with("https://open.spotify.com/track/") {
+                    play_spotify_track_with_youtube_audio(
+                        player,
+                        ui.as_weak(),
+                        track.title.clone(),
+                        track.artists.join(", "),
+                        url.to_owned(),
+                        target_id,
+                        queue_entry_id,
+                        session_token,
+                    );
+                    return;
+                }
+            }
+        }
+    }
+
+    if let PlaybackSource::Unknown { raw_type } = &target_source {
+        if let Some(url) = raw_type.strip_prefix("external-handoff:") {
+            let parsed = match url::Url::parse(url) {
+                Ok(parsed) if parsed.scheme() == "https"
+                    && parsed.host_str() == Some("open.spotify.com")
+                    && parsed.path().starts_with("/track/") => parsed,
+                _ => {
+                    ui.set_player_state_label("Spotify returned an invalid handoff URL".into());
+                    return;
+                }
+            };
+            match std::process::Command::new("gio").arg("open").arg(parsed.as_str()).spawn() {
+                Ok(_) => ui.set_player_state_label("Opened in the official Spotify player".into()),
+                Err(_) => ui.set_player_state_label("Could not open Spotify in the system browser".into()),
+            }
+            *active_session_token.lock().unwrap() = None;
+            *active_entry.lock().unwrap() = Some(queue_entry_id);
+            return;
+        }
+    }
+
+    // Bandcamp playback stays in its official embedded player.
+    if let PlaybackSource::RemoteStream { provider_id, provider_track_id } = &target_source {
+        if provider_id == "bandcamp" {
+            let content_id = format!("https://bandcamp.com/EmbeddedPlayer/track={provider_track_id}/size=large/bgcol=333333/linkcol=0f91ff/tracklist=false/transparent=true/");
+            *active_session_token.lock().unwrap() = None;
+            match embedded_player::open_provider_player("bandcamp", &content_id) {
+                Ok(()) => {
+                    *active_entry.lock().unwrap() = Some(queue_entry_id);
+                    ui.set_player_state_label("Playing in the Bandcamp embedded player".into());
+                }
+                Err(error) => ui.set_player_state_label(format!("Could not open embedded player: {error}").into()),
+            }
+            return;
+        }
+    }
+
+    if let Err(error) = player.play(target_source, target_id, queue_entry_id, session_token) {
+        eprintln!("Playback error: {}", error);
+        ui.set_player_state_label(format!("Playback failed: {}", short_error(&error)).into());
+    }
+}
+
 /// Plays a Spotify metadata result natively through YouTube when a match
 /// can be found, and opens the Spotify page only when it cannot. The
 /// YouTube lookup runs on a worker thread so the UI never waits on it.
@@ -4271,6 +4661,119 @@ fn search_soundcloud_tracks(query: &str) -> Result<Vec<UnifiedTrack>, String> {
     adapter.search(query).map_err(|error| error.to_string())
 }
 
+const RECENT_TRACK_LIMIT: usize = 30;
+const RECENT_PLAYLIST_LIMIT: usize = 8;
+
+fn recent_playlist_ids(db: &LibraryDatabase) -> Vec<Uuid> {
+    db.get_state_value("recent_playlist_ids").ok().flatten()
+        .and_then(|raw| serde_json::from_str::<Vec<String>>(&raw).ok())
+        .map(|ids| ids.iter().filter_map(|id| Uuid::parse_str(id).ok()).collect())
+        .unwrap_or_default()
+}
+
+fn remember_recent_playlist(db: &LibraryDatabase, playlist_id: Uuid) {
+    let mut ids = recent_playlist_ids(db);
+    ids.retain(|id| *id != playlist_id);
+    ids.insert(0, playlist_id);
+    ids.truncate(RECENT_PLAYLIST_LIMIT);
+    if let Ok(encoded) = serde_json::to_string(
+        &ids.iter().map(|id| id.to_string()).collect::<Vec<_>>()
+    ) {
+        let _ = db.set_state_value("recent_playlist_ids", &encoded);
+    }
+}
+
+fn recent_playlists(db: &Arc<Mutex<LibraryDatabase>>) -> Vec<Playlist> {
+    let db_lock = db.lock().unwrap();
+    let playlists = db_lock.get_playlists().unwrap_or_default();
+    recent_playlist_ids(&db_lock).into_iter()
+        .filter_map(|id| playlists.iter().find(|playlist| playlist.id == id).cloned())
+        .collect()
+}
+
+fn recent_track_ids(db: &LibraryDatabase) -> Vec<Uuid> {
+    db.get_state_value("recent_track_ids").ok().flatten()
+        .and_then(|raw| serde_json::from_str::<Vec<String>>(&raw).ok())
+        .map(|ids| ids.iter().filter_map(|id| Uuid::parse_str(id).ok()).collect())
+        .unwrap_or_default()
+}
+
+/// Keep a small, ordered listening history in the existing key/value store so
+/// the home screen can show recently played music without a schema change.
+fn remember_recent_track(db: &LibraryDatabase, track_id: Uuid) {
+    let mut ids = recent_track_ids(db);
+    ids.retain(|id| *id != track_id);
+    ids.insert(0, track_id);
+    ids.truncate(RECENT_TRACK_LIMIT);
+    let encoded = serde_json::to_string(
+        &ids.iter().map(|id| id.to_string()).collect::<Vec<_>>()
+    );
+    if let Ok(encoded) = encoded {
+        let _ = db.set_state_value("recent_track_ids", &encoded);
+    }
+}
+
+fn home_recent_tracks(db: &Arc<Mutex<LibraryDatabase>>) -> Vec<UnifiedTrack> {
+    let db_lock = db.lock().unwrap();
+    let all_tracks = db_lock.get_all_unified_tracks().unwrap_or_default();
+    let mut recent = recent_track_ids(&db_lock).into_iter()
+        .filter_map(|id| all_tracks.iter().find(|track| track.id == id).cloned())
+        .collect::<Vec<_>>();
+    // The shelf shows a handful of rows; keep the stored history longer so
+    // it can grow a full history view later without loading 30 covers here.
+    recent.truncate(8);
+    recent
+}
+
+/// Recommend tracks from the artists the listener already plays, then fill
+/// the shelf with the rest of the library so a new install still has a start.
+fn home_recommended_tracks(db: &Arc<Mutex<LibraryDatabase>>) -> Vec<UnifiedTrack> {
+    let db_lock = db.lock().unwrap();
+    let all_tracks = db_lock.get_all_unified_tracks().unwrap_or_default();
+    let recent_ids = recent_track_ids(&db_lock);
+    let recent_artists = recent_ids.iter()
+        .filter_map(|id| all_tracks.iter().find(|track| track.id == *id))
+        .flat_map(|track| track.artists.iter().map(|artist| artist.to_lowercase()))
+        .collect::<HashSet<_>>();
+
+    let mut recommended = Vec::new();
+    let mut seen = HashSet::new();
+    for track in &all_tracks {
+        if recent_ids.contains(&track.id) {
+            continue;
+        }
+        if track.artists.iter().any(|artist| recent_artists.contains(&artist.to_lowercase()))
+            && seen.insert(track.id) {
+            recommended.push(track.clone());
+        }
+    }
+    for track in &all_tracks {
+        if recommended.len() >= 12 {
+            break;
+        }
+        if recent_ids.contains(&track.id) || !seen.insert(track.id) {
+            continue;
+        }
+        recommended.push(track.clone());
+    }
+    recommended.truncate(12);
+    recommended
+}
+
+fn refresh_home_sections(ui: &MainWindow, db: &Arc<Mutex<LibraryDatabase>>) {
+    let recent = home_recent_tracks(db);
+    let recommended = home_recommended_tracks(db);
+    let recent_rows = unified_tracks_to_slint(&recent);
+    let recommended_rows = unified_tracks_to_slint(&recommended);
+    let recent_playlist_rows = recent_playlists(db).into_iter().map(|playlist| PlaylistData {
+        id: playlist.id.to_string().into(),
+        name: playlist.name.into(),
+    }).collect::<Vec<_>>();
+    ui.set_recent_track_list(slint::ModelRc::new(slint::VecModel::from(recent_rows)));
+    ui.set_recommended_track_list(slint::ModelRc::new(slint::VecModel::from(recommended_rows)));
+    ui.set_recent_playlist_list(slint::ModelRc::new(slint::VecModel::from(recent_playlist_rows)));
+}
+
 fn unified_tracks_to_slint(tracks: &[UnifiedTrack]) -> Vec<TrackData> {
     tracks.iter().map(|track| {
         let duration = track.duration_secs.unwrap_or(0);
@@ -4284,6 +4787,7 @@ fn unified_tracks_to_slint(tracks: &[UnifiedTrack]) -> Vec<TrackData> {
             } else {
                 "—".into()
             },
+            cover: load_track_artwork(track.artwork_url.as_deref()),
         }
     }).collect()
 }
@@ -4297,6 +4801,7 @@ fn tracks_to_slint(tracks: &[Track]) -> Vec<TrackData> {
             artist: track.artist.clone().into(),
             album: track.album.clone().unwrap_or_default().into(),
             duration: format!("{}:{:02}", duration / 60, duration % 60).into(),
+            cover: slint::Image::default(),
         }
     }).collect()
 }
@@ -4320,6 +4825,139 @@ fn refresh_playlist_list(ui: &MainWindow, db: &Arc<Mutex<LibraryDatabase>>) {
         name: playlist.name.into(),
     }).collect::<Vec<_>>();
     ui.set_playlist_list(slint::ModelRc::new(slint::VecModel::from(rows)));
+}
+
+fn track_artwork_cache_path(url: &str, extension: &str) -> Result<PathBuf, String> {
+    let directory = music_data_dir()
+        .map_err(|_| "Could not open the Raptor Music data directory".to_string())?
+        .join("artwork");
+    std::fs::create_dir_all(&directory)
+        .map_err(|_| "Could not create the track-artwork cache".to_string())?;
+    let mut hasher = Sha256::new();
+    hasher.update(url.as_bytes());
+    let digest = hasher.finalize();
+    Ok(directory.join(format!("{digest:x}.{extension}")))
+}
+
+/// Slint picks a decoder from the file extension, so the cache keeps the real
+/// image extension instead of a generic one.
+fn cached_track_artwork_path(url: &str) -> Option<PathBuf> {
+    for extension in ["jpg", "png", "gif", "webp"] {
+        if let Ok(path) = track_artwork_cache_path(url, extension) {
+            if path.exists() {
+                return Some(path);
+            }
+        }
+    }
+    None
+}
+
+/// Track covers come from public provider CDNs. Keep the allowlist narrow so
+/// a provider response can never turn into an arbitrary file download.
+fn is_approved_track_artwork_host(host: &str) -> bool {
+    let host = host.trim_end_matches('.').to_ascii_lowercase();
+    host == "i.scdn.co"
+        || host.ends_with(".scdn.co")
+        || host.ends_with(".spotifycdn.com")
+        || host.ends_with(".mzstatic.com")
+        || host.ends_with(".audius.co")
+        || host.ends_with(".audiususercontent.com")
+        || host.ends_with(".sndcdn.com")
+        || host.ends_with(".ytimg.com")
+        || host.ends_with(".ggpht.com")
+        || host.ends_with(".bcbits.com")
+        || host.ends_with(".jamendo.com")
+        || host.ends_with(".cloudfront.net")
+}
+
+fn cache_track_artwork(url: &str) -> Result<(), String> {
+    let parsed = url::Url::parse(url)
+        .map_err(|_| "Track artwork URL is invalid".to_string())?;
+    if parsed.scheme() != "https" || parsed.port_or_known_default() != Some(443)
+        || !parsed.username().is_empty() || parsed.password().is_some() {
+        return Err("Track artwork must use a public HTTPS URL".into());
+    }
+    if !is_approved_track_artwork_host(parsed.host_str().unwrap_or_default()) {
+        return Err("Track artwork host is not an approved provider CDN".into());
+    }
+    if cached_track_artwork_path(url).is_some() {
+        return Ok(());
+    }
+    let client = reqwest::blocking::Client::builder()
+        .timeout(Duration::from_secs(6))
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+        .map_err(|_| "Could not create the track-artwork connection".to_string())?;
+    let response = client.get(parsed).send()
+        .map_err(|_| "Could not retrieve track artwork".to_string())?;
+    if !response.status().is_success() {
+        return Err("The provider did not return track artwork".into());
+    }
+    if response.content_length().is_some_and(|length| length > 3 * 1024 * 1024) {
+        return Err("Track artwork exceeds the 3 MiB cache limit".into());
+    }
+    let mut limited_response = std::io::Read::take(response, (3 * 1024 * 1024 + 1) as u64);
+    let mut bytes = Vec::new();
+    std::io::Read::read_to_end(&mut limited_response, &mut bytes)
+        .map_err(|_| "Could not read track artwork".to_string())?;
+    if bytes.len() > 3 * 1024 * 1024 {
+        return Err("Track artwork exceeds the 3 MiB cache limit".into());
+    }
+    let extension = if bytes.starts_with(&[0xff, 0xd8, 0xff]) {
+        "jpg"
+    } else if bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
+        "png"
+    } else if bytes.starts_with(b"GIF87a") || bytes.starts_with(b"GIF89a") {
+        "gif"
+    } else if bytes.len() > 12 && &bytes[0..4] == b"RIFF" && &bytes[8..12] == b"WEBP" {
+        "webp"
+    } else {
+        return Err("Provider artwork did not match a supported image format".into());
+    };
+    let destination = track_artwork_cache_path(url, extension)?;
+    let temporary = destination.with_extension(format!("{extension}.{}.tmp", Uuid::new_v4()));
+    std::fs::write(&temporary, &bytes)
+        .map_err(|_| "Could not cache track artwork".to_string())?;
+    std::fs::rename(&temporary, &destination)
+        .map_err(|_| "Could not finalize the track-artwork cache".to_string())?;
+    Ok(())
+}
+
+fn load_track_artwork(url: Option<&str>) -> slint::Image {
+    if let Some(url) = url {
+        if let Some(path) = cached_track_artwork_path(url) {
+            if let Ok(image) = slint::Image::load_from_path(&path) {
+                return image;
+            }
+        }
+    }
+    slint::Image::default()
+}
+
+/// Download missing covers in parallel. Search runs on a worker thread, so
+/// this never blocks the UI. Already-cached images are skipped.
+fn prefetch_track_artwork(tracks: &[UnifiedTrack]) {
+    let urls: Vec<String> = tracks.iter()
+        .filter_map(|track| track.artwork_url.clone())
+        .collect();
+    if urls.is_empty() {
+        return;
+    }
+    let queue = Arc::new(Mutex::new(urls));
+    let mut handles = Vec::new();
+    for _ in 0..4 {
+        let queue = Arc::clone(&queue);
+        handles.push(std::thread::spawn(move || {
+            loop {
+                let url = { queue.lock().unwrap().pop() };
+                let Some(url) = url else { break; };
+                let _ = cache_track_artwork(&url);
+            }
+        }));
+    }
+    for handle in handles {
+        let _ = handle.join();
+    }
 }
 
 fn profile_avatar_cache_path(profile_id: Uuid, extension: &str) -> Result<PathBuf, String> {
@@ -4425,7 +5063,7 @@ fn refresh_imported_profile_list(ui: &MainWindow, db: &Arc<Mutex<LibraryDatabase
 fn refresh_queue_list(ui: &MainWindow, db: &Arc<Mutex<LibraryDatabase>>) {
     let db_lock = db.lock().unwrap();
     let queue_entries = db_lock.get_queue().unwrap_or_default();
-    let all_tracks = db_lock.get_all_tracks().unwrap_or_default();
+    let all_tracks = db_lock.get_all_unified_tracks().unwrap_or_default();
     let mut slint_queue = Vec::new();
     for entry in queue_entries {
         if let Some(t) = all_tracks.iter().find(|tr| tr.id == entry.track_id) {
@@ -4433,9 +5071,10 @@ fn refresh_queue_list(ui: &MainWindow, db: &Arc<Mutex<LibraryDatabase>>) {
             slint_queue.push(TrackData {
                 id: t.id.to_string().into(),
                 title: t.title.clone().into(),
-                artist: t.artist.clone().into(),
+                artist: t.artists.join(", ").into(),
                 album: t.album.clone().unwrap_or_default().into(),
                 duration: format!("{}:{:02}", dur / 60, dur % 60).into(),
+                cover: load_track_artwork(t.artwork_url.as_deref()),
             });
         }
     }
@@ -4553,11 +5192,11 @@ mod local_library_visibility_tests {
     #[test]
     fn discord_presence_templates_replace_track_placeholders() {
         assert_eq!(
-            render_presence_template("Listening to {title}", "Night Drive", "Example Artist"),
+            render_presence_template("Listening to {title}", "Night Drive", "Example Artist", "Playing"),
             "Listening to Night Drive"
         );
         assert_eq!(
-            render_presence_template("by {artist} · {title}", "Night Drive", "Example Artist"),
+            render_presence_template("by {artist} · {title}", "Night Drive", "Example Artist", "Playing"),
             "by Example Artist · Night Drive"
         );
     }
@@ -4628,14 +5267,13 @@ mod apple_music_artist_link_tests {
 mod musicbrainz_catalog_tests {
     use super::*;
     #[test]
-    fn musicbrainz_links_only_allow_official_artist_and_release_group_pages() {
-        let artist = Uuid::new_v4(); let release = Uuid::new_v4();
-        assert!(musicbrainz_web_url(&format!("https://musicbrainz.org/artist/{artist}")).is_some());
-        assert!(musicbrainz_web_url(&format!("https://musicbrainz.org/release-group/{release}")).is_some());
-        assert!(musicbrainz_web_url(&format!("http://musicbrainz.org/artist/{artist}")).is_none());
-        assert!(musicbrainz_web_url(&format!("https://musicbrainz.org.attacker.invalid/artist/{artist}")).is_none());
-        assert!(musicbrainz_web_url("https://musicbrainz.org/artist/not-a-uuid").is_none());
-        assert!(musicbrainz_web_url(&format!("https://user:pass@musicbrainz.org/artist/{artist}")).is_none());
+    fn musicbrainz_artist_results_have_no_external_destination() {
+        let id = Uuid::new_v4().to_string();
+        let payload = serde_json::json!({"artists":[{"id":id,"name":"In-App Artist"}]});
+        let artists = parse_musicbrainz_artists(&payload).unwrap();
+        assert_eq!(artists.len(), 1);
+        assert_eq!(artists[0].name, "In-App Artist");
+        assert!(artists[0].external_url.is_none());
     }
     #[test]
     fn musicbrainz_release_groups_are_metadata_only_collection_rows() {
@@ -4645,7 +5283,7 @@ mod musicbrainz_catalog_tests {
         let rows = parse_musicbrainz_release_groups(&payload).unwrap();
         assert_eq!(rows.len(),1); assert_eq!(rows[0].title,"Independent EP");
         assert_eq!(rows[0].provider,"musicbrainz"); assert_eq!(rows[0].kind,"EP");
-        assert!(rows[0].external_url.is_some());
+        assert!(rows[0].external_url.is_none());
     }
 
     #[test]
@@ -4739,3 +5377,31 @@ mod apple_music_pagination_tests {
 
 }
 
+#[cfg(test)]
+mod search_scope_tests {
+    use super::*;
+
+    #[test]
+    fn scoped_search_prefixes_update_the_field_and_drop_the_prefix() {
+        assert_eq!(
+            split_scoped_query("artist: Radiohead"),
+            (SearchScope::Artist, "Radiohead".to_string())
+        );
+        assert_eq!(
+            split_scoped_query("album: In Rainbows"),
+            (SearchScope::Album, "In Rainbows".to_string())
+        );
+        assert_eq!(
+            split_scoped_query("song: Weird Fishes"),
+            (SearchScope::Title, "Weird Fishes".to_string())
+        );
+        assert_eq!(
+            split_scoped_query("track: Weird Fishes"),
+            (SearchScope::Title, "Weird Fishes".to_string())
+        );
+        assert_eq!(
+            split_scoped_query("Radiohead"),
+            (SearchScope::All, "Radiohead".to_string())
+        );
+    }
+}
