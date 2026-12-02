@@ -1467,6 +1467,11 @@ assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'di
 assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'Could not start Discord RPC handshake at {}'
 
 echo "=== Checking Discord Rich Presence setup shortcut ==="
+echo "=== Checking song options fit and play-now queue refresh ==="
+assert_contains files/scripts/raptor-music/crates/raptor-desktop/ui/main.slint 'parent.width < 444px ? parent.width - 24px : 420px'
+assert_contains files/scripts/raptor-music/crates/raptor-desktop/ui/main.slint 'parent.height < 584px ? parent.height - 24px : 560px'
+assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'refresh_queue_list(&ui, &db_for_track_menu)'
+
 assert_contains files/scripts/raptor-music/crates/raptor-desktop/ui/main.slint 'Open Discord Developer Portal'
 assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'discord_developer_portal'
 assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'https://discord.com/developers/applications'
