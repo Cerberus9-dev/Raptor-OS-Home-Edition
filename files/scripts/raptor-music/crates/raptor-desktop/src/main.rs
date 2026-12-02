@@ -1515,6 +1515,18 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         };
         let Some(track) = track else { return; };
 
+        if action == "artist" || action == "album" {
+            let query = if action == "artist" { track.artist.clone() } else { track.album.clone() };
+            if query.trim().is_empty() {
+                ui.set_player_state_label("No artist or album metadata is available for this track".into());
+                return;
+            }
+            ui.set_active_view("discover".into());
+            ui.set_search_query(query.clone().into());
+            ui.invoke_search_changed(query.into());
+            return;
+        }
+
         if action == "play" {
             // Play now must work even when an online result cannot be saved.
             let entry_id = Uuid::new_v4();
