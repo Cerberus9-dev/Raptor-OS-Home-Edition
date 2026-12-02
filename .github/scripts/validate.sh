@@ -1443,6 +1443,9 @@ assert_contains README.md "raptor-os-xfce"
 echo "Raptor OS (Xfce) checks passed."
 
 echo "=== Checking Raptor Music playback diagnostics and queue progression ==="
+assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'track.artists.join(", ")'
+assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'track.album.clone().unwrap_or_default()'
+assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'if let Some(ui) = ui_weak.upgrade()'
 assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'Use the same routing as one-tap playback'
 assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'play_track_now('
 assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'manual_stopped_for_poll.store(false, Ordering::Release)'
