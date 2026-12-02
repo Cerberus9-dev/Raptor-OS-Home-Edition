@@ -1916,7 +1916,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                         current_presence_title = title.clone();
                         current_presence_artist = artist.clone();
                         update_discord_from_database(
-                            &db_for_poll, &discord_for_poll,
+                            &db_for_poll, &discord_for_poll, &ui_handle_poll,
                             &current_presence_title, &current_presence_artist, "Playing",
                         );
 
@@ -1935,7 +1935,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                     }
                     PlayerEvent::Paused { session_token } => {
                         if Some(session_token) != *session_token_for_poll.lock().unwrap() { continue; }
-                        update_discord_from_database(&db_for_poll, &discord_for_poll, &current_presence_title, &current_presence_artist, "Paused");
+                        update_discord_from_database(&db_for_poll, &discord_for_poll, &ui_handle_poll, &current_presence_title, &current_presence_artist, "Paused");
                         let ui_weak = ui_handle_poll.clone();
                         let _ = slint::invoke_from_event_loop(move || {
                             if let Some(ui) = ui_weak.upgrade() {
@@ -1945,7 +1945,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                     }
                     PlayerEvent::Resumed { session_token } => {
                         if Some(session_token) != *session_token_for_poll.lock().unwrap() { continue; }
-                        update_discord_from_database(&db_for_poll, &discord_for_poll, &current_presence_title, &current_presence_artist, "Playing");
+                        update_discord_from_database(&db_for_poll, &discord_for_poll, &ui_handle_poll, &current_presence_title, &current_presence_artist, "Playing");
                         let ui_weak = ui_handle_poll.clone();
                         let _ = slint::invoke_from_event_loop(move || {
                             if let Some(ui) = ui_weak.upgrade() {
@@ -2295,6 +2295,7 @@ fn clear_discord_presence(_connection: &mut Option<DiscordConnection>) {}
 fn update_discord_from_database(
     db: &Arc<Mutex<LibraryDatabase>>,
     connection: &Arc<Mutex<Option<DiscordConnection>>>,
+    ui: &slint::Weak<MainWindow>,
     title: &str,
     artist: &str,
     playback_state: &str,
@@ -2308,13 +2309,24 @@ fn update_discord_from_database(
     drop(db_lock);
 
     let mut connection = connection.lock().unwrap();
-    if enabled {
-        if let Err(error) = send_discord_presence(&mut connection, &client_id, &details, &state, &custom_phrase, title, artist, playback_state) {
-            eprintln!("Raptor Music Discord Rich Presence: {error}");
+    let status = if enabled {
+        match send_discord_presence(&mut connection, &client_id, &details, &state, &custom_phrase, title, artist, playback_state) {
+            Ok(()) => "Connected to a compatible Discord client.".to_string(),
+            Err(error) => {
+                eprintln!("Raptor Music Discord Rich Presence: {error}");
+                format!("Rich Presence is waiting: {error}")
+            }
         }
     } else {
         clear_discord_presence(&mut connection);
-    }
+        "Rich Presence is off.".to_string()
+    };
+    let ui_weak = ui.clone();
+    let _ = slint::invoke_from_event_loop(move || {
+        if let Some(ui) = ui_weak.upgrade() {
+            ui.set_discord_presence_status(status.into());
+        }
+    });
 }
 
 fn audius_flag(value: &serde_json::Value, key: &str, default: bool) -> bool {
