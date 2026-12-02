@@ -6,6 +6,7 @@
 - Songs actually play when you click them. YouTube results now go through the built-in player instead of a separate embedded window, queue rows play on the first click, and a search result stays playable even if saving it to the local library fails.
 - The song menu is a centered popup now, so it always fits on screen and no longer pushes the queue around. It has Play now, Play next, Add to queue, Find artist, Find album, and Save to library.
 - The queue sidebar now has a Clear queue action. Clearing it stops the active queue item and resets the selected and playing positions.
+- The Add to queue button now resolves tracks through the unified library, so imported and provider-backed tracks work the same way as local tracks.
 - Online results show cover art. Covers are cached locally in `~/.local/share/raptor-music/artwork`, and the app still works offline when a cover is not cached.
 - MusicBrainz results no longer open a browser. MusicBrainz is metadata-only, so its releases and artist entries were removed from the playable search results instead of sending you to its website.
 - The home screen has Recently played and Recommended for you shelves. Listening history stays on the machine and is stored with the local library.
