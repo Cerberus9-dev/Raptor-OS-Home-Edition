@@ -94,6 +94,7 @@ export component MainWindow inherits Window {
     callback add_to_playlist_clicked();
     callback load_playlist_clicked();
     callback remove_queue_clicked();
+    callback clear_queue_clicked();
     callback add_to_queue_clicked();
     callback track_menu_action(int, string, string, int);
     callback skip_backward_clicked();
@@ -1099,6 +1100,11 @@ export component MainWindow inherits Window {
                         text: "Remove from queue";
                         enabled: root.selected_queue_index >= 0;
                         clicked => { root.remove_queue_clicked(); }
+                    }
+                    Button {
+                        text: "Clear queue";
+                        enabled: root.queue_list.length > 0;
+                        clicked => { root.clear_queue_clicked(); }
                     }
                 }
             }
