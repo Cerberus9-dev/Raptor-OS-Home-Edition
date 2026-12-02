@@ -1,5 +1,22 @@
 # Changelog
 
+## [Unreleased]
+
+### Raptor Music
+- Songs actually play when you click them. YouTube results now go through the built-in player instead of a separate embedded window, queue rows play on the first click, and a search result stays playable even if saving it to the local library fails.
+- The song menu is a centered popup now, so it always fits on screen and no longer pushes the queue around. It has Play now, Add to queue, and Save to playlist.
+- Online results show cover art. Covers are cached locally in `~/.local/share/raptor-music/artwork`, and the app still works offline when a cover is not cached.
+- MusicBrainz results no longer open a browser. MusicBrainz is metadata-only, so its releases and artist entries were removed from the playable search results instead of sending you to its website.
+- The home screen has Recently played and Recommended for you shelves. Listening history stays on the machine and is stored with the local library.
+- Search is more specific: title and artist matches rank above loose keyword matches, and `artist:`, `album:`, `song:` and `track:` prefixes narrow a search to that field.
+- Account connections moved into Imported profiles, where Spotify, Apple Music, YouTube, and TIDAL sign-in also imports the account's playlists and saved music. The separate Open Audius and Open Jamendo buttons in Settings are gone.
+
+### Raptor Update Manager
+- Added a What's New button. When an update is waiting, it shows the pending system version and commit, the package changes from `rpm-ostree db diff`, and the Flatpak apps with newer builds, without downloading or installing anything until you confirm.
+
+### Raptor OS (Xfce)
+- Fixed the Xfce image build by patching `akmodsbuild`'s root guard during the image build, before NVIDIA 470's akmod runs. The installed system is unchanged.
+
 ## [v3.0.0] - 2026-11-12
 
 Raptor OS v3.0.0 updates the desktop apps, gaming and Windows compatibility, hardware recovery, performance defaults, first-run setup, and image build.

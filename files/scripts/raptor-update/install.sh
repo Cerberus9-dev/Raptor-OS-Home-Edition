@@ -779,6 +779,111 @@ def check_flatpak_updates():
     return False, 0, "Flatpak apps are up to date."
 
 
+def gather_whats_new():
+    """Collect the exact changes an available update would install.
+
+    This runs on a worker thread and only reads metadata: `upgrade --check`
+    reports the pending version/commit, `db diff` lists the package changes
+    for that commit, and Flatpak's remote listing names the apps with newer
+    builds. Nothing here stages or downloads an update.
+    """
+    sections = []
+    try:
+        check = subprocess.run(
+            ["rpm-ostree", "upgrade", "--check"],
+            capture_output=True, text=True, timeout=90,
+        )
+        check_output = ANSI_ESCAPE.sub("", (check.stdout or "") + "\n" + (check.stderr or "")).strip()
+    except subprocess.TimeoutExpired:
+        check_output = ""
+        sections.append("System update\n  The update check timed out; try Check Again.")
+    except FileNotFoundError:
+        check_output = ""
+        sections.append("System update\n  rpm-ostree is not installed on this system.")
+    except Exception as exc:
+        check_output = ""
+        sections.append(f"System update\n  Could not read update details: {exc}")
+
+    if check_output:
+        version = re.search(r"AvailableUpdate:\s*\n\s*Version:\s*(\S+)", check_output)
+        commit = re.search(r"Commit:\s*([0-9a-fA-F]{6,64})", check_output)
+        system_lines = ["System update"]
+        if version:
+            system_lines.append(f"  Version: {version.group(1)}")
+        if commit:
+            system_lines.append(f"  Commit: {commit.group(1)}")
+        diff_text = ""
+        diff_args = ["rpm-ostree", "db", "diff"]
+        if commit:
+            diff_args.append(commit.group(1))
+        try:
+            diff = subprocess.run(
+                diff_args, capture_output=True, text=True, timeout=120,
+            )
+            diff_text = ANSI_ESCAPE.sub("", (diff.stdout or "") + "\n" + (diff.stderr or "")).strip()
+            if diff.returncode != 0 and not diff_text:
+                diff_text = f"(db diff exited {diff.returncode})"
+        except subprocess.TimeoutExpired:
+            diff_text = "(Package diff timed out.)"
+        except Exception as exc:
+            diff_text = f"(Could not read package diff: {exc})"
+        if not diff_text or diff_text.startswith("(") or diff_text.startswith("error:"):
+            # The pending commit is not always in the local object store yet.
+            # `upgrade --preview` shows the same diff from the remote summary
+            # and never downloads or stages anything.
+            try:
+                preview = subprocess.run(
+                    ["rpm-ostree", "upgrade", "--preview"],
+                    capture_output=True, text=True, timeout=120,
+                )
+                preview_text = ANSI_ESCAPE.sub(
+                    "", (preview.stdout or "") + "\n" + (preview.stderr or "")).strip()
+                if preview_text:
+                    diff_text = preview_text
+            except subprocess.TimeoutExpired:
+                pass
+            except Exception:
+                pass
+        if diff_text:
+            if len(diff_text) > 16000:
+                diff_text = diff_text[:16000] + "\n… (truncated)"
+            system_lines.append("")
+            system_lines.append("Changed packages:")
+            system_lines.append(diff_text)
+        else:
+            system_lines.append("")
+            system_lines.append("No package-level changes were reported.")
+        sections.append("\n".join(system_lines))
+
+    flatpak_lines = []
+    if _have("flatpak"):
+        for scope in ("--system", "--user"):
+            try:
+                result = subprocess.run(
+                    ["flatpak", "remote-ls", "--updates",
+                     "--columns=application,version,origin", scope],
+                    capture_output=True, text=True, timeout=30,
+                )
+                output = ANSI_ESCAPE.sub("", result.stdout or "").strip()
+                if output:
+                    flatpak_lines.append(f"{scope[2:].title()} Flatpaks:")
+                    flatpak_lines.append(output)
+                elif result.returncode != 0:
+                    detail = (result.stderr or result.stdout or "").strip()
+                    flatpak_lines.append(f"{scope[2:].title()} Flatpaks: {detail or 'check failed'}")
+            except subprocess.TimeoutExpired:
+                flatpak_lines.append(f"{scope[2:].title()} Flatpaks: check timed out")
+            except Exception as exc:
+                flatpak_lines.append(f"{scope[2:].title()} Flatpaks: {exc}")
+    else:
+        flatpak_lines.append("Flatpaks are not installed on this system.")
+    sections.append("Flatpak updates\n" + ("\n".join(flatpak_lines) if flatpak_lines
+                                           else "  No Flatpak updates are waiting."))
+
+    text = "\n\n".join(section for section in sections if section.strip())
+    return text or "No update details are available yet. Run Check Again first."
+
+
 def _have(binary):
     """True if `binary` is on PATH."""
     return shutil.which(binary) is not None
@@ -1154,6 +1259,15 @@ class RaptorUpdateWindow(Adw.ApplicationWindow):
         self.check_btn.connect("clicked", self.on_check_clicked)
         btn_box.append(self.check_btn)
 
+        # Lazily fetches the pending package/app diff only when opened, so
+        # the normal check stays fast. Enabled only when an update exists.
+        self.whats_new_btn = Gtk.Button(label="What's New")
+        self.whats_new_btn.add_css_class("pill")
+        self.whats_new_btn.set_sensitive(False)
+        self.whats_new_btn.set_tooltip_text("See the exact packages and apps this update will change")
+        self.whats_new_btn.connect("clicked", self.on_whats_new_clicked)
+        btn_box.append(self.whats_new_btn)
+
         self.update_btn = Gtk.Button(label="Update & Reboot")
         self.update_btn.add_css_class("suggested-action")
         self.update_btn.add_css_class("pill")
@@ -1292,6 +1406,7 @@ class RaptorUpdateWindow(Adw.ApplicationWindow):
     def on_check_clicked(self, btn):
         self.check_btn.set_sensitive(False)
         self.update_btn.set_sensitive(False)
+        self.whats_new_btn.set_sensitive(False)
         self.check_spinner.start()
         self.flatpak_spinner.start()
         self._set_row_status(self.status_row, self.status_icon,
@@ -1385,6 +1500,7 @@ class RaptorUpdateWindow(Adw.ApplicationWindow):
             self.banner_icon.set_from_icon_name("emblem-ok-symbolic")
 
         self.update_btn.set_sensitive(any_update)
+        self.whats_new_btn.set_sensitive(any_update)
         if self._reboot_pending:
             # An update is already staged and waiting for a reboot; the
             # button reboots instead of re-running the whole update.
@@ -1403,6 +1519,66 @@ class RaptorUpdateWindow(Adw.ApplicationWindow):
     # Keep old name as alias for any other callers
     def _set_status(self, subtitle, icon_name, css):
         self._set_row_status(self.status_row, self.status_icon, subtitle, icon_name, css)
+
+    # ── What's new ────────────────────────────────────────────────────────────
+
+    def on_whats_new_clicked(self, btn):
+        if self._update_running:
+            return
+        self.whats_new_btn.set_sensitive(False)
+        self.whats_new_btn.set_label("Loading details…")
+        threading.Thread(target=self._load_whats_new, daemon=True).start()
+
+    def _load_whats_new(self):
+        text = gather_whats_new()
+        GLib.idle_add(self._show_whats_new, text)
+
+    def _show_whats_new(self, text):
+        if self._destroyed:
+            return
+        self.whats_new_btn.set_label("What's New")
+        self.whats_new_btn.set_sensitive(
+            self._ostree_has_update or self._flatpak_has_update)
+
+        view = Gtk.TextView()
+        view.set_editable(False)
+        view.set_cursor_visible(False)
+        view.set_wrap_mode(Gtk.WrapMode.WORD_CHAR)
+        view.set_margin_top(10)
+        view.set_margin_bottom(10)
+        view.set_margin_start(10)
+        view.set_margin_end(10)
+        view.add_css_class("monospace")
+        view.get_buffer().set_text(text)
+
+        scroller = Gtk.ScrolledWindow()
+        scroller.set_policy(Gtk.PolicyType.AUTOMATIC, Gtk.PolicyType.AUTOMATIC)
+        scroller.set_min_content_height(340)
+        scroller.set_min_content_width(560)
+        scroller.add_css_class("card")
+        scroller.set_child(view)
+
+        try:
+            dialog = Adw.AlertDialog(
+                heading="What's new in this update",
+                body="These are the packages and apps waiting to be installed.",
+            )
+            dialog.add_response("close", "Close")
+            dialog.set_default_response("close")
+            dialog.set_extra_child(scroller)
+            dialog.present(self)
+        except (AttributeError, TypeError):
+            dialog = Adw.MessageDialog(
+                transient_for=self,
+                heading="What's new in this update",
+                body="These are the packages and apps waiting to be installed.",
+            )
+            dialog.add_response("close", "Close")
+            dialog.set_default_response("close")
+            if hasattr(dialog, "set_extra_child"):
+                dialog.set_extra_child(scroller)
+            dialog.connect("response", lambda d, _r: d.close())
+            dialog.present()
 
     # ── Update + reboot ───────────────────────────────────────────────────────
 
@@ -1461,6 +1637,7 @@ class RaptorUpdateWindow(Adw.ApplicationWindow):
         self._reboot_cancelled = False
         self.update_btn.set_sensitive(False)
         self.check_btn.set_sensitive(False)
+        self.whats_new_btn.set_sensitive(False)
         self.update_spinner.start()
         self.log_group.set_visible(True)
         self.log_buffer.set_text("")

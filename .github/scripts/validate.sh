@@ -207,7 +207,8 @@ assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs "me
 assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs "on_open_external_service_clicked"
 assert_contains files/scripts/raptor-music/crates/raptor-desktop/ui/main.slint "Open TIDAL"
 assert_contains files/scripts/raptor-music/crates/raptor-desktop/ui/main.slint "Open YouTube Music"
-assert_contains files/scripts/raptor-music/crates/raptor-desktop/ui/main.slint "Open Jamendo"
+assert_not_contains files/scripts/raptor-music/crates/raptor-desktop/ui/main.slint "Open Jamendo"
+assert_not_contains files/scripts/raptor-music/crates/raptor-desktop/ui/main.slint "Open Audius"
 assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs "creativecommons.org"
 assert_contains files/scripts/raptor-music/crates/raptor-desktop/ui/main.slint "Jamendo and Apple Music keep their provider-authorized playback limits"
 
