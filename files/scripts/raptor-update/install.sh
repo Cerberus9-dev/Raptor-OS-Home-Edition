@@ -492,10 +492,8 @@ REBOOT_COUNTDOWN_SECS = 30
 # slow or dead remote cannot stall the check forever.
 LIVE_CHECK_SECS = 60
 # Keep a bounded local record of completed and failed update transactions.
-UPDATE_HISTORY_DIR = os.path.join(
-    os.environ.get("XDG_STATE_HOME", os.path.expanduser("~/.local/state")),
-    "raptor-update",
-)
+UPDATE_STATE_HOME = os.environ.get("XDG_STATE_HOME") or os.path.expanduser("~/.local/state")
+UPDATE_HISTORY_DIR = os.path.join(UPDATE_STATE_HOME, "raptor-update")
 UPDATE_HISTORY_FILE = os.path.join(UPDATE_HISTORY_DIR, "history.log")
 UPDATE_HISTORY_MAX_BYTES = 512 * 1024
 UPDATE_HISTORY_MAX_ENTRY_CHARS = 128 * 1024
