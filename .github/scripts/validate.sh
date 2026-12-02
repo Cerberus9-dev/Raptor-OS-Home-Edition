@@ -1539,3 +1539,8 @@ driver = recipe.index("\n      - akmod-nvidia-470xx", patch)
 restore = recipe.index("\n      - raptor-build-akmods/restore.sh", driver)
 assert patch < driver < restore, "temporary akmodsbuild patch must be restored after the driver transaction"
 PY
+echo "=== Checking Discord RPC connection status feedback ==="
+assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'ui: &slint::Weak<MainWindow>'
+assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'Rich Presence is waiting: {error}'
+assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'Connected to a compatible Discord client.'
+assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'ui.set_discord_presence_status(status.into())'
