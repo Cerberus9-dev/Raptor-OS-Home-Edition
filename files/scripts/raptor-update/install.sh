@@ -523,17 +523,26 @@ def append_update_history(outcome, details):
     details = (details or "").strip()
     if len(details) > UPDATE_HISTORY_MAX_ENTRY_CHARS:
         details = "… earlier output truncated …\n" + details[-UPDATE_HISTORY_MAX_ENTRY_CHARS:]
-    entry = f"=== {timestamp} · {outcome} ===\n{details or '(No command output was captured.)'}\n\n"
+    entry_prefix = f"=== {timestamp} · {outcome} ===\n".encode("utf-8")
+    entry_suffix = b"\n\n"
+    max_detail_bytes = max(0, UPDATE_HISTORY_MAX_BYTES - len(entry_prefix) - len(entry_suffix))
+    detail_bytes = (details or "(No command output was captured.)").encode("utf-8")
+    if len(detail_bytes) > max_detail_bytes:
+        marker = "… earlier output truncated …\n".encode("utf-8")
+        available = max(0, max_detail_bytes - len(marker))
+        tail = detail_bytes[-available:] if available else b""
+        detail_bytes = marker[:max_detail_bytes] + tail
+    entry_bytes = entry_prefix + detail_bytes + entry_suffix
     temporary = UPDATE_HISTORY_FILE + ".tmp"
     try:
         os.makedirs(UPDATE_HISTORY_DIR, mode=0o700, exist_ok=True)
         try:
             with open(UPDATE_HISTORY_FILE, "rb") as current:
                 current.seek(max(0, os.path.getsize(UPDATE_HISTORY_FILE) - UPDATE_HISTORY_MAX_BYTES))
-                previous = current.read().decode("utf-8", errors="replace")
+                previous_bytes = current.read()
         except FileNotFoundError:
-            previous = ""
-        combined_bytes = (previous + entry).encode("utf-8")[-UPDATE_HISTORY_MAX_BYTES:]
+            previous_bytes = b""
+        combined_bytes = (previous_bytes + entry_bytes)[-UPDATE_HISTORY_MAX_BYTES:]
         combined = combined_bytes.decode("utf-8", errors="ignore")
         descriptor = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
         with os.fdopen(descriptor, "w", encoding="utf-8") as history:
