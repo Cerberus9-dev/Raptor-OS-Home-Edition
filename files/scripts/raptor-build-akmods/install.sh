@@ -30,7 +30,7 @@ if [ ! -f "$AKMODSBUILD" ]; then
 fi
 
 if grep -q '\[\[ -w /var \]\]' "$AKMODSBUILD"; then
-    cp -p "$AKMODSBUILD" "$AKMODSBUILD.raptor-orig"
+    cp -p "$AKMODSBUILD" /usr/sbin/akmodsbuild.raptor-orig
     # Remove the whole guard block (the if line through its closing fi).
     sed -i '/if \[\[ -w \/var \]\] ; then/,/^[[:space:]]*fi$/d' "$AKMODSBUILD"
     if grep -q '\[\[ -w /var \]\]' "$AKMODSBUILD"; then
