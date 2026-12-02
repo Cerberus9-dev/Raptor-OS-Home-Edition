@@ -3277,23 +3277,31 @@ fn musicbrainz_search_page(
         .json().map_err(|error| format!("MusicBrainz {entity} response was unreadable: {error}"))
 }
 
+fn parse_musicbrainz_artists(payload: &serde_json::Value) -> Result<Vec<AudiusArtist>, String> {
+    let rows = payload.get("artists").and_then(serde_json::Value::as_array)
+        .ok_or_else(|| "MusicBrainz returned an unexpected artist response".to_string())?;
+    let mut seen = HashSet::new();
+    Ok(rows.iter().filter_map(|row| {
+        let id = row.get("id")?.as_str()?;
+        if Uuid::parse_str(id).is_err() || !seen.insert(id.to_string()) { return None; }
+        let name = row.get("name")?.as_str()?.trim();
+        if name.is_empty() { return None; }
+        let disambiguation = row.get("disambiguation").and_then(serde_json::Value::as_str).unwrap_or("").trim();
+        Some(AudiusArtist {
+            id: id.into(),
+            name: name.into(),
+            handle: if disambiguation.is_empty() { "MusicBrainz".into() } else { format!("MusicBrainz · {disambiguation}") },
+            provider: "musicbrainz".into(),
+            external_url: None,
+        })
+    }).collect())
+}
+
 fn search_musicbrainz_artists(query: &str) -> Result<Vec<AudiusArtist>, String> {
     let query = query.trim();
     if query.len() < 2 { return Ok(Vec::new()); }
     let payload = musicbrainz_search(&format!("artist:{query}"), "artist")?;
-    let rows = payload.get("artists").and_then(serde_json::Value::as_array)
-        .ok_or_else(|| "MusicBrainz returned an unexpected artist response".to_string())?;
-    Ok(rows.iter().filter_map(|row| {
-        let id = row.get("id")?.as_str()?;
-        Uuid::parse_str(id).ok()?;
-        let name = row.get("name")?.as_str()?.trim();
-        if name.is_empty() { return None; }
-        let disambiguation = row.get("disambiguation").and_then(serde_json::Value::as_str).unwrap_or("");
-        Some(AudiusArtist { id: id.into(), name: name.into(),
-            handle: if disambiguation.is_empty() { "MusicBrainz".into() } else { format!("MusicBrainz · {disambiguation}") },
-            provider: "musicbrainz".into(),
-            external_url: None })
-    }).collect())
+    parse_musicbrainz_artists(&payload)
 }
 
 fn musicbrainz_artist_discography(artist: &AudiusArtist) -> Result<Vec<AudiusCollection>, String> {
