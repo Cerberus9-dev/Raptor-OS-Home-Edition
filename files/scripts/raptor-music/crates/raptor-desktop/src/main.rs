@@ -2053,6 +2053,24 @@ fn write_discord_frame(stream: &mut UnixStream, opcode: u32, payload: &serde_jso
 }
 
 #[cfg(unix)]
+fn read_discord_frame(stream: &mut UnixStream) -> Result<(u32, serde_json::Value), String> {
+    let mut header = [0u8; 8];
+    stream.read_exact(&mut header)
+        .map_err(|error| format!("Discord RPC response was not received: {error}"))?;
+    let opcode = u32::from_le_bytes([header[0], header[1], header[2], header[3]]);
+    let length = u32::from_le_bytes([header[4], header[5], header[6], header[7]]) as usize;
+    if length == 0 || length > 64 * 1024 {
+        return Err("Discord RPC response had an invalid payload size".into());
+    }
+    let mut bytes = vec![0u8; length];
+    stream.read_exact(&mut bytes)
+        .map_err(|error| format!("Discord RPC response was incomplete: {error}"))?;
+    let payload = serde_json::from_slice(&bytes)
+        .map_err(|_| "Discord RPC returned invalid JSON".to_string())?;
+    Ok((opcode, payload))
+}
+
+#[cfg(unix)]
 fn append_discord_socket_candidates(candidates: &mut Vec<PathBuf>, root: &Path) {
     // Native installs expose the socket directly in the runtime directory.
     // Flatpak clients commonly place it inside their application runtime dir.
@@ -2070,6 +2088,20 @@ fn append_discord_socket_candidates(candidates: &mut Vec<PathBuf>, root: &Path) 
         for client_id in CLIENT_IDS {
             let nested = root.join("app").join(client_id).join(&socket);
             if !candidates.contains(&nested) { candidates.push(nested); }
+        }
+    }
+
+    // Discover other Flatpak-packaged Discord-compatible clients without
+    // hard-coding their application IDs (Vesktop forks, Equibop, ArmCord, etc.).
+    let app_root = root.join("app");
+    if let Ok(apps) = std::fs::read_dir(app_root) {
+        for app in apps.flatten() {
+            for index in 0..10 {
+                let socket = app.path().join(format!("discord-ipc-{index}"));
+                if !candidates.contains(&socket) {
+                    candidates.push(socket);
+                }
+            }
         }
     }
 }
@@ -2101,22 +2133,18 @@ fn connect_discord_rpc(client_id: &str) -> Result<DiscordConnection, String> {
                 stream.set_write_timeout(Some(Duration::from_secs(2))).ok();
                 let handshake = serde_json::json!({"v": 1, "client_id": client_id});
                 write_discord_frame(&mut stream, 0, &handshake)?;
-                let mut header = [0u8; 8];
-                if let Err(error) = stream.read_exact(&mut header) {
-                    last_error = Some(error.to_string());
-                    continue;
+                match read_discord_frame(&mut stream) {
+                    Ok((2, response)) if response.get("evt").and_then(serde_json::Value::as_str) == Some("READY") => {
+                        return Ok(DiscordConnection { client_id: client_id.to_string(), stream });
+                    }
+                    Ok((_, response)) => {
+                        last_error = Some(format!(
+                            "Discord-compatible client did not send READY: {}",
+                            response.get("evt").and_then(serde_json::Value::as_str).unwrap_or("unknown response")
+                        ));
+                    }
+                    Err(error) => last_error = Some(error),
                 }
-                let length = u32::from_le_bytes([header[4], header[5], header[6], header[7]]) as usize;
-                if length > 64 * 1024 {
-                    last_error = Some("Discord RPC handshake response was unexpectedly large".into());
-                    continue;
-                }
-                let mut response = vec![0u8; length];
-                if let Err(error) = stream.read_exact(&mut response) {
-                    last_error = Some(error.to_string());
-                    continue;
-                }
-                return Ok(DiscordConnection { client_id: client_id.to_string(), stream });
             }
             Err(error) => last_error = Some(error.to_string()),
         }
@@ -2159,13 +2187,29 @@ fn send_discord_presence(
         "state": state.chars().take(128).collect::<String>(),
         "instance": false
     });
+    let nonce = Uuid::new_v4().to_string();
     let payload = serde_json::json!({
         "cmd": "SET_ACTIVITY",
         "args": { "pid": std::process::id(), "activity": activity },
-        "nonce": Uuid::new_v4().to_string()
+        "nonce": nonce
     });
     let current = connection.as_mut().expect("Discord connection was initialized");
-    if let Err(error) = write_discord_frame(&mut current.stream, 1, &payload) {
+    let result = write_discord_frame(&mut current.stream, 1, &payload)
+        .and_then(|()| read_discord_frame(&mut current.stream))
+        .and_then(|(opcode, response)| {
+            if opcode != 1 || response.get("nonce").and_then(serde_json::Value::as_str) != Some(nonce.as_str()) {
+                return Err("Discord RPC acknowledgement did not match the activity update".into());
+            }
+            if response.get("evt").and_then(serde_json::Value::as_str) == Some("ERROR") {
+                let message = response.get("data")
+                    .and_then(|data| data.get("message"))
+                    .and_then(serde_json::Value::as_str)
+                    .unwrap_or("The client rejected the activity");
+                return Err(format!("Discord RPC rejected the activity: {message}"));
+            }
+            Ok(())
+        });
+    if let Err(error) = result {
         *connection = None;
         return Err(format!("Could not update Discord status: {error}"));
     }
