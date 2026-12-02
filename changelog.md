@@ -2244,3 +2244,5 @@ Major update to the V3 line — the Raptor apps got a full fix round, plus other
 
 ### Raptor app visual consistency
 - Aligned the Raptor Cortex, Raptor Wallpaper, and Raptor Update Manager application icons with the Raptor green-on-graphite identity. App glyphs remain distinct while sharing a consistent accent palette.
+
+- Added a one-click Discord Developer Portal shortcut to Rich Presence settings so users can create or copy an Application ID without hunting for the setup page.
