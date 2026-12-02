@@ -383,13 +383,23 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         let details = ui.get_discord_details_template().to_string();
         let state = ui.get_discord_state_template().to_string();
         let custom_phrase = ui.get_discord_custom_phrase().to_string();
-        {
+        let save_error = {
             let db_lock = db_for_discord_settings.lock().unwrap();
-            let _ = db_lock.set_state_value("discord_presence_enabled", if enabled { "true" } else { "false" });
-            let _ = db_lock.set_state_value("discord_client_id", &client_id);
-            let _ = db_lock.set_state_value("discord_details_template", &details);
-            let _ = db_lock.set_state_value("discord_state_template", &state);
-            let _ = db_lock.set_state_value("discord_custom_phrase", &custom_phrase);
+            [
+                ("discord_presence_enabled", if enabled { "true" } else { "false" }),
+                ("discord_client_id", client_id.as_str()),
+                ("discord_details_template", details.as_str()),
+                ("discord_state_template", state.as_str()),
+                ("discord_custom_phrase", custom_phrase.as_str()),
+            ]
+            .into_iter()
+            .find_map(|(key, value)| {
+                db_lock.set_state_value(key, value).err().map(|error| error.to_string())
+            })
+        };
+        if let Some(error) = save_error {
+            ui.set_discord_presence_status(format!("Could not save Rich Presence settings: {error}").into());
+            return;
         }
         if !enabled {
             clear_discord_presence(&mut connection_for_discord_settings.lock().unwrap());
