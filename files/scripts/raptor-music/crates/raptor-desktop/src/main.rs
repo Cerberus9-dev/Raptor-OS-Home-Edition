@@ -1602,6 +1602,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 }
             }
             if let Some(qidx) = selected_queue {
+                refresh_queue_list(&ui, &db_for_track_menu);
                 ui.set_selected_queue_index(qidx);
             }
             let session_token = Uuid::new_v4();
