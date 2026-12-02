@@ -1191,6 +1191,7 @@ assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'di
 assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'discord_rpc_frames_round_trip_json_payloads'
 assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'Could not save Rich Presence settings'
 assert_contains files/scripts/raptor-music/crates/raptor-desktop/ui/main.slint '{status} (Playing / Paused)'
+assert_contains files/scripts/raptor-music/crates/raptor-desktop/ui/main.slint 'You do not need a bot token'
 assert_not_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'chars().count() < 2'
 assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'fn update_discord_from_database'
 assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'discord_presence_templates_replace_track_placeholders'
