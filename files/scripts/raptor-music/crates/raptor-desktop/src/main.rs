@@ -1882,6 +1882,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                         if Some(session_token) != active_token {
                             continue;
                         }
+                        // Every successfully started session clears a prior manual stop,
+                        // including tracks launched from home shelves and song menus.
+                        manual_stopped_for_poll.store(false, Ordering::Release);
                         *active_entry_for_poll.lock().unwrap() = Some(queue_entry_id);
 
                         let (title, artist, qpos) = {
@@ -1947,12 +1950,13 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                             *active_entry_for_poll.lock().unwrap() = None;
                         }
                     }
-                    PlayerEvent::PlaybackFailed { session_token, error_message: _ } => {
+                    PlayerEvent::PlaybackFailed { session_token, error_message } => {
                         if Some(session_token) != *session_token_for_poll.lock().unwrap() { continue; }
+                        let message = format!("Playback failed: {}", short_error(&error_message));
                         let ui_weak = ui_handle_poll.clone();
                         let _ = slint::invoke_from_event_loop(move || {
-                            if let Some(ui) = ui_weak.upgrade() {
-                                ui.set_player_state_label("Error".into());
+                            if let Some(ui) = ui.upgrade() {
+                                ui.set_player_state_label(message.into());
                             }
                         });
                     }
@@ -4490,9 +4494,9 @@ fn play_track_now(
         }
     }
 
-    if let Err(e) = player.play(target_source, target_id, queue_entry_id, session_token) {
-        eprintln!("Playback error: {}", e);
-        ui.set_player_state_label("Error".into());
+    if let Err(error) = player.play(target_source, target_id, queue_entry_id, session_token) {
+        eprintln!("Playback error: {}", error);
+        ui.set_player_state_label(format!("Playback failed: {}", short_error(&error)).into());
     }
 }
 
