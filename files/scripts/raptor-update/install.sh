@@ -491,6 +491,12 @@ REBOOT_COUNTDOWN_SECS = 30
 # Metadata only — a manifest fetch, seconds on a normal connection — so a
 # slow or dead remote cannot stall the check forever.
 LIVE_CHECK_SECS = 60
+# Keep a bounded local record of completed and failed update transactions.
+UPDATE_STATE_HOME = os.environ.get("XDG_STATE_HOME") or os.path.expanduser("~/.local/state")
+UPDATE_HISTORY_DIR = os.path.join(UPDATE_STATE_HOME, "raptor-update")
+UPDATE_HISTORY_FILE = os.path.join(UPDATE_HISTORY_DIR, "history.log")
+UPDATE_HISTORY_MAX_BYTES = 512 * 1024
+UPDATE_HISTORY_MAX_ENTRY_CHARS = 128 * 1024
 
 # Remove ANSI/VT100 escape sequences from command output:
 #   CSI  ESC [ <params> <letter>
@@ -508,6 +514,50 @@ ANSI_ESCAPE = re.compile(
 
 
 # ── Helpers ───────────────────────────────────────────────────────────────────
+
+def append_update_history(outcome, details):
+    """Append a bounded, private local record of an update transaction."""
+    timestamp = time.strftime("%Y-%m-%d %H:%M:%S", time.localtime())
+    details = (details or "").strip()
+    if len(details) > UPDATE_HISTORY_MAX_ENTRY_CHARS:
+        details = "… earlier output truncated …\n" + details[-UPDATE_HISTORY_MAX_ENTRY_CHARS:]
+    entry_prefix = f"=== {timestamp} · {outcome} ===\n".encode("utf-8")
+    entry_suffix = b"\n\n"
+    max_detail_bytes = max(0, UPDATE_HISTORY_MAX_BYTES - len(entry_prefix) - len(entry_suffix))
+    detail_bytes = (details or "(No command output was captured.)").encode("utf-8")
+    if len(detail_bytes) > max_detail_bytes:
+        marker = "… earlier output truncated …\n".encode("utf-8")
+        available = max(0, max_detail_bytes - len(marker))
+        tail = detail_bytes[-available:] if available else b""
+        detail_bytes = marker[:max_detail_bytes] + tail
+    entry_bytes = entry_prefix + detail_bytes + entry_suffix
+    temporary = UPDATE_HISTORY_FILE + ".tmp"
+    try:
+        os.makedirs(UPDATE_HISTORY_DIR, mode=0o700, exist_ok=True)
+        try:
+            with open(UPDATE_HISTORY_FILE, "rb") as current:
+                current.seek(max(0, os.path.getsize(UPDATE_HISTORY_FILE) - UPDATE_HISTORY_MAX_BYTES))
+                previous_bytes = current.read()
+        except FileNotFoundError:
+            previous_bytes = b""
+        combined_bytes = (previous_bytes + entry_bytes)[-UPDATE_HISTORY_MAX_BYTES:]
+        combined = combined_bytes.decode("utf-8", errors="ignore")
+        descriptor = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(descriptor, "w", encoding="utf-8") as history:
+            history.write(combined)
+            history.flush()
+            os.fsync(history.fileno())
+        os.replace(temporary, UPDATE_HISTORY_FILE)
+        os.chmod(UPDATE_HISTORY_FILE, 0o600)
+        return None
+    except OSError as error:
+        try:
+            if os.path.exists(temporary):
+                os.unlink(temporary)
+        except OSError:
+            pass
+        return f"Could not save update history: {error}"
+
 
 def fetch_changelog():
     """Fetch the remote changelog over verified TLS. No insecure fallback.
@@ -779,6 +829,111 @@ def check_flatpak_updates():
     return False, 0, "Flatpak apps are up to date."
 
 
+def gather_whats_new():
+    """Collect the exact changes an available update would install.
+
+    This runs on a worker thread and only reads metadata: `upgrade --check`
+    reports the pending version/commit, `db diff` lists the package changes
+    for that commit, and Flatpak's remote listing names the apps with newer
+    builds. Nothing here stages or downloads an update.
+    """
+    sections = []
+    try:
+        check = subprocess.run(
+            ["rpm-ostree", "upgrade", "--check"],
+            capture_output=True, text=True, timeout=90,
+        )
+        check_output = ANSI_ESCAPE.sub("", (check.stdout or "") + "\n" + (check.stderr or "")).strip()
+    except subprocess.TimeoutExpired:
+        check_output = ""
+        sections.append("System update\n  The update check timed out; try Check Again.")
+    except FileNotFoundError:
+        check_output = ""
+        sections.append("System update\n  rpm-ostree is not installed on this system.")
+    except Exception as exc:
+        check_output = ""
+        sections.append(f"System update\n  Could not read update details: {exc}")
+
+    if check_output:
+        version = re.search(r"AvailableUpdate:\s*\n\s*Version:\s*(\S+)", check_output)
+        commit = re.search(r"Commit:\s*([0-9a-fA-F]{6,64})", check_output)
+        system_lines = ["System update"]
+        if version:
+            system_lines.append(f"  Version: {version.group(1)}")
+        if commit:
+            system_lines.append(f"  Commit: {commit.group(1)}")
+        diff_text = ""
+        diff_args = ["rpm-ostree", "db", "diff"]
+        if commit:
+            diff_args.append(commit.group(1))
+        try:
+            diff = subprocess.run(
+                diff_args, capture_output=True, text=True, timeout=120,
+            )
+            diff_text = ANSI_ESCAPE.sub("", (diff.stdout or "") + "\n" + (diff.stderr or "")).strip()
+            if diff.returncode != 0 and not diff_text:
+                diff_text = f"(db diff exited {diff.returncode})"
+        except subprocess.TimeoutExpired:
+            diff_text = "(Package diff timed out.)"
+        except Exception as exc:
+            diff_text = f"(Could not read package diff: {exc})"
+        if not diff_text or diff_text.startswith("(") or diff_text.startswith("error:"):
+            # The pending commit is not always in the local object store yet.
+            # `upgrade --preview` shows the same diff from the remote summary
+            # and never downloads or stages anything.
+            try:
+                preview = subprocess.run(
+                    ["rpm-ostree", "upgrade", "--preview"],
+                    capture_output=True, text=True, timeout=120,
+                )
+                preview_text = ANSI_ESCAPE.sub(
+                    "", (preview.stdout or "") + "\n" + (preview.stderr or "")).strip()
+                if preview_text:
+                    diff_text = preview_text
+            except subprocess.TimeoutExpired:
+                pass
+            except Exception:
+                pass
+        if diff_text:
+            if len(diff_text) > 16000:
+                diff_text = diff_text[:16000] + "\n… (truncated)"
+            system_lines.append("")
+            system_lines.append("Changed packages:")
+            system_lines.append(diff_text)
+        else:
+            system_lines.append("")
+            system_lines.append("No package-level changes were reported.")
+        sections.append("\n".join(system_lines))
+
+    flatpak_lines = []
+    if _have("flatpak"):
+        for scope in ("--system", "--user"):
+            try:
+                result = subprocess.run(
+                    ["flatpak", "remote-ls", "--updates",
+                     "--columns=application,version,origin", scope],
+                    capture_output=True, text=True, timeout=30,
+                )
+                output = ANSI_ESCAPE.sub("", result.stdout or "").strip()
+                if output:
+                    flatpak_lines.append(f"{scope[2:].title()} Flatpaks:")
+                    flatpak_lines.append(output)
+                elif result.returncode != 0:
+                    detail = (result.stderr or result.stdout or "").strip()
+                    flatpak_lines.append(f"{scope[2:].title()} Flatpaks: {detail or 'check failed'}")
+            except subprocess.TimeoutExpired:
+                flatpak_lines.append(f"{scope[2:].title()} Flatpaks: check timed out")
+            except Exception as exc:
+                flatpak_lines.append(f"{scope[2:].title()} Flatpaks: {exc}")
+    else:
+        flatpak_lines.append("Flatpaks are not installed on this system.")
+    sections.append("Flatpak updates\n" + ("\n".join(flatpak_lines) if flatpak_lines
+                                           else "  No Flatpak updates are waiting."))
+
+    text = "\n\n".join(section for section in sections if section.strip())
+    return text or "No update details are available yet. Run Check Again first."
+
+
 def _have(binary):
     """True if `binary` is on PATH."""
     return shutil.which(binary) is not None
@@ -977,6 +1132,7 @@ class RaptorUpdateWindow(Adw.ApplicationWindow):
         # True once a system update is staged and waiting for a reboot.
         # The update button then reboots instead of re-running the update.
         self._reboot_pending    = False
+        self._update_log_capture = ""
         # Set on close-request. Worker threads keep running to completion,
         # but their idle_add callbacks must not touch widgets after the
         # window is gone — every UI callback below checks this first.
@@ -1154,6 +1310,22 @@ class RaptorUpdateWindow(Adw.ApplicationWindow):
         self.check_btn.connect("clicked", self.on_check_clicked)
         btn_box.append(self.check_btn)
 
+        # Lazily fetches the pending package/app diff only when opened, so
+        # the normal check stays fast. Enabled only when an update exists.
+        self.whats_new_btn = Gtk.Button(label="What's New")
+        self.whats_new_btn.add_css_class("pill")
+        self.whats_new_btn.set_sensitive(False)
+        self.whats_new_btn.set_tooltip_text("See the exact packages and apps this update will change")
+        self.whats_new_btn.connect("clicked", self.on_whats_new_clicked)
+        btn_box.append(self.whats_new_btn)
+
+        self.history_btn = Gtk.Button(label="Update History")
+        self.history_btn.add_css_class("pill")
+        self.history_btn.set_sensitive(os.path.isfile(UPDATE_HISTORY_FILE))
+        self.history_btn.set_tooltip_text("View the exact output from completed updates")
+        self.history_btn.connect("clicked", self.on_update_history_clicked)
+        btn_box.append(self.history_btn)
+
         self.update_btn = Gtk.Button(label="Update & Reboot")
         self.update_btn.add_css_class("suggested-action")
         self.update_btn.add_css_class("pill")
@@ -1292,6 +1464,7 @@ class RaptorUpdateWindow(Adw.ApplicationWindow):
     def on_check_clicked(self, btn):
         self.check_btn.set_sensitive(False)
         self.update_btn.set_sensitive(False)
+        self.whats_new_btn.set_sensitive(False)
         self.check_spinner.start()
         self.flatpak_spinner.start()
         self._set_row_status(self.status_row, self.status_icon,
@@ -1385,6 +1558,7 @@ class RaptorUpdateWindow(Adw.ApplicationWindow):
             self.banner_icon.set_from_icon_name("emblem-ok-symbolic")
 
         self.update_btn.set_sensitive(any_update)
+        self.whats_new_btn.set_sensitive(any_update)
         if self._reboot_pending:
             # An update is already staged and waiting for a reboot; the
             # button reboots instead of re-running the whole update.
@@ -1403,6 +1577,126 @@ class RaptorUpdateWindow(Adw.ApplicationWindow):
     # Keep old name as alias for any other callers
     def _set_status(self, subtitle, icon_name, css):
         self._set_row_status(self.status_row, self.status_icon, subtitle, icon_name, css)
+
+    # ── What's new ────────────────────────────────────────────────────────────
+
+    def on_whats_new_clicked(self, btn):
+        if self._update_running:
+            return
+        self.whats_new_btn.set_sensitive(False)
+        self.whats_new_btn.set_label("Loading details…")
+        threading.Thread(target=self._load_whats_new, daemon=True).start()
+
+    def _load_whats_new(self):
+        text = gather_whats_new()
+        GLib.idle_add(self._show_whats_new, text)
+
+    def _show_whats_new(self, text):
+        if self._destroyed:
+            return
+        self.whats_new_btn.set_label("What's New")
+        self.whats_new_btn.set_sensitive(
+            self._ostree_has_update or self._flatpak_has_update)
+
+        view = Gtk.TextView()
+        view.set_editable(False)
+        view.set_cursor_visible(False)
+        view.set_wrap_mode(Gtk.WrapMode.WORD_CHAR)
+        view.set_margin_top(10)
+        view.set_margin_bottom(10)
+        view.set_margin_start(10)
+        view.set_margin_end(10)
+        view.add_css_class("monospace")
+        view.get_buffer().set_text(text)
+
+        scroller = Gtk.ScrolledWindow()
+        scroller.set_policy(Gtk.PolicyType.AUTOMATIC, Gtk.PolicyType.AUTOMATIC)
+        scroller.set_min_content_height(340)
+        scroller.set_min_content_width(560)
+        scroller.add_css_class("card")
+        scroller.set_child(view)
+
+        try:
+            dialog = Adw.AlertDialog(
+                heading="What's new in this update",
+                body="These are the packages and apps waiting to be installed.",
+            )
+            dialog.add_response("close", "Close")
+            dialog.set_default_response("close")
+            dialog.set_extra_child(scroller)
+            dialog.present(self)
+        except (AttributeError, TypeError):
+            dialog = Adw.MessageDialog(
+                transient_for=self,
+                heading="What's new in this update",
+                body="These are the packages and apps waiting to be installed.",
+            )
+            dialog.add_response("close", "Close")
+            dialog.set_default_response("close")
+            if hasattr(dialog, "set_extra_child"):
+                dialog.set_extra_child(scroller)
+            dialog.connect("response", lambda d, _r: d.close())
+            dialog.present()
+
+    def on_update_history_clicked(self, _btn):
+        try:
+            with open(UPDATE_HISTORY_FILE, "rb") as history:
+                history.seek(max(0, os.path.getsize(UPDATE_HISTORY_FILE) - UPDATE_HISTORY_MAX_BYTES))
+                text = history.read(UPDATE_HISTORY_MAX_BYTES).decode("utf-8", errors="replace")
+        except FileNotFoundError:
+            text = "No completed update history has been saved yet."
+        except OSError as error:
+            text = f"Could not read update history: {error}"
+
+        view = Gtk.TextView()
+        view.set_editable(False)
+        view.set_cursor_visible(False)
+        view.set_wrap_mode(Gtk.WrapMode.WORD_CHAR)
+        view.set_margin_top(10)
+        view.set_margin_bottom(10)
+        view.set_margin_start(10)
+        view.set_margin_end(10)
+        view.add_css_class("monospace")
+        view.get_buffer().set_text(text)
+
+        scroller = Gtk.ScrolledWindow()
+        scroller.set_policy(Gtk.PolicyType.AUTOMATIC, Gtk.PolicyType.AUTOMATIC)
+        scroller.set_min_content_height(340)
+        scroller.set_min_content_width(560)
+        scroller.add_css_class("card")
+        scroller.set_child(view)
+
+        try:
+            dialog = Adw.AlertDialog(
+                heading="Completed update history",
+                body="A local record of the packages and apps changed by completed updates.",
+            )
+            dialog.add_response("close", "Close")
+            dialog.set_default_response("close")
+            dialog.set_extra_child(scroller)
+            dialog.present(self)
+        except (AttributeError, TypeError):
+            dialog = Adw.MessageDialog(
+                transient_for=self,
+                heading="Completed update history",
+                body="A local record of the packages and apps changed by completed updates.",
+            )
+            dialog.add_response("close", "Close")
+            dialog.set_default_response("close")
+            if hasattr(dialog, "set_extra_child"):
+                dialog.set_extra_child(scroller)
+            dialog.connect("response", lambda d, _r: d.close())
+            dialog.present()
+
+    def _record_update_history(self, outcome, extra_text=""):
+        details = self._update_log_capture
+        if extra_text:
+            details = (details + "\n" + extra_text).strip()
+        error = append_update_history(outcome, details)
+        if error:
+            self._append_log(error + "\n")
+        else:
+            self.history_btn.set_sensitive(True)
 
     # ── Update + reboot ───────────────────────────────────────────────────────
 
@@ -1457,10 +1751,12 @@ class RaptorUpdateWindow(Adw.ApplicationWindow):
     def _on_confirm_response(self, dialog, response):
         if response != "go":
             return
+        self._update_log_capture = ""
         self._update_running   = True
         self._reboot_cancelled = False
         self.update_btn.set_sensitive(False)
         self.check_btn.set_sensitive(False)
+        self.whats_new_btn.set_sensitive(False)
         self.update_spinner.start()
         self.log_group.set_visible(True)
         self.log_buffer.set_text("")
@@ -1494,6 +1790,10 @@ class RaptorUpdateWindow(Adw.ApplicationWindow):
     def _append_log(self, text):
         if self._destroyed:
             return
+        if self._update_running:
+            self._update_log_capture = (
+                self._update_log_capture + str(text)
+            )[-UPDATE_HISTORY_MAX_ENTRY_CHARS:]
         end_iter = self.log_buffer.get_end_iter()
         self.log_buffer.insert(end_iter, text)
         def _scroll():
@@ -1605,10 +1905,15 @@ class RaptorUpdateWindow(Adw.ApplicationWindow):
         self._update_running = False
         self._flatpak_has_update = False
         self.update_spinner.stop()
+        self._record_update_history(
+            "Flatpak update completed",
+            "✓ Flatpak update completed.",
+        )
         self._append_log("\n✓ Flatpak update completed.\n")
         self._set_status("Flatpak apps updated. No reboot required.",
                          "emblem-ok-symbolic", "success")
         self.subtitle.set_text("Apps updated successfully.")
+        self.on_update_history_clicked(None)
         self.update_btn.set_sensitive(False)
         self.check_btn.set_sensitive(True)
 
@@ -1617,6 +1922,10 @@ class RaptorUpdateWindow(Adw.ApplicationWindow):
             return
         self._update_running = False
         self.update_spinner.stop()
+        self._record_update_history(
+            f"Flatpak update failed (exit {rc})",
+            f"✗ Flatpak update failed (exit {rc}).",
+        )
         self._append_log(f"\n✗ Flatpak update failed (exit {rc}).\n")
         self._set_status("Flatpak update failed. Check the console and retry.",
                          "dialog-warning-symbolic", "warning")
@@ -1629,6 +1938,8 @@ class RaptorUpdateWindow(Adw.ApplicationWindow):
             return
         self.update_spinner.stop()
         self._append_log("\n✓ System update staged.\n")
+        self._record_update_history("System update staged — reboot required")
+        self.on_update_history_clicked(None)
         self._set_status(
             "Update installed.",
             "emblem-ok-symbolic", "success")
@@ -1760,6 +2071,10 @@ class RaptorUpdateWindow(Adw.ApplicationWindow):
             subtitle = f"Update failed: {short}"
         else:
             subtitle = f"Update failed (exit {code}). See the console above and try again."
+        self._record_update_history(
+            f"System update failed (exit {code})",
+            detail or f"System update failed with exit code {code}.",
+        )
         self._set_status(subtitle, "dialog-error-symbolic", "error")
         self.subtitle.set_text("Something went wrong.")
 
