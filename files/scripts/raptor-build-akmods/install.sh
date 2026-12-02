@@ -18,10 +18,10 @@ set -e
 # image: akmod-nvidia-470xx could not build its module and the transaction
 # rolled back.
 #
-# Patching the guard out for the build is safe here: the build already runs as
-# root, rpmbuild works as root, and the %post is what compiles and extracts the
-# kernel module into the image. The patch only touches the copy inside this
-# image; nothing on the installed system is modified.
+# Patching the guard out is a temporary build workaround: the %post
+# compiles and extracts the kernel module into the image. The recipe restores
+# the original helper immediately after the driver transaction so the patched
+# build helper is never shipped in the finished image.
 AKMODSBUILD=/usr/sbin/akmodsbuild
 
 if [ ! -f "$AKMODSBUILD" ]; then
