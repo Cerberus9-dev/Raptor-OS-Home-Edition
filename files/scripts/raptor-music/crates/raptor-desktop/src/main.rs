@@ -1900,6 +1900,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                             let t_title = track.map(|t| t.title.clone()).unwrap_or_default();
                             let t_artist = track.map(|t| t.artists.join(", ")).unwrap_or_default();
                             let _ = db_l.set_state_value("current_track_id", &track_id.to_string());
+                            // Record a song only after the player confirms the
+                            // session started; failed attempts are not listening history.
+                            remember_recent_track(&db_l, track_id);
 
                             let qpos = queue_entries.iter()
                                 .position(|e| e.queue_entry_id == queue_entry_id)
@@ -1916,6 +1919,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                         );
 
                         let ui_weak = ui_handle_poll.clone();
+                        let db_for_recent_refresh = Arc::clone(&db_for_poll);
                         let _ = slint::invoke_from_event_loop(move || {
                             if let Some(ui) = ui_weak.upgrade() {
                                 ui.set_current_track_title(title.into());
@@ -1923,6 +1927,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                                 ui.set_playing_queue_index(qpos);
                                 ui.set_selected_queue_index(qpos);
                                 ui.set_player_state_label("Playing".into());
+                                refresh_home_sections(&ui, &db_for_recent_refresh);
                             }
                         });
                     }
@@ -4434,8 +4439,6 @@ fn play_track_now(
     ui.set_selected_track_index(-1);
     ui.set_selected_online_track_index(-1);
     refresh_queue_list(ui, db);
-    remember_recent_track(&db.lock().unwrap(), target_id);
-    refresh_home_sections(ui, db);
     ui.set_player_state_label("Loading".into());
 
     // A Spotify result is metadata only. Match it to YouTube audio first,
