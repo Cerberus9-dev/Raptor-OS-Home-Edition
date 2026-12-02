@@ -1969,34 +1969,33 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                             drop(db_l2);
 
                             if let Some(current_idx) = q_entries.iter().position(|e| e.queue_entry_id == queue_entry_id) {
-                                if current_idx + 1 < q_entries.len() {
-                                    let next_entry = &q_entries[current_idx + 1];
-                                    if let Some(unified) = a_tracks.iter().find(|tr| tr.id == next_entry.track_id).cloned() {
-                                        let t = unified_track_to_legacy_track(unified);
-                                        let new_token = Uuid::new_v4();
-                                        *session_token_for_poll.lock().unwrap() = Some(new_token);
-                                        *active_entry_for_poll.lock().unwrap() = Some(next_entry.queue_entry_id);
-                                        let spotify_handoff = match &t.source {
-                                            PlaybackSource::Unknown { raw_type } => raw_type
-                                                .strip_prefix("external-handoff:")
-                                                .filter(|url| url.starts_with("https://open.spotify.com/track/"))
-                                                .map(str::to_owned),
-                                            _ => None,
-                                        };
-                                        if let Some(url) = spotify_handoff {
-                                            play_spotify_track_with_youtube_audio(
-                                                &player_for_adv,
-                                                ui_handle_poll.clone(),
-                                                t.title.clone(),
-                                                t.artist.clone(),
-                                                url,
-                                                t.id,
-                                                next_entry.queue_entry_id,
-                                                new_token,
-                                            );
-                                        } else {
-                                            let _ = player_for_adv.play(t.source.clone(), t.id, next_entry.queue_entry_id, new_token);
-                                        }
+                                if let Some(next_entry) = q_entries.get(current_idx + 1).cloned() {
+                                    if let Some(unified) = a_tracks.iter()
+                                        .find(|track| track.id == next_entry.track_id)
+                                        .cloned()
+                                    {
+                                        // Use the same routing as one-tap playback so queue
+                                        // advancement preserves Spotify matching, Bandcamp's
+                                        // official player, history, artwork, and error feedback.
+                                        let ui_weak = ui_handle_poll.clone();
+                                        let player = Arc::clone(&player_for_adv);
+                                        let db = Arc::clone(&db_for_poll);
+                                        let session = Arc::clone(&session_token_for_poll);
+                                        let active_entry = Arc::clone(&active_entry_for_poll);
+                                        let _ = slint::invoke_from_event_loop(move || {
+                                            if let Some(ui) = ui_weak.upgrade() {
+                                                play_track_now(
+                                                    &ui,
+                                                    &player,
+                                                    &db,
+                                                    unified,
+                                                    next_entry.queue_entry_id,
+                                                    Uuid::new_v4(),
+                                                    &session,
+                                                    &active_entry,
+                                                );
+                                            }
+                                        });
                                     }
                                 }
                             }
