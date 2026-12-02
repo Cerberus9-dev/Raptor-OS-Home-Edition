@@ -1200,7 +1200,7 @@ export component MainWindow inherits Window {
             x: (parent.width - self.width) / 2;
             y: (parent.height - self.height) / 2;
             width: 420px;
-            height: 500px;
+            height: 560px;
             border-radius: 12px;
             background: #1c271d;
             border-width: 1px;
@@ -1228,6 +1228,20 @@ export component MainWindow inherits Window {
                     }
                 }
                 Button {
+                    text: "Find artist";
+                    clicked => {
+                        root.track_menu_action(root.menu_track_index, root.menu_track_source, "artist", -1);
+                        root.menu_track_index = -1;
+                    }
+                }
+                Button {
+                    text: "Find album";
+                    clicked => {
+                        root.track_menu_action(root.menu_track_index, root.menu_track_source, "album", -1);
+                        root.menu_track_index = -1;
+                    }
+                }
+                Button {
                     text: "Save to library";
                     clicked => {
                         root.track_menu_action(root.menu_track_index, root.menu_track_source, "library", -1);
@@ -1241,7 +1255,7 @@ export component MainWindow inherits Window {
                     font-size: 11px;
                 }
                 if root.playlist_list.length > 0 : ListView {
-                    height: 280px;
+                    height: 130px;
                     for p[index] in root.playlist_list : Button {
                         text: p.name;
                         clicked => {
