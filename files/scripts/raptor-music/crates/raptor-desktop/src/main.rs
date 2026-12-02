@@ -3808,6 +3808,27 @@ fn search_audius_tracks(query: &str, sort_method: &str) -> Result<Vec<Track>, St
 }
 
 #[cfg(test)]
+mod discord_rpc_tests {
+    use super::*;
+
+    #[test]
+    fn discord_presence_templates_replace_track_fields() {
+        assert_eq!(
+            render_presence_template("Now playing {title} — {artist}", "Nightcall", "Kavinsky"),
+            "Now playing Nightcall — Kavinsky"
+        );
+    }
+
+    #[test]
+    fn discord_presence_template_leaves_unknown_placeholders_untouched() {
+        assert_eq!(
+            render_presence_template("{title} {unknown}", "Track", "Artist"),
+            "Track {unknown}"
+        );
+    }
+}
+
+#[cfg(test)]
 mod audius_artist_album_tests {
     use super::*;
 
