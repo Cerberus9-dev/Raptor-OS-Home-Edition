@@ -1495,6 +1495,8 @@ assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'Pl
 echo "=== Checking MusicBrainz stays in-app and metadata-only ==="
 assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'Artist discographies and release details stay inside the app'
 assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'MusicBrainz metadata and has no playable audio'
+assert_not_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'musicbrainz_web_url'
+assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'musicbrainz_artist_results_have_no_external_destination'
 
 echo "=== Checking successful-playback listening history ==="
 assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'remember_recent_track(&db_l, track_id)'
