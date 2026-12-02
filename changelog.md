@@ -2254,3 +2254,5 @@ Major update to the V3 line — the Raptor apps got a full fix round, plus other
 - Discord Rich Presence now reports connection and reconnect failures in the settings panel during playback, rather than leaving a stale “connected” status in the UI.
 
 - The Discord Rich Presence settings button now makes it clear that saving also tests the IPC connection, so setup feedback is immediate.
+
+- Artist discography metadata is converted into Slint image-backed rows only on the UI event loop, avoiding non-Send Slint image values crossing worker threads.
