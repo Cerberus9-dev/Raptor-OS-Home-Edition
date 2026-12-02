@@ -25,8 +25,8 @@ set -e
 AKMODSBUILD=/usr/sbin/akmodsbuild
 
 if [ ! -f "$AKMODSBUILD" ]; then
-    echo "akmodsbuild is not installed yet; nothing to patch."
-    exit 0
+    echo "ERROR: akmodsbuild is missing after the akmods package install." >&2
+    exit 1
 fi
 
 if grep -q '\[\[ -w /var \]\]' "$AKMODSBUILD"; then
