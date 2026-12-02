@@ -58,28 +58,13 @@ jobs:
             echo "should_build=false" >> "$GITHUB_OUTPUT"
           fi
 
-  build:
+  prepare-apps:
     needs: check-latest-push
     if: ${{ needs.check-latest-push.outputs.should_build == 'true' }}
-    name: Build & Push ${{ matrix.label }} Image
+    name: Build and test shared Raptor app payloads
     runs-on: ubuntu-latest
     permissions:
       contents: read
-      packages: write
-      id-token: write
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - label: Plasma
-            recipe: recipe.yml
-            image: raptor-os
-          - label: Xfce
-            recipe: recipe-xfce.yml
-            image: raptor-os-xfce
-    env:
-      RECIPE: ${{ matrix.recipe }}
-      IMAGE: ${{ matrix.image }}
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -94,16 +79,6 @@ jobs:
         run: |
           chmod +x .github/scripts/validate.sh
           .github/scripts/validate.sh
-
-      - name: Check signing secret
-        if: github.event_name != 'pull_request'
-        env:
-          SIGNING_SECRET: ${{ secrets.SIGNING_SECRET }}
-        run: |
-          if [ -z "$SIGNING_SECRET" ]; then
-            echo "::error title=Missing secret::SIGNING_SECRET is not set (Settings > Secrets and variables > Actions). The image cannot be signed, so users' updates will be rejected."
-            exit 1
-          fi
 
       - name: Free disk space
         run: |
@@ -249,6 +224,82 @@ jobs:
           test -s "$STAGE/raptor-shroudly-policy"
           test -s "$STAGE/raptor-shroudly-notice"
           echo "Staged Shroudly payload successfully"
+
+      - name: Verify staged application payloads
+        run: |
+          set -euo pipefail
+          test -x files/staging/raptor-music
+          test -x files/staging/raptor-shroudly
+          test -s files/staging/raptor-shroudly-app.tar.gz
+          test -s files/staging/raptor-shroudly-app/resources/app.asar
+          test -s files/staging/raptor-shroudly-icon.png
+          test -s files/staging/raptor-shroudly-license
+          test -s files/staging/raptor-shroudly-policy
+          test -s files/staging/raptor-shroudly-notice
+          test -s files/staging/raptor-shroudly-app/resources/app.asar.unpacked/electron/tools/core/linux-x64/shroudly-core-adv
+      - name: Upload shared Raptor app payloads
+        uses: actions/upload-artifact@v4
+        with:
+          name: raptor-app-payloads
+          path: files/staging/
+          if-no-files-found: error
+          compression-level: 6
+          retention-days: 1
+
+  build:
+    needs:
+      - check-latest-push
+      - prepare-apps
+    if: ${{ needs.check-latest-push.outputs.should_build == 'true' }}
+    name: Build & Push ${{ matrix.label }} Image
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+      id-token: write
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - label: Plasma
+            recipe: recipe.yml
+            image: raptor-os
+          - label: Xfce
+            recipe: recipe-xfce.yml
+            image: raptor-os-xfce
+    env:
+      RECIPE: ${{ matrix.recipe }}
+      IMAGE: ${{ matrix.image }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          submodules: recursive
+
+      - name: Download shared Raptor app payloads
+        uses: actions/download-artifact@v4
+        with:
+          name: raptor-app-payloads
+          path: files/staging
+
+      - name: Check signing secret
+        if: github.event_name != 'pull_request'
+        env:
+          SIGNING_SECRET: ${{ secrets.SIGNING_SECRET }}
+        run: |
+          if [ -z "$SIGNING_SECRET" ]; then
+            echo "::error title=Missing secret::SIGNING_SECRET is not set (Settings > Secrets and variables > Actions). The image cannot be signed, so users' updates will be rejected."
+            exit 1
+          fi
+
+      - name: Free disk space
+        run: |
+          set -euo pipefail
+          timeout 90s sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/share/boost || {
+            echo "::warning::Optional SDK cleanup timed out; continuing with the runner's remaining free space."
+          }
+          df -h
 
       - name: Verify and include Raptor app payloads in the image context
         run: |
