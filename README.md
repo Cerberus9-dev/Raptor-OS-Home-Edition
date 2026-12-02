@@ -224,7 +224,7 @@ Rodio now copies authorized HTTPS responses to an unnamed temporary file in 64 K
 
 ## Release pipeline (maintainers)
 
-The **Build Raptor OS** workflow builds and publishes both signed OCI images from one matrix run — Plasma (`raptor-os`) and Xfce (`raptor-os-xfce`) — for existing installations and Raptor Update Manager. It does not create an installer ISO. The separate **Build Raptor OS ISOs** workflow builds both installer ISOs from those published images in one run: `raptor-os-home-edition.iso` for Plasma and `raptor-os-xfce-edition.iso` for Xfce, each with a SHA-256 checksum and the pinned image digest. Publish the ISOs and checksums to the Internet Archive release page before treating them as public releases.
+The **Build Raptor OS** workflow builds and publishes both signed OCI images from one matrix run — Plasma (`raptor-os`) and Xfce (`raptor-os-xfce`) — for existing installations and Raptor Update Manager. It does not create an installer ISO. The separate **Build Raptor OS ISOs** workflow builds both installer ISOs from those published images in one run: `raptor-os-home-edition.iso` for Plasma and `raptor-os-xfce-edition.iso` for Xfce, each with a SHA-256 checksum and the pinned image digest. The ISOs are network installers built from Fedora 44's Everything netinst image: installation needs a working network connection, the workflow verifies Fedora's signed checksum and the image's cosign signature before installing the image by digest, and the installed system is switched to the mutable `:latest` tag so updates keep arriving through Raptor Update Manager. Publish the ISOs and checksums to the Internet Archive release page before treating them as public releases.
 
 ## Discord alternatives
 

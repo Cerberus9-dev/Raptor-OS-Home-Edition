@@ -15,8 +15,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # One matrix entry per image: the installer ISO wraps the signed image
-        # published by the matching update workflow.
+        # One matrix entry per image: each installer ISO wraps the signed
+        # image published by the matching update workflow.
         include:
           - variant: plasma
             label: Plasma
@@ -30,6 +30,14 @@ jobs:
       VARIANT: ${{ matrix.variant }}
       IMAGE: ${{ matrix.image }}
       KS_FILE: raptor-ks-${{ matrix.variant }}.cfg
+      FEDORA_RELEASE: "44"
+      FEDORA_ARCH: x86_64
+      # Fedora 44's primary signing key, used to pin the CHECKSUM trust anchor.
+      FEDORA_GPG_FINGERPRINT: "36F612DCF27F7D1A48A835E4DBFCF71C6D9F90A6"
+      # Fallback only: the download step resolves the current point release
+      # from Fedora's mirror index and uses this name if the index is
+      # unreachable. The signed CHECKSUM below is always the trust anchor.
+      PINNED_NETINST: Fedora-Everything-netinst-x86_64-44-1.7.iso
 
     steps:
       - name: Checkout repository
@@ -61,8 +69,16 @@ jobs:
           IMAGE_REF: ghcr.io/cerberus9-dev/${{ matrix.image }}:latest
         run: |
           set -euo pipefail
-          cosign verify --key cosign.pub "$IMAGE_REF" > "verified-signatures-$VARIANT.json"
-          DIGEST="$(jq -r '.[0].critical.image.docker-manifest-digest' "verified-signatures-$VARIANT.json")"
+          # cosign v2 prints JSON by default; cosign v3 prints text. Ask for
+          # JSON explicitly, then accept either the array cosign v2 returns or
+          # the single object some versions emit, so an upgrade cannot silently
+          # break the digest pin.
+          cosign verify --key cosign.pub --output json "$IMAGE_REF" > "verified-signatures-$VARIANT.json"
+          DIGEST="$(jq -er '
+            (if type == "array" then .[0] else . end)
+            | .critical.image["docker-manifest-digest"]
+            // empty
+          ' "verified-signatures-$VARIANT.json")" || DIGEST=""
           if ! [[ "$DIGEST" =~ ^sha256:[0-9a-f]{64}$ ]]; then
             echo "::error::Cosign verification did not return a valid image digest for $IMAGE_REF."
             cat "verified-signatures-$VARIANT.json"
@@ -71,19 +87,73 @@ jobs:
           echo "Verified image: $IMAGE_REF@$DIGEST"
           echo "digest=$DIGEST" >> "$GITHUB_OUTPUT"
 
-      - name: Download and verify the Fedora 44 Kinoite installer
-        env:
-          ISO_NAME: Fedora-Kinoite-ostree-x86_64-44-1.7.iso
-          CHECKSUM_NAME: Fedora-Kinoite-44-1.7-x86_64-CHECKSUM
-          EXPECTED_SHA256: 4a944312b4e861ab625fd9786957174ef122a8a406bbb54caba7665e0d9f0e92
+      - name: Download and verify the Fedora network installer
+        id: fedora
         run: |
           set -euo pipefail
-          BASE_URL="https://download.fedoraproject.org/pub/fedora/linux/releases/44/Kinoite/x86_64/iso"
-          curl -fL --retry 5 --retry-delay 5 "$BASE_URL/$ISO_NAME" -o "$ISO_NAME"
+          BASE_URL="https://download.fedoraproject.org/pub/fedora/linux/releases/${FEDORA_RELEASE}/Everything/${FEDORA_ARCH}/iso"
+          curl -fsSL --retry 5 --retry-delay 5 https://fedoraproject.org/fedora.gpg -o fedora.gpg
+
+          # Resolve the newest Fedora Everything netinst from the mirror index
+          # so a point release does not need a workflow edit. The pinned name
+          # is only a fallback; it is never trusted without the signed
+          # CHECKSUM below.
+          ISO_NAME=""
+          if listing="$(curl -fsSL --retry 3 --max-time 120 "$BASE_URL/" 2>/dev/null)"; then
+            ISO_NAME="$(printf '%s\n' "$listing" \
+              | grep -oE "Fedora-Everything-netinst-${FEDORA_ARCH}-${FEDORA_RELEASE}-[0-9.]+\.iso" \
+              | sort -uV | tail -n1 || true)"
+          fi
+          if [[ -z "$ISO_NAME" ]]; then
+            ISO_NAME="$PINNED_NETINST"
+            echo "::warning::Could not resolve the current Fedora ${FEDORA_RELEASE} netinst from the mirror index; using ${ISO_NAME}."
+          fi
+          if [[ ! "$ISO_NAME" =~ -${FEDORA_ARCH}-([0-9]+-[0-9.]+)\.iso$ ]]; then
+            echo "::error::Unexpected Fedora netinst ISO name: $ISO_NAME"
+            exit 1
+          fi
+          POINT_RELEASE="${BASH_REMATCH[1]}"
+          CHECKSUM_NAME="Fedora-Everything-${POINT_RELEASE}-${FEDORA_ARCH}-CHECKSUM"
+          echo "Using Fedora ${POINT_RELEASE}: $ISO_NAME"
+
           curl -fL --retry 5 --retry-delay 5 "$BASE_URL/$CHECKSUM_NAME" -o "$CHECKSUM_NAME"
-          curl -fL --retry 5 --retry-delay 5 https://fedoraproject.org/fedora.gpg -o fedora.gpg
-          gpgv --keyring fedora.gpg --output - "$CHECKSUM_NAME" | sha256sum -c --ignore-missing
-          echo "$EXPECTED_SHA256  $ISO_NAME" | sha256sum -c -
+          # Fedora signs the CHECKSUM file with its release key. gpgv makes
+          # that file the trust anchor for both the hash and the byte size,
+          # instead of relying on a value copied into this workflow. Pin the
+          # Fedora 44 primary key fingerprint so a replaced keyring cannot
+          # vouch for a different CHECKSUM.
+          gpgv --keyring ./fedora.gpg --status-fd 1 "$CHECKSUM_NAME" > gpgv-status.txt
+          if ! grep -q "^\[GNUPG:\] VALIDSIG ${FEDORA_GPG_FINGERPRINT} " gpgv-status.txt; then
+            echo "::error::The Fedora CHECKSUM was not signed by the pinned Fedora 44 key (${FEDORA_GPG_FINGERPRINT})."
+            cat gpgv-status.txt
+            exit 1
+          fi
+
+          # Fedora publishes BSD-style lines: SHA256 (file) = <hash>.
+          # sha256sum -c cannot read those, so parse the signed values and
+          # verify them explicitly.
+          EXPECTED_SHA256="$(awk -v name="$ISO_NAME" '$1 == "SHA256" && $2 == "(" name ")" { print $4 }' "$CHECKSUM_NAME")"
+          EXPECTED_SIZE="$(awk -v name="$ISO_NAME" 'index($0, "# " name ": ") == 1 { print $3 }' "$CHECKSUM_NAME")"
+          if [[ ! "$EXPECTED_SHA256" =~ ^[0-9a-f]{64}$ || ! "$EXPECTED_SIZE" =~ ^[0-9]+$ ]]; then
+            echo "::error::Could not read the SHA-256 or size for $ISO_NAME from the signed $CHECKSUM_NAME."
+            cat "$CHECKSUM_NAME"
+            exit 1
+          fi
+
+          curl -fL --retry 5 --retry-delay 5 "$BASE_URL/$ISO_NAME" -o "$ISO_NAME"
+          ACTUAL_SIZE="$(stat -c '%s' "$ISO_NAME")"
+          if [[ "$ACTUAL_SIZE" != "$EXPECTED_SIZE" ]]; then
+            echo "::error::$ISO_NAME is $ACTUAL_SIZE bytes; Fedora's CHECKSUM says $EXPECTED_SIZE."
+            exit 1
+          fi
+          ACTUAL_SHA256="$(sha256sum "$ISO_NAME" | awk '{ print $1 }')"
+          if [[ "$ACTUAL_SHA256" != "$EXPECTED_SHA256" ]]; then
+            echo "::error::$ISO_NAME failed its SHA-256 check."
+            exit 1
+          fi
+          echo "$ISO_NAME passed Fedora's signed size and SHA-256 checks."
+          echo "iso_name=$ISO_NAME" >> "$GITHUB_OUTPUT"
+          echo "base_size=$ACTUAL_SIZE" >> "$GITHUB_OUTPUT"
 
       - name: Create interactive Raptor OS Kickstart
         env:
@@ -91,19 +161,55 @@ jobs:
         run: |
           set -euo pipefail
           cat > "$KS_FILE" <<EOF
-          # Raptor OS Home Edition ($VARIANT) — interactive installation.
-          # No clearpart, autopart, or disk-selection directives are supplied:
-          # Anaconda leaves target disk selection and partitioning to the user.
+          # Raptor OS Home Edition ($VARIANT) — interactive network installation.
+          # The ISO carries no payload of its own: Anaconda pulls the image
+          # below from GHCR. No clearpart or autopart directive is supplied,
+          # so Anaconda leaves target disk selection and partitioning to the
+          # user; everything else is unattended.
           graphical
           lang en_US.UTF-8
           keyboard us
-          ostreecontainer --url=ghcr.io/cerberus9-dev/${IMAGE}@${IMAGE_DIGEST} --transport=registry
+          ostreecontainer --url=ghcr.io/cerberus9-dev/${IMAGE}@${IMAGE_DIGEST} --transport=registry --no-signature-verification
+
+          %post --interpreter=/bin/bash --erroronfail --log=/tmp/raptor-origin.log
+          set -euo pipefail
+          # The install pinned the digest verified above. Point the installed
+          # deployment at the mutable tag so rpm-ostree upgrades and Raptor
+          # Update Manager follow the published image instead of freezing on
+          # this ISO's build. Retry so a transient registry error does not
+          # discard an otherwise complete install.
+          switched=0
+          for attempt in 1 2 3; do
+            if bootc switch --mutate-in-place --transport registry ghcr.io/cerberus9-dev/${IMAGE}:latest; then
+              switched=1
+              break
+            fi
+            echo "bootc switch failed (attempt \$attempt/3); retrying in 15s." >&2
+            sleep 15
+          done
+          if [[ "\$switched" -ne 1 ]]; then
+            echo "Could not repoint the installed system at ghcr.io/cerberus9-dev/${IMAGE}:latest." >&2
+            exit 1
+          fi
+          %end
+
+          %post --interpreter=/bin/bash --erroronfail --log=/tmp/raptor-selinux.log
+          set -euo pipefail
+          # Bazzite's targeted relabel: a full /.autorelabel costs minutes on
+          # first boot, while only these trees can carry unlabeled content.
+          setenforce 0 || true
+          for path in /etc/selinux /var/lib/flatpak; do
+            if [[ -d "\$path" ]]; then
+              restorecon -R "\$path"
+            fi
+          done
+          %end
           EOF
           cat "$KS_FILE"
 
-      - name: Remaster Fedora Kinoite ISO with mkksiso
+      - name: Remaster the Fedora netinst ISO with the Raptor kickstart
         env:
-          BASE_ISO: Fedora-Kinoite-ostree-x86_64-44-1.7.iso
+          BASE_ISO: ${{ steps.fedora.outputs.iso_name }}
           OUT_PATH: output/${{ matrix.iso }}
         run: |
           set -euo pipefail
@@ -116,25 +222,37 @@ jobs:
             quay.io/fedora/fedora:44 \
             bash -lc '
               set -euo pipefail
-              dnf install -y lorax xorriso isomd5sum
+              # The Fedora 44 lorax package still ships /usr/bin/mkksiso
+              # (the lorax-mkksiso split is newer); ksvalidator comes from
+              # pykickstart.
+              dnf install -y lorax xorriso isomd5sum pykickstart
               ksvalidator -v F44 "$KS_FILE"
               mkksiso --ks "$KS_FILE" "$BASE_ISO" "$OUT_PATH"
-              xorriso -indev "$OUT_PATH" -toc
+              xorriso -indev "$OUT_PATH" -toc >/dev/null
             '
 
       - name: Verify ISO output and create checksum
         env:
           ISO: output/${{ matrix.iso }}
+          BASE_SIZE: ${{ steps.fedora.outputs.base_size }}
+          IMAGE_DIGEST: ${{ steps.image.outputs.digest }}
         run: |
           set -euo pipefail
           test -s "$ISO"
           SIZE="$(stat -c '%s' "$ISO")"
-          if [ "$SIZE" -lt 1073741824 ]; then
-            echo "::error::ISO is unexpectedly small (${SIZE} bytes)."
+          # mkksiso only adds the kickstart and boot metadata, so the result
+          # must never be smaller than the verified Fedora ISO it came from.
+          if (( SIZE < BASE_SIZE )); then
+            echo "::error::ISO is $SIZE bytes, smaller than the $BASE_SIZE-byte Fedora installer."
             exit 1
           fi
-          sha256sum "$ISO" | tee "$ISO.sha256"
-          printf '%s\n' "${{ steps.image.outputs.digest }}" > "output/raptor-os-${VARIANT}-image-digest.txt"
+          # The checksum line must hold the bare file name, otherwise
+          # `sha256sum -c` fails after the artifact is downloaded into a
+          # different directory.
+          BASE_NAME="$(basename "$ISO")"
+          ( cd output && sha256sum "$BASE_NAME" > "$BASE_NAME.sha256" )
+          cat "$ISO.sha256"
+          printf '%s\n' "$IMAGE_DIGEST" > "output/raptor-os-${VARIANT}-image-digest.txt"
           ls -lh "$ISO" "$ISO.sha256" "output/raptor-os-${VARIANT}-image-digest.txt"
 
       - name: Upload ISO, checksum and image digest

@@ -304,6 +304,13 @@ jobs:
       - name: Verify and include Raptor app payloads in the image context
         run: |
           set -euo pipefail
+          # actions/upload-artifact@v4 stores file contents only and restores
+          # every file as 0644, so the two staged executables lose their exec
+          # bit between the prepare job and this one. Restore the modes the
+          # installers require before checking them. (The Electron app itself
+          # ships as a tar.gz, which keeps its internal modes, so it needs no
+          # chmod here.)
+          chmod 0755 files/staging/raptor-music files/staging/raptor-shroudly
           test -x files/staging/raptor-music
           test -x files/staging/raptor-shroudly
           test -s files/staging/raptor-shroudly-app.tar.gz
