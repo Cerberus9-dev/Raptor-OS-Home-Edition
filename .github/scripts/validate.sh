@@ -1567,3 +1567,5 @@ assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'ui
 assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'Rich Presence is waiting: {error}'
 assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'Connected to a compatible Discord client.'
 assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'ui.set_discord_presence_status(status.into())'
+
+assert_contains files/scripts/raptor-music/crates/raptor-desktop/ui/main.slint 'Save & Test Connection'
