@@ -1566,7 +1566,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         let Some(track) = track else { return; };
 
         if action == "artist" || action == "album" {
-            let query = if action == "artist" { track.artist.clone() } else { track.album.clone() };
+            let query = if action == "artist" {
+                track.artists.join(", ")
+            } else {
+                track.album.clone().unwrap_or_default()
+            };
             if query.trim().is_empty() {
                 ui.set_player_state_label("No artist or album metadata is available for this track".into());
                 return;
@@ -1955,7 +1959,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                         let message = format!("Playback failed: {}", short_error(&error_message));
                         let ui_weak = ui_handle_poll.clone();
                         let _ = slint::invoke_from_event_loop(move || {
-                            if let Some(ui) = ui.upgrade() {
+                            if let Some(ui) = ui_weak.upgrade() {
                                 ui.set_player_state_label(message.into());
                             }
                         });
