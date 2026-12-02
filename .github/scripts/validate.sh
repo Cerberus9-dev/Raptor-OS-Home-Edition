@@ -1465,3 +1465,8 @@ assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'fn
 assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'write_discord_frame(stream, 4, &payload)'
 assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'discord_rpc_automatically_answers_ping_during_handshake'
 assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'Could not start Discord RPC handshake at {}'
+
+echo "=== Checking Discord Rich Presence setup shortcut ==="
+assert_contains files/scripts/raptor-music/crates/raptor-desktop/ui/main.slint 'Open Discord Developer Portal'
+assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'discord_developer_portal'
+assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'https://discord.com/developers/applications'
