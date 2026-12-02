@@ -1190,7 +1190,7 @@ assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'ar
 assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'Loading releases and tracks'
 assert_not_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'musicbrainz_web_url'
 assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'MusicBrainz asks clients to stay at or below one request per second'
-assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'musicbrainz_links_only_allow_official_artist_and_release_group_pages'
+assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'musicbrainz_artist_results_have_no_external_destination'
 assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'musicbrainz_release_groups_are_metadata_only_collection_rows'
 assert_contains README.md 'MusicBrainz is a metadata-only discovery source; it does not provide audio playback.'
 assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'fn search_apple_music_artists'
