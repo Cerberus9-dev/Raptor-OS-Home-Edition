@@ -3847,6 +3847,17 @@ mod discord_rpc_tests {
             "Track · Paused"
         );
     }
+
+    #[cfg(unix)]
+    #[test]
+    fn discord_rpc_frames_round_trip_json_payloads() {
+        let (mut writer, mut reader) = UnixStream::pair().unwrap();
+        let payload = serde_json::json!({"evt": "READY"});
+        write_discord_frame(&mut writer, 2, &payload).unwrap();
+        let (opcode, decoded) = read_discord_frame(&mut reader).unwrap();
+        assert_eq!(opcode, 2);
+        assert_eq!(decoded, payload);
+    }
 }
 
 #[cfg(test)]
