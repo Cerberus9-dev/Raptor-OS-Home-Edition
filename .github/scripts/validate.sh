@@ -1534,8 +1534,8 @@ assert_contains recipes/recipe-xfce.yml "- raptor-build-akmods/restore.sh"
 python3 - <<'PY'
 from pathlib import Path
 recipe = Path("recipes/recipe-xfce.yml").read_text()
-patch = recipe.index("\\n      - raptor-build-akmods/install.sh")
-driver = recipe.index("\\n      - akmod-nvidia-470xx", patch)
-restore = recipe.index("\\n      - raptor-build-akmods/restore.sh", driver)
+patch = recipe.index("\n      - raptor-build-akmods/install.sh")
+driver = recipe.index("\n      - akmod-nvidia-470xx", patch)
+restore = recipe.index("\n      - raptor-build-akmods/restore.sh", driver)
 assert patch < driver < restore, "temporary akmodsbuild patch must be restored after the driver transaction"
 PY
