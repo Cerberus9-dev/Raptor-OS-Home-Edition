@@ -1188,6 +1188,7 @@ assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'st
 assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'mod discord_rpc_tests'
 assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs '.replace("{status}", playback_state)'
 assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'discord_presence_templates_replace_playback_state'
+assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'Could not save Rich Presence settings'
 assert_contains files/scripts/raptor-music/crates/raptor-desktop/ui/main.slint '{status} (Playing / Paused)'
 assert_not_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'chars().count() < 2'
 assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'fn update_discord_from_database'
