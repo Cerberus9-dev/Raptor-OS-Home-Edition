@@ -1470,6 +1470,37 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
     });
 
+    let db_for_clear_queue = Arc::clone(&db);
+    let player_for_clear_queue = Arc::clone(&player);
+    let session_for_clear_queue = Arc::clone(&active_session_token);
+    let entry_for_clear_queue = Arc::clone(&active_playing_queue_entry_id);
+    let ui_handle_clear_queue = ui.as_weak();
+    ui.on_clear_queue_clicked(move || {
+        let ui = match ui_handle_clear_queue.upgrade() {
+            Some(ui) => ui,
+            None => return,
+        };
+        let queue = db_for_clear_queue.lock().unwrap().get_queue().unwrap_or_default();
+        if queue.is_empty() {
+            return;
+        }
+        if entry_for_clear_queue.lock().unwrap().take().is_some() {
+            if let Some(token) = session_for_clear_queue.lock().unwrap().take() {
+                player_for_clear_queue.stop(token);
+            }
+            ui.set_player_state_label("Queue cleared · playback stopped".into());
+        } else {
+            ui.set_player_state_label("Queue cleared".into());
+        }
+        if db_for_clear_queue.lock().unwrap().save_queue(&[]).is_ok() {
+            ui.set_playing_queue_index(-1);
+            ui.set_selected_queue_index(-1);
+            refresh_queue_list(&ui, &db_for_clear_queue);
+        } else {
+            ui.set_player_state_label("Could not clear the queue".into());
+        }
+    });
+
     let db_for_add = Arc::clone(&db);
     let selected_id_for_queue_add = Arc::clone(&selected_track_id);
     let ui_handle_add = ui.as_weak();
