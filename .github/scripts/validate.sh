@@ -348,7 +348,7 @@ assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'fe
 assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'on_connect_spotify_clicked'
 assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs '("Spotify", "spotify", provider_auth::OAuthProvider::Spotify)'
 assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'save_imported_profile'
-assert_contains files/scripts/raptor-music/crates/raptor-desktop/ui/main.slint 'SoundCloud'
+assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'search_soundcloud_tracks'
 assert_contains files/scripts/raptor-music/crates/raptor-desktop/ui/main.slint 'artist_profile_bio'
 assert_contains files/scripts/raptor-music/crates/raptor-desktop/ui/main.slint 'online_artist_list'
 assert_contains files/scripts/raptor-music/crates/raptor-desktop/ui/main.slint 'Search matches across local titles, artists and album names.'
