@@ -472,6 +472,10 @@ export component MainWindow inherits Window {
                             text: "Show what you're listening to in Discord, Vesktop, Equibop and other Discord RPC clients. Raptor Music discovers Flatpak client sockets automatically and confirms each activity update; your listening history stays local.";
                             color: #a5b2a3; font-size: 12px; wrap: word-wrap;
                         }
+                        Button {
+                            text: "Open Discord Developer Portal";
+                            clicked => { root.open_external_service_clicked("discord_developer_portal"); }
+                        }
                         Text { text: "Application Client ID"; color: #d4ed9c; font-size: 12px; font-weight: 700; }
                         LineEdit {
                             placeholder-text: "Paste your Discord application's Client ID";
