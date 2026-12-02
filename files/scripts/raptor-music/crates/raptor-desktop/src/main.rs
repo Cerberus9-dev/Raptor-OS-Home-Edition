@@ -1607,11 +1607,19 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         };
         drop(db_lock);
         if result.is_ok() {
-            if action == "queue" {
-                refresh_queue_list(&ui, &db_for_track_menu);
-                ui.set_player_state_label(format!("Added {} to the queue", track.title).into());
-            } else {
-                ui.set_player_state_label(format!("Added {} to playlist", track.title).into());
+            match action.as_str() {
+                "queue" => {
+                    refresh_queue_list(&ui, &db_for_track_menu);
+                    ui.set_player_state_label(format!("Added {} to the queue", track.title).into());
+                }
+                "next" => {
+                    refresh_queue_list(&ui, &db_for_track_menu);
+                    ui.set_player_state_label(format!("{} will play next", track.title).into());
+                }
+                "playlist" => {
+                    ui.set_player_state_label(format!("Added {} to playlist", track.title).into());
+                }
+                _ => {}
             }
         } else {
             ui.set_player_state_label("Could not update your music collection".into());
