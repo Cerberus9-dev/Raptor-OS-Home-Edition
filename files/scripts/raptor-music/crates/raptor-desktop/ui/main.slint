@@ -1213,8 +1213,8 @@ export component MainWindow inherits Window {
         Rectangle {
             x: (parent.width - self.width) / 2;
             y: (parent.height - self.height) / 2;
-            width: 420px;
-            height: 560px;
+            width: parent.width < 444px ? parent.width - 24px : 420px;
+            height: parent.height < 584px ? parent.height - 24px : 560px;
             border-radius: 12px;
             background: #1c271d;
             border-width: 1px;
