@@ -727,6 +727,43 @@ test -s "$update_tmp"
 python3 -c 'import ast, sys; ast.parse(open(sys.argv[1], encoding="utf-8").read())' "$update_tmp"
 python3 - "$update_tmp" <<'PY'
 import ast
+import os
+import stat
+import sys
+import tempfile
+import time
+
+tree = ast.parse(open(sys.argv[1], encoding="utf-8").read())
+function = next(
+    node for node in tree.body
+    if isinstance(node, ast.FunctionDef) and node.name == "append_update_history"
+)
+with tempfile.TemporaryDirectory() as directory:
+    history_dir = os.path.join(directory, "state", "raptor-update")
+    namespace = {
+        "os": os,
+        "time": time,
+        "UPDATE_HISTORY_DIR": history_dir,
+        "UPDATE_HISTORY_FILE": os.path.join(history_dir, "history.log"),
+        "UPDATE_HISTORY_MAX_BYTES": 4096,
+        "UPDATE_HISTORY_MAX_ENTRY_CHARS": 2048,
+    }
+    exec(compile(ast.Module(body=[function], type_ignores=[]),
+                 "<update-history-test>", "exec"), namespace)
+    append = namespace["append_update_history"]
+    assert append("Flatpak update completed", "app.one updated") is None
+    assert append("System update staged", "package-a upgraded") is None
+    with open(namespace["UPDATE_HISTORY_FILE"], encoding="utf-8") as history:
+        content = history.read()
+    assert "Flatpak update completed" in content
+    assert "System update staged" in content
+    assert "app.one updated" in content
+    assert stat.S_IMODE(os.stat(namespace["UPDATE_HISTORY_FILE"]).st_mode) == 0o600
+    assert not os.path.exists(namespace["UPDATE_HISTORY_FILE"] + ".tmp")
+print("Persistent update-history write, append, and permissions tests passed.")
+PY
+python3 - "$update_tmp" <<'PY'
+import ast
 import sys
 
 tree = ast.parse(open(sys.argv[1], encoding="utf-8").read())
