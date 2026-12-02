@@ -33,14 +33,10 @@ fn restore_provider_connections(ui: slint::Weak<MainWindow>) {
     std::thread::spawn(move || {
         let providers = [
             ("Spotify", "spotify", provider_auth::OAuthProvider::Spotify),
-            ("TIDAL", "tidal", provider_auth::OAuthProvider::Tidal),
             ("YouTube account", "youtube", provider_auth::OAuthProvider::YoutubeData),
         ];
         let mut connected = Vec::new();
         let mut needs_attention = Vec::new();
-        if token_store::load_music_user_token().is_ok() {
-            connected.push("Apple Music");
-        }
         for (label, key, provider) in providers {
             if let Ok(bundle) = token_store::load_token_bundle(key) {
                 match refresh_provider_tokens_if_needed(provider, key, bundle) {
@@ -304,8 +300,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         ui.set_discord_details_template(db_lock.get_state_value("discord_details_template").ok().flatten().unwrap_or_else(|| "{title}".into()).into());
         ui.set_discord_state_template(db_lock.get_state_value("discord_state_template").ok().flatten().unwrap_or_else(|| "by {artist}".into()).into());
         ui.set_discord_custom_phrase(db_lock.get_state_value("discord_custom_phrase").ok().flatten().unwrap_or_else(|| "Jamming out to".into()).into());
-        ui.set_apple_catalog_enabled(db_lock.get_state_value("provider_apple_catalog_enabled").ok().flatten().as_deref() == Some("true"));
-        ui.set_jamendo_catalog_enabled(db_lock.get_state_value("provider_jamendo_catalog_enabled").ok().flatten().as_deref() == Some("true"));
+
     }
     let discord_connection: Arc<Mutex<Option<DiscordConnection>>> = Arc::new(Mutex::new(None));
     let visible_track_ids = Arc::new(Mutex::new(
@@ -377,22 +372,6 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
     });
 
-    let db_for_provider_settings = Arc::clone(&db);
-    let ui_handle_provider_settings = ui.as_weak();
-    ui.on_save_provider_catalog_settings_clicked(move || {
-        let ui = match ui_handle_provider_settings.upgrade() { Some(ui) => ui, None => return };
-        let apple = ui.get_apple_catalog_enabled();
-        let jamendo = ui.get_jamendo_catalog_enabled();
-        let db_lock = db_for_provider_settings.lock().unwrap();
-        let apple_result = db_lock.set_state_value("provider_apple_catalog_enabled", if apple { "true" } else { "false" });
-        let jamendo_result = db_lock.set_state_value("provider_jamendo_catalog_enabled", if jamendo { "true" } else { "false" });
-        let status = if apple_result.is_ok() && jamendo_result.is_ok() {
-            "Provider preferences saved. Run a new search to apply them."
-        } else {
-            "Could not save provider preferences to the local library database."
-        };
-        ui.set_provider_connection_status(status.into());
-    });
 
     let db_for_discord_settings = Arc::clone(&db);
     let connection_for_discord_settings = Arc::clone(&discord_connection);
@@ -437,20 +416,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         let db_for_connect = Arc::clone(&db);
         move || start_provider_connection(provider_auth::OAuthProvider::Spotify, ui_weak.clone(), Arc::clone(&db_for_connect))
     });
-    ui.on_connect_apple_music_clicked({
-        let ui_weak = ui_handle_provider_connect.clone();
-        let db_for_connect = Arc::clone(&db);
-        move || start_apple_music_connection(ui_weak.clone(), Arc::clone(&db_for_connect))
-    });
-    ui.on_refresh_apple_music_clicked({
-        let ui_weak = ui_handle_provider_connect.clone();
-        let db_for_refresh = Arc::clone(&db);
-        move || start_apple_music_library_refresh(ui_weak.clone(), Arc::clone(&db_for_refresh))
-    });
     ui.on_open_external_service_clicked(move |service| {
         let url = match service.as_str() {
             "spotify" => "https://open.spotify.com/",
-            "tidal" => "https://tidal.com/",
             "apple_music" => "https://music.apple.com/",
             "youtube_music" => "https://music.youtube.com/",
             "jamendo" => "https://www.jamendo.com/",
@@ -469,22 +437,15 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         let db_for_connect = Arc::clone(&db);
         move || start_provider_connection(provider_auth::OAuthProvider::YoutubeData, ui_weak.clone(), Arc::clone(&db_for_connect))
     });
-    ui.on_connect_tidal_clicked({
+    ui.on_connect_youtube_music_clicked({
         let ui_weak = ui_handle_provider_connect.clone();
-        let db_for_connect = Arc::clone(&db);
-        move || start_provider_connection(provider_auth::OAuthProvider::Tidal, ui_weak.clone(), Arc::clone(&db_for_connect))
+        if let Err(error) = std::process::Command::new("gio").arg("open").arg("https://music.youtube.com/").spawn() {
+            eprintln!("Raptor Music could not open YouTube Music: {error}");
+        }
     });
     ui.on_disconnect_spotify_clicked({
         let ui_weak = ui_handle_provider_connect.clone();
         move || disconnect_provider("spotify", ui_weak.clone())
-    });
-    ui.on_disconnect_apple_music_clicked({
-        let ui_weak = ui_handle_provider_connect.clone();
-        move || disconnect_provider("apple-music-user", ui_weak.clone())
-    });
-    ui.on_disconnect_tidal_clicked({
-        let ui_weak = ui_handle_provider_connect.clone();
-        move || disconnect_provider("tidal", ui_weak.clone())
     });
     ui.on_disconnect_youtube_clicked({
         let ui_weak = ui_handle_provider_connect.clone();
@@ -695,13 +656,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         };
         let query = query.to_string();
         let request_generation = online_generation_for_search.fetch_add(1, Ordering::AcqRel) + 1;
-        let (apple_catalog_enabled, jamendo_catalog_enabled) = {
-            let db_lock = db_for_search.lock().unwrap();
-            (
-                db_lock.get_state_value("provider_apple_catalog_enabled").ok().flatten().as_deref() == Some("true"),
-                db_lock.get_state_value("provider_jamendo_catalog_enabled").ok().flatten().as_deref() == Some("true"),
-            )
-        };
+
+
 
         let all_tracks = db_for_search.lock().unwrap().get_all_tracks().unwrap_or_default()
             .into_iter().filter(is_local_track).collect::<Vec<_>>();
@@ -768,18 +724,12 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             let artist_query = query_for_thread.clone();
             let artist_sort_method = sort_method.clone();
             let artist_worker = std::thread::spawn(move || search_audius_artists(&artist_query, &artist_sort_method));
-            let apple_artist_worker = if apple_catalog_enabled {
-                let apple_artist_query = query_for_thread.clone();
-                Some(std::thread::spawn(move || search_apple_music_artists(&apple_artist_query)))
-            } else { None };
-            let apple_worker = if apple_catalog_enabled {
-                let apple_query = query_for_thread.clone();
-                Some(std::thread::spawn(move || search_apple_music_tracks(&apple_query)))
-            } else { None };
-            let jamendo_worker = if jamendo_catalog_enabled {
-                let jamendo_query = query_for_thread.clone();
-                Some(std::thread::spawn(move || search_jamendo_tracks(&jamendo_query)))
-            } else { None };
+            let apple_artist_query = query_for_thread.clone();
+            let apple_artist_worker = std::thread::spawn(move || search_apple_music_artists(&apple_artist_query));
+            let apple_query = query_for_thread.clone();
+            let apple_worker = std::thread::spawn(move || search_apple_music_tracks(&apple_query));
+            let jamendo_query = query_for_thread.clone();
+            let jamendo_worker = std::thread::spawn(move || search_jamendo_tracks(&jamendo_query));
             let spotify_query = query_for_thread.clone();
             let spotify_worker = std::thread::spawn(move || search_spotify_tracks(&spotify_query));
             let youtube_query = query_for_thread.clone();
@@ -807,10 +757,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 search_audius_tracks(&query_for_thread, &sort_method)
             };
             let collection_query = query_for_thread.clone();
-            let apple_collection_worker = if apple_catalog_enabled {
-                let apple_collection_query = query_for_thread.clone();
-                Some(std::thread::spawn(move || search_apple_music_collections(&apple_collection_query)))
-            } else { None };
+            let apple_collection_query = query_for_thread.clone();
+            let apple_collection_worker = std::thread::spawn(move || search_apple_music_collections(&apple_collection_query));
             let collection_worker = std::thread::spawn(move || search_audius_collections(&collection_query));
             let artist_result = artist_worker.join()
                 .unwrap_or_else(|_| Err("Artist search worker stopped unexpectedly".to_string()));
@@ -932,9 +880,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             *online_collections.lock().unwrap() = collections;
             *online_artists.lock().unwrap() = artists;
             let mut status = format!("{count} tracks · {artist_count} artists · {audius_collection_count} Audius collections · {apple_collection_count} Apple Music albums/playlists");
-            if !apple_catalog_enabled {
-                status.push_str(" · Apple Music catalog disabled in Settings");
-            } else if apple_collection_error && std::env::var("RAPTOR_APPLE_MUSIC_DEVELOPER_TOKEN").is_ok() {
+            if apple_collection_error && std::env::var("RAPTOR_APPLE_MUSIC_DEVELOPER_TOKEN").is_ok() {
                 status.push_str(" · Apple Music collections unavailable");
             }
             if apple_count > 0 {
@@ -943,17 +889,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             if apple_artist_count > 0 {
                 status.push_str(&format!(" · {apple_artist_count} Apple Music artists"));
             }
-            if apple_catalog_enabled && apple_count == 0 && apple_artist_count == 0 && std::env::var("RAPTOR_APPLE_MUSIC_DEVELOPER_TOKEN").is_err() {
-                status.push_str(" · Apple Music catalog not configured");
-            } else if apple_error.is_some() || apple_artist_error {
+            if apple_error.is_some() || apple_artist_error {
                 status.push_str(" · Apple Music search unavailable");
             }
-            if !jamendo_catalog_enabled {
-                status.push_str(" · Jamendo catalog disabled in Settings");
-            } else if jamendo_count > 0 {
+            if jamendo_count > 0 {
                 status.push_str(&format!(" · {jamendo_count} Jamendo tracks"));
-            } else if jamendo_error.is_some() && std::env::var("RAPTOR_JAMENDO_CLIENT_ID").is_err() {
-                status.push_str(" · Jamendo not configured");
             } else if jamendo_error.is_some() {
                 status.push_str(" · Jamendo search unavailable");
             }
@@ -1000,12 +940,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                         problems.push(format!("{label} search failed ({})", short_error(error)));
                     }
                 }
-                if !jamendo_catalog_enabled {
-                    problems.push("Jamendo catalog disabled in Settings".to_string());
-                }
-                if !apple_catalog_enabled {
-                    problems.push("Apple Music catalog disabled in Settings".to_string());
-                }
+
+
                 if problems.is_empty() {
                     status = "No matching tracks, artists, albums or playlists found".to_string();
                 } else {
@@ -2694,43 +2630,6 @@ fn save_apple_music_library_import(
     ))
 }
 
-fn start_apple_music_connection(ui: slint::Weak<MainWindow>, db: Arc<Mutex<LibraryDatabase>>) {
-    std::thread::spawn(move || {
-        let result = (|| -> Result<String, String> {
-            let developer_token = std::env::var("RAPTOR_APPLE_MUSIC_DEVELOPER_TOKEN")
-                .map_err(|_| "Set RAPTOR_APPLE_MUSIC_DEVELOPER_TOKEN before connecting Apple Music".to_string())?;
-            let listener = apple_music_auth::AppleMusicAuthListener::bind(&developer_token)?;
-            std::process::Command::new("gio").arg("open").arg(listener.authorization_url()).spawn()
-                .map_err(|_| "Could not open the system browser for Apple Music authorization".to_string())?;
-            let user_token = listener.wait_for_user_token(Duration::from_secs(240))?;
-            token_store::save_music_user_token(&user_token)?;
-            let (imported, warnings) = fetch_apple_music_library_import(&developer_token, &user_token)
-                .map_err(|error| format!("Authorization was saved securely, but library import failed: {error}"))?;
-            save_apple_music_library_import(imported, warnings, &db, &ui, "connected and imported")
-        })();
-        let status = result.unwrap_or_else(|error| format!("Apple Music connection failed: {error}"));
-        let _ = slint::invoke_from_event_loop(move || {
-            if let Some(ui) = ui.upgrade() { ui.set_provider_connection_status(status.into()); }
-        });
-    });
-}
-
-fn start_apple_music_library_refresh(ui: slint::Weak<MainWindow>, db: Arc<Mutex<LibraryDatabase>>) {
-    std::thread::spawn(move || {
-        let result = (|| -> Result<String, String> {
-            let developer_token = std::env::var("RAPTOR_APPLE_MUSIC_DEVELOPER_TOKEN")
-                .map_err(|_| "Set RAPTOR_APPLE_MUSIC_DEVELOPER_TOKEN before refreshing Apple Music".to_string())?;
-            let user_token = token_store::load_music_user_token()
-                .map_err(|_| "Connect Apple Music before refreshing its library".to_string())?;
-            let (imported, warnings) = fetch_apple_music_library_import(&developer_token, &user_token)?;
-            save_apple_music_library_import(imported, warnings, &db, &ui, "library refreshed")
-        })();
-        let status = result.unwrap_or_else(|error| format!("Apple Music refresh failed: {error}"));
-        let _ = slint::invoke_from_event_loop(move || {
-            if let Some(ui) = ui.upgrade() { ui.set_provider_connection_status(status.into()); }
-        });
-    });
-}
 
 fn normalized_sort_method(value: &str) -> &'static str {
     match value {

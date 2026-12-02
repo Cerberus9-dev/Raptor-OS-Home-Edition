@@ -72,8 +72,6 @@ export component MainWindow inherits Window {
     in-out property <string> discord_custom_phrase: "Jamming out to";
     in-out property <string> discord_presence_status: "Discord Rich Presence is off";
     in-out property <string> provider_connection_status: "No music-service accounts connected";
-    in-out property <bool> apple_catalog_enabled: false;
-    in-out property <bool> jamendo_catalog_enabled: false;
 
     callback scan_directory_clicked();
     callback import_profile_clicked();
@@ -100,16 +98,11 @@ export component MainWindow inherits Window {
     callback skip_backward_clicked();
     callback skip_forward_clicked();
     callback save_discord_presence_clicked();
-    callback save_provider_catalog_settings_clicked();
     callback connect_spotify_clicked();
-    callback connect_apple_music_clicked();
-    callback refresh_apple_music_clicked();
     callback open_external_service_clicked(string);
     callback connect_youtube_clicked();
-    callback connect_tidal_clicked();
+    callback connect_youtube_music_clicked();
     callback disconnect_spotify_clicked();
-    callback disconnect_apple_music_clicked();
-    callback disconnect_tidal_clicked();
     callback disconnect_youtube_clicked();
     callback play_clicked();
     callback seek_clicked(float);
@@ -456,57 +449,22 @@ export component MainWindow inherits Window {
                         }
                         HorizontalLayout {
                             spacing: 8px;
-                            Button { text: "Connect Apple Music"; clicked => { root.connect_apple_music_clicked(); } }
-                            Button { text: "Refresh Apple Library"; clicked => { root.refresh_apple_music_clicked(); } }
-                            Button { text: "Disconnect Apple Music"; clicked => { root.disconnect_apple_music_clicked(); } }
-                        }
-                        HorizontalLayout {
-                            spacing: 8px;
                             Button { text: "Connect YouTube account"; clicked => { root.connect_youtube_clicked(); } }
-                            Button { text: "Open YouTube Music"; clicked => { root.open_external_service_clicked("youtube_music"); } }
                             Button { text: "Disconnect YouTube"; clicked => { root.disconnect_youtube_clicked(); } }
                         }
                         HorizontalLayout {
                             spacing: 8px;
-                            Button { text: "Connect TIDAL"; clicked => { root.connect_tidal_clicked(); } }
-                            Button { text: "Open TIDAL"; clicked => { root.open_external_service_clicked("tidal"); } }
-                            Button { text: "Disconnect TIDAL"; clicked => { root.disconnect_tidal_clicked(); } }
+                            Button { text: "Connect YouTube Music"; clicked => { root.connect_youtube_music_clicked(); } }
+                            Button { text: "Open YouTube Music"; clicked => { root.open_external_service_clicked("youtube_music"); } }
                         }
                         Text { text: root.provider_connection_status; color: #b4d66d; font-size: 11px; wrap: word-wrap; }
                     }
 
-                    if root.active_view == "settings" : VerticalLayout {
+                    if root.active_view == "settings" : Flickable {
+                        viewport-width: self.width;
+                        viewport-height: settings_content.preferred-height;
+                        settings_content := VerticalLayout {
                         spacing: 12px;
-                        Text { text: "Music providers"; color: #f2f5ec; font-size: 21px; font-weight: 700; }
-                        Text { text: "Optional catalogue sources"; color: #d4ed9c; font-size: 13px; font-weight: 700; }
-                        Text {
-                            text: "These sources are off by default. Turn on only the catalogues you want included in Discover. Your choices are saved locally.";
-                            color: #879487; font-size: 11px; wrap: word-wrap;
-                        }
-                        HorizontalLayout {
-                            spacing: 8px;
-                            CheckBox { text: "Apple Music catalogue"; checked <=> root.apple_catalog_enabled; }
-                            CheckBox { text: "Jamendo catalogue"; checked <=> root.jamendo_catalog_enabled; }
-                            Button { text: "Save provider settings"; clicked => { root.save_provider_catalog_settings_clicked(); } }
-                        }
-                        Text {
-                            text: "Raptor Music connects accounts through provider sign-in, never by collecting service passwords. Account linking, library import, catalog search and playback are separate capabilities and depend on each provider's API permissions.";
-                            color: #a5b2a3; font-size: 12px; wrap: word-wrap;
-                        }
-                        Text { text: "Apple Music catalog setup"; color: #d4ed9c; font-size: 13px; font-weight: 700; }
-                        Text {
-                            text: "Provide RAPTOR_APPLE_MUSIC_DEVELOPER_TOKEN at launch. RAPTOR_APPLE_MUSIC_STOREFRONT is optional and defaults to us. Never place the MusicKit private key in this app or repository. Connect an account from Imported profiles to authorize library import.";
-                            color: #879487; font-size: 11px; wrap: word-wrap;
-                        }
-                        Text {
-                            text: "Discover searches Spotify, YouTube, SoundCloud, Bandcamp and Audius together — no keys to set up for any of them. YouTube and SoundCloud play right in Raptor Music; Bandcamp uses its official player and respects the artist's streaming settings. Jamendo and Apple Music keep their provider-authorized playback limits, and still need their own setup first.";
-                            color: #879487; font-size: 11px; wrap: word-wrap;
-                        }
-                        Text {
-                            text: "TIDAL remains an official-service handoff unless a supported integration agreement permits more. Raptor does not extract or proxy subscription audio. Connecting a TIDAL account still needs a TIDAL developer app client ID set up first.";
-                            color: #879487; font-size: 11px; wrap: word-wrap;
-                        }
-                        Rectangle { height: 1px; background: #354236; }
                         Text { text: "Discord Rich Presence"; color: #f2f5ec; font-size: 21px; font-weight: 700; }
                         Text {
                             text: "Show what you're listening to in Discord and compatible clients. Raptor Music connects to a local Discord RPC socket; it does not send your music history to a Raptor server.";
@@ -545,20 +503,21 @@ export component MainWindow inherits Window {
                             Button { text: "Save settings"; clicked => { root.save_discord_presence_clicked(); } }
                         }
                         Text { text: root.discord_presence_status; color: #a5b2a3; font-size: 11px; wrap: word-wrap; }
-                    }
+                        }
+                        }
 
                     if root.active_view == "discover" || root.active_view == "library" : Rectangle {
-                        height: 44px;
+                        height: 64px;
                         background: #273229;
-                        border-radius: 8px;
+                        border-radius: 10px;
                         HorizontalLayout {
-                            padding-left: 12px;
-                            padding-right: 12px;
-                            spacing: 8px;
+                            padding-left: 16px;
+                            padding-right: 16px;
+                            spacing: 12px;
                             Text {
                                 text: "⌕";
                                 color: #b4d66d;
-                                font-size: 20px;
+                                font-size: 24px;
                                 vertical-alignment: center;
                             }
                             LineEdit {
@@ -566,7 +525,7 @@ export component MainWindow inherits Window {
                                     ? "Search artists, songs and keywords"
                                     : "Search your local library";
                                 text <=> root.search_query;
-                                font-size: 14px;
+                                font-size: 18px;
                                 horizontal-stretch: 1;
                                 edited(text) => { root.search_changed(text); }
                             }
@@ -575,7 +534,7 @@ export component MainWindow inherits Window {
 
                     if root.active_view == "discover" || root.active_view == "library" : Text {
                         text: root.active_view == "discover"
-                            ? "Search online catalog results here; your local files remain in Your Library. Tip: artist:, album: or song: narrows the search."
+                            ? "Search online catalog results here — Spotify, YouTube, SoundCloud, Bandcamp and Audius — your local files remain in Your Library. Tip: artist:, album: or song: narrows the search."
                             : "Search matches across local titles, artists and album names.";
                         color: #879487;
                         font-size: 11px;
