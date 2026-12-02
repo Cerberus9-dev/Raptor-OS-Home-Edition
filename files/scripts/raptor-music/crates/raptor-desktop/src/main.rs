@@ -431,6 +431,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             "spotify" => "https://open.spotify.com/",
             "apple_music" => "https://music.apple.com/",
             "youtube_music" => "https://music.youtube.com/",
+            "discord_developer_portal" => "https://discord.com/developers/applications",
             "jamendo" => "https://www.jamendo.com/",
             "audius" => "https://audius.co/",
             _ => {
