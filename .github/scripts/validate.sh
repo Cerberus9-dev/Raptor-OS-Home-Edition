@@ -1451,3 +1451,7 @@ assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'pl
 assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'manual_stopped_for_poll.store(false, Ordering::Release)'
 assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'PlaybackFailed { session_token, error_message }'
 assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'Playback failed: {}'
+
+echo "=== Checking MusicBrainz stays in-app and metadata-only ==="
+assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'Artist discographies and release details stay inside the app'
+assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'MusicBrainz metadata and has no playable audio'
