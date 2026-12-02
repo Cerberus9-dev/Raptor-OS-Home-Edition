@@ -552,7 +552,7 @@ export component MainWindow inherits Window {
                             spacing: 5px;
                             Text { text: "QUICK RESULTS"; color: #879487; font-size: 10px; font-weight: 700; }
                             if root.online_artist_list.length > 0 : ListView {
-                                height: 34px * min(root.online_artist_list.length, 3);
+                                height: 102px;
                                 for a[index] in root.online_artist_list : Rectangle {
                                     visible: index < 3;
                                     height: 34px;
@@ -566,7 +566,7 @@ export component MainWindow inherits Window {
                                 }
                             }
                             if root.online_track_list.length > 0 : ListView {
-                                height: 34px * min(root.online_track_list.length, 4);
+                                height: 136px;
                                 for t[index] in root.online_track_list : Rectangle {
                                     visible: index < 4;
                                     height: 34px;
