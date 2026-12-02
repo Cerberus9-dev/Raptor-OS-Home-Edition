@@ -1531,6 +1531,7 @@ assert_contains files/scripts/raptor-update/install.sh 'Flatpak update completed
 
 echo "=== Checking XFCE akmods build patch is removed before image publication ==="
 test -f files/scripts/raptor-build-akmods/restore.sh
+bash -n files/scripts/raptor-build-akmods/restore.sh
 assert_contains files/scripts/raptor-build-akmods/restore.sh 'cp -p "$BACKUP" "$AKMODSBUILD"'
 assert_contains files/scripts/raptor-build-akmods/restore.sh 'rm -f "$BACKUP"'
 akmods_fixture="$(mktemp)"
