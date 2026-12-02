@@ -1296,6 +1296,20 @@ assert_not_contains files/rpm-ostree/rpmfusion-nonfree.repo "repo=nonfree-fedora
 assert_contains recipes/recipe-xfce.yml "- akmod-nvidia-470xx"
 assert_contains recipes/recipe-xfce.yml "- xorg-x11-drv-nvidia-470xx"
 assert_contains recipes/recipe-xfce.yml "- xorg-x11-drv-nvidia-470xx-cuda"
+# Fedora 44's akmodsbuild refuses root when /var is writable, which is every
+# container build. The driver packages must be installed in their own module
+# AFTER the guard patch, or the akmod %post aborts the transaction.
+test -f files/scripts/raptor-build-akmods/install.sh
+assert_contains files/scripts/raptor-build-akmods/install.sh "if [[ -w /var ]] ; then"
+assert_contains files/scripts/raptor-build-akmods/install.sh "akmodsbuild.raptor-orig"
+assert_contains recipes/recipe-xfce.yml "- raptor-build-akmods/install.sh"
+python3 - <<'PY'
+from pathlib import Path
+recipe = Path("recipes/recipe-xfce.yml").read_text()
+patch = recipe.index("raptor-build-akmods/install.sh")
+driver = recipe.index("akmod-nvidia-470xx", patch)
+assert patch < driver, "akmods patch must run before the NVIDIA driver install"
+PY
 # Low-end round pieces that carry over to Xfce.
 assert_contains recipes/recipe-xfce.yml "- vulkan-tools"
 assert_contains recipes/recipe-xfce.yml "11-bluetooth-policy.conf"
