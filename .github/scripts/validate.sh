@@ -1341,6 +1341,7 @@ assert_contains recipes/recipe-xfce.yml "- xorg-x11-drv-nvidia-470xx-cuda"
 test -f files/scripts/raptor-build-akmods/install.sh
 assert_contains files/scripts/raptor-build-akmods/install.sh "if [[ -w /var ]] ; then"
 assert_contains files/scripts/raptor-build-akmods/install.sh "akmodsbuild.raptor-orig"
+assert_contains files/scripts/raptor-build-akmods/install.sh 'ERROR: akmodsbuild is missing after the akmods package install.'
 assert_contains recipes/recipe-xfce.yml "- raptor-build-akmods/install.sh"
 python3 - <<'PY'
 from pathlib import Path
