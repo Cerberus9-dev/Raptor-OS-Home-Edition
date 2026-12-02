@@ -3243,19 +3243,6 @@ fn search_apple_music_artists(query: &str) -> Result<Vec<AudiusArtist>, String> 
     }).collect())
 }
 
-fn musicbrainz_web_url(value: &str) -> Option<String> {
-    let url = reqwest::Url::parse(value).ok()?;
-    let path = url.path();
-    if url.scheme() == "https" && url.host_str() == Some("musicbrainz.org")
-        && url.port_or_known_default() == Some(443)
-        && url.username().is_empty() && url.password().is_none()
-        && (path.starts_with("/artist/") || path.starts_with("/release-group/"))
-    {
-        Uuid::parse_str(path.rsplit('/').next()?).ok()?;
-        Some(url.to_string())
-    } else { None }
-}
-
 fn musicbrainz_search(query: &str, entity: &str) -> Result<serde_json::Value, String> {
     musicbrainz_search_page(query, entity, 0)
 }
@@ -3303,7 +3290,7 @@ fn search_musicbrainz_artists(query: &str) -> Result<Vec<AudiusArtist>, String> 
         Some(AudiusArtist { id: id.into(), name: name.into(),
             handle: if disambiguation.is_empty() { "MusicBrainz".into() } else { format!("MusicBrainz · {disambiguation}") },
             provider: "musicbrainz".into(),
-            external_url: musicbrainz_web_url(&format!("https://musicbrainz.org/artist/{id}")) })
+            external_url: None })
     }).collect())
 }
 
@@ -3392,7 +3379,7 @@ fn parse_musicbrainz_release_groups(payload: &serde_json::Value) -> Result<Vec<A
         Some(AudiusCollection { id: id.into(), title: title.into(),
             creator: if date.is_empty() { creator.into() } else { format!("{creator} · {date}") },
             kind: kind.into(), provider: "musicbrainz".into(),
-            external_url: musicbrainz_web_url(&format!("https://musicbrainz.org/release-group/{id}")) })
+            external_url: None })
     }).collect())
 }
 
@@ -5280,14 +5267,13 @@ mod apple_music_artist_link_tests {
 mod musicbrainz_catalog_tests {
     use super::*;
     #[test]
-    fn musicbrainz_links_only_allow_official_artist_and_release_group_pages() {
-        let artist = Uuid::new_v4(); let release = Uuid::new_v4();
-        assert!(musicbrainz_web_url(&format!("https://musicbrainz.org/artist/{artist}")).is_some());
-        assert!(musicbrainz_web_url(&format!("https://musicbrainz.org/release-group/{release}")).is_some());
-        assert!(musicbrainz_web_url(&format!("http://musicbrainz.org/artist/{artist}")).is_none());
-        assert!(musicbrainz_web_url(&format!("https://musicbrainz.org.attacker.invalid/artist/{artist}")).is_none());
-        assert!(musicbrainz_web_url("https://musicbrainz.org/artist/not-a-uuid").is_none());
-        assert!(musicbrainz_web_url(&format!("https://user:pass@musicbrainz.org/artist/{artist}")).is_none());
+    fn musicbrainz_artist_results_have_no_external_destination() {
+        let id = Uuid::new_v4().to_string();
+        let payload = serde_json::json!({"artists":[{"id":id,"name":"In-App Artist"}]});
+        let artists = parse_musicbrainz_artists(&payload).unwrap();
+        assert_eq!(artists.len(), 1);
+        assert_eq!(artists[0].name, "In-App Artist");
+        assert!(artists[0].external_url.is_none());
     }
     #[test]
     fn musicbrainz_release_groups_are_metadata_only_collection_rows() {
@@ -5297,7 +5283,7 @@ mod musicbrainz_catalog_tests {
         let rows = parse_musicbrainz_release_groups(&payload).unwrap();
         assert_eq!(rows.len(),1); assert_eq!(rows[0].title,"Independent EP");
         assert_eq!(rows[0].provider,"musicbrainz"); assert_eq!(rows[0].kind,"EP");
-        assert!(rows[0].external_url.is_some());
+        assert!(rows[0].external_url.is_none());
     }
 
     #[test]
