@@ -1228,6 +1228,13 @@ export component MainWindow inherits Window {
                     }
                 }
                 Button {
+                    text: "Play next";
+                    clicked => {
+                        root.track_menu_action(root.menu_track_index, root.menu_track_source, "next", -1);
+                        root.menu_track_index = -1;
+                    }
+                }
+                Button {
                     text: "Find artist";
                     clicked => {
                         root.track_menu_action(root.menu_track_index, root.menu_track_source, "artist", -1);
