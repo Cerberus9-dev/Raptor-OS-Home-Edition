@@ -1079,6 +1079,8 @@ assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'ac
 assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'ui.on_clear_queue_clicked'
 assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'ui.on_add_to_queue_clicked'
 assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'get_unified_track(selected_id)'
+assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'let tracks = db_l.get_all_unified_tracks()'
+assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'let a_tracks = db_l2.get_all_unified_tracks()'
 assert_contains files/scripts/raptor-music/crates/raptor-desktop/ui/main.slint 'callback clear_queue_clicked();'
 assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs '"next" => {'
 assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'will play next'
