@@ -882,9 +882,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             if generation.load(Ordering::Acquire) != request_generation {
                 return;
             }
-            *online_tracks.lock().unwrap() = tracks;
-            *online_collections.lock().unwrap() = collections;
-            *online_artists.lock().unwrap() = artists;
+            *online_tracks.lock().unwrap() = tracks.clone();
+            *online_collections.lock().unwrap() = collections.clone();
+            *online_artists.lock().unwrap() = artists.clone();
             let mut status = format!("{count} tracks · {artist_count} artists · {audius_collection_count} Audius collections · {apple_collection_count} Apple Music albums/playlists");
             if apple_collection_error && std::env::var("RAPTOR_APPLE_MUSIC_DEVELOPER_TOKEN").is_ok() {
                 status.push_str(" · Apple Music collections unavailable");
