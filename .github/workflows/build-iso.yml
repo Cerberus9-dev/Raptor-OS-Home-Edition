@@ -117,8 +117,15 @@ jobs:
           curl -fL --retry 5 --retry-delay 5 "$BASE_URL/$CHECKSUM_NAME" -o "$CHECKSUM_NAME"
           # Fedora signs the CHECKSUM file with its release key. gpgv makes
           # that file the trust anchor for both the hash and the byte size,
-          # instead of relying on a value copied into this workflow.
-          gpgv --keyring ./fedora.gpg "$CHECKSUM_NAME"
+          # instead of relying on a value copied into this workflow. Pin the
+          # Fedora 44 primary key fingerprint so a replaced keyring cannot
+          # vouch for a different CHECKSUM.
+          gpgv --keyring ./fedora.gpg --status-fd 1 "$CHECKSUM_NAME" > gpgv-status.txt
+          if ! grep -q '^\[GNUPG:\] VALIDSIG 36F612DCF27F7D1A48A835E4DBFCF71C6D9F90A6 ' gpgv-status.txt; then
+            echo "::error::The Fedora CHECKSUM was not signed by the pinned Fedora 44 key (36F612DCF27F7D1A48A835E4DBFCF71C6D9F90A6)."
+            cat gpgv-status.txt
+            exit 1
+          fi
 
           # Fedora publishes BSD-style lines: SHA256 (file) = <hash>.
           # sha256sum -c cannot read those, so parse the signed values and
@@ -167,8 +174,21 @@ jobs:
           # The install pinned the digest verified above. Point the installed
           # deployment at the mutable tag so rpm-ostree upgrades and Raptor
           # Update Manager follow the published image instead of freezing on
-          # this ISO's build.
-          bootc switch --mutate-in-place --transport registry ghcr.io/cerberus9-dev/${IMAGE}:latest
+          # this ISO's build. Retry so a transient registry error does not
+          # discard an otherwise complete install.
+          switched=0
+          for attempt in 1 2 3; do
+            if bootc switch --mutate-in-place --transport registry ghcr.io/cerberus9-dev/${IMAGE}:latest; then
+              switched=1
+              break
+            fi
+            echo "bootc switch failed (attempt \$attempt/3); retrying in 15s." >&2
+            sleep 15
+          done
+          if [[ "\$switched" -ne 1 ]]; then
+            echo "Could not repoint the installed system at ghcr.io/cerberus9-dev/${IMAGE}:latest." >&2
+            exit 1
+          fi
           %end
 
           %post --interpreter=/bin/bash --erroronfail --log=/tmp/raptor-selinux.log
