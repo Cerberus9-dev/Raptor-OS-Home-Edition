@@ -385,12 +385,16 @@ assert_contains .github/workflows/build-iso.yml "image: raptor-os-xfce"
 # pinned to the Fedora 44 key, the image is installed through Anaconda's
 # ostreecontainer payload, and the installed system tracks the mutable tag.
 assert_contains .github/workflows/build-iso.yml "releases/\${FEDORA_RELEASE}/Everything/\${FEDORA_ARCH}/iso"
-assert_contains .github/workflows/build-iso.yml "FEDORA_GPG_FINGERPRINT"
+assert_contains .github/workflows/build-iso.yml 'FEDORA_GPG_FINGERPRINT: "36F612DCF27F7D1A48A835E4DBFCF71C6D9F90A6"'
 assert_contains .github/workflows/build-iso.yml "gpgv --keyring ./fedora.gpg --status-fd 1"
 assert_contains .github/workflows/build-iso.yml 'ostreecontainer --url=ghcr.io/cerberus9-dev/${IMAGE}@${IMAGE_DIGEST}'
 assert_contains .github/workflows/build-iso.yml "bootc switch --mutate-in-place --transport registry"
+assert_contains .github/workflows/build-iso.yml 'ghcr.io/cerberus9-dev/${IMAGE}:latest'
+assert_contains .github/workflows/build-iso.yml "cosign verify --key cosign.pub --output json"
 assert_contains .github/workflows/build-iso.yml "dnf install -y lorax xorriso isomd5sum pykickstart"
 assert_contains .github/workflows/build-iso.yml 'sha256sum "$BASE_NAME" > "$BASE_NAME.sha256"'
+# The image workflow must restore the modes that upload-artifact drops.
+assert_contains .github/workflows/build-images.yml "chmod 0755 files/staging/raptor-music files/staging/raptor-shroudly"
 assert_contains README.md "raptor-os-xfce-edition.iso"
 assert_contains README.md "Intel Core i5-8250U"
 assert_contains README.md "Vulkan 1.3+"
