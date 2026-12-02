@@ -1459,3 +1459,9 @@ assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'Mu
 echo "=== Checking successful-playback listening history ==="
 assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'remember_recent_track(&db_l, track_id)'
 assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'refresh_home_sections(&ui, &db_for_recent_refresh)'
+
+echo "=== Checking Discord RPC client compatibility ==="
+assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'fn read_discord_response'
+assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'write_discord_frame(stream, 4, &payload)'
+assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'discord_rpc_automatically_answers_ping_during_handshake'
+assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'Could not start Discord RPC handshake at {}'
