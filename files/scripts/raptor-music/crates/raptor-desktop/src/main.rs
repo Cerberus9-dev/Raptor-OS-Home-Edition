@@ -362,12 +362,13 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                         .into_iter().filter(is_local_track).collect::<Vec<_>>();
                     *visible_ids.lock().unwrap() = updated_tracks.iter().map(|track| track.id).collect();
                     *selected_id.lock().unwrap() = None;
-                    let new_slint_tracks = tracks_to_slint(&updated_tracks);
+                    let updated_tracks_for_ui = updated_tracks;
 
                     let _ = slint::invoke_from_event_loop(move || {
                         if let Some(ui) = ui_weak.upgrade() {
                             ui.set_search_query("".into());
                             ui.set_selected_track_index(-1);
+                            let new_slint_tracks = tracks_to_slint(&updated_tracks_for_ui);
                             ui.set_track_list(slint::ModelRc::new(slint::VecModel::from(new_slint_tracks)));
                         }
                     });
@@ -875,24 +876,28 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 query_scope,
             );
             let count = tracks.len();
-            let rows = unified_tracks_to_slint(&tracks);
             // Cached covers render immediately. Fill in the rest in the
             // background and refresh the list without delaying search.
             {
-                let tracks_for_art = tracks.clone();
+                let tracks_for_prefetch = tracks.clone();
+                let tracks_for_ui = tracks.clone();
                 let ui_for_art = ui_weak.clone();
                 let generation_for_art = Arc::clone(&generation);
                 let generation_value = request_generation;
                 std::thread::spawn(move || {
-                    prefetch_track_artwork(&tracks_for_art);
+                    // Cached covers render immediately. Fill in the rest in the
+                    // background and refresh the list without delaying search.
+                    // slint::Image is not Send, so TrackData is built on the
+                    // event loop thread after the artwork has been cached.
+                    prefetch_track_artwork(&tracks_for_prefetch);
                     if generation_for_art.load(Ordering::Acquire) != generation_value {
                         return;
                     }
-                    let rows = unified_tracks_to_slint(&tracks_for_art);
                     let generation_inner = Arc::clone(&generation_for_art);
                     let _ = slint::invoke_from_event_loop(move || {
                         if let Some(ui) = ui_for_art.upgrade() {
                             if generation_inner.load(Ordering::Acquire) == generation_value {
+                                let rows = unified_tracks_to_slint(&tracks_for_ui);
                                 ui.set_online_track_list(slint::ModelRc::new(slint::VecModel::from(rows)));
                             }
                         }
@@ -911,14 +916,6 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             let apple_collection_count = apple_collections.len();
             collections.extend(apple_collections);
             let collection_count = collections.len();
-            let collection_rows = collections.iter().map(|item| TrackData {
-                id: item.id.clone().into(),
-                title: item.title.clone().into(),
-                artist: format!("{} · {} · {}", collection_provider_label(&item.provider), item.creator, item.kind).into(),
-                album: item.kind.clone().into(),
-                duration: "Open".into(),
-                cover: slint::Image::default(),
-            }).collect::<Vec<_>>();
             let apple_artist_error = apple_artist_result.is_err();
             let artist_error = artist_result.is_err() || apple_artist_error;
             let mut artists = artist_result.unwrap_or_default();
@@ -926,13 +923,6 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             let apple_artist_count = apple_artists.len();
             artists.extend(apple_artists);
             let artist_count = artists.len();
-            let artist_rows = artists.iter().map(|artist| TrackData {
-                id: artist.id.clone().into(), title: artist.name.clone().into(),
-                artist: match artist.provider.as_str() { "apple_music" => "Apple Music artist".into(), "musicbrainz" => "MusicBrainz artist".into(), _ => format!("@{}", artist.handle).into() },
-                album: match artist.provider.as_str() { "apple_music" => "Apple Music".into(), "musicbrainz" => "Discography metadata".into(), _ => "Audius artist profile".into() },
-                duration: "Open".into(),
-                cover: slint::Image::default(),
-            }).collect::<Vec<_>>();
             // All provider workers have now completed. Recheck before publishing any
             // shared models so a newly typed query cannot inherit stale search state.
             if generation.load(Ordering::Acquire) != request_generation {
@@ -1028,6 +1018,24 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             let _ = slint::invoke_from_event_loop(move || {
                 if let Some(ui) = ui_weak.upgrade() {
                     if generation.load(Ordering::Acquire) == request_generation {
+                        // TrackData contains slint::Image which is not Send, so
+                        // it must be built on the event loop thread.
+                        let rows = unified_tracks_to_slint(&tracks);
+                        let collection_rows = collections.iter().map(|item| TrackData {
+                            id: item.id.clone().into(),
+                            title: item.title.clone().into(),
+                            artist: format!("{} · {} · {}", collection_provider_label(&item.provider), item.creator, item.kind).into(),
+                            album: item.kind.clone().into(),
+                            duration: "Open".into(),
+                            cover: slint::Image::default(),
+                        }).collect::<Vec<_>>();
+                        let artist_rows = artists.iter().map(|artist| TrackData {
+                            id: artist.id.clone().into(), title: artist.name.clone().into(),
+                            artist: match artist.provider.as_str() { "apple_music" => "Apple Music artist".into(), "musicbrainz" => "MusicBrainz artist".into(), _ => format!("@{}", artist.handle).into() },
+                            album: match artist.provider.as_str() { "apple_music" => "Apple Music".into(), "musicbrainz" => "Discography metadata".into(), _ => "Audius artist profile".into() },
+                            duration: "Open".into(),
+                            cover: slint::Image::default(),
+                        }).collect::<Vec<_>>();
                         ui.set_online_track_list(slint::ModelRc::new(slint::VecModel::from(rows)));
                         ui.set_online_artist_list(slint::ModelRc::new(slint::VecModel::from(artist_rows)));
                         ui.set_online_collection_list(slint::ModelRc::new(slint::VecModel::from(collection_rows)));
@@ -1114,7 +1122,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                         return;
                     }
                 };
-                let rows = tracks_to_slint(&tracks);
+                let tracks_for_ui = tracks.clone();
                 let normalized_tracks = tracks.iter().map(raptor_library::normalize_legacy_track).collect::<Vec<_>>();
                 let title = collection.title.clone();
                 let count = tracks.len();
@@ -1122,6 +1130,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                     if let Some(ui) = ui_weak.upgrade() {
                         if generation_state.load(Ordering::Acquire) == request_generation {
                             *tracks_state.lock().unwrap() = normalized_tracks;
+                            let rows = tracks_to_slint(&tracks_for_ui);
                             ui.set_online_track_list(slint::ModelRc::new(slint::VecModel::from(rows)));
                             ui.set_selected_online_track_index(-1);
                             ui.set_online_search_status(format!("{title} · {count} playable previews loaded (up to 4 catalog pages); full tracks remain on Apple Music").into());
@@ -1153,7 +1162,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                     return;
                 }
             };
-            let rows = tracks_to_slint(&tracks);
+            let tracks_for_ui = tracks.clone();
             let normalized_tracks = tracks.iter().map(raptor_library::normalize_legacy_track).collect::<Vec<_>>();
             let title = collection.title.clone();
             let count = tracks.len();
@@ -1161,6 +1170,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 if let Some(ui) = ui_weak.upgrade() {
                     if generation_state.load(Ordering::Acquire) == request_generation {
                         *tracks_state.lock().unwrap() = normalized_tracks;
+                        let rows = tracks_to_slint(&tracks_for_ui);
                         ui.set_online_track_list(slint::ModelRc::new(slint::VecModel::from(rows)));
                         ui.set_selected_online_track_index(-1);
                         ui.set_online_search_status(format!("{title} · {count} tracks").into());
@@ -1264,35 +1274,37 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             if generation.load(Ordering::Acquire) != request_generation { return; }
             match result {
                 Ok(profile) => {
-                    let tracks = profile.tracks.clone();
-                    let rows = tracks_to_slint(&tracks);
-                    let normalized_tracks = tracks.iter().map(raptor_library::normalize_legacy_track).collect::<Vec<_>>();
-                    let album_count = profile.albums.len();
+                    let tracks_for_ui = profile.tracks.clone();
+                    let albums_for_ui = profile.albums.clone();
+                    let normalized_tracks = tracks_for_ui.iter().map(raptor_library::normalize_legacy_track).collect::<Vec<_>>();
+                    let album_count = albums_for_ui.len();
                     let bio = profile.bio.clone();
-                    let album_rows = profile.albums.iter().map(|album| TrackData {
-                        id: album.id.clone().into(),
-                        title: album.title.clone().into(),
-                        artist: album.creator.clone().into(),
-                        album: album.kind.clone().into(),
-                        duration: "Open".into(),
-                        cover: slint::Image::default(),
-                    }).collect::<Vec<_>>();
                     let stats = format!("{} tracks · {} followers · {} albums", profile.track_count, profile.follower_count, album_count);
-                    let status = if rows.is_empty() {
+                    let status = if tracks_for_ui.is_empty() {
                         format!("No playable tracks available · {album_count} albums listed")
                     } else {
-                        format!("{} tracks available · {} albums listed", rows.len(), album_count)
+                        format!("{} tracks available · {} albums listed", tracks_for_ui.len(), album_count)
                     };
                     let _ = slint::invoke_from_event_loop(move || {
                         if let Some(ui) = ui_weak.upgrade() {
                             if generation.load(Ordering::Acquire) == request_generation {
                                 *tracks_state.lock().unwrap() = normalized_tracks;
-                                *collections_state.lock().unwrap() = profile.albums.clone();
+                                *collections_state.lock().unwrap() = albums_for_ui.clone();
                                 ui.set_artist_profile_name(profile.name.into());
                                 ui.set_artist_profile_handle(format!("@{}", profile.handle).into());
                                 ui.set_artist_profile_bio(bio.into());
                                 ui.set_artist_profile_stats(stats.into());
                                 ui.set_artist_profile_status(status.into());
+                                // TrackData contains slint::Image which is not Send, so build it here.
+                                let album_rows = albums_for_ui.iter().map(|album| TrackData {
+                                    id: album.id.clone().into(),
+                                    title: album.title.clone().into(),
+                                    artist: album.creator.clone().into(),
+                                    album: album.kind.clone().into(),
+                                    duration: "Open".into(),
+                                    cover: slint::Image::default(),
+                                }).collect::<Vec<_>>();
+                                let rows = tracks_to_slint(&tracks_for_ui);
                                 ui.set_online_collection_list(slint::ModelRc::new(slint::VecModel::from(album_rows)));
                                 ui.set_online_track_list(slint::ModelRc::new(slint::VecModel::from(rows)));
                             }
