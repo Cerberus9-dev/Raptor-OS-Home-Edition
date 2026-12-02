@@ -146,6 +146,9 @@ modules:
       - zenity
       - liberation-fonts
       - power-profiles-daemon
+      # akmods is installed before the build-only root-guard patch; the
+      # NVIDIA driver packages are installed in a separate module afterwards.
+      - akmods
       # lm_sensors: `sensors` CLI, the last-resort fan/temperature source for
       # Raptor Cortex when hwmon exposes no fan (2026-12-01). The app never
       # runs sensors-detect; the package only provides the reader.
@@ -203,12 +206,10 @@ modules:
       # kernel update (slow updates). Secure Boot needs the akmods key
       # enrolled. Vulkan 1.2 only, so modern Proton/DXVK still won't run —
       # Raptor Proton falls back to OpenGL-based Wine on these cards.
-      # Packages are from RPM Fusion free + nonfree, which this module enables
-      # explicitly (see repos/keys above). Verified present for Fedora 44:
-      # akmod-nvidia-470xx 470.256.02.
-      - akmod-nvidia-470xx
-      - xorg-x11-drv-nvidia-470xx
-      - xorg-x11-drv-nvidia-470xx-cuda
+      # The NVIDIA 470 packages are installed in their own rpm-ostree
+      # module after raptor-build-akmods patches Fedora 44's akmodsbuild
+      # root guard. Installing them in this transaction would run the akmod
+      # %post before the patch and abort the build.
 
       # Desktop runtime libraries used by the Raptor application suite.
       - gtk3
@@ -267,6 +268,31 @@ modules:
       # are not installed anywhere: no Raptor app or base app uses Qt5.
       - kvantum
       - jetbrains-mono-fonts
+
+  # ── akmods build fix ─────────────────────────────────────────────────────
+  # Fedora 44's akmodsbuild refuses to run as root when /var is writable, and
+  # a container build always has a writable /var. Patch the guard out before
+  # any akmod package is installed, otherwise akmod-nvidia-470xx's %post
+  # aborts the transaction ("Not to be used as root").
+  - type: script
+    scripts:
+      - raptor-build-akmods/install.sh
+
+  # ── NVIDIA 470 legacy driver (Kepler / GTX 780) ──────────────────────────
+  # RPM Fusion repo files from the module above persist; naming them here
+  # keeps the dependency explicit. The akmod %post compiles and extracts the
+  # kernel module after the build-only guard has been patched.
+  - type: rpm-ostree
+    repos:
+      - rpmfusion-free.repo
+      - rpmfusion-nonfree.repo
+    keys:
+      - https://rpmfusion.org/keys?action=AttachFile&do=get&target=RPM-GPG-KEY-rpmfusion-free-fedora-2020
+      - https://rpmfusion.org/keys?action=AttachFile&do=get&target=RPM-GPG-KEY-rpmfusion-nonfree-fedora-2020
+    install:
+      - akmod-nvidia-470xx
+      - xorg-x11-drv-nvidia-470xx
+      - xorg-x11-drv-nvidia-470xx-cuda
 
   # ── Flatpaks ─────────────────────────────────────────────────────────────
   - type: default-flatpaks
