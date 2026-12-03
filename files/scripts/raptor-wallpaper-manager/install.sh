@@ -608,6 +608,15 @@ def scan_gallery_images():
     return unique
 
 
+def is_xfce_session():
+    desktop = (
+        os.environ.get("XDG_CURRENT_DESKTOP", "")
+        + ":"
+        + os.environ.get("DESKTOP_SESSION", "")
+    ).lower()
+    return "xfce" in desktop
+
+
 def apply_lockscreen_wallpaper(image_path, fill_mode=2, convert_mode="smart", target_size=None):
     """Set the lock-screen image without changing the desktop wallpaper.
 
@@ -631,10 +640,9 @@ def apply_lockscreen_wallpaper(image_path, fill_mode=2, convert_mode="smart", ta
         + ":"
         + os.environ.get("DESKTOP_SESSION", "")
     ).lower()
-    is_xfce = "xfce" in desktop
     is_kde = "kde" in desktop or "plasma" in desktop
 
-    if is_xfce:
+    if is_xfce_session():
         if not shutil.which("xfconf-query"):
             return False, "Xfce's xfconf-query is unavailable, so the wallpaper could not be set"
         ok, _msg = apply_wallpaper(path, fill_mode, "original", target_size)
@@ -1364,6 +1372,10 @@ class RaptorWallpaperWindow(Adw.ApplicationWindow):
             ok, msg = apply_lockscreen_wallpaper(
                 selected_path, fill_mode, convert_mode, screen
             )
+            if ok and is_xfce_session() and not remember_applied(
+                selected_path, fill_mode, convert_mode
+            ):
+                msg += " (settings could not be saved)"
             GLib.idle_add(self._on_lock_done, ok, msg)
 
         threading.Thread(target=worker, daemon=True).start()
