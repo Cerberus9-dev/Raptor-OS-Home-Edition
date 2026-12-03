@@ -21,4 +21,7 @@ maintainer.
   should know. State what actually passed and what didn't.
 - READMEs and changelogs open with a short first-person note, then switch to
   plain product prose. Don't force "I" into reference material.
-- Do not add AI attribution or co-author lines to commits, PRs, docs, or code.
+- Do not add the AI tool, its bot account, or an AI co-author to commits, PRs, docs,
+  code, or the contributor list. Every commit is authored and committed as me.
+- Open PRs from a descriptive branch (`fix/...`, `feat/...`), not a tool-generated
+  branch name.
