@@ -1746,6 +1746,39 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
     });
 
+    let db_for_playlist_rename = Arc::clone(&db);
+    let ui_handle_playlist_rename = ui.as_weak();
+    ui.on_rename_playlist_clicked(move || {
+        let ui = match ui_handle_playlist_rename.upgrade() {
+            Some(ui) => ui,
+            None => return,
+        };
+        let index = ui.get_selected_playlist_index();
+        let name = ui.get_rename_playlist_name().trim().to_string();
+        if index < 0 {
+            ui.set_player_state_label("Select a playlist to rename".into());
+            return;
+        }
+        if name.is_empty() {
+            ui.set_player_state_label("Enter a new playlist name".into());
+            return;
+        }
+        let playlist = db_for_playlist_rename.lock().unwrap()
+            .get_playlists().unwrap_or_default()
+            .get(index as usize).cloned();
+        let Some(playlist) = playlist else { return };
+        let result = db_for_playlist_rename.lock().unwrap().rename_playlist(playlist.id, &name);
+        match result {
+            Ok(()) => {
+                ui.set_rename_playlist_name("".into());
+                refresh_playlist_list(&ui, &db_for_playlist_rename);
+                refresh_home_sections(&ui, &db_for_playlist_rename);
+                ui.set_player_state_label(format!("Renamed playlist to {name}").into());
+            }
+            Err(error) => ui.set_player_state_label(format!("Could not rename playlist: {error}").into()),
+        }
+    });
+
     let db_for_playlist_delete = Arc::clone(&db);
     let ui_handle_playlist_delete = ui.as_weak();
     ui.on_delete_playlist_clicked(move || {
@@ -1812,6 +1845,47 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         if let Some((title, name)) = added {
             refresh_playlist_list(&ui, &db_for_playlist_add);
             ui.set_player_state_label(format!("Added {title} to {name}").into());
+        }
+    });
+
+    let db_for_playlist_remove = Arc::clone(&db);
+    let selected_id_for_playlist_remove = Arc::clone(&selected_track_id);
+    let ui_handle_playlist_remove = ui.as_weak();
+    ui.on_remove_from_playlist_clicked(move || {
+        let ui = match ui_handle_playlist_remove.upgrade() {
+            Some(ui) => ui,
+            None => return,
+        };
+        let playlist_index = ui.get_selected_playlist_index();
+        let selected_id = *selected_id_for_playlist_remove.lock().unwrap();
+        if playlist_index < 0 {
+            ui.set_player_state_label("Select a playlist".into());
+            return;
+        }
+        let Some(track_id) = selected_id else {
+            ui.set_player_state_label("Select a track to remove".into());
+            return;
+        };
+        let db_lock = db_for_playlist_remove.lock().unwrap();
+        let playlist = db_lock.get_playlists().unwrap_or_default()
+            .get(playlist_index as usize).cloned();
+        let Some(playlist) = playlist else { return };
+        let position = db_lock.get_playlist_tracks(playlist.id).ok()
+            .and_then(|tracks| tracks.iter().position(|track| track.id == track_id));
+        let Some(position) = position else {
+            drop(db_lock);
+            ui.set_player_state_label("That track is not in the selected playlist".into());
+            return;
+        };
+        let result = db_lock.remove_track_from_playlist(playlist.id, position as i32);
+        drop(db_lock);
+        match result {
+            Ok(()) => {
+                refresh_playlist_list(&ui, &db_for_playlist_remove);
+                ui.set_selected_track_index(-1);
+                ui.set_player_state_label(format!("Removed track from {}", playlist.name).into());
+            }
+            Err(error) => ui.set_player_state_label(format!("Could not remove track: {error}").into()),
         }
     });
 

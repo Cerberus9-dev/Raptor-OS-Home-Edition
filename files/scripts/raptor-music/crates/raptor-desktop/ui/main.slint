@@ -82,6 +82,7 @@ export component MainWindow inherits Window {
     in-out property <[ImportedProfileData]> imported_profile_list: [];
     in-out property <string> imported_profile_detail: "Select an imported profile to inspect its playlists, saved tracks, artists and listening history.";
     in-out property <string> new_playlist_name: "";
+    in-out property <string> rename_playlist_name: "";
     in-out property <int> selected_playlist_index: -1;
     in-out property <int> selected_track_index: -1;
     in-out property <string> search_query: "";
@@ -136,8 +137,10 @@ export component MainWindow inherits Window {
     callback queue_selected(int);
     callback playlist_selected(int);
     callback create_playlist_clicked();
+    callback rename_playlist_clicked();
     callback delete_playlist_clicked();
     callback add_to_playlist_clicked();
+    callback remove_from_playlist_clicked();
     callback load_playlist_clicked();
     callback remove_queue_clicked();
     callback clear_queue_clicked();
@@ -401,10 +404,39 @@ export component MainWindow inherits Window {
                             TouchArea { clicked => { root.playlist_selected(index); } }
                         }
                     }
+                    HorizontalLayout {
+                        height: 30px;
+                        spacing: 5px;
+                        Rectangle {
+                            background: #273229;
+                            border-radius: 5px;
+                            horizontal-stretch: 1;
+                            TextInput {
+                                x: 8px;
+                                y: 0px;
+                                width: parent.width - 16px;
+                                height: parent.height;
+                                text <=> root.rename_playlist_name;
+                                color: #edf2e7;
+                                font-size: 12px;
+                                vertical-alignment: center;
+                            }
+                        }
+                        Button {
+                            text: "Rename";
+                            enabled: root.selected_playlist_index >= 0;
+                            clicked => { root.rename_playlist_clicked(); }
+                        }
+                    }
                     Button {
                         text: "Add selected track";
                         enabled: root.selected_playlist_index >= 0 && (root.selected_track_index >= 0 || root.selected_online_track_index >= 0);
                         clicked => { root.add_to_playlist_clicked(); }
+                    }
+                    Button {
+                        text: "Remove selected track";
+                        enabled: root.selected_playlist_index >= 0 && root.selected_track_index >= 0;
+                        clicked => { root.remove_from_playlist_clicked(); }
                     }
                     Button {
                         text: "Play selected playlist";
@@ -787,7 +819,7 @@ export component MainWindow inherits Window {
                                     Text { text: "≡"; color: #c5d99a; font-size: 20px; horizontal-alignment: center; vertical-alignment: center; }
                                 }
                                 Text { text: p.name; color: #edf5fb; font-size: 12px; font-weight: 700; overflow: elide; }
-                                Text { text: "Playlist · tap to play"; color: #9eae9d; font-size: 10px; overflow: elide; }
+                                Text { text: "Playlist · \{p.track_count} tracks · tap to play"; color: #9eae9d; font-size: 10px; overflow: elide; }
                             }
                             TouchArea { clicked => { root.recent_playlist_selected(index); } }
                         }

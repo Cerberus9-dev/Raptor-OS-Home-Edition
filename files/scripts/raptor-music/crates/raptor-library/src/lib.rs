@@ -321,6 +321,34 @@ impl LibraryDatabase {
             tx.execute("INSERT INTO schema_migrations (version) VALUES (4)", [])?;
         }
 
+        if current_version < 5 {
+            // A legacy database can predate the playlist tables. Recreate them
+            // if needed before indexing the count lookup.
+            tx.execute_batch(
+                r#"
+                CREATE TABLE IF NOT EXISTS playlists (
+                    id TEXT PRIMARY KEY NOT NULL,
+                    name TEXT NOT NULL,
+                    description TEXT,
+                    created_at DATETIME DEFAULT CURRENT_TIMESTAMP
+                );
+
+                CREATE TABLE IF NOT EXISTS playlist_tracks (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    playlist_id TEXT NOT NULL,
+                    track_id TEXT NOT NULL,
+                    position INTEGER NOT NULL,
+                    FOREIGN KEY(playlist_id) REFERENCES playlists(id) ON DELETE CASCADE,
+                    FOREIGN KEY(track_id) REFERENCES tracks(id) ON DELETE CASCADE
+                );
+
+                CREATE INDEX IF NOT EXISTS idx_playlist_tracks_playlist
+                    ON playlist_tracks(playlist_id);
+                "#,
+            )?;
+            tx.execute("INSERT INTO schema_migrations (version) VALUES (5)", [])?;
+        }
+
         tx.commit()?;
         Ok(())
     }
@@ -648,8 +676,11 @@ impl LibraryDatabase {
     }
 
     pub fn get_playlist_track_counts(&self) -> Result<HashMap<Uuid, usize>, LibraryError> {
+        // Join through tracks so a stale playlist row for a track that no
+        // longer exists cannot make the badge disagree with the playable rows.
         let mut stmt = self.conn.prepare(
-            "SELECT playlist_id, COUNT(*) FROM playlist_tracks GROUP BY playlist_id"
+            "SELECT pt.playlist_id, COUNT(*) FROM playlist_tracks pt \
+             JOIN tracks t ON t.id = pt.track_id GROUP BY pt.playlist_id"
         )?;
         let rows = stmt.query_map([], |row| {
             Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?))
@@ -825,7 +856,7 @@ mod migration_tests {
             [],
             |row| row.get(0),
         ).expect("migration version should be readable");
-        assert_eq!(version, 4, "fresh database should reach schema version 4");
+        assert_eq!(version, 5, "fresh database should reach schema version 5");
 
         let index_count: i64 = db.conn.query_row(
             "SELECT COUNT(*) FROM sqlite_master
@@ -835,5 +866,13 @@ mod migration_tests {
             |row| row.get(0),
         ).expect("track indexes should be queryable");
         assert_eq!(index_count, 2, "both partial unique indexes should exist");
+
+        let playlist_index: i64 = db.conn.query_row(
+            "SELECT COUNT(*) FROM sqlite_master
+             WHERE type = 'index' AND name = 'idx_playlist_tracks_playlist'",
+            [],
+            |row| row.get(0),
+        ).expect("playlist index should be queryable");
+        assert_eq!(playlist_index, 1, "playlist counts should have an index");
     }
 }

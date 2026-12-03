@@ -155,8 +155,8 @@ fn version_one_queue_migrates_without_losing_track_relationship() {
         let version: i32 = db.conn.query_row(
             "SELECT MAX(version) FROM schema_migrations", [], |row| row.get(0)
         ).unwrap();
-        // Version 4 adds normalized UnifiedTrack persistence after imported-profile storage.
-        assert_eq!(version, 4);
+        // Version 5 adds the playlist-count index after normalized tracks.
+        assert_eq!(version, 5);
     }
     cleanup(&path);
 }
@@ -258,6 +258,7 @@ fn playlists_create_order_remove_rename_and_persist() {
 
         let tracks = db.get_playlist_tracks(playlist_id).unwrap();
         assert_eq!(tracks.iter().map(|t| t.id).collect::<Vec<_>>(), vec![second_id, first_id]);
+        assert_eq!(db.get_playlist_track_counts().unwrap().get(&playlist_id), Some(&2));
 
         db.move_track_in_playlist(playlist_id, 1, 0).unwrap();
         let reordered = db.get_playlist_tracks(playlist_id).unwrap();
@@ -267,6 +268,7 @@ fn playlists_create_order_remove_rename_and_persist() {
         db.remove_track_from_playlist(playlist_id, 0).unwrap();
         let tracks = db.get_playlist_tracks(playlist_id).unwrap();
         assert_eq!(tracks.iter().map(|t| t.id).collect::<Vec<_>>(), vec![first_id]);
+        assert_eq!(db.get_playlist_track_counts().unwrap().get(&playlist_id), Some(&1));
         db.rename_playlist(playlist_id, "Pinned").unwrap();
     }
     {
@@ -277,6 +279,7 @@ fn playlists_create_order_remove_rename_and_persist() {
         assert_eq!(db.get_playlist_tracks(playlist_id).unwrap()[0].id, first_id);
         db.delete_playlist(playlist_id).unwrap();
         assert!(db.get_playlists().unwrap().is_empty());
+        assert!(!db.get_playlist_track_counts().unwrap().contains_key(&playlist_id));
     }
     cleanup(&path);
 }
