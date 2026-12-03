@@ -1,4 +1,41 @@
-import { Button, CheckBox, LineEdit, ListView, Slider } from "std-widgets.slint";
+import { CheckBox, LineEdit, ListView, Slider } from "std-widgets.slint";
+
+// One button style for the whole player. Standard widgets pick their colours
+// from the desktop theme, which made the dark music UI look mismatched;
+// this keeps every action on the same rounded, high-contrast surface.
+component Button inherits Rectangle {
+    in property <string> text: "";
+    in property <bool> enabled: true;
+    callback clicked;
+    height: root.text == "⋮" || root.text == "✕" ? 30px : 32px;
+    width: root.text == "⋮" || root.text == "✕" || root.text == "▶" || root.text == "+"
+        ? 30px
+        : max(74px, label.preferred-width + 26px);
+    border-radius: 8px;
+    background: !root.enabled ? #202821 : (root.highlighted ? #b4d66d : #2b3a2d);
+    border-width: 1px;
+    border-color: !root.enabled ? #2a342a : (root.highlighted ? #d0ea98 : #3d5039);
+    private property <bool> highlighted: root.text == "Play" || root.text == "Pause"
+        || root.text == "Connect Spotify" || root.text == "Connect YouTube Music"
+        || root.text == "Confirm profile import" || root.text == "Add selected track"
+        || root.text == "Play selected playlist" || root.text == "Import folder"
+        || root.text == "Seek" || root.text == "Save & Test Connection"
+        || root.text == "Turn Rich Presence on" || root.text == "Turn Rich Presence off"
+        || root.text == "Create";
+    label := Text {
+        text: root.text;
+        color: !root.enabled ? #5c6a5c : (root.highlighted ? #16210f : #e5eee1);
+        font-size: root.text == "⋮" || root.text == "✕" || root.text == "▶" ? 15px : 11px;
+        font-weight: root.highlighted ? 700 : 500;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+        width: parent.width - 8px;
+        height: parent.height;
+    }
+    touch := TouchArea {
+        clicked => { if (root.enabled) { root.clicked(); } }
+    }
+}
 
 export struct TrackData {
     id: string,
@@ -54,6 +91,8 @@ export component MainWindow inherits Window {
     in-out property <string> menu_track_source: "";
     in-out property <string> current_track_title: "Choose something to play";
     in-out property <string> current_track_artist: "Your music, your library";
+    in-out property <image> current_track_cover;
+    in-out property <bool> has_current_cover: false;
     in-out property <string> progress_label: "0:00 / 0:00";
     in-out property <float> duration_secs: 0;
     in-out property <float> playback_position_secs: 0;
@@ -72,11 +111,13 @@ export component MainWindow inherits Window {
     in-out property <string> discord_state_template: "by {artist}";
     in-out property <string> discord_custom_phrase: "Jamming out to";
     in-out property <string> discord_presence_status: "Discord Rich Presence is off";
+    in-out property <string> discord_presence_preview: "Jamming out to {title} · by {artist}";
     in-out property <string> provider_connection_status: "No music-service accounts connected";
 
     callback scan_directory_clicked();
     callback import_profile_clicked();
     callback confirm_profile_import_clicked();
+    callback add_imported_playlists_clicked();
     callback imported_profile_selected(int);
     callback refresh_imported_profiles_clicked();
     callback delete_imported_profile_clicked();
@@ -100,10 +141,12 @@ export component MainWindow inherits Window {
     callback skip_backward_clicked();
     callback skip_forward_clicked();
     callback save_discord_presence_clicked();
+    callback reset_discord_presence_clicked();
     callback connect_spotify_clicked();
     callback open_external_service_clicked(string);
     callback connect_youtube_clicked();
     callback connect_youtube_music_clicked();
+    callback disconnect_youtube_music_clicked();
     callback disconnect_spotify_clicked();
     callback disconnect_youtube_clicked();
     callback play_clicked();
@@ -193,7 +236,7 @@ export component MainWindow inherits Window {
                         border-radius: 6px;
                         background: #263329;
                         Text {
-                            text: "Import profile…";
+                            text: "Your music services";
                             color: #d4ed9c;
                             x: 10px;
                             vertical-alignment: center;
@@ -207,34 +250,12 @@ export component MainWindow inherits Window {
                             }
                         }
                     }
-                    Text {
-                        text: root.profile_import_status;
-                        color: #9eae9d;
-                        font-size: 10px;
-                        wrap: word-wrap;
-                    }
-                    Rectangle {
-                        height: 34px;
-                        border-radius: 6px;
-                        background: #35472d;
-                        Text {
-                            text: "Confirm profile import";
-                            color: #d4ed9c;
-                            x: 10px;
-                            vertical-alignment: center;
-                            font-size: 12px;
-                            font-weight: 600;
-                        }
-                        TouchArea {
-                            clicked => { root.confirm_profile_import_clicked(); }
-                        }
-                    }
                     Rectangle {
                         height: 36px;
                         border-radius: 6px;
                         background: root.active_view == "imported-profiles" ? #34482a : transparent;
                         Text {
-                            text: "Imported profiles";
+                            text: "Services & imports";
                             color: root.active_view == "imported-profiles" ? #d4ed9c : #c1cbc0;
                             x: 10px;
                             vertical-alignment: center;
@@ -388,14 +409,15 @@ export component MainWindow inherits Window {
                     if root.active_view == "imported-profiles" : VerticalLayout {
                         spacing: 12px;
                         HorizontalLayout {
-                            Text { text: "Connected profiles"; color: #f2f5ec; font-size: 19px; font-weight: 700; }
+                            Text { text: "Your music services"; color: #f2f5ec; font-size: 19px; font-weight: 700; }
                             Rectangle { horizontal-stretch: 1; }
                             Button { text: "Refresh"; clicked => { root.refresh_imported_profiles_clicked(); } }
                         }
                         Text {
-                            text: "Imported accounts stay separate from your local files and playlists.";
+                            text: "Sign in to the services you already use. Spotify opens its official web player inside Raptor Music; YouTube Music opens a private sign-in window and keeps the session for playback. Imported playlists and saved tracks are added to Your playlists, and every sign-in stays in the app.";
                             color: #879487;
                             font-size: 11px;
+                            wrap: word-wrap;
                         }
                         ListView {
                             height: 190px;
@@ -427,6 +449,13 @@ export component MainWindow inherits Window {
                             wrap: word-wrap;
                             vertical-stretch: 1;
                         }
+                        Text {
+                            text: root.profile_import_status;
+                            visible: root.profile_import_status != "";
+                            color: #b4d66d;
+                            font-size: 11px;
+                            wrap: word-wrap;
+                        }
                         HorizontalLayout {
                             spacing: 8px;
                             Button {
@@ -438,10 +467,21 @@ export component MainWindow inherits Window {
                                 clicked => { root.delete_imported_profile_clicked(); }
                             }
                         }
+                        HorizontalLayout {
+                            spacing: 8px;
+                            Button {
+                                text: "Confirm profile import";
+                                clicked => { root.confirm_profile_import_clicked(); }
+                            }
+                            Button {
+                                text: "Add playlists to library";
+                                clicked => { root.add_imported_playlists_clicked(); }
+                            }
+                        }
                         Rectangle { height: 1px; background: #354236; }
-                        Text { text: "Connect music accounts"; color: #f2f5ec; font-size: 19px; font-weight: 700; }
+                        Text { text: "Connect your accounts"; color: #f2f5ec; font-size: 19px; font-weight: 700; }
                         Text {
-                            text: "Sign in through each provider's own page. Importing a profile never asks for a service password, and tokens stay in the OS credential store.";
+                            text: "No developer tokens and no service passwords. Spotify signs in through its own web player inside this window; YouTube Music signs in through Google in a private window, then keeps only its playback session on this device.";
                             color: #879487; font-size: 11px; wrap: word-wrap;
                         }
                         HorizontalLayout {
@@ -451,13 +491,8 @@ export component MainWindow inherits Window {
                         }
                         HorizontalLayout {
                             spacing: 8px;
-                            Button { text: "Connect YouTube account"; clicked => { root.connect_youtube_clicked(); } }
-                            Button { text: "Disconnect YouTube"; clicked => { root.disconnect_youtube_clicked(); } }
-                        }
-                        HorizontalLayout {
-                            spacing: 8px;
                             Button { text: "Connect YouTube Music"; clicked => { root.connect_youtube_music_clicked(); } }
-                            Button { text: "Open YouTube Music"; clicked => { root.open_external_service_clicked("youtube_music"); } }
+                            Button { text: "Disconnect YouTube Music"; clicked => { root.disconnect_youtube_music_clicked(); } }
                         }
                         Text { text: root.provider_connection_status; color: #b4d66d; font-size: 11px; wrap: word-wrap; }
                     }
@@ -511,8 +546,15 @@ export component MainWindow inherits Window {
                                 clicked => { root.discord_presence_enabled = !root.discord_presence_enabled; root.save_discord_presence_clicked(); }
                             }
                             Button { text: "Save & Test Connection"; clicked => { root.save_discord_presence_clicked(); } }
+                            Button { text: "Reset defaults"; clicked => { root.reset_discord_presence_clicked(); } }
                         }
                         Text { text: root.discord_presence_status; color: #a5b2a3; font-size: 11px; wrap: word-wrap; }
+                        Text { text: "Live preview"; color: #d4ed9c; font-size: 11px; font-weight: 700; }
+                        Text { text: root.discord_presence_preview; color: #edf5fb; font-size: 12px; wrap: word-wrap; }
+                        Text {
+                            text: "Placeholders: {title}, {artist}, {status}. The player finds Discord, Vesktop and other compatible RPC clients on its own, then updates the activity as playback changes.";
+                            color: #879487; font-size: 10px; wrap: word-wrap;
+                        }
                         }
                         }
 
@@ -530,7 +572,7 @@ export component MainWindow inherits Window {
                                 font-size: 24px;
                                 vertical-alignment: center;
                             }
-                            LineEdit {
+                                                            LineEdit {
                                 placeholder-text: root.active_view == "discover"
                                     ? "Search artists, songs and keywords"
                                     : "Search your local library";
@@ -538,6 +580,13 @@ export component MainWindow inherits Window {
                                 font-size: 18px;
                                 horizontal-stretch: 1;
                                 edited(text) => { root.search_changed(text); }
+                            }
+                            if root.search_query != "" : Button {
+                                text: "✕";
+                                clicked => {
+                                    root.search_query = "";
+                                    root.search_changed("");
+                                }
                             }
                         }
                     }
@@ -579,6 +628,7 @@ export component MainWindow inherits Window {
                                 for t[index] in root.online_track_list : Rectangle {
                                     visible: index < 4;
                                     height: 34px;
+                                    TouchArea { clicked => { root.online_track_selected(index); root.play_clicked(); } }
                                     HorizontalLayout {
                                         padding-left: 6px; padding-right: 6px; spacing: 8px;
                                         Text { text: "♫"; color: #b4d66d; width: 20px; vertical-alignment: center; }
@@ -589,7 +639,6 @@ export component MainWindow inherits Window {
                                         }
                                         Text { text: "Song"; color: #879487; font-size: 10px; vertical-alignment: center; }
                                     }
-                                    TouchArea { clicked => { root.online_track_selected(index); root.play_clicked(); } }
                                 }
                             }
                         }
@@ -600,7 +649,7 @@ export component MainWindow inherits Window {
                         Button { text: "All"; clicked => { root.active_search_filter = "all"; } }
                         Button { text: "Songs"; clicked => { root.active_search_filter = "songs"; } }
                         Button { text: "Artists"; clicked => { root.active_search_filter = "artists"; } }
-                        Button { text: "Albums & playlists"; clicked => { root.active_search_filter = "collections"; } }
+                        Button { text: "Albums"; clicked => { root.active_search_filter = "collections"; } }
                     }
 
                     if root.active_view == "discover" && root.recent_track_list.length > 0 : Text {
@@ -634,7 +683,7 @@ export component MainWindow inherits Window {
                                     Text { text: t.artist; color: #a5b2a3; font-size: 10px; vertical-alignment: center; overflow: elide; }
                                 }
                                 Text { text: t.duration; color: #a5b2a3; width: 48px; font-size: 10px; vertical-alignment: center; }
-                                Button { text: "▶"; clicked => { root.recent_track_selected(index); } }
+                                Button { text: "⋮"; clicked => { root.menu_track_index = index; root.menu_track_source = "recent"; } }
                             }
                         }
                     }
@@ -669,7 +718,7 @@ export component MainWindow inherits Window {
                                     Text { text: t.artist; color: #a5b2a3; font-size: 10px; vertical-alignment: center; overflow: elide; }
                                 }
                                 Text { text: t.album; color: #a5b2a3; width: 120px; font-size: 10px; vertical-alignment: center; overflow: elide; }
-                                Button { text: "▶"; clicked => { root.recommended_track_selected(index); } }
+                                Button { text: "⋮"; clicked => { root.menu_track_index = index; root.menu_track_source = "recommended"; } }
                             }
                         }
                     }
@@ -682,9 +731,28 @@ export component MainWindow inherits Window {
                     }
                     if root.active_view == "discover" && root.recent_playlist_list.length > 0 : HorizontalLayout {
                         spacing: 8px;
-                        for p[index] in root.recent_playlist_list : Button {
-                            text: p.name;
-                            clicked => { root.recent_playlist_selected(index); }
+                        for p[index] in root.recent_playlist_list : Rectangle {
+                            visible: index < 3;
+                            horizontal-stretch: 1;
+                            height: 106px;
+                            border-radius: 9px;
+                            background: #202b21;
+                            border-width: 1px;
+                            border-color: #2d3b2d;
+                            VerticalLayout {
+                                padding: 10px;
+                                spacing: 4px;
+                                Rectangle {
+                                    width: 40px;
+                                    height: 40px;
+                                    border-radius: 8px;
+                                    background: #34432c;
+                                    Text { text: "≡"; color: #c5d99a; font-size: 20px; horizontal-alignment: center; vertical-alignment: center; }
+                                }
+                                Text { text: p.name; color: #edf5fb; font-size: 12px; font-weight: 700; overflow: elide; }
+                                Text { text: "Playlist · tap to play"; color: #9eae9d; font-size: 10px; overflow: elide; }
+                            }
+                            TouchArea { clicked => { root.recent_playlist_selected(index); } }
                         }
                     }
 
@@ -786,7 +854,6 @@ export component MainWindow inherits Window {
                                         spacing: 1px;
                                         Text { text: t.title; color: #edf5fb; font-size: 12px; vertical-alignment: center; overflow: elide; }
                                         Text { text: t.artist; color: #a5b2a3; font-size: 10px; vertical-alignment: center; overflow: elide; }
-                                        TouchArea { clicked => { root.online_track_selected(index); root.play_clicked(); } }
                                     }
                                     Text { text: t.album; color: #a5b2a3; width: 110px; font-size: 10px; vertical-alignment: center; overflow: elide; }
                                     Text { text: t.duration; color: #a5b2a3; width: 48px; font-size: 10px; vertical-alignment: center; }
@@ -877,7 +944,6 @@ export component MainWindow inherits Window {
                                         vertical-alignment: center;
                                         overflow: elide;
                                     }
-                                    TouchArea { clicked => { root.track_selected(index); root.play_clicked(); } }
                                 }
                                 Text {
                                     text: t.album;
@@ -1004,7 +1070,6 @@ export component MainWindow inherits Window {
                                         vertical-alignment: center;
                                         overflow: elide;
                                     }
-                                    TouchArea { clicked => { root.online_track_selected(index); root.play_clicked(); } }
                                 }
                                 Text {
                                     text: t.album;
@@ -1065,6 +1130,10 @@ export component MainWindow inherits Window {
                             height: 52px;
                             border-radius: 5px;
                             background: index == root.playing_queue_index ? #31472b : (index == root.selected_queue_index ? #34482a : transparent);
+                            // The row-wide gesture is declared before the
+                            // three-dot button so the button sits above it and
+                            // can still open the song menu.
+                            TouchArea { clicked => { root.queue_selected(index); root.play_clicked(); } }
                             HorizontalLayout {
                                 padding-left: 8px;
                                 padding-right: 8px;
@@ -1094,8 +1163,8 @@ export component MainWindow inherits Window {
                                         overflow: elide;
                                     }
                                 }
+                                Button { text: "⋮"; clicked => { root.menu_track_index = index; root.menu_track_source = "queue"; } }
                             }
-                            TouchArea { clicked => { root.queue_selected(index); root.play_clicked(); } }
                         }
                     }
                     Text {
@@ -1131,7 +1200,14 @@ export component MainWindow inherits Window {
                     height: 68px;
                     border-radius: 8px;
                     background: #35472d;
+                    clip: true;
+                    Image {
+                        source: root.current_track_cover;
+                        width: parent.width;
+                        height: parent.height;
+                    }
                     Text {
+                        visible: !root.has_current_cover;
                         text: "♫";
                         color: #d4ed9c;
                         font-size: 36px;
@@ -1227,61 +1303,83 @@ export component MainWindow inherits Window {
                     Rectangle { horizontal-stretch: 1; }
                     Button { text: "✕"; clicked => { root.menu_track_index = -1; } }
                 }
-                Button {
-                    text: "Play now";
-                    clicked => {
-                        root.track_menu_action(root.menu_track_index, root.menu_track_source, "play", -1);
-                        root.menu_track_index = -1;
-                    }
-                }
-                Button {
-                    text: "Add to queue";
-                    clicked => {
-                        root.track_menu_action(root.menu_track_index, root.menu_track_source, "queue", -1);
-                        root.menu_track_index = -1;
-                    }
-                }
-                Button {
-                    text: "Play next";
-                    clicked => {
-                        root.track_menu_action(root.menu_track_index, root.menu_track_source, "next", -1);
-                        root.menu_track_index = -1;
-                    }
-                }
-                Button {
-                    text: "Find artist";
-                    clicked => {
-                        root.track_menu_action(root.menu_track_index, root.menu_track_source, "artist", -1);
-                        root.menu_track_index = -1;
-                    }
-                }
-                Button {
-                    text: "Find album";
-                    clicked => {
-                        root.track_menu_action(root.menu_track_index, root.menu_track_source, "album", -1);
-                        root.menu_track_index = -1;
-                    }
-                }
-                Button {
-                    text: "Save to library";
-                    clicked => {
-                        root.track_menu_action(root.menu_track_index, root.menu_track_source, "library", -1);
-                        root.menu_track_index = -1;
-                    }
-                }
-                Text { text: "Save to playlist"; color: #a5b2a3; font-size: 11px; }
-                if root.playlist_list.length == 0 : Text {
-                    text: "Create a playlist first to save tracks.";
-                    color: #879487;
-                    font-size: 11px;
-                }
-                if root.playlist_list.length > 0 : ListView {
-                    height: 130px;
-                    for p[index] in root.playlist_list : Button {
-                        text: p.name;
-                        clicked => {
-                            root.track_menu_action(root.menu_track_index, root.menu_track_source, "playlist", index);
-                            root.menu_track_index = -1;
+                Flickable {
+                    vertical-stretch: 1;
+                    viewport-width: self.width;
+                    viewport-height: menu_actions.preferred-height;
+                    menu_actions := VerticalLayout {
+                        spacing: 7px;
+                        Button {
+                            text: "Play now";
+                            clicked => {
+                                root.track_menu_action(root.menu_track_index, root.menu_track_source, "play", -1);
+                                root.menu_track_index = -1;
+                            }
+                        }
+                        if root.menu_track_source != "queue" : Button {
+                            text: "Play next";
+                            clicked => {
+                                root.track_menu_action(root.menu_track_index, root.menu_track_source, "next", -1);
+                                root.menu_track_index = -1;
+                            }
+                        }
+                        if root.menu_track_source != "queue" : Button {
+                            text: "Add to queue";
+                            clicked => {
+                                root.track_menu_action(root.menu_track_index, root.menu_track_source, "queue", -1);
+                                root.menu_track_index = -1;
+                            }
+                        }
+                        if root.menu_track_source == "queue" : Button {
+                            text: "Remove from queue";
+                            clicked => {
+                                root.track_menu_action(root.menu_track_index, root.menu_track_source, "remove", -1);
+                                root.menu_track_index = -1;
+                            }
+                        }
+                        Button {
+                            text: "Start song radio";
+                            clicked => {
+                                root.track_menu_action(root.menu_track_index, root.menu_track_source, "radio", -1);
+                                root.menu_track_index = -1;
+                            }
+                        }
+                        Button {
+                            text: "Find artist";
+                            clicked => {
+                                root.track_menu_action(root.menu_track_index, root.menu_track_source, "artist", -1);
+                                root.menu_track_index = -1;
+                            }
+                        }
+                        Button {
+                            text: "Find album";
+                            clicked => {
+                                root.track_menu_action(root.menu_track_index, root.menu_track_source, "album", -1);
+                                root.menu_track_index = -1;
+                            }
+                        }
+                        Button {
+                            text: "Save to library";
+                            clicked => {
+                                root.track_menu_action(root.menu_track_index, root.menu_track_source, "library", -1);
+                                root.menu_track_index = -1;
+                            }
+                        }
+                        Text { text: "Save to playlist"; color: #a5b2a3; font-size: 11px; }
+                        if root.playlist_list.length == 0 : Text {
+                            text: "Create a playlist first to save tracks.";
+                            color: #879487;
+                            font-size: 11px;
+                        }
+                        if root.playlist_list.length > 0 : ListView {
+                            height: 120px;
+                            for p[index] in root.playlist_list : Button {
+                                text: p.name;
+                                clicked => {
+                                    root.track_menu_action(root.menu_track_index, root.menu_track_source, "playlist", index);
+                                    root.menu_track_index = -1;
+                                }
+                            }
                         }
                     }
                 }

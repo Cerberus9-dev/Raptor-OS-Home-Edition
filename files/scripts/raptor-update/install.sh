@@ -151,6 +151,146 @@ restore_wifi_power_save() {
 }
 trap restore_wifi_power_save EXIT
 
+# Record exactly what the deployment that was just staged changed. The GUI
+# reads this after the reboot to show a one-time "What's new" popup, and the
+# project owner can read the same file to audit an update. Package details
+# are best-effort: a diff failure must never turn a successful update into a
+# failed one.
+raptor_write_whats_new() {
+    install -d -m 0755 /var/lib/raptor 2>/dev/null || return 0
+    local staged_at status booted_commit staged_commit version diff_json diff_text summary packages tmp
+    staged_at="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+
+    if ! command -v jq >/dev/null 2>&1; then
+        printf '{"version":"","commit":"","staged_at":"%s","packages":[],"summary":"Package details unavailable: jq is not installed."}\n' \
+            "$staged_at" > /var/lib/raptor/update-whats-new.json 2>/dev/null || true
+        chmod 0644 /var/lib/raptor/update-whats-new.json 2>/dev/null || true
+        echo "What's new: package details unavailable (jq is not installed)."
+        return 0
+    fi
+
+    status="$(timeout 20 rpm-ostree status --json 2>/dev/null || true)"
+    [ -n "$status" ] || status='{}'
+    booted_commit="$(printf '%s' "$status" | jq -r 'first(.deployments[]? | select(.booted == true) | .checksum) // empty' 2>/dev/null || true)"
+    staged_commit="$(printf '%s' "$status" | jq -r 'first(.deployments[]? | select(.staged == true) | .checksum) // first(([.deployments[]? | select(.booted != true)] | sort_by(.timestamp) | reverse)[]? | .checksum) // empty' 2>/dev/null || true)"
+    version="$(printf '%s' "$status" | jq -r --arg commit "$staged_commit" 'first(.deployments[]? | select(.checksum == $commit) | .version) // empty' 2>/dev/null || true)"
+
+    diff_json=""
+    diff_text=""
+    if [ -z "$booted_commit" ] || [ -z "$staged_commit" ]; then
+        diff_text="Package details are unavailable: rpm-ostree could not identify the booted and newly staged deployments."
+    elif [ "$booted_commit" = "$staged_commit" ]; then
+        diff_text="No package changes were reported for the staged deployment."
+    else
+        diff_json="$(timeout 90 rpm-ostree db diff --format=json "$booted_commit" "$staged_commit" 2>/dev/null || true)"
+        if [ -n "$diff_json" ] && ! printf '%s' "$diff_json" | jq -e . >/dev/null 2>&1; then
+            diff_json=""
+        fi
+        if [ -z "$diff_json" ]; then
+            diff_text="$(timeout 90 rpm-ostree db diff "$booted_commit" "$staged_commit" 2>&1 || true)"
+        fi
+    fi
+
+    # Strip terminal colour codes and bound the saved record. A malicious or
+    # broken repository must not be able to fill the user's state directory.
+    diff_text="$(printf '%s' "$diff_text" | sed -r 's/\x1B\[[0-9;]*[A-Za-z]//g' | head -c 65536 || true)"
+    if [ -n "$diff_json" ]; then
+        # `--format=json` returns {ostree-commit-from, ostree-commit-to,
+        # pkgdiff, advisories}. Each pkgdiff entry is [name, type, options],
+        # where type 0 is added, 1 removed, 2 upgraded and 3 downgraded, and
+        # the options carry PreviousPackage/NewPackage as [name, evr, arch].
+        summary="$(printf '%s' "$diff_json" | jq -r '
+          [ .pkgdiff[]?
+            | .[0] as $name
+            | .[1] as $type
+            | .[2] as $options
+            | if ($name | type) != "string" then empty
+              elif $type == 0 then
+                ($options.NewPackage[1] // "?") as $version
+                | "added: \($name) (\($version))"
+              elif $type == 1 then
+                ($options.PreviousPackage[1] // "?") as $version
+                | "removed: \($name) (\($version))"
+              elif $type == 3 then
+                ($options.PreviousPackage[1] // "?") as $old
+                | ($options.NewPackage[1] // "?") as $new
+                | "downgraded: \($name) (\($old) -> \($new))"
+              else
+                ($options.PreviousPackage[1] // "?") as $old
+                | ($options.NewPackage[1] // "?") as $new
+                | "upgraded: \($name) (\($old) -> \($new))"
+              end
+          ] | join("\n")' 2>/dev/null | head -c 65536 || true)"
+        packages="$(printf '%s' "$diff_json" | jq -c '
+          [ .pkgdiff[]? | .[0] | strings ] | unique | .[:2000]' 2>/dev/null || true)"
+        # An unexpected shape must fall back to the plain diff rather than
+        # leaving the popup with no package names at all. An empty pkgdiff is
+        # a real "no package changes" answer, not a parse failure.
+        pkgdiff_count="$(printf '%s' "$diff_json" | jq -r 'if (.pkgdiff | type) == "array" then (.pkgdiff | length) else -1 end' 2>/dev/null || true)"
+        if [ "${pkgdiff_count:--1}" -lt 0 ] 2>/dev/null; then
+            summary=""
+            packages=""
+        elif [ "$pkgdiff_count" -eq 0 ]; then
+            summary="No package changes were reported for this update."
+            packages='[]'
+        fi
+        if [ -z "$summary" ]; then
+            diff_json=""
+            diff_text="$(timeout 90 rpm-ostree db diff "$booted_commit" "$staged_commit" 2>&1 || true)"
+            diff_text="$(printf '%s' "$diff_text" | sed -r 's/\x1B\[[0-9;]*[A-Za-z]//g' | head -c 65536 || true)"
+        fi
+    fi
+    if [ -z "$diff_json" ]; then
+        summary="$diff_text"
+        packages="$(printf '%s\n' "$diff_text" | jq -R -s -c '
+          split("\n")
+          | map(gsub("^\\s+|\\s+$"; ""))
+          | map(select(length > 0))
+          | map(select((startswith("ostree diff commit") or endswith(":")) | not))
+          | .[:2000]' 2>/dev/null || true)"
+    fi
+    if [ "$packages" = "null" ] || [ -z "$packages" ]; then
+        packages='[]'
+    fi
+    if [ -z "$summary" ]; then
+        summary='No package-level changes were reported.'
+    fi
+
+    tmp="$(mktemp /var/lib/raptor/.update-whats-new.XXXXXX 2>/dev/null || true)"
+    if [ -z "$tmp" ]; then
+        echo "What's new: could not create the saved package record."
+        return 0
+    fi
+    if ! jq -n \
+        --arg version "$version" \
+        --arg commit "$staged_commit" \
+        --arg staged_at "$staged_at" \
+        --arg summary "$summary" \
+        --argjson packages "$packages" \
+        '{version:$version, commit:$commit, staged_at:$staged_at, packages:$packages, summary:$summary}' \
+        > "$tmp" 2>/dev/null; then
+        rm -f "$tmp"
+        echo "What's new: could not encode the saved package record."
+        return 0
+    fi
+    chmod 0644 "$tmp" 2>/dev/null || true
+    if ! mv -f "$tmp" /var/lib/raptor/update-whats-new.json 2>/dev/null; then
+        rm -f "$tmp"
+        echo "What's new: could not save the package record."
+        return 0
+    fi
+
+    # The GUI captures this output and stores it in Update History, so the
+    # exact change list survives even if the JSON is later replaced.
+    echo "── What changed in this update ──"
+    if [ -n "$version" ]; then
+        echo "Version: $version"
+    fi
+    printf '%s\n' "$summary" | head -c 16000
+    echo
+    return 0
+}
+
 busy=0
 # A third-party repo that now 404s aborts the whole rpm-ostree transaction
 # before the image is even fetched. Repair it once up front so the retry loop
@@ -185,6 +325,7 @@ for attempt in $(seq 1 $MAX_ATTEMPTS); do
     busy=0
     rm -f "$out"
     if [ "$rc" -eq 0 ]; then
+        raptor_write_whats_new || true
         echo "✓ System update applied — reboot to finish."
         exit 0
     fi
@@ -461,6 +602,7 @@ import ssl
 import urllib.request
 import sys
 import re
+import json
 import signal
 from queue import Queue, Empty
 from concurrent.futures import ThreadPoolExecutor
@@ -497,6 +639,14 @@ UPDATE_HISTORY_DIR = os.path.join(UPDATE_STATE_HOME, "raptor-update")
 UPDATE_HISTORY_FILE = os.path.join(UPDATE_HISTORY_DIR, "history.log")
 UPDATE_HISTORY_MAX_BYTES = 512 * 1024
 UPDATE_HISTORY_MAX_ENTRY_CHARS = 128 * 1024
+# The root update helper writes this after staging a deployment. It is the
+# definitive record of what an update changed; the GUI shows it once after
+# the reboot and keeps it for the "last update" view.
+WHATS_NEW_FILE = "/var/lib/raptor/update-whats-new.json"
+WHATS_NEW_SEEN_FILE = os.path.join(UPDATE_HISTORY_DIR, "whats-new-seen.json")
+WHATS_NEW_MAX_BYTES = 64 * 1024
+WHATS_NEW_MAX_PACKAGES = 2000
+WHATS_NEW_MAX_PACKAGE_CHARS = 512
 
 # Remove ANSI/VT100 escape sequences from command output:
 #   CSI  ESC [ <params> <letter>
@@ -557,6 +707,183 @@ def append_update_history(outcome, details):
         except OSError:
             pass
         return f"Could not save update history: {error}"
+
+
+def read_staged_whats_new():
+    """Read and bound the package record written by the root update helper."""
+    try:
+        if not os.path.isfile(WHATS_NEW_FILE):
+            return None
+        with open(WHATS_NEW_FILE, "rb") as handle:
+            raw = handle.read(WHATS_NEW_MAX_BYTES + 1)
+        if not raw:
+            return None
+        payload = json.loads(raw[:WHATS_NEW_MAX_BYTES].decode("utf-8", errors="replace"))
+        if not isinstance(payload, dict):
+            return None
+
+        packages = []
+        raw_packages = payload.get("packages")
+        if isinstance(raw_packages, list):
+            for item in raw_packages[:WHATS_NEW_MAX_PACKAGES]:
+                text = ""
+                if isinstance(item, str):
+                    text = item
+                elif isinstance(item, dict):
+                    for key in ("name", "nevra", "package"):
+                        candidate = item.get(key)
+                        if isinstance(candidate, str) and candidate.strip():
+                            text = candidate
+                            break
+                text = " ".join(text.split())
+                if text:
+                    packages.append(text[:WHATS_NEW_MAX_PACKAGE_CHARS])
+
+        def bounded_text(key, limit):
+            value = payload.get(key)
+            return value[:limit] if isinstance(value, str) else ""
+
+        record = {
+            "version": bounded_text("version", 128),
+            "commit": bounded_text("commit", 128),
+            "staged_at": bounded_text("staged_at", 64),
+            "summary": bounded_text("summary", WHATS_NEW_MAX_BYTES),
+            "packages": packages,
+        }
+        if not (record["version"] or record["commit"] or record["staged_at"]
+                or record["packages"] or record["summary"]):
+            return None
+        return record
+    except (OSError, ValueError, TypeError):
+        return None
+
+
+def whats_new_identity(payload):
+    """Stable identity for one staged deployment."""
+    if not isinstance(payload, dict):
+        return ("", "")
+    return (str(payload.get("commit") or ""), str(payload.get("staged_at") or ""))
+
+
+def read_seen_whats_new():
+    try:
+        with open(WHATS_NEW_SEEN_FILE, encoding="utf-8") as handle:
+            data = json.load(handle)
+        if isinstance(data, dict):
+            return (str(data.get("commit") or ""), str(data.get("staged_at") or ""))
+    except (OSError, ValueError, TypeError):
+        pass
+    return ("", "")
+
+
+def write_seen_whats_new(payload):
+    """Remember that this staged update's popup was closed, atomically."""
+    temporary = ""
+    try:
+        os.makedirs(UPDATE_HISTORY_DIR, mode=0o700, exist_ok=True)
+        commit, staged_at = whats_new_identity(payload)
+        temporary = WHATS_NEW_SEEN_FILE + ".tmp"
+        descriptor = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(descriptor, "w", encoding="utf-8") as handle:
+            json.dump({
+                "commit": commit,
+                "staged_at": staged_at,
+                "seen_at": time.strftime("%Y-%m-%d %H:%M:%S", time.localtime()),
+            }, handle)
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(temporary, WHATS_NEW_SEEN_FILE)
+        os.chmod(WHATS_NEW_SEEN_FILE, 0o600)
+    except OSError:
+        try:
+            if temporary and os.path.exists(temporary):
+                os.unlink(temporary)
+        except OSError:
+            pass
+
+
+def extract_changelog_section(text, version=""):
+    """Return the changelog `## ` section for a version, else the newest one."""
+    if not isinstance(text, str) or not text.strip():
+        return ""
+    lines = text.replace("\r\n", "\n").split("\n")
+    while lines and (not lines[0].strip() or lines[0].startswith("(")):
+        lines.pop(0)
+    sections = []
+    current = []
+    for line in lines:
+        if line.startswith("## "):
+            if current:
+                sections.append("\n".join(current).strip())
+            current = [line]
+        elif current:
+            current.append(line)
+    if current:
+        sections.append("\n".join(current).strip())
+    if not sections:
+        return "\n".join(lines).strip()[:8000]
+    needle = (version or "").strip().lower().lstrip("v")
+    if needle:
+        for section in sections:
+            heading = section.split("\n", 1)[0].lower()
+            if needle in heading:
+                return section[:8000]
+    return sections[0][:8000]
+
+
+def format_staged_whats_new(payload, changelog=""):
+    """Render the one-time post-update popup text."""
+    if not isinstance(payload, dict):
+        return ""
+    packages = payload.get("packages") or []
+    summary = payload.get("summary") or ""
+    lines = ["Raptor OS was updated.", ""]
+    if payload.get("version"):
+        lines.append(f"Version: {payload['version']}")
+    if payload.get("commit"):
+        lines.append(f"Deployment: {payload['commit'][:16]}")
+    if payload.get("staged_at"):
+        lines.append(f"Staged: {payload['staged_at']}")
+    lines.append("")
+    if summary.strip() and not summary.lstrip().startswith("{"):
+        if packages:
+            lines.append(f"Packages changed ({len(packages)}):")
+        else:
+            lines.append("Package changes:")
+        lines.append(summary[:16000])
+    elif packages:
+        lines.append(f"Packages changed ({len(packages)}):")
+        for name in packages[:200]:
+            lines.append(f"  • {name}")
+        if len(packages) > 200:
+            lines.append(f"  … and {len(packages) - 200} more (see Update History).")
+    else:
+        lines.append("No package-level details were reported for this update.")
+    section = extract_changelog_section(changelog, payload.get("version", ""))
+    if section:
+        lines.extend(["", "Release notes:", section])
+    return "\n".join(lines).strip()
+
+
+def format_package_summary(payload):
+    """Compact package summary for the permanent Update History entry."""
+    if not isinstance(payload, dict):
+        return ""
+    packages = payload.get("packages") or []
+    lines = []
+    if payload.get("version"):
+        lines.append(f"Version: {payload['version']}")
+    if payload.get("commit"):
+        lines.append(f"Deployment: {payload['commit']}")
+    if packages:
+        lines.append(f"Packages changed ({len(packages)}):")
+        lines.extend(f"  {name}" for name in packages[:500])
+        if len(packages) > 500:
+            lines.append(f"  … {len(packages) - 500} more packages not shown.")
+    elif payload.get("summary"):
+        lines.append("Package changes:")
+        lines.append(payload["summary"][:16000])
+    return "\n".join(lines).strip()
 
 
 def fetch_changelog():
@@ -1137,12 +1464,18 @@ class RaptorUpdateWindow(Adw.ApplicationWindow):
         # but their idle_add callbacks must not touch widgets after the
         # window is gone — every UI callback below checks this first.
         self._destroyed = False
+        # Cached so the post-update popup can use the changelog the window
+        # already fetched instead of issuing a second request.
+        self._changelog_text = ""
+        self._staged_popup_shown = False
         self.connect("close-request", self._on_close_request)
         self._build_ui()
         self._validate_installation()
         threading.Thread(target=self._do_check,       daemon=True).start()
         threading.Thread(target=self._load_changelog, daemon=True).start()
         threading.Thread(target=self._check_rollback_available, daemon=True).start()
+        # Let the window present first; the popup itself never blocks startup.
+        GLib.timeout_add(1200, self._startup_whats_new)
 
     def _on_close_request(self, _window):
         self._destroyed = True
@@ -1314,8 +1647,9 @@ class RaptorUpdateWindow(Adw.ApplicationWindow):
         # the normal check stays fast. Enabled only when an update exists.
         self.whats_new_btn = Gtk.Button(label="What's New")
         self.whats_new_btn.add_css_class("pill")
-        self.whats_new_btn.set_sensitive(False)
-        self.whats_new_btn.set_tooltip_text("See the exact packages and apps this update will change")
+        self.whats_new_btn.set_sensitive(os.path.isfile(WHATS_NEW_FILE))
+        self.whats_new_btn.set_tooltip_text(
+            "See the exact packages this update changes, or what your last update changed")
         self.whats_new_btn.connect("clicked", self.on_whats_new_clicked)
         btn_box.append(self.whats_new_btn)
 
@@ -1456,6 +1790,7 @@ class RaptorUpdateWindow(Adw.ApplicationWindow):
     def _set_changelog(self, text):
         if self._destroyed:
             return
+        self._changelog_text = text or ""
         self.cl_buffer.set_text(text)
         self.cl_view.scroll_to_iter(self.cl_buffer.get_start_iter(), 0, False, 0, 0)
 
@@ -1558,7 +1893,7 @@ class RaptorUpdateWindow(Adw.ApplicationWindow):
             self.banner_icon.set_from_icon_name("emblem-ok-symbolic")
 
         self.update_btn.set_sensitive(any_update)
-        self.whats_new_btn.set_sensitive(any_update)
+        self.whats_new_btn.set_sensitive(any_update or os.path.isfile(WHATS_NEW_FILE))
         if self._reboot_pending:
             # An update is already staged and waiting for a reboot; the
             # button reboots instead of re-running the whole update.
@@ -1587,16 +1922,106 @@ class RaptorUpdateWindow(Adw.ApplicationWindow):
         self.whats_new_btn.set_label("Loading details…")
         threading.Thread(target=self._load_whats_new, daemon=True).start()
 
-    def _load_whats_new(self):
-        text = gather_whats_new()
-        GLib.idle_add(self._show_whats_new, text)
+    def _startup_whats_new(self):
+        """Kick off the one-time post-update popup without blocking startup."""
+        threading.Thread(target=self._load_staged_whats_new, daemon=True).start()
+        return False  # one-shot GLib timeout
 
-    def _show_whats_new(self, text):
+    def _load_staged_whats_new(self):
+        payload = read_staged_whats_new()
+        if not payload:
+            return
+        identity = whats_new_identity(payload)
+        # Without a commit/timestamp we cannot tell one staged update from
+        # another; never risk showing the same popup on every launch.
+        if not any(identity) or identity == read_seen_whats_new():
+            return
+        changelog = self._changelog_text or fetch_changelog()
+        GLib.idle_add(self._present_staged_whats_new, payload, changelog)
+
+    def _present_staged_whats_new(self, payload, changelog):
+        if self._destroyed or self._update_running or self._staged_popup_shown:
+            return False
+        text = format_staged_whats_new(payload, changelog)
+        if not text:
+            return False
+        self._staged_popup_shown = True
+
+        view = Gtk.TextView()
+        view.set_editable(False)
+        view.set_cursor_visible(False)
+        view.set_wrap_mode(Gtk.WrapMode.WORD_CHAR)
+        view.set_margin_top(10)
+        view.set_margin_bottom(10)
+        view.set_margin_start(10)
+        view.set_margin_end(10)
+        view.add_css_class("monospace")
+        view.get_buffer().set_text(text)
+
+        scroller = Gtk.ScrolledWindow()
+        scroller.set_policy(Gtk.PolicyType.AUTOMATIC, Gtk.PolicyType.AUTOMATIC)
+        scroller.set_min_content_height(340)
+        scroller.set_min_content_width(560)
+        scroller.add_css_class("card")
+        scroller.set_child(view)
+
+        def mark_seen(dialog, _response):
+            write_seen_whats_new(payload)
+            dialog.close()
+
+        body = (
+            "Raptor OS was updated. This list is the exact package change "
+            "recorded when the update was staged. It is also saved in Update History."
+        )
+        try:
+            dialog = Adw.AlertDialog(
+                heading="What's new in this update",
+                body=body,
+            )
+            dialog.add_response("close", "Got it")
+            dialog.set_default_response("close")
+            dialog.set_extra_child(scroller)
+            dialog.connect("response", mark_seen)
+            dialog.present(self)
+        except (AttributeError, TypeError):
+            dialog = Adw.MessageDialog(
+                transient_for=self,
+                heading="What's new in this update",
+                body=body,
+            )
+            dialog.add_response("close", "Got it")
+            dialog.set_default_response("close")
+            if hasattr(dialog, "set_extra_child"):
+                dialog.set_extra_child(scroller)
+            dialog.connect("response", mark_seen)
+            dialog.present()
+        return False
+
+    def _load_whats_new(self):
+        if self._ostree_has_update or self._flatpak_has_update:
+            text = gather_whats_new()
+            heading = "What's new in this update"
+            body = "These are the packages and apps waiting to be installed."
+        else:
+            payload = read_staged_whats_new()
+            if payload:
+                text = format_staged_whats_new(payload, self._changelog_text)
+                heading = "What changed in your last update"
+                body = "The exact packages recorded when your last system update was staged."
+            else:
+                text = ("No completed update record is available yet.\n\n"
+                        "Run Check Again first; this view fills in after an update is staged.")
+                heading = "What's new"
+                body = "No update details are available yet."
+        GLib.idle_add(self._show_whats_new, text, heading, body)
+
+    def _show_whats_new(self, text, heading, body):
         if self._destroyed:
             return
         self.whats_new_btn.set_label("What's New")
         self.whats_new_btn.set_sensitive(
-            self._ostree_has_update or self._flatpak_has_update)
+            self._ostree_has_update or self._flatpak_has_update
+            or os.path.isfile(WHATS_NEW_FILE))
 
         view = Gtk.TextView()
         view.set_editable(False)
@@ -1617,10 +2042,7 @@ class RaptorUpdateWindow(Adw.ApplicationWindow):
         scroller.set_child(view)
 
         try:
-            dialog = Adw.AlertDialog(
-                heading="What's new in this update",
-                body="These are the packages and apps waiting to be installed.",
-            )
+            dialog = Adw.AlertDialog(heading=heading, body=body)
             dialog.add_response("close", "Close")
             dialog.set_default_response("close")
             dialog.set_extra_child(scroller)
@@ -1628,8 +2050,8 @@ class RaptorUpdateWindow(Adw.ApplicationWindow):
         except (AttributeError, TypeError):
             dialog = Adw.MessageDialog(
                 transient_for=self,
-                heading="What's new in this update",
-                body="These are the packages and apps waiting to be installed.",
+                heading=heading,
+                body=body,
             )
             dialog.add_response("close", "Close")
             dialog.set_default_response("close")
@@ -1938,7 +2360,11 @@ class RaptorUpdateWindow(Adw.ApplicationWindow):
             return
         self.update_spinner.stop()
         self._append_log("\n✓ System update staged.\n")
-        self._record_update_history("System update staged — reboot required")
+        # Persist the exact package list alongside the raw helper output, so
+        # Update History answers "what actually changed?" later.
+        package_summary = format_package_summary(read_staged_whats_new())
+        self._record_update_history("System update staged — reboot required", package_summary)
+        self.whats_new_btn.set_sensitive(True)
         self.on_update_history_clicked(None)
         self._set_status(
             "Update installed.",
@@ -2142,6 +2568,54 @@ StartupWMClass=io.github.cerberus9dev.RaptorUpdate
 X-KDE-SubstituteUID=false
 EOF
 
+# ── Post-update summary autostart ─────────────────────────────────────────────
+# After a reboot, open the update manager once so the "What's new" popup is
+# actually seen. The wrapper stays silent unless the staged update is still
+# unseen, so it never opens a window on an ordinary login.
+cat << 'EOF' > /usr/bin/raptor-update-whats-new
+#!/bin/bash
+set -u
+[ -n "${DISPLAY:-}${WAYLAND_DISPLAY:-}" ] || exit 0
+[ -x /usr/bin/raptor-update-launcher ] || exit 0
+whats_new="/var/lib/raptor/update-whats-new.json"
+[ -r "$whats_new" ] || exit 0
+command -v jq >/dev/null 2>&1 || exit 0
+state_dir="${XDG_STATE_HOME:-$HOME/.local/state}/raptor-update"
+seen="$state_dir/whats-new-seen.json"
+commit="$(jq -r '.commit // ""' "$whats_new" 2>/dev/null || true)"
+staged="$(jq -r '.staged_at // ""' "$whats_new" 2>/dev/null || true)"
+# A record without an identity cannot be marked seen reliably; never loop.
+[ -n "$commit" ] || [ -n "$staged" ] || exit 0
+seen_commit=""
+seen_staged=""
+if [ -r "$seen" ]; then
+    seen_commit="$(jq -r '.commit // ""' "$seen" 2>/dev/null || true)"
+    seen_staged="$(jq -r '.staged_at // ""' "$seen" 2>/dev/null || true)"
+fi
+[ "$commit" = "$seen_commit" ] && [ "$staged" = "$seen_staged" ] && exit 0
+# Let the panel, notification daemon and portal settle before showing it.
+sleep 8
+[ -x /usr/bin/raptor-update-launcher ] || exit 0
+exec /usr/bin/raptor-update-launcher
+EOF
+chmod +x /usr/bin/raptor-update-whats-new
+
+mkdir -p /etc/xdg/autostart
+cat << 'EOF' > /etc/xdg/autostart/raptor-update-whats-new.desktop
+[Desktop Entry]
+Version=1.0
+Type=Application
+Name=Raptor Update Summary
+Comment=Show what changed after a Raptor OS update
+Exec=/usr/bin/raptor-update-whats-new
+Icon=raptor-update
+Terminal=false
+NoDisplay=true
+X-GNOME-Autostart-enabled=true
+X-KDE-autostart-after=panel
+OnlyShowIn=XFCE;KDE;GNOME;
+EOF
+
 # ── Self-check ────────────────────────────────────────────────────────────────
 # The update manager is the one app that fails silently by design: if its
 # helper is truncated, every check reports "no updates available" and the user
@@ -2150,6 +2624,8 @@ EOF
 RAPTOR_EXPECTED_PAYLOAD="
 /usr/bin/raptor-update
 /usr/bin/raptor-update-launcher
+/usr/bin/raptor-update-whats-new
+/etc/xdg/autostart/raptor-update-whats-new.desktop
 /usr/lib/raptor/update-helper
 /usr/lib/raptor/flatpak-update-helper
 /usr/lib/raptor/reboot-helper
@@ -2169,6 +2645,7 @@ fi
 # Syntax-check every generated helper and the GUI; verify the polkit XML too.
 for raptor_shell in \
     /usr/bin/raptor-update-launcher \
+    /usr/bin/raptor-update-whats-new \
     /usr/lib/raptor/update-helper \
     /usr/lib/raptor/flatpak-update-helper \
     /usr/lib/raptor/reboot-helper \

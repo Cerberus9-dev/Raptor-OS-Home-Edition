@@ -11,7 +11,8 @@
 
 use serde_json::Value;
 use std::io::Read;
-use std::process::{Command, Stdio};
+use std::path::PathBuf;
+use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
 /// A single video hit from a `ytsearch` query.
@@ -21,6 +22,25 @@ pub struct YtSearchHit {
     pub title: String,
     pub uploader: String,
     pub duration_secs: Option<u64>,
+}
+
+/// The private YouTube Music session written by the desktop sign-in window.
+/// Keeping the path rule here means every yt-dlp call (search, direct audio,
+/// HLS downloads) automatically uses the connected account. A missing or
+/// empty file changes nothing and keeps the old signed-out behavior.
+fn saved_youtube_cookie_file() -> Option<PathBuf> {
+    let base = std::env::var_os("XDG_DATA_HOME")
+        .map(PathBuf::from)
+        .filter(|path| path.is_absolute())
+        .or_else(|| {
+            std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".local").join("share"))
+        })?;
+    let path = base.join("raptor-music").join("youtube-cookies.txt");
+    let usable = path.is_file()
+        && std::fs::metadata(&path)
+            .map(|metadata| metadata.len() > 0)
+            .unwrap_or(false);
+    usable.then_some(path)
 }
 
 fn ytdlp_missing(error: &std::io::Error) -> String {
@@ -34,38 +54,68 @@ fn ytdlp_missing(error: &std::io::Error) -> String {
 /// Runs yt-dlp with the given arguments and returns its standard output
 /// and error output. The process is killed if it runs longer than the timeout.
 fn run_ytdlp_raw(args: &[&str], timeout: Duration) -> Result<(bool, String, String), String> {
-    let mut child = Command::new("yt-dlp")
+    let mut command = Command::new("yt-dlp");
+    if let Some(cookie_file) = saved_youtube_cookie_file() {
+        command.arg("--cookies").arg(cookie_file);
+    }
+    let child = command
         .args(args)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
         .map_err(|error| ytdlp_missing(&error))?;
+    collect_process_output(child, timeout)
+}
+
+/// Waits for a child process while draining both output pipes on worker
+/// threads. Reading only after the child exits deadlocks as soon as yt-dlp
+/// writes more than one pipe buffer (search JSON, download progress), which
+/// made otherwise valid tracks time out instead of playing.
+fn collect_process_output(mut child: Child, timeout: Duration) -> Result<(bool, String, String), String> {
+    let stdout_reader = child.stdout.take().map(|mut pipe| {
+        std::thread::spawn(move || {
+            let mut buffer = String::new();
+            let _ = pipe.read_to_string(&mut buffer);
+            buffer
+        })
+    });
+    let stderr_reader = child.stderr.take().map(|mut pipe| {
+        std::thread::spawn(move || {
+            let mut buffer = String::new();
+            let _ = pipe.read_to_string(&mut buffer);
+            buffer
+        })
+    });
 
     let started = Instant::now();
-    loop {
+    let status = loop {
         match child.try_wait().map_err(|error| format!("Could not watch yt-dlp: {error}"))? {
-            Some(status) => {
-                let mut stdout = String::new();
-                if let Some(mut out) = child.stdout.take() {
-                    let _ = out.read_to_string(&mut stdout);
-                }
-                let mut stderr = String::new();
-                if let Some(mut err) = child.stderr.take() {
-                    let _ = err.read_to_string(&mut stderr);
-                }
-                return Ok((status.success(), stdout, stderr));
-            }
+            Some(status) => break status,
             None => {
                 if started.elapsed() > timeout {
                     let _ = child.kill();
                     let _ = child.wait();
+                    if let Some(reader) = stdout_reader {
+                        let _ = reader.join();
+                    }
+                    if let Some(reader) = stderr_reader {
+                        let _ = reader.join();
+                    }
                     return Err("yt-dlp took too long and was stopped".into());
                 }
                 std::thread::sleep(Duration::from_millis(50));
             }
         }
-    }
+    };
+
+    let stdout = stdout_reader
+        .and_then(|reader| reader.join().ok())
+        .unwrap_or_default();
+    let stderr = stderr_reader
+        .and_then(|reader| reader.join().ok())
+        .unwrap_or_default();
+    Ok((status.success(), stdout, stderr))
 }
 
 /// Runs yt-dlp with the given arguments and returns its standard output.
@@ -94,6 +144,7 @@ pub fn download_to_file(page_url: &str, output_path: &std::path::Path) -> Result
             "bestaudio[ext=m4a]/bestaudio[ext=mp3]/bestaudio/best",
             "--no-playlist",
             "--no-warnings",
+            "--no-progress",
             "--socket-timeout",
             "15",
             "-o",
@@ -258,6 +309,22 @@ mod tests {
         assert!(!valid_video_id("bad/id"));
         assert!(!valid_video_id(""));
         assert!(!valid_video_id("https://www.youtube.com/watch?v=dQw4w9WgXcQ"));
+    }
+
+    #[test]
+    fn drains_child_output_larger_than_one_pipe_buffer() {
+        let child = Command::new("sh")
+            .arg("-c")
+            .arg("i=0; while [ $i -lt 4000 ]; do echo '0123456789012345678901234567890123456789'; i=$((i+1)); done")
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .expect("test shell starts");
+        let (success, stdout, _) = collect_process_output(child, Duration::from_secs(10))
+            .expect("large output is collected");
+        assert!(success);
+        assert!(stdout.len() > 100_000, "collected {} bytes", stdout.len());
     }
 
     #[test]

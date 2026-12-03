@@ -34,6 +34,10 @@ pub struct ImportedTrack {
     pub title: String,
     pub artist: String,
     pub album: Option<String>,
+    #[serde(default)]
+    pub artwork_url: Option<String>,
+    #[serde(default)]
+    pub duration_secs: Option<u64>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -171,6 +175,8 @@ fn parse_spotify_playlists(root: &Value) -> Result<ImportedProfile, String> {
                     title: "Unavailable or removed Spotify item".into(),
                     artist: "Unknown artist".into(),
                     album: None,
+                    artwork_url: None,
+                    duration_secs: None,
                 })
             }).collect())
             .unwrap_or_default();
@@ -230,6 +236,8 @@ fn parse_spotify_history(root: &Value) -> Result<ImportedProfile, String> {
             artist,
             album: string(row, "master_metadata_album_album_name")
                 .or_else(|| string(row, "albumName")),
+            artwork_url: None,
+            duration_secs: None,
         };
         profile.listening_history.push(ImportedListen {
             track,
@@ -270,6 +278,13 @@ fn parse_spotify_track(value: &Value) -> Option<ImportedTrack> {
                 .and_then(|artist| string(artist, "name"))
         })
         .unwrap_or_else(|| "Unknown artist".into());
+    let artwork_url = value.pointer("/album/images")
+        .and_then(Value::as_array)
+        .and_then(|images| images.iter().find_map(|image| string(image, "url")))
+        .and_then(|url| safe_https_url(Some(url)));
+    let duration_secs = value.get("duration_ms").and_then(Value::as_u64)
+        .map(|ms| ms / 1_000)
+        .or_else(|| value.get("durationSec").and_then(Value::as_u64));
     Some(ImportedTrack {
         source_id: string(value, "trackUri").or_else(|| string(value, "uri")),
         title,
@@ -277,6 +292,8 @@ fn parse_spotify_track(value: &Value) -> Option<ImportedTrack> {
         album: string(value, "albumName").or_else(|| string(value, "album").or_else(|| {
             value.get("album").and_then(|album| string(album, "name"))
         })),
+        artwork_url,
+        duration_secs,
     })
 }
 
@@ -288,6 +305,8 @@ fn parse_normalized_track(value: &Value) -> Option<ImportedTrack> {
         title,
         artist,
         album: string(value, "album"),
+        artwork_url: safe_https_url(string(value, "artwork_url")),
+        duration_secs: value.get("duration_secs").and_then(Value::as_u64),
     })
 }
 
