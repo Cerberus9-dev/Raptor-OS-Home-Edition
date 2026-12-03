@@ -4697,9 +4697,6 @@ fn run_track_provider_searches(query: &str, sort_method: &str) -> TrackProviderR
     }
 }
 
-/// A second, smaller provider pass for searches that only failed because the
-/// query contained punctuation. It runs only when the normal pass is empty,
-/// so a working query never pays for a duplicate network round.
 fn provider_fallback_allowed(tracks_empty: bool, errors: &[&Option<String>]) -> bool {
     // A retry is only useful when at least one provider answered. If every
     // request failed, another round just doubles the timeout the user sees.
@@ -4719,6 +4716,9 @@ fn fallback_search_query(query: &str) -> Option<String> {
     }
 }
 
+/// A second, smaller provider pass for searches that only failed because the
+/// query contained punctuation. It runs only when the normal pass is empty,
+/// so a working query never pays for a duplicate network round.
 fn fallback_provider_tracks(query: &str, sort_method: &str) -> Vec<UnifiedTrack> {
     let results = run_track_provider_searches(query, sort_method);
     let spotify = results.spotify.unwrap_or_default();
