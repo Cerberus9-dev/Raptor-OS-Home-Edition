@@ -1638,14 +1638,23 @@ def get_fan_info_detailed(hwmon_root="/sys/class/hwmon",
     the card is actually spinning), then thermal cooling devices, then
     the ThinkPad fan file, then `sensors -j`. Nothing here writes
     anything — fan speed and curves stay with the kernel and firmware.
+
+    The diagnostics include one structured entry per reading so the UI can
+    show where a number came from. A PWM percentage is never labelled RPM,
+    a thermal cooling level is never labelled a speed, and an unavailable
+    source is reported as unavailable instead of being guessed.
     """
     fans = []
+    readings = []
     diag = {
         "hwmon_chips": 0,
+        "hwmon_fans": 0,
+        "hwmon_pwm": 0,
         "thermal_devices": 0,
         "thermal_fans": 0,
         "ibm_fan": False,
         "nvidia_smi_found": shutil.which("nvidia-smi") is not None,
+        "nvidia_fans": 0,
         "sensors_found": False,
         "hwmon_driver_loaded": any(
             os.path.exists(f"/sys/module/{name}")
@@ -1688,7 +1697,11 @@ def get_fan_info_detailed(hwmon_root="/sys/class/hwmon",
             except OSError:
                 pass
             name = f"{chip} {label}" if label else f"{chip} fan{idx}"
-            fans.append((name, f"{rpm} RPM" if rpm > 0 else "Stopped / idle"))
+            value = f"{rpm} RPM" if rpm > 0 else "Stopped / idle"
+            fans.append((name, value))
+            readings.append({"name": name, "value": value, "kind": "rpm",
+                             "source": f"hwmon · {chip}"})
+            diag["hwmon_fans"] += 1
             rpm_indices.add(idx)
 
         # Some GPU and embedded-controller drivers expose PWM duty but no
@@ -1712,13 +1725,17 @@ def get_fan_info_detailed(hwmon_root="/sys/class/hwmon",
             except OSError:
                 pass
             name = f"{chip} {label} PWM" if label else f"{chip} fan{idx} PWM"
-            fans.append((name, f"{round(duty * 100 / 255)}% PWM duty"))
+            value = f"{round(duty * 100 / 255)}% PWM duty"
+            fans.append((name, value))
+            readings.append({"name": name, "value": value, "kind": "pwm",
+                             "source": f"hwmon · {chip}"})
+            diag["hwmon_pwm"] += 1
 
     # A live NVIDIA fan reading from hwmon is trusted; a stopped one is
     # not — ask the driver directly before giving up on the GPU fan.
     nvidia_live = any("nvidia" in n.lower() and t != "Stopped / idle"
                       for n, t in fans)
-    if not nvidia_live:
+    if not nvidia_live and diag["nvidia_smi_found"]:
         try:
             r = subprocess.run(
                 ["nvidia-smi", "--query-gpu=fan.speed", "--format=csv,noheader,nounits"],
@@ -1730,13 +1747,22 @@ def get_fan_info_detailed(hwmon_root="/sys/class/hwmon",
                         speed = float(match.group(1))
                         if 0 <= speed <= 100:
                             shown = int(speed) if speed.is_integer() else speed
-                            fans.append((f"NVIDIA GPU {i}", f"{shown}%"))
+                            name = f"NVIDIA GPU {i}"
+                            value = f"{shown}%"
+                            fans.append((name, value))
+                            readings.append({"name": name, "value": value,
+                                             "kind": "percent",
+                                             "source": "NVIDIA driver"})
+                            diag["nvidia_fans"] += 1
                 if any(n.startswith("NVIDIA GPU") for n, _ in fans):
                     # The driver disagrees with hwmon's stopped reading;
                     # keep the live value and drop the stale one.
                     fans = [(n, t) for n, t in fans
                             if not ("nvidia" in n.lower()
                                    and t == "Stopped / idle")]
+                    readings = [row for row in readings
+                                if not ("nvidia" in row["name"].lower()
+                                        and row["value"] == "Stopped / idle")]
         except (OSError, subprocess.TimeoutExpired, ValueError):
             pass
 
@@ -1744,18 +1770,50 @@ def get_fan_info_detailed(hwmon_root="/sys/class/hwmon",
         thermal_fans, devices_seen, fan_devices = _get_thermal_fan_info(thermal_root)
         diag["thermal_devices"] = devices_seen
         diag["thermal_fans"] = fan_devices
+        for name, value in thermal_fans:
+            readings.append({"name": name, "value": value, "kind": "level",
+                             "source": "Thermal cooling device"})
         fans.extend(thermal_fans)
 
     if not fans:
         ibm_fans, ibm_present = _get_ibm_fan_info(ibm_fan_path)
         diag["ibm_fan"] = ibm_present
+        for name, value in ibm_fans:
+            readings.append({"name": name, "value": value, "kind": "rpm",
+                             "source": "thinkpad-acpi"})
         fans.extend(ibm_fans)
 
-    if not fans:
+    # If hwmon only exposed PWM duty or an NVIDIA percentage, still ask
+    # lm-sensors for a real tachometer instead of treating the first answer
+    # as the complete fan list.
+    if not fans or not any(row.get("kind") == "rpm" for row in readings):
         sensors_fans, sensors_found = _get_sensors_fan_info()
         diag["sensors_found"] = sensors_found
+        for name, value in sensors_fans:
+            readings.append({"name": name, "value": value, "kind": "rpm",
+                             "source": "lm-sensors"})
         fans.extend(sensors_fans)
 
+    diag["readings"] = readings
+    diag["fan_count"] = len(fans)
+    # Recount after the NVIDIA fallback may have removed a stale hwmon row.
+    diag["hwmon_fans"] = sum(
+        1 for row in readings
+        if row["source"].startswith("hwmon") and row["kind"] == "rpm")
+    diag["hwmon_pwm"] = sum(
+        1 for row in readings
+        if row["source"].startswith("hwmon") and row["kind"] == "pwm")
+    diag["nvidia_fans"] = sum(
+        1 for row in readings if row["source"] == "NVIDIA driver")
+    diag["sources"] = [
+        label for label, present in (
+            ("hwmon", diag["hwmon_fans"] > 0 or diag["hwmon_pwm"] > 0),
+            ("NVIDIA driver", diag["nvidia_fans"] > 0),
+            ("thermal cooling devices", diag["thermal_fans"] > 0),
+            ("thinkpad-acpi", diag["ibm_fan"]),
+            ("lm-sensors", diag["sensors_found"]),
+        ) if present
+    ]
     return fans, diag
 
 
@@ -1777,24 +1835,29 @@ def describe_fan_absence(diag):
     installed, so the message is a diagnosis rather than a dead end.
     """
     checked = [f"{diag.get('hwmon_chips', 0)} hwmon chip(s)"]
-    if diag.get("thermal_devices"):
-        checked.append(f"{diag['thermal_devices']} thermal cooling device(s)")
-    if diag.get("ibm_fan"):
-        checked.append("the ThinkPad fan file (no speed in it)")
+    checked.append(f"{diag.get('thermal_devices', 0)} thermal cooling device(s)")
+    checked.append("the ThinkPad fan file" if diag.get("ibm_fan") else "the ThinkPad fan file (not present)")
     missing = []
     if not diag.get("hwmon_driver_loaded", True):
-        missing.append("no motherboard fan driver is loaded")
+        missing.append("no motherboard fan driver is loaded (nct6775/it87/asus_ec_sensors)")
     if not diag.get("nvidia_smi_found"):
         missing.append("nvidia-smi is not installed")
     if not diag.get("sensors_found"):
         missing.append("`sensors` is not installed (lm_sensors)")
-    checked_text = " and ".join(checked)
+    checked_text = ", ".join(checked)
+    detail = (
+        f"Checked {checked_text}. "
+        f"No fan tachometer, PWM duty or thermal cooling level was readable."
+    )
     if missing:
-        return (f"No readable fan sensor — checked {checked_text}; "
-                f"{' and '.join(missing)}, so there was nothing else to ask. "
-                f"Fan control stays with the firmware.")
-    return (f"No readable fan sensor — checked {checked_text} and found "
-            f"nothing the firmware or driver exposes.")
+        detail += " " + "; ".join(missing) + "."
+    detail += (
+        " On a desktop, the board's Super I/O driver may need a reboot after "
+        "the kernel module is loaded; laptop fans are usually controlled by "
+        "the embedded controller and expose no tachometer to Linux. "
+        "Fan control remains with the firmware."
+    )
+    return detail
 
 
 def _snapshot_telemetry():
@@ -2233,6 +2296,15 @@ class RaptorCortexWindow(Adw.ApplicationWindow):
         self._current_mode = detect_system_mode()
         self._settings = load_persistent_settings()
         self._sched_cleanup_id = None   # GLib timer handle
+        # Last values for the compact At-a-glance rows. Each is replaced as
+        # its worker returns, so a slow GPU or fan read never holds up the
+        # processor and memory readings.
+        self._glance_cpu_temp = None
+        self._glance_freq = None
+        self._glance_boost = None
+        self._glance_gpu_temp = None
+        self._glance_gpu_info = ""
+        self._glance_mem = None
         self._mode_btns = {}
         self._toast_overlay = None
         self._build_ui()
@@ -2270,7 +2342,14 @@ class RaptorCortexWindow(Adw.ApplicationWindow):
             page_content.set_margin_bottom(20)
             page_content.set_margin_start(20)
             page_content.set_margin_end(20)
-            page_scroll.set_child(page_content)
+            page_content.set_valign(Gtk.Align.START)
+            # Keep the control center readable on wide monitors instead of
+            # stretching a handful of rows across the whole window.
+            clamp = Adw.Clamp()
+            clamp.set_maximum_size(960)
+            clamp.set_tightening_threshold(760)
+            clamp.set_child(page_content)
+            page_scroll.set_child(clamp)
             self._view_stack.add_titled(page_scroll, name, title)
             return page_content
 
@@ -2284,6 +2363,69 @@ class RaptorCortexWindow(Adw.ApplicationWindow):
         self.mode_banner.set_revealed(True)
         self._update_mode_banner()
         content.append(self.mode_banner)
+
+        # A compact front page for the control center. The detailed groups
+        # below keep every existing control; this header answers "what is the
+        # machine doing right now?" without making the user read the whole
+        # page first.
+        hero = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=14)
+        hero.add_css_class("card")
+        hero.set_margin_top(2)
+        hero.set_margin_bottom(2)
+        hero_text = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=3)
+        hero_text.set_hexpand(True)
+        hero_text.set_margin_top(12)
+        hero_text.set_margin_bottom(12)
+        hero_text.set_margin_start(16)
+        hero_title = Gtk.Label(label="System control center", xalign=0)
+        hero_title.add_css_class("title-3")
+        hero_text.append(hero_title)
+        self.hero_status = Gtk.Label(
+            label="Live CPU, GPU, memory and cooling readings below.", xalign=0)
+        self.hero_status.add_css_class("dim-label")
+        self.hero_status.set_wrap(True)
+        hero_text.append(self.hero_status)
+        hero.append(hero_text)
+
+        hero_actions = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        hero_actions.set_valign(Gtk.Align.CENTER)
+        hero_actions.set_margin_end(16)
+        hero_boost = Gtk.Button(label="Boost")
+        hero_boost.add_css_class("suggested-action")
+        hero_boost.add_css_class("pill")
+        hero_boost.set_tooltip_text("Apply Performance mode and the saved one-tap settings")
+        hero_boost.connect("clicked", self._on_pregame_boost)
+        hero_actions.append(hero_boost)
+        hero_restore = Gtk.Button(label="Restore Desktop")
+        hero_restore.add_css_class("pill")
+        hero_restore.set_tooltip_text("Return to Balanced mode and resume suspended services")
+        hero_restore.connect("clicked", self._on_restore_desktop)
+        hero_actions.append(hero_restore)
+        hero_refresh = Gtk.Button.new_from_icon_name("view-refresh-symbolic")
+        hero_refresh.add_css_class("flat")
+        hero_refresh.set_tooltip_text("Refresh every live reading now")
+        hero_refresh.connect("clicked", lambda _b: self._refresh_stats())
+        hero_actions.append(hero_refresh)
+        hero.append(hero_actions)
+        content.append(hero)
+
+        glance_group = Adw.PreferencesGroup(title="At a glance")
+        self.glance_rows = {}
+        for key, title in (
+            ("cpu", "Processor"),
+            ("gpu", "Graphics"),
+            ("memory", "Memory"),
+        ):
+            row = Adw.ActionRow(title=title)
+            label = Gtk.Label(label="…")
+            label.add_css_class("dim-label")
+            label.set_xalign(1.0)
+            label.set_wrap(True)
+            label.set_justify(Gtk.Justification.RIGHT)
+            row.add_suffix(label)
+            glance_group.add(row)
+            self.glance_rows[key] = label
+        content.append(glance_group)
 
         stats_group = Adw.PreferencesGroup(title="System Memory")
         content.append(stats_group)
@@ -2329,17 +2471,46 @@ class RaptorCortexWindow(Adw.ApplicationWindow):
         self.cpu_temp_row.add_suffix(self.cpu_temp_label)
         stats_group.add(self.cpu_temp_row)
 
-        # Read-only fan information — Cortex never writes fan speed or curves.
-        # Lives here on Overview, next to CPU temperature, instead of buried
-        # on the Graphics page: it is a system reading, not a GPU setting.
-        self.fan_row = Adw.ActionRow(title="Fans")
-        self.fan_row.set_subtitle("Read-only — fan control is left to the kernel and firmware")
-        self.fan_label = Gtk.Label(label="…")
-        self.fan_label.add_css_class("dim-label")
-        self.fan_label.set_wrap(True)
-        self.fan_label.set_justify(Gtk.Justification.RIGHT)
-        self.fan_row.add_suffix(self.fan_label)
-        stats_group.add(self.fan_row)
+        # Cooling has its own group instead of a single suffix label on the
+        # memory row. Each fan gets a row with its value and source, and an
+        # empty result becomes a diagnosis rather than a blank row.
+        self.fan_group = Adw.PreferencesGroup(
+            title="Cooling",
+            description="Read-only fan telemetry from hwmon, the NVIDIA driver, "
+                        "thermal cooling devices and lm-sensors. Cortex never writes "
+                        "fan speed, PWM or curves.")
+        self._fan_rows = {}
+        self._fan_actions = {}
+        self.fan_summary_row = Adw.ActionRow(title="Fan sensors")
+        self.fan_summary_row.set_subtitle("Refreshes with the rest of the live readings")
+        self.fan_summary_label = Gtk.Label(label="Reading sensors…")
+        self.fan_summary_label.add_css_class("dim-label")
+        self.fan_summary_label.set_xalign(1.0)
+        self.fan_summary_label.set_wrap(True)
+        self.fan_summary_label.set_justify(Gtk.Justification.RIGHT)
+        self.fan_summary_row.add_suffix(self.fan_summary_label)
+        self.fan_group.add(self.fan_summary_row)
+
+        self.fan_detail_row = Adw.ActionRow(title="Sensor sources")
+        self.fan_detail_label = Gtk.Label(label="…")
+        self.fan_detail_label.add_css_class("dim-label")
+        self.fan_detail_label.set_xalign(1.0)
+        self.fan_detail_label.set_wrap(True)
+        self.fan_detail_label.set_justify(Gtk.Justification.RIGHT)
+        self.fan_detail_label.set_max_width_chars(58)
+        self.fan_detail_row.add_suffix(self.fan_detail_label)
+        self.fan_group.add(self.fan_detail_row)
+
+        self.fan_refresh_row = Adw.ActionRow(title="Refresh fan readings")
+        self.fan_refresh_row.set_subtitle(
+            "Reads the sensors again without changing any fan setting")
+        fan_refresh_btn = Gtk.Button(label="Refresh")
+        fan_refresh_btn.add_css_class("flat")
+        fan_refresh_btn.set_valign(Gtk.Align.CENTER)
+        fan_refresh_btn.connect("clicked", lambda _b: self._refresh_fans())
+        self.fan_refresh_row.add_suffix(fan_refresh_btn)
+        self.fan_group.add(self.fan_refresh_row)
+        content.append(self.fan_group)
 
         self.gpu_temp_row = Adw.ActionRow(title="GPU Temperature")
         self.gpu_temp_label = Gtk.Label(label="…")
@@ -3407,6 +3578,109 @@ class RaptorCortexWindow(Adw.ApplicationWindow):
         self._refresh_stats()
         return False
 
+    def _refresh_fans(self):
+        """Re-run the fan readers now instead of waiting for the next tick."""
+        self.fan_summary_label.set_text("Refreshing sensors…")
+        self._refresh_stats()
+        return False
+
+    def _render_fan_rows(self, fans, diag):
+        """Show one row per fan reading, with its source and unit.
+
+        Rebuilding only changed rows keeps the group stable while the 15-second
+        refresh runs. An empty result is a diagnosis, not a blank label.
+        """
+        readings = diag.get("readings") or [
+            {"name": name, "value": value, "kind": "reading",
+             "source": "system"}
+            for name, value in fans
+        ]
+        if not hasattr(self, "fan_group"):
+            return
+        seen = set()
+        for reading in readings:
+            name = str(reading.get("name", "Fan sensor"))
+            value = str(reading.get("value", "—"))
+            source = str(reading.get("source", "system"))
+            kind = str(reading.get("kind", "reading"))
+            key = (name, source)
+            seen.add(key)
+            if key in self._fan_rows:
+                self._fan_rows[key].set_text(value)
+                continue
+            row = Adw.ActionRow(title=name)
+            row.set_subtitle(f"{source} · {kind.upper()}")
+            label = Gtk.Label(label=value)
+            label.set_xalign(1.0)
+            label.set_valign(Gtk.Align.CENTER)
+            label.set_selectable(False)
+            row.add_suffix(label)
+            self.fan_group.add(row)
+            self._fan_actions[key] = row
+            self._fan_rows[key] = label
+        for key, row in list(self._fan_actions.items()):
+            if key not in seen:
+                self.fan_group.remove(row)
+                self._fan_actions.pop(key, None)
+                self._fan_rows.pop(key, None)
+
+        if fans:
+            self.fan_summary_label.set_text(
+                f"{len(fans)} reading{'s' if len(fans) != 1 else ''}"
+                f" · updated {time.strftime('%H:%M:%S')}")
+            sources = diag.get("sources") or []
+            driver = ("loaded" if diag.get("hwmon_driver_loaded") else "not loaded")
+            self.fan_detail_label.set_text(
+                "Sources: " + (", ".join(sources) if sources else "system sensors")
+                + f". Motherboard fan driver {driver}. "
+                + "Read-only; fan curves stay with firmware.")
+        else:
+            self.fan_summary_label.set_text("No readable fan sensor")
+            self.fan_detail_label.set_text(describe_fan_absence(diag))
+
+    def _refresh_glance_labels(self):
+        """Compose the compact overview rows from the latest worker results."""
+        if not hasattr(self, "glance_rows"):
+            return
+        cpu_parts = []
+        if self._glance_cpu_temp is not None:
+            cpu_parts.append(f"{self._glance_cpu_temp} °C")
+        if self._glance_freq:
+            cpu_parts.append(f"{self._glance_freq / 1000:.2f} GHz")
+        if self._glance_boost is True:
+            cpu_parts.append("Boost on")
+        elif self._glance_boost is False:
+            cpu_parts.append("Boost off")
+        self.glance_rows["cpu"].set_text(" · ".join(cpu_parts) or "Reading…")
+
+        gpu_parts = []
+        if self._glance_gpu_temp is not None:
+            gpu_parts.append(f"{self._glance_gpu_temp} °C")
+        if self._glance_gpu_info:
+            gpu_parts.append(self._glance_gpu_info)
+        self.glance_rows["gpu"].set_text(" · ".join(gpu_parts) or "Reading…")
+
+        if self._glance_mem is not None:
+            used, total = self._glance_mem
+            self.glance_rows["memory"].set_text(
+                f"{fmt_mb(used)} / {fmt_mb(total)}" if total > 0 else "Reading…")
+        else:
+            self.glance_rows["memory"].set_text("Reading…")
+
+        if hasattr(self, "hero_status"):
+            live = []
+            if self._glance_cpu_temp is not None:
+                live.append(f"CPU {self._glance_cpu_temp} °C")
+            if self._glance_gpu_temp is not None:
+                live.append(f"GPU {self._glance_gpu_temp} °C")
+            if self._glance_mem is not None:
+                used, total = self._glance_mem
+                if total > 0:
+                    live.append(f"RAM {fmt_mb(used)} / {fmt_mb(total)}")
+            self.hero_status.set_text(
+                (" · ".join(live) + " · updated " + time.strftime("%H:%M:%S"))
+                if live else "Live CPU, GPU, memory and cooling readings below.")
+
     def _refresh_stats(self):
         """Start one worker per reading; each updates its own label when it finishes.
 
@@ -3471,6 +3745,7 @@ class RaptorCortexWindow(Adw.ApplicationWindow):
             busy.discard(k)
         if "mem" in d:
             used, total = d["mem"]
+            self._glance_mem = (used, total)
             if total > 0:
                 ratio = used / total
                 self.ram_bar.set_value(ratio)
@@ -3503,10 +3778,12 @@ class RaptorCortexWindow(Adw.ApplicationWindow):
 
         if "boost" in d:
             boost = d["boost"]
+            self._glance_boost = boost
             self.boost_label.set_text("Enabled ✓" if boost else "Disabled" if boost is not None else "N/A")
 
         if "cpu_t" in d:
             cpu_t = d["cpu_t"]
+            self._glance_cpu_temp = cpu_t
             self.cpu_temp_label.set_text(f"{cpu_t} °C" if cpu_t is not None else "N/A")
             self.cpu_temp_label.set_css_classes(
                 ["error"] if cpu_t and cpu_t > 90
@@ -3515,6 +3792,7 @@ class RaptorCortexWindow(Adw.ApplicationWindow):
 
         if "gpu_t" in d:
             gpu_t = d["gpu_t"]
+            self._glance_gpu_temp = gpu_t
             self.gpu_temp_label.set_text(f"{gpu_t} °C" if gpu_t is not None else "N/A")
             self.gpu_temp_label.set_css_classes(
                 ["error"] if gpu_t and gpu_t > 95
@@ -3522,17 +3800,19 @@ class RaptorCortexWindow(Adw.ApplicationWindow):
                 else ["dim-label"])
 
         if "gpu_info" in d:
+            self._glance_gpu_info = d["gpu_info"]
             self.gpu_info_label.set_text(d["gpu_info"])
         if "fans" in d:
             fans, diag = d["fans"]
-            self.fan_label.set_text(
-                "\n".join(f"{n}: {t}" for n, t in fans) if fans
-                else describe_fan_absence(diag))
+            self._render_fan_rows(fans, diag)
 
         if "freq" in d:
             freq = d["freq"]
+            self._glance_freq = freq
             self.cpu_freq_label.set_text(
                 f"{freq} MHz ({freq/1000:.2f} GHz)" if freq else "N/A")
+
+        self._refresh_glance_labels()
 
         self.last_optimize_label.set_text(
             format_relative_time(self._settings.get("last_optimize_timestamp")))

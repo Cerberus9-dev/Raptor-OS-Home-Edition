@@ -1,5 +1,6 @@
 use raptor_core::models::{AudioSourceKind, PlaybackAccess, PlaybackSource, PlaybackTarget, Track, UnifiedTrack};
 use rusqlite::{params, Connection, OptionalExtension};
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use uuid::Uuid;
 use thiserror::Error;
@@ -318,6 +319,34 @@ impl LibraryDatabase {
                 tx.execute("ALTER TABLE tracks ADD COLUMN unified_json TEXT", [])?;
             }
             tx.execute("INSERT INTO schema_migrations (version) VALUES (4)", [])?;
+        }
+
+        if current_version < 5 {
+            // A legacy database can predate the playlist tables. Recreate them
+            // if needed before indexing the count lookup.
+            tx.execute_batch(
+                r#"
+                CREATE TABLE IF NOT EXISTS playlists (
+                    id TEXT PRIMARY KEY NOT NULL,
+                    name TEXT NOT NULL,
+                    description TEXT,
+                    created_at DATETIME DEFAULT CURRENT_TIMESTAMP
+                );
+
+                CREATE TABLE IF NOT EXISTS playlist_tracks (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    playlist_id TEXT NOT NULL,
+                    track_id TEXT NOT NULL,
+                    position INTEGER NOT NULL,
+                    FOREIGN KEY(playlist_id) REFERENCES playlists(id) ON DELETE CASCADE,
+                    FOREIGN KEY(track_id) REFERENCES tracks(id) ON DELETE CASCADE
+                );
+
+                CREATE INDEX IF NOT EXISTS idx_playlist_tracks_playlist
+                    ON playlist_tracks(playlist_id);
+                "#,
+            )?;
+            tx.execute("INSERT INTO schema_migrations (version) VALUES (5)", [])?;
         }
 
         tx.commit()?;
@@ -646,6 +675,75 @@ impl LibraryDatabase {
         Ok(())
     }
 
+    pub fn get_playlist_track_counts(&self) -> Result<HashMap<Uuid, usize>, LibraryError> {
+        // Join through tracks so a stale playlist row for a track that no
+        // longer exists cannot make the badge disagree with the playable rows.
+        let mut stmt = self.conn.prepare(
+            "SELECT pt.playlist_id, COUNT(*) FROM playlist_tracks pt \
+             JOIN tracks t ON t.id = pt.track_id GROUP BY pt.playlist_id"
+        )?;
+        let rows = stmt.query_map([], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?))
+        })?;
+        let mut counts = HashMap::new();
+        for row in rows {
+            let (id, count) = row?;
+            counts.insert(Uuid::parse_str(&id)?, count.max(0) as usize);
+        }
+        Ok(counts)
+    }
+
+    pub fn remove_track_from_playlist_by_track_id(
+        &self,
+        playlist_id: Uuid,
+        track_id: Uuid,
+    ) -> Result<(), LibraryError> {
+        let position: Option<i32> = self.conn.query_row(
+            "SELECT position FROM playlist_tracks WHERE playlist_id = ?1 AND track_id = ?2 \
+             ORDER BY position ASC, id ASC LIMIT 1",
+            params![playlist_id.to_string(), track_id.to_string()],
+            |row| row.get(0),
+        ).optional()?;
+        match position {
+            Some(position) => self.remove_track_from_playlist(playlist_id, position),
+            None => Err(LibraryError::Validation("Track is not in this playlist".into())),
+        }
+    }
+
+    /// Move one playlist entry by track identity. Returns false when the entry
+    /// is already at the requested edge, so callers can leave the playlist
+    /// untouched instead of surfacing an error.
+    pub fn move_playlist_track_by_track_id(
+        &self,
+        playlist_id: Uuid,
+        track_id: Uuid,
+        offset: i32,
+    ) -> Result<bool, LibraryError> {
+        if offset == 0 {
+            return Ok(false);
+        }
+        let position: Option<i32> = self.conn.query_row(
+            "SELECT position FROM playlist_tracks WHERE playlist_id = ?1 AND track_id = ?2 \
+             ORDER BY position ASC, id ASC LIMIT 1",
+            params![playlist_id.to_string(), track_id.to_string()],
+            |row| row.get(0),
+        ).optional()?;
+        let Some(position) = position else {
+            return Ok(false);
+        };
+        let count: i32 = self.conn.query_row(
+            "SELECT COUNT(*) FROM playlist_tracks WHERE playlist_id = ?1",
+            [playlist_id.to_string()],
+            |row| row.get(0),
+        )?;
+        let target = position + offset;
+        if target < 0 || target >= count {
+            return Ok(false);
+        }
+        self.move_track_in_playlist(playlist_id, position, target)?;
+        Ok(true)
+    }
+
     pub fn get_playlist_tracks(&self, playlist_id: Uuid) -> Result<Vec<Track>, LibraryError> {
         let mut stmt = self.conn.prepare(
             "SELECT track_id FROM playlist_tracks WHERE playlist_id = ?1 ORDER BY position ASC, id ASC"
@@ -809,7 +907,7 @@ mod migration_tests {
             [],
             |row| row.get(0),
         ).expect("migration version should be readable");
-        assert_eq!(version, 4, "fresh database should reach schema version 4");
+        assert_eq!(version, 5, "fresh database should reach schema version 5");
 
         let index_count: i64 = db.conn.query_row(
             "SELECT COUNT(*) FROM sqlite_master
@@ -819,5 +917,13 @@ mod migration_tests {
             |row| row.get(0),
         ).expect("track indexes should be queryable");
         assert_eq!(index_count, 2, "both partial unique indexes should exist");
+
+        let playlist_index: i64 = db.conn.query_row(
+            "SELECT COUNT(*) FROM sqlite_master
+             WHERE type = 'index' AND name = 'idx_playlist_tracks_playlist'",
+            [],
+            |row| row.get(0),
+        ).expect("playlist index should be queryable");
+        assert_eq!(playlist_index, 1, "playlist counts should have an index");
     }
 }
