@@ -39,7 +39,7 @@ Raptor OS is an atomic image. Applications are baked into the image at build tim
 
 #### Raptor Shroudly specifically
 
-- **Raptor Shroudly is a ported version of upstream Shroudly**, ported and updated for compatibility by Cerberus. The **upstream Shroudly Electron application** is the functional core (engine + UI), sourced from the pinned submodule and credited; Raptor keeps upstream intact and applies its own changes (the footer credit, the Advanced-engine build, and game-UDP handling) as a patch at build time. Its packaged Electron payload is included in the image and verified by the build.
+- **Raptor Shroudly is a ported version of upstream Shroudly**, ported and updated for compatibility by Me. The **upstream Shroudly Electron application** is the functional core (engine + UI), sourced from the pinned submodule and credited; Raptor keeps upstream intact and applies its own changes (the footer credit, the Advanced-engine build, and game-UDP handling) as a patch at build time. Its packaged Electron payload is included in the image and verified by the build.
 - The **Rust/Slint dashboard** (`files/scripts/shroudly-raptor/crates/shroudly-raptor`) is the future native Raptor layer. It does not yet perform network routing; it is intentionally separate from the upstream project.
 
 This separation is deliberate, not accidental duplication.
@@ -271,7 +271,6 @@ Raptor Shroudly is a ported version of Shroudly, ported and updated for compatib
 - **Baloo** — filename-only indexing with full-text content indexing disabled and a reduced worker count
 - **Cortex One-Click Boost** — applies the Performance power profile, pauses configured optional indexers, and requests bounded memory reclaim only under pressure
 - Cortex does not flush all caches, change process OOM scores, or force memory compaction as routine optimization.
-- **4 GB support remains an unverified optimization target**. Actual idle footprint, browser workload, game performance and sustained memory pressure must be benchmarked on physical low-memory hardware before claiming a 4 GB smooth-use guarantee
 
 ### Audio
 - **PipeWire 512-sample default quantum** (~10.7 ms) for both the native graph and the `pipewire-pulse` compatibility layer used by Electron/Chromium apps; real-time scheduling is enabled with bounded RT runtime
@@ -301,7 +300,7 @@ Raptor OS runs KDE Plasma on Wayland with KWin. Legacy X11 applications run thro
 - **Double-click to open** — files and folders open on a double-click, like Windows
 - **Panel** — KDE Plasma's panel uses the Raptor Flight Deck theme. The optional layout preset is available from Plasma's Add Panel menu.
 
----
+--- 
 
 ## Built With
 - [BlueBuild](https://blue-build.org) — custom OCI image build system
