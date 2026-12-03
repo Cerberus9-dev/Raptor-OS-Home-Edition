@@ -301,7 +301,7 @@ Raptor OS runs KDE Plasma on Wayland with KWin. Legacy X11 applications run thro
 - **Double-click to open** — files and folders open on a double-click, like Windows
 - **Panel** — KDE Plasma's panel uses the Raptor Flight Deck theme. The optional layout preset is available from Plasma's Add Panel menu.
 
----
+--- 
 
 ## Built With
 - [BlueBuild](https://blue-build.org) — custom OCI image build system
