@@ -87,8 +87,10 @@ export component MainWindow inherits Window {
     in-out property <string> active_search_filter: "all";
     in-out property <int> selected_queue_index: -1;
     in-out property <int> playing_queue_index: -1;
-    in-out property <int> menu_track_index: -1;
+    in-out property <string> menu_track_id: "";
+    in-out property <int> menu_queue_index: -1;
     in-out property <string> menu_track_source: "";
+    in-out property <float> volume: 1.0;
     in-out property <string> current_track_title: "Choose something to play";
     in-out property <string> current_track_artist: "Your music, your library";
     in-out property <image> current_track_cover;
@@ -98,7 +100,7 @@ export component MainWindow inherits Window {
     in-out property <float> playback_position_secs: 0;
     in-out property <bool> is_seeking: false;
     in-out property <string> player_state_label: "Ready";
-    in-out property <string> active_view: "discover";
+    in-out property <string> active_view: "home";
     in-out property <string> artist_profile_name: "";
     in-out property <string> artist_profile_handle: "";
     in-out property <string> artist_profile_bio: "";
@@ -132,12 +134,13 @@ export component MainWindow inherits Window {
     callback queue_selected(int);
     callback playlist_selected(int);
     callback create_playlist_clicked();
+    callback delete_playlist_clicked();
     callback add_to_playlist_clicked();
     callback load_playlist_clicked();
     callback remove_queue_clicked();
     callback clear_queue_clicked();
     callback add_to_queue_clicked();
-    callback track_menu_action(int, string, string, int);
+    callback track_menu_action(string, string, int);
     callback skip_backward_clicked();
     callback skip_forward_clicked();
     callback save_discord_presence_clicked();
@@ -150,6 +153,7 @@ export component MainWindow inherits Window {
     callback disconnect_spotify_clicked();
     callback disconnect_youtube_clicked();
     callback play_clicked();
+    callback volume_changed(float);
     callback seek_clicked(float);
     callback previous_clicked();
     callback next_clicked();
@@ -157,6 +161,8 @@ export component MainWindow inherits Window {
 
     VerticalLayout {
         spacing: 0px;
+        width: parent.width;
+        height: parent.height;
 
         // Top application bar
         Rectangle {
@@ -181,6 +187,24 @@ export component MainWindow inherits Window {
                     vertical-alignment: center;
                 }
                 Rectangle { horizontal-stretch: 1; }
+                LineEdit {
+                    visible: root.active_view == "home" || root.active_view == "library";
+                    width: 360px;
+                    height: 34px;
+                    placeholder-text: root.active_view == "home"
+                        ? "Search artists, songs and keywords"
+                        : "Search your local library";
+                    text <=> root.search_query;
+                    font-size: 14px;
+                    edited(text) => { root.search_changed(text); }
+                }
+                if (root.active_view == "home" || root.active_view == "library") && root.search_query != "" : Button {
+                    text: "✕";
+                    clicked => {
+                        root.search_query = "";
+                        root.search_changed("");
+                    }
+                }
                 Text {
                     text: root.player_state_label;
                     color: #b0bdb0;
@@ -215,18 +239,18 @@ export component MainWindow inherits Window {
                     Rectangle {
                         height: 36px;
                         border-radius: 6px;
-                        background: root.active_view == "discover" ? #34482a : transparent;
+                        background: root.active_view == "home" ? #34482a : transparent;
                         Text {
-                            text: "Discover";
-                            color: root.active_view == "discover" ? #d4ed9c : #c1cbc0;
+                            text: "Home";
+                            color: root.active_view == "home" ? #d4ed9c : #c1cbc0;
                             x: 10px;
                             vertical-alignment: center;
                             font-size: 14px;
-                            font-weight: root.active_view == "discover" ? 700 : 500;
+                            font-weight: root.active_view == "home" ? 700 : 500;
                         }
                         TouchArea {
                             clicked => {
-                                root.active_view = "discover";
+                                root.active_view = "home";
                                 root.search_changed(root.search_query);
                             }
                         }
@@ -375,6 +399,11 @@ export component MainWindow inherits Window {
                         enabled: root.selected_playlist_index >= 0;
                         clicked => { root.load_playlist_clicked(); }
                     }
+                    Button {
+                        text: "Delete selected playlist";
+                        enabled: root.selected_playlist_index >= 0;
+                        clicked => { root.delete_playlist_clicked(); }
+                    }
                 }
             }
 
@@ -393,13 +422,13 @@ export component MainWindow inherits Window {
                     spacing: 16px;
 
                     Text {
-                        text: root.active_view == "discover" ? "Find your next favorite." : (root.active_view == "artist" ? root.artist_profile_name : "Your music, organized.");
+                        text: root.active_view == "home" ? "Find your next favorite." : (root.active_view == "artist" ? root.artist_profile_name : "Your music, organized.");
                         color: #f2f5ec;
                         font-size: 29px;
                         font-weight: 700;
                     }
                     Text {
-                        text: root.active_view == "discover"
+                        text: root.active_view == "home"
                             ? "Explore tracks and independent artists from across the online catalog."
                             : (root.active_view == "artist" ? "Artist profile and available tracks." : "Your local files stay separate from online discovery.");
                         color: #b0bdb0;
@@ -497,11 +526,29 @@ export component MainWindow inherits Window {
                         Text { text: root.provider_connection_status; color: #b4d66d; font-size: 11px; wrap: word-wrap; }
                     }
 
-                    if root.active_view == "settings" : Flickable {
-                        viewport-width: self.width;
-                        viewport-height: settings_content.preferred-height;
-                        settings_content := VerticalLayout {
+                    if root.active_view == "settings" : VerticalLayout {
                         spacing: 12px;
+                        Text { text: "Playback"; color: #f2f5ec; font-size: 21px; font-weight: 700; }
+                        Text { text: "Output volume · changes apply immediately to native playback"; color: #d4ed9c; font-size: 12px; font-weight: 700; }
+                        Slider {
+                            minimum: 0;
+                            maximum: 1.5;
+                            step: 0.01;
+                            value <=> root.volume;
+                            changed(value) => { root.volume_changed(value); }
+                        }
+                        Text {
+                            text: "100% is unity gain. Up to 150% is available for quiet recordings; louder material is clipped at the output, not distorted in the file. Bandcamp's embedded player keeps its own volume control.";
+                            color: #879487; font-size: 11px; wrap: word-wrap;
+                        }
+                        HorizontalLayout {
+                            spacing: 8px;
+                            Button {
+                                text: "Reset volume";
+                                clicked => { root.volume = 1.0; root.volume_changed(1.0); }
+                            }
+                        }
+                        Rectangle { height: 1px; background: #354236; }
                         Text { text: "Discord Rich Presence"; color: #f2f5ec; font-size: 21px; font-weight: 700; }
                         Text {
                             text: "Show what you're listening to in Discord, Vesktop, Equibop and other Discord RPC clients. Raptor Music discovers Flatpak client sockets automatically and confirms each activity update; your listening history stays local.";
@@ -556,43 +603,9 @@ export component MainWindow inherits Window {
                             color: #879487; font-size: 10px; wrap: word-wrap;
                         }
                         }
-                        }
 
-                    if root.active_view == "discover" || root.active_view == "library" : Rectangle {
-                        height: 64px;
-                        background: #273229;
-                        border-radius: 10px;
-                        HorizontalLayout {
-                            padding-left: 16px;
-                            padding-right: 16px;
-                            spacing: 12px;
-                            Text {
-                                text: "⌕";
-                                color: #b4d66d;
-                                font-size: 24px;
-                                vertical-alignment: center;
-                            }
-                                                            LineEdit {
-                                placeholder-text: root.active_view == "discover"
-                                    ? "Search artists, songs and keywords"
-                                    : "Search your local library";
-                                text <=> root.search_query;
-                                font-size: 18px;
-                                horizontal-stretch: 1;
-                                edited(text) => { root.search_changed(text); }
-                            }
-                            if root.search_query != "" : Button {
-                                text: "✕";
-                                clicked => {
-                                    root.search_query = "";
-                                    root.search_changed("");
-                                }
-                            }
-                        }
-                    }
-
-                    if root.active_view == "discover" || root.active_view == "library" : Text {
-                        text: root.active_view == "discover"
+                    if root.active_view == "home" || root.active_view == "library" : Text {
+                        text: root.active_view == "home"
                             ? "Search every available catalogue together. Use artist:, album: or song: to narrow results."
                             : "Search matches across local titles, artists and album names.";
                         color: #879487;
@@ -602,7 +615,7 @@ export component MainWindow inherits Window {
                     // Spotify-style live suggestions: the same unified search
                     // results appear immediately below the search field while
                     // the user types, with direct artist and track actions.
-                    if root.active_view == "discover" && root.search_query != "" && (root.online_artist_list.length > 0 || root.online_track_list.length > 0) : Rectangle {
+                    if root.active_view == "home" && root.search_query != "" && (root.online_artist_list.length > 0 || root.online_track_list.length > 0) : Rectangle {
                         background: #202b21;
                         border-radius: 8px;
                         VerticalLayout {
@@ -644,7 +657,7 @@ export component MainWindow inherits Window {
                         }
                     }
 
-                    if root.active_view == "discover" : HorizontalLayout {
+                    if root.active_view == "home" : HorizontalLayout {
                         spacing: 6px;
                         Button { text: "All"; clicked => { root.active_search_filter = "all"; } }
                         Button { text: "Songs"; clicked => { root.active_search_filter = "songs"; } }
@@ -652,14 +665,14 @@ export component MainWindow inherits Window {
                         Button { text: "Albums"; clicked => { root.active_search_filter = "collections"; } }
                     }
 
-                    if root.active_view == "discover" && root.recent_track_list.length > 0 : Text {
+                    if root.active_view == "home" && root.recent_track_list.length > 0 : Text {
                         text: "Recently played";
                         color: #f2f5ec;
                         font-size: 18px;
                         font-weight: 700;
                     }
-                    if root.active_view == "discover" && root.recent_track_list.length > 0 : ListView {
-                        height: 138px;
+                    if root.active_view == "home" && root.recent_track_list.length > 0 : ListView {
+                        height: min(138px, root.recent_track_list.length * 46px);
                         for t[index] in root.recent_track_list : Rectangle {
                             height: 46px;
                             border-radius: 6px;
@@ -674,7 +687,7 @@ export component MainWindow inherits Window {
                                     height: 34px;
                                     border-radius: 5px;
                                     background: #34412c;
-                                    Image { source: t.cover; width: parent.width; height: parent.height; }
+                                    Image { source: t.cover; width: parent.width; height: parent.height; image-fit: cover; }
                                 }
                                 VerticalLayout {
                                     horizontal-stretch: 1;
@@ -683,18 +696,18 @@ export component MainWindow inherits Window {
                                     Text { text: t.artist; color: #a5b2a3; font-size: 10px; vertical-alignment: center; overflow: elide; }
                                 }
                                 Text { text: t.duration; color: #a5b2a3; width: 48px; font-size: 10px; vertical-alignment: center; }
-                                Button { text: "⋮"; clicked => { root.menu_track_index = index; root.menu_track_source = "recent"; } }
+                                Button { text: "⋮"; clicked => { root.menu_track_id = t.id; root.menu_queue_index = -1; root.menu_track_source = "recent"; } }
                             }
                         }
                     }
-                    if root.active_view == "discover" && root.recommended_track_list.length > 0 : Text {
+                    if root.active_view == "home" && root.recommended_track_list.length > 0 : Text {
                         text: "Recommended for you";
                         color: #f2f5ec;
                         font-size: 18px;
                         font-weight: 700;
                     }
-                    if root.active_view == "discover" && root.recommended_track_list.length > 0 : ListView {
-                        height: 138px;
+                    if root.active_view == "home" && root.recommended_track_list.length > 0 : ListView {
+                        height: min(138px, root.recommended_track_list.length * 46px);
                         for t[index] in root.recommended_track_list : Rectangle {
                             height: 46px;
                             border-radius: 6px;
@@ -709,7 +722,7 @@ export component MainWindow inherits Window {
                                     height: 34px;
                                     border-radius: 5px;
                                     background: #34412c;
-                                    Image { source: t.cover; width: parent.width; height: parent.height; }
+                                    Image { source: t.cover; width: parent.width; height: parent.height; image-fit: cover; }
                                 }
                                 VerticalLayout {
                                     horizontal-stretch: 1;
@@ -718,18 +731,18 @@ export component MainWindow inherits Window {
                                     Text { text: t.artist; color: #a5b2a3; font-size: 10px; vertical-alignment: center; overflow: elide; }
                                 }
                                 Text { text: t.album; color: #a5b2a3; width: 120px; font-size: 10px; vertical-alignment: center; overflow: elide; }
-                                Button { text: "⋮"; clicked => { root.menu_track_index = index; root.menu_track_source = "recommended"; } }
+                                Button { text: "⋮"; clicked => { root.menu_track_id = t.id; root.menu_queue_index = -1; root.menu_track_source = "recommended"; } }
                             }
                         }
                     }
 
-                    if root.active_view == "discover" && root.recent_playlist_list.length > 0 : Text {
+                    if root.active_view == "home" && root.recent_playlist_list.length > 0 : Text {
                         text: "Recently played playlists";
                         color: #f2f5ec;
                         font-size: 18px;
                         font-weight: 700;
                     }
-                    if root.active_view == "discover" && root.recent_playlist_list.length > 0 : HorizontalLayout {
+                    if root.active_view == "home" && root.recent_playlist_list.length > 0 : HorizontalLayout {
                         spacing: 8px;
                         for p[index] in root.recent_playlist_list : Rectangle {
                             visible: index < 3;
@@ -759,9 +772,9 @@ export component MainWindow inherits Window {
                     if root.active_view == "artist" : VerticalLayout {
                         spacing: 10px;
                         Button {
-                            text: "Back to Discover";
+                            text: "Back to Home";
                             clicked => {
-                                root.active_view = "discover";
+                                root.active_view = "home";
                                 root.search_changed(root.search_query);
                             }
                         }
@@ -831,7 +844,7 @@ export component MainWindow inherits Window {
                             }
                         }
                         if root.online_track_list.length > 0 : ListView {
-                            height: 300px;
+                            height: min(300px, max(48px, root.online_track_list.length * 48px));
                             for t[index] in root.online_track_list : Rectangle {
                                 height: 48px;
                                 border-radius: 6px;
@@ -847,7 +860,7 @@ export component MainWindow inherits Window {
                                         border-radius: 5px;
                                         background: #34412c;
                                         Text { text: "♫"; color: #c5d99a; font-size: 18px; horizontal-alignment: center; vertical-alignment: center; }
-                                        Image { source: t.cover; width: parent.width; height: parent.height; }
+                                        Image { source: t.cover; width: parent.width; height: parent.height; image-fit: cover; }
                                     }
                                     VerticalLayout {
                                         horizontal-stretch: 1;
@@ -857,7 +870,7 @@ export component MainWindow inherits Window {
                                     }
                                     Text { text: t.album; color: #a5b2a3; width: 110px; font-size: 10px; vertical-alignment: center; overflow: elide; }
                                     Text { text: t.duration; color: #a5b2a3; width: 48px; font-size: 10px; vertical-alignment: center; }
-                                    Button { text: "⋮"; clicked => { root.menu_track_index = index; root.menu_track_source = "online"; } }
+                                    Button { text: "⋮"; clicked => { root.menu_track_id = t.id; root.menu_queue_index = -1; root.menu_track_source = "online"; } }
                                 }
                             }
                         }
@@ -902,7 +915,7 @@ export component MainWindow inherits Window {
                         font-size: 13px;
                     }
                     if root.active_view == "library" && root.track_list.length > 0 : ListView {
-                        height: 360px;
+                        height: min(360px, max(52px, root.track_list.length * 52px));
                         for t[index] in root.track_list : Rectangle {
                             height: 52px;
                             border-radius: 6px;
@@ -925,7 +938,7 @@ export component MainWindow inherits Window {
                                     border-radius: 5px;
                                     background: #34412c;
                                     Text { text: "♫"; color: #c5d99a; font-size: 18px; horizontal-alignment: center; vertical-alignment: center; }
-                                    Image { source: t.cover; width: parent.width; height: parent.height; }
+                                    Image { source: t.cover; width: parent.width; height: parent.height; image-fit: cover; }
                                 }
                                 VerticalLayout {
                                     horizontal-stretch: 1;
@@ -960,14 +973,14 @@ export component MainWindow inherits Window {
                                     vertical-alignment: center;
                                     font-size: 11px;
                                 }
-                                Button { text: "⋮"; clicked => { root.menu_track_index = index; root.menu_track_source = "local"; } }
+                                Button { text: "⋮"; clicked => { root.menu_track_id = t.id; root.menu_queue_index = -1; root.menu_track_source = "local"; } }
                             }
                         }
                     }
 
-                    if root.active_view == "discover" : HorizontalLayout {
+                    if root.active_view == "home" : HorizontalLayout {
                         Text {
-                            text: "Online discovery";
+                            text: "Search results";
                             color: #f2f5ec;
                             font-size: 18px;
                             font-weight: 700;
@@ -982,16 +995,16 @@ export component MainWindow inherits Window {
                         }
                     }
 
-                    if root.active_view == "discover" : HorizontalLayout {
+                    if root.active_view == "home" : HorizontalLayout {
                         Text { text: "Sort"; color: #879487; font-size: 11px; vertical-alignment: center; }
                         Button { text: "Relevant"; clicked => { root.online_sort_method = "relevant"; root.search_changed(root.search_query); } }
                         Button { text: "Popular"; clicked => { root.online_sort_method = "popular"; root.search_changed(root.search_query); } }
                         Button { text: "Recent"; clicked => { root.online_sort_method = "recent"; root.search_changed(root.search_query); } }
                         Button { text: "Independent"; clicked => { root.online_sort_method = "independent"; root.search_changed(root.search_query); } }
                     }
-                    if root.active_view == "discover" && (root.active_search_filter == "all" || root.active_search_filter == "artists") : Text { text: "Artists"; color: #f2f5ec; font-size: 18px; font-weight: 700; }
-                    if root.active_view == "discover" && (root.active_search_filter == "all" || root.active_search_filter == "artists") && root.online_artist_list.length > 0 : ListView {
-                        height: 104px;
+                    if root.active_view == "home" && (root.active_search_filter == "all" || root.active_search_filter == "artists") : Text { text: "Artists"; color: #f2f5ec; font-size: 18px; font-weight: 700; }
+                    if root.active_view == "home" && (root.active_search_filter == "all" || root.active_search_filter == "artists") && root.online_artist_list.length > 0 : ListView {
+                        height: min(104px, max(48px, root.online_artist_list.length * 48px));
                         for a[index] in root.online_artist_list : Rectangle {
                             height: 48px; border-radius: 6px; background: #202b21;
                             HorizontalLayout {
@@ -1008,9 +1021,9 @@ export component MainWindow inherits Window {
                             TouchArea { clicked => { root.artist_selected(index); } }
                         }
                     }
-                    if root.active_view == "discover" && (root.active_search_filter == "all" || root.active_search_filter == "collections") && root.online_collection_list.length > 0 : Text { text: "Albums & playlists"; color: #f2f5ec; font-size: 18px; font-weight: 700; }
-                    if root.active_view == "discover" && (root.active_search_filter == "all" || root.active_search_filter == "collections") && root.online_collection_list.length > 0 : ListView {
-                        height: 150px;
+                    if root.active_view == "home" && (root.active_search_filter == "all" || root.active_search_filter == "collections") && root.online_collection_list.length > 0 : Text { text: "Albums & playlists"; color: #f2f5ec; font-size: 18px; font-weight: 700; }
+                    if root.active_view == "home" && (root.active_search_filter == "all" || root.active_search_filter == "collections") && root.online_collection_list.length > 0 : ListView {
+                        height: min(150px, max(48px, root.online_collection_list.length * 48px));
                         for c[index] in root.online_collection_list : Rectangle {
                             height: 48px; border-radius: 6px; background: #202b21;
                             HorizontalLayout {
@@ -1027,9 +1040,9 @@ export component MainWindow inherits Window {
                             TouchArea { clicked => { root.collection_selected(index); } }
                         }
                     }
-                    if root.active_view == "discover" && (root.active_search_filter == "all" || root.active_search_filter == "songs") : Text { text: "Tracks"; color: #f2f5ec; font-size: 18px; font-weight: 700; }
-                    if root.active_view == "discover" && (root.active_search_filter == "all" || root.active_search_filter == "songs") && root.online_track_list.length > 0 : ListView {
-                        height: 340px;
+                    if root.active_view == "home" && (root.active_search_filter == "all" || root.active_search_filter == "songs") : Text { text: "Tracks"; color: #f2f5ec; font-size: 18px; font-weight: 700; }
+                    if root.active_view == "home" && (root.active_search_filter == "all" || root.active_search_filter == "songs") && root.online_track_list.length > 0 : ListView {
+                        height: min(340px, max(48px, root.online_track_list.length * 48px));
                         for t[index] in root.online_track_list : Rectangle {
                             height: 48px;
                             border-radius: 6px;
@@ -1051,7 +1064,7 @@ export component MainWindow inherits Window {
                                         horizontal-alignment: center;
                                         vertical-alignment: center;
                                     }
-                                    Image { source: t.cover; width: parent.width; height: parent.height; }
+                                    Image { source: t.cover; width: parent.width; height: parent.height; image-fit: cover; }
                                 }
                                 VerticalLayout {
                                     horizontal-stretch: 1;
@@ -1086,12 +1099,12 @@ export component MainWindow inherits Window {
                                     vertical-alignment: center;
                                     font-size: 10px;
                                 }
-                                Button { text: "⋮"; clicked => { root.menu_track_index = index; root.menu_track_source = "online"; } }
+                                Button { text: "⋮"; clicked => { root.menu_track_id = t.id; root.menu_queue_index = -1; root.menu_track_source = "online"; } }
                             }
                         }
                     }
 
-                    if root.active_view == "discover" : HorizontalLayout {
+                    if root.active_view == "home" : HorizontalLayout {
                         spacing: 8px;
                         Button {
                             text: "Add selected to queue";
@@ -1144,7 +1157,7 @@ export component MainWindow inherits Window {
                                     border-radius: 5px;
                                     background: #34412c;
                                     Text { text: "♫"; color: #c5d99a; font-size: 18px; horizontal-alignment: center; vertical-alignment: center; }
-                                    Image { source: t.cover; width: parent.width; height: parent.height; }
+                                    Image { source: t.cover; width: parent.width; height: parent.height; image-fit: cover; }
                                 }
                                 VerticalLayout {
                                     horizontal-stretch: 1;
@@ -1163,7 +1176,7 @@ export component MainWindow inherits Window {
                                         overflow: elide;
                                     }
                                 }
-                                Button { text: "⋮"; clicked => { root.menu_track_index = index; root.menu_track_source = "queue"; } }
+                                Button { text: "⋮"; clicked => { root.menu_track_id = t.id; root.menu_queue_index = index; root.menu_track_source = "queue"; } }
                             }
                         }
                     }
@@ -1205,6 +1218,7 @@ export component MainWindow inherits Window {
                         source: root.current_track_cover;
                         width: parent.width;
                         height: parent.height;
+                        image-fit: cover;
                     }
                     Text {
                         visible: !root.has_current_cover;
@@ -1279,13 +1293,13 @@ export component MainWindow inherits Window {
     // Song options live in a centered overlay instead of the narrow queue
     // sidebar, so the popup always fits on screen no matter how many
     // playlists the user has.
-    if root.menu_track_index >= 0 : Rectangle {
+    if root.menu_track_id != "" : Rectangle {
         x: 0;
         y: 0;
         width: parent.width;
         height: parent.height;
         background: #000000aa;
-        TouchArea { clicked => { root.menu_track_index = -1; } }
+        TouchArea { clicked => { root.menu_track_id = ""; } }
         Rectangle {
             x: (parent.width - self.width) / 2;
             y: (parent.height - self.height) / 2;
@@ -1301,7 +1315,7 @@ export component MainWindow inherits Window {
                 HorizontalLayout {
                     Text { text: "Song options"; color: #f2f5ec; font-size: 19px; font-weight: 700; vertical-alignment: center; }
                     Rectangle { horizontal-stretch: 1; }
-                    Button { text: "✕"; clicked => { root.menu_track_index = -1; } }
+                    Button { text: "✕"; clicked => { root.menu_track_id = ""; } }
                 }
                 Flickable {
                     vertical-stretch: 1;
@@ -1312,57 +1326,57 @@ export component MainWindow inherits Window {
                         Button {
                             text: "Play now";
                             clicked => {
-                                root.track_menu_action(root.menu_track_index, root.menu_track_source, "play", -1);
-                                root.menu_track_index = -1;
+                                root.track_menu_action(root.menu_track_id, "play", root.menu_queue_index);
+                                root.menu_track_id = "";
                             }
                         }
                         if root.menu_track_source != "queue" : Button {
                             text: "Play next";
                             clicked => {
-                                root.track_menu_action(root.menu_track_index, root.menu_track_source, "next", -1);
-                                root.menu_track_index = -1;
+                                root.track_menu_action(root.menu_track_id, "next", -1);
+                                root.menu_track_id = "";
                             }
                         }
                         if root.menu_track_source != "queue" : Button {
                             text: "Add to queue";
                             clicked => {
-                                root.track_menu_action(root.menu_track_index, root.menu_track_source, "queue", -1);
-                                root.menu_track_index = -1;
+                                root.track_menu_action(root.menu_track_id, "queue", -1);
+                                root.menu_track_id = "";
                             }
                         }
                         if root.menu_track_source == "queue" : Button {
                             text: "Remove from queue";
                             clicked => {
-                                root.track_menu_action(root.menu_track_index, root.menu_track_source, "remove", -1);
-                                root.menu_track_index = -1;
+                                root.track_menu_action(root.menu_track_id, "remove", root.menu_queue_index);
+                                root.menu_track_id = "";
                             }
                         }
                         Button {
                             text: "Start song radio";
                             clicked => {
-                                root.track_menu_action(root.menu_track_index, root.menu_track_source, "radio", -1);
-                                root.menu_track_index = -1;
+                                root.track_menu_action(root.menu_track_id, "radio", -1);
+                                root.menu_track_id = "";
                             }
                         }
                         Button {
                             text: "Find artist";
                             clicked => {
-                                root.track_menu_action(root.menu_track_index, root.menu_track_source, "artist", -1);
-                                root.menu_track_index = -1;
+                                root.track_menu_action(root.menu_track_id, "artist", -1);
+                                root.menu_track_id = "";
                             }
                         }
                         Button {
                             text: "Find album";
                             clicked => {
-                                root.track_menu_action(root.menu_track_index, root.menu_track_source, "album", -1);
-                                root.menu_track_index = -1;
+                                root.track_menu_action(root.menu_track_id, "album", -1);
+                                root.menu_track_id = "";
                             }
                         }
                         Button {
                             text: "Save to library";
                             clicked => {
-                                root.track_menu_action(root.menu_track_index, root.menu_track_source, "library", -1);
-                                root.menu_track_index = -1;
+                                root.track_menu_action(root.menu_track_id, "library", -1);
+                                root.menu_track_id = "";
                             }
                         }
                         Text { text: "Save to playlist"; color: #a5b2a3; font-size: 11px; }
@@ -1376,14 +1390,14 @@ export component MainWindow inherits Window {
                             for p[index] in root.playlist_list : Button {
                                 text: p.name;
                                 clicked => {
-                                    root.track_menu_action(root.menu_track_index, root.menu_track_source, "playlist", index);
-                                    root.menu_track_index = -1;
+                                    root.track_menu_action(root.menu_track_id, "playlist", index);
+                                    root.menu_track_id = "";
                                 }
                             }
                         }
                     }
                 }
-                Button { text: "Close"; clicked => { root.menu_track_index = -1; } }
+                Button { text: "Close"; clicked => { root.menu_track_id = ""; } }
             }
         }
     }

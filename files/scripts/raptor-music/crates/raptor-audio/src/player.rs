@@ -5,7 +5,7 @@ use crate::resample::LinearResampler;
 use crate::channel::convert_channels;
 use crossbeam_channel::{unbounded, Receiver, Sender, TryRecvError};
 use std::sync::{Arc, Mutex};
-use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 use std::thread;
 use std::io::{Read, Write};
 use std::time::Duration;
@@ -327,6 +327,9 @@ pub struct AudioPlayer {
     state: Arc<Mutex<PlayerState>>,
     position_secs: Arc<Mutex<u64>>,
     duration_secs: Arc<Mutex<Option<u64>>>,
+    // Gain is read by the audio worker while it feeds the output ring buffer,
+    // so changing it never restarts the track or adds a command round-trip.
+    volume: Arc<AtomicU32>,
 }
 
 impl AudioPlayer {
@@ -336,16 +339,26 @@ impl AudioPlayer {
         let state = Arc::new(Mutex::new(PlayerState::Idle));
         let position_secs = Arc::new(Mutex::new(0));
         let duration_secs = Arc::new(Mutex::new(None));
+        let volume = Arc::new(AtomicU32::new(1.0f32.to_bits()));
 
         let state_clone = Arc::clone(&state);
         let pos_clone = Arc::clone(&position_secs);
         let duration_clone = Arc::clone(&duration_secs);
+        let volume_clone = Arc::clone(&volume);
 
         thread::spawn(move || {
-            Self::audio_worker_loop(command_rx, event_tx, state_clone, pos_clone, duration_clone);
+            Self::audio_worker_loop(command_rx, event_tx, state_clone, pos_clone, duration_clone, volume_clone);
         });
 
-        Self { command_tx, event_rx, state, position_secs, duration_secs }
+        Self { command_tx, event_rx, state, position_secs, duration_secs, volume }
+    }
+
+    /// Set output gain. 1.0 is unity; values above it are a deliberate boost
+    /// and are clamped again when samples are written to the output.
+    pub fn set_volume(&self, volume: f32) {
+        if volume.is_finite() {
+            self.volume.store(volume.clamp(0.0, 1.5).to_bits(), Ordering::Relaxed);
+        }
     }
 
     pub fn play(&self, source: PlaybackSource, track_id: Uuid, queue_entry_id: Uuid, session_token: Uuid) -> Result<(), String> {
@@ -399,6 +412,7 @@ impl AudioPlayer {
         state: Arc<Mutex<PlayerState>>,
         position_secs: Arc<Mutex<u64>>,
         duration_secs: Arc<Mutex<Option<u64>>>,
+        volume: Arc<AtomicU32>,
     ) {
         let host = cpal::default_host();
         let is_paused_shared = Arc::new(AtomicBool::new(false));
@@ -937,6 +951,12 @@ impl AudioPlayer {
                                     break 'play_session;
                                 }
 
+                                let gain = f32::from_bits(volume.load(Ordering::Relaxed));
+                                if (gain - 1.0).abs() > f32::EPSILON {
+                                    for sample in mapped.iter_mut() {
+                                        *sample = (*sample * gain).clamp(-1.0, 1.0);
+                                    }
+                                }
                                 let frame_size = target_channels;
                                 let aligned_len = (mapped.len() / frame_size) * frame_size;
                                 let final_chunk = &mapped[..aligned_len];
@@ -1019,6 +1039,12 @@ impl AudioPlayer {
                                 let mut mapped_flush = Vec::new();
                                 match convert_channels(&flushed, decoder_channels, target_channels, &mut mapped_flush) {
                                     Ok(()) => {
+                                        let gain = f32::from_bits(volume.load(Ordering::Relaxed));
+                                        if (gain - 1.0).abs() > f32::EPSILON {
+                                            for sample in mapped_flush.iter_mut() {
+                                                *sample = (*sample * gain).clamp(-1.0, 1.0);
+                                            }
+                                        }
                                         let frame_size = target_channels;
                                         let aligned_len = (mapped_flush.len() / frame_size) * frame_size;
                                         let final_flush_chunk = &mapped_flush[..aligned_len];

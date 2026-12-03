@@ -657,6 +657,19 @@ use sha2::{Digest, Sha256};
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
+    // Provider sign-in runs in this same executable, but in a fresh process
+    // that owns its main thread. Never initialise Slint or the library here:
+    // the child's only job is to show the provider page and print a session.
+    let mut args = std::env::args().skip(1);
+    if args.next().as_deref() == Some("--provider-signin") {
+        let provider = args.next().unwrap_or_default();
+        if let Err(error) = web_signin::run_signin_cli(&provider) {
+            eprintln!("{error}");
+            std::process::exit(1);
+        }
+        std::process::exit(0);
+    }
+
     let db_path = music_data_dir()?.join("raptor_music.db");
     let db = Arc::new(Mutex::new(LibraryDatabase::new(&db_path)?));
     let player = Arc::new(AudioPlayer::new());
@@ -670,7 +683,13 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         ui.set_discord_details_template(db_lock.get_state_value("discord_details_template").ok().flatten().unwrap_or_else(|| "{title}".into()).into());
         ui.set_discord_state_template(db_lock.get_state_value("discord_state_template").ok().flatten().unwrap_or_else(|| "by {artist}".into()).into());
         ui.set_discord_custom_phrase(db_lock.get_state_value("discord_custom_phrase").ok().flatten().unwrap_or_else(|| "Jamming out to".into()).into());
-
+        let saved_volume = db_lock.get_state_value("player_volume").ok().flatten()
+            .and_then(|value| value.parse::<f32>().ok())
+            .filter(|value| value.is_finite())
+            .unwrap_or(1.0)
+            .clamp(0.0, 1.5);
+        player.set_volume(saved_volume);
+        ui.set_volume(saved_volume);
     }
     let discord_connection: Arc<Mutex<Option<DiscordConnection>>> = Arc::new(Mutex::new(None));
     let visible_track_ids = Arc::new(Mutex::new(
@@ -1168,13 +1187,13 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
         // The Local Library is intentionally offline-only. Avoid catalog
         // requests while the user is browsing or filtering local files.
-        if ui.get_active_view() != "discover" {
+        if ui.get_active_view() != "home" {
             *online_tracks_for_search.lock().unwrap() = Vec::new();
             *online_artists_for_search.lock().unwrap() = Vec::new();
             ui.set_online_artist_list(slint::ModelRc::new(slint::VecModel::from(Vec::<TrackData>::new())));
             ui.set_online_collection_list(slint::ModelRc::new(slint::VecModel::from(Vec::<TrackData>::new())));
             ui.set_online_track_list(slint::ModelRc::new(slint::VecModel::from(Vec::<TrackData>::new())));
-            ui.set_online_search_status("Online discovery is available in the Discover tab".into());
+            ui.set_online_search_status("Online discovery is available in the Home tab".into());
             return;
         }
 
@@ -1703,6 +1722,33 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
     });
 
+    let db_for_playlist_delete = Arc::clone(&db);
+    let ui_handle_playlist_delete = ui.as_weak();
+    ui.on_delete_playlist_clicked(move || {
+        let ui = match ui_handle_playlist_delete.upgrade() {
+            Some(ui) => ui,
+            None => return,
+        };
+        let index = ui.get_selected_playlist_index();
+        if index < 0 {
+            ui.set_player_state_label("Select a playlist to delete".into());
+            return;
+        }
+        let playlist = db_for_playlist_delete.lock().unwrap()
+            .get_playlists().unwrap_or_default()
+            .get(index as usize).cloned();
+        let Some(playlist) = playlist else { return };
+        match db_for_playlist_delete.lock().unwrap().delete_playlist(playlist.id) {
+            Ok(()) => {
+                ui.set_selected_playlist_index(-1);
+                refresh_playlist_list(&ui, &db_for_playlist_delete);
+                refresh_home_sections(&ui, &db_for_playlist_delete);
+                ui.set_player_state_label(format!("Deleted playlist {}", playlist.name).into());
+            }
+            Err(error) => ui.set_player_state_label(format!("Could not delete playlist: {error}").into()),
+        }
+    });
+
     let db_for_playlist_add = Arc::clone(&db);
     let selected_id_for_playlist_add = Arc::clone(&selected_track_id);
     let ui_handle_playlist_add = ui.as_weak();
@@ -1714,7 +1760,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         let selected_id = *selected_id_for_playlist_add.lock().unwrap();
         let playlist_index = ui.get_selected_playlist_index();
         let db_lock = db_for_playlist_add.lock().unwrap();
-        let tracks = db_lock.get_all_tracks().unwrap_or_default();
+        // Unified rows include online search results; the old get_all_tracks()
+        // path only saw the legacy local table and silently rejected them.
+        let tracks = db_lock.get_all_unified_tracks().unwrap_or_default();
         let playlists = db_lock.get_playlists().unwrap_or_default();
         if selected_id.is_none() || playlist_index < 0 {
             ui.set_player_state_label("Select a track and playlist".into());
@@ -1724,8 +1772,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             tracks.iter().find(|track| Some(track.id) == selected_id),
             playlists.get(playlist_index as usize),
         ) {
-            if db_lock.add_track_to_playlist(playlist.id, track.id).is_ok() {
-                ui.set_player_state_label("Added to playlist".into());
+            match db_lock.add_track_to_playlist(playlist.id, track.id) {
+                Ok(()) => ui.set_player_state_label(format!("Added {} to {}", track.title, playlist.name).into()),
+                Err(error) => ui.set_player_state_label(format!("Could not add this track: {error}").into()),
             }
         }
     });
@@ -1978,27 +2027,40 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let session_for_track_menu = Arc::clone(&active_session_token);
     let active_entry_for_track_menu = Arc::clone(&active_playing_queue_entry_id);
     let online_for_track_menu = Arc::clone(&online_tracks);
-    let visible_for_track_menu = Arc::clone(&visible_track_ids);
     let ui_handle_track_menu = ui.as_weak();
-    ui.on_track_menu_action(move |index, source, action, playlist_index| {
+    ui.on_track_menu_action(move |track_id, action, target_index| {
         let ui = match ui_handle_track_menu.upgrade() { Some(ui) => ui, None => return };
-        let track = if source == "online" {
-            online_for_track_menu.lock().unwrap().get(index as usize).cloned()
-        } else if source == "queue" {
-            let db_lock = db_for_track_menu.lock().unwrap();
-            let queue = db_lock.get_queue().unwrap_or_default();
-            queue.get(index as usize)
-                .and_then(|entry| db_lock.get_unified_track(entry.track_id).ok().flatten())
-        } else if source == "recent" {
-            home_recent_tracks(&db_for_track_menu).get(index as usize).cloned()
-        } else if source == "recommended" {
-            home_recommended_tracks(&db_for_track_menu).get(index as usize).cloned()
-        } else {
-            let db_lock = db_for_track_menu.lock().unwrap();
-            let id = visible_for_track_menu.lock().unwrap().get(index as usize).copied();
-            id.and_then(|id| db_lock.get_unified_track(id).ok().flatten())
+        let Ok(track_uuid) = Uuid::parse_str(track_id.trim()) else {
+            ui.set_player_state_label("That track is no longer available".into());
+            return;
         };
-        let Some(track) = track else { return; };
+        // Actions are keyed by the track's stable UUID. Rows can be reordered
+        // or replaced by a background search, so a row index would act on the
+        // wrong song. The target index is only used for queue rows, where the
+        // same track can legitimately appear more than once.
+        let (track, queue_index) = {
+            let db_lock = db_for_track_menu.lock().unwrap();
+            let track = db_lock.get_unified_track(track_uuid).ok().flatten()
+                .or_else(|| online_for_track_menu.lock().unwrap().iter()
+                    .find(|track| track.id == track_uuid).cloned());
+            let queue = db_lock.get_queue().unwrap_or_default();
+            let queue_index = if action == "play" || action == "remove" {
+                let requested = target_index.max(-1) as usize;
+                if target_index >= 0 && requested < queue.len()
+                    && queue[requested].track_id == track_uuid {
+                    Some(requested)
+                } else {
+                    queue.iter().position(|entry| entry.track_id == track_uuid)
+                }
+            } else {
+                None
+            };
+            (track, queue_index)
+        };
+        let Some(track) = track else {
+            ui.set_player_state_label("That track is no longer available".into());
+            return;
+        };
 
         if action == "radio" {
             let query = if track.artists.is_empty() {
@@ -2006,7 +2068,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             } else {
                 track.artists.join(" ")
             };
-            ui.set_active_view("discover".into());
+            ui.set_active_view("home".into());
             ui.set_search_query(query.clone().into());
             ui.invoke_search_changed(query.into());
             return;
@@ -2022,19 +2084,19 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 ui.set_player_state_label("No artist or album metadata is available for this track".into());
                 return;
             }
-            ui.set_active_view("discover".into());
+            ui.set_active_view("home".into());
             ui.set_search_query(query.clone().into());
             ui.invoke_search_changed(query.into());
             return;
         }
 
         if action == "play" {
-            // Play now must work even when an online result cannot be saved.
-            if source == "queue" {
+            if let Some(queue_index) = queue_index {
                 let queue_entry_id = {
                     let db_lock = db_for_track_menu.lock().unwrap();
                     db_lock.get_queue().unwrap_or_default()
-                        .get(index as usize)
+                        .get(queue_index)
+                        .filter(|entry| entry.track_id == track.id)
                         .map(|entry| entry.queue_entry_id)
                 };
                 if let Some(queue_entry_id) = queue_entry_id {
@@ -2055,8 +2117,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             let mut selected_queue = None;
             {
                 let db_lock = db_for_track_menu.lock().unwrap();
-                let needs_save = source == "online" || source == "recent" || source == "recommended";
-                let saved = !needs_save || db_lock.upsert_unified_track(&track).is_ok();
+                let saved = db_lock.upsert_unified_track(&track).is_ok();
                 if saved {
                     let mut queue = db_lock.get_queue().unwrap_or_default();
                     queue.push(QueueEntry {
@@ -2088,14 +2149,12 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
 
         if action == "remove" {
-            if source != "queue" {
-                return;
-            }
+            let Some(queue_index) = queue_index else { return };
             let mut queue = db_for_track_menu.lock().unwrap().get_queue().unwrap_or_default();
-            if (index as usize) >= queue.len() {
+            if queue_index >= queue.len() {
                 return;
             }
-            let removed = queue.remove(index as usize);
+            let removed = queue.remove(queue_index);
             for (position, entry) in queue.iter_mut().enumerate() {
                 entry.position = position as i32;
             }
@@ -2113,7 +2172,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 *active_entry_for_track_menu.lock().unwrap() = None;
                 ui.set_playing_queue_index(-1);
                 ui.set_player_state_label("Removed the playing track from the queue".into());
-            } else if ui.get_playing_queue_index() > index {
+            } else if ui.get_playing_queue_index() > queue_index as i32 {
                 ui.set_playing_queue_index(ui.get_playing_queue_index() - 1);
             }
             ui.set_selected_queue_index(-1);
@@ -2132,8 +2191,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             }
             return;
         }
-        let needs_save = source == "online" || source == "recent" || source == "recommended";
-        if needs_save && db_lock.upsert_unified_track(&track).is_err() {
+        // Every other action stores the track first. A queue or playlist row
+        // that points at a missing track is invisible after a refresh, which
+        // is what made online results look added but never appear.
+        if db_lock.upsert_unified_track(&track).is_err() {
             drop(db_lock);
             ui.set_player_state_label("Could not save this track".into());
             return;
@@ -2141,7 +2202,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         let result = if action == "queue" {
             let mut queue = db_lock.get_queue().unwrap_or_default();
             queue.push(QueueEntry { queue_entry_id: Uuid::new_v4(), track_id: track.id, position: queue.len() as i32 });
-            db_lock.save_queue(&queue)
+            db_lock.save_queue(&queue).map(|()| String::new())
         } else if action == "next" {
             let mut queue = db_lock.get_queue().unwrap_or_default();
             let insert_at = (ui.get_playing_queue_index() + 1).max(0) as usize;
@@ -2154,19 +2215,20 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             for (position, entry) in queue.iter_mut().enumerate() {
                 entry.position = position as i32;
             }
-            db_lock.save_queue(&queue)
+            db_lock.save_queue(&queue).map(|()| String::new())
         } else if action == "playlist" {
             let playlists = db_lock.get_playlists().unwrap_or_default();
-            match playlists.get(playlist_index as usize) {
-                Some(playlist) => db_lock.add_track_to_playlist(playlist.id, track.id),
+            match playlists.get(target_index.max(0) as usize) {
+                Some(playlist) => db_lock.add_track_to_playlist(playlist.id, track.id)
+                    .map(|()| playlist.name.clone()),
                 None => return,
             }
         } else {
             return;
         };
         drop(db_lock);
-        if result.is_ok() {
-            match action.as_str() {
+        match result {
+            Ok(playlist_name) => match action.as_str() {
                 "queue" => {
                     refresh_queue_list(&ui, &db_for_track_menu);
                     ui.set_player_state_label(format!("Added {} to the queue", track.title).into());
@@ -2176,12 +2238,23 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                     ui.set_player_state_label(format!("{} will play next", track.title).into());
                 }
                 "playlist" => {
-                    ui.set_player_state_label(format!("Added {} to playlist", track.title).into());
+                    ui.set_player_state_label(format!("Added {} to {}", track.title, playlist_name).into());
                 }
                 _ => {}
+            },
+            Err(error) => {
+                ui.set_player_state_label(format!("Could not update your music collection: {error}").into());
             }
-        } else {
-            ui.set_player_state_label("Could not update your music collection".into());
+        }
+    });
+
+    let player_for_volume = Arc::clone(&player);
+    let db_for_volume = Arc::clone(&db);
+    ui.on_volume_changed(move |volume| {
+        let volume = (volume as f32).clamp(0.0, 1.5);
+        player_for_volume.set_volume(volume);
+        if let Ok(db_lock) = db_for_volume.lock() {
+            let _ = db_lock.set_state_value("player_volume", &format!("{volume:.3}"));
         }
     });
 
@@ -2688,7 +2761,7 @@ fn append_discord_socket_candidates(candidates: &mut Vec<PathBuf>, root: &Path) 
         }
     }
 
-    // Discover other Flatpak-packaged Discord-compatible clients without
+    // Home other Flatpak-packaged Discord-compatible clients without
     // hard-coding their application IDs (Vesktop forks, Equibop, ArmCord, etc.).
     let app_root = root.join("app");
     if let Ok(apps) = std::fs::read_dir(app_root) {
@@ -5806,15 +5879,19 @@ fn refresh_queue_list(ui: &MainWindow, db: &Arc<Mutex<LibraryDatabase>>) {
 fn refresh_queue_list_inner(ui: &MainWindow, db: &Arc<Mutex<LibraryDatabase>>, prefetch: bool) {
     let queue_tracks = {
         let db_lock = db.lock().unwrap();
-        let queue_entries = db_lock.get_queue().unwrap_or_default();
+        let mut queue_entries = db_lock.get_queue().unwrap_or_default();
         let all_tracks = db_lock.get_all_unified_tracks().unwrap_or_default();
-        let mut queue_tracks = Vec::new();
-        for entry in queue_entries {
-            if let Some(track) = all_tracks.iter().find(|track| track.id == entry.track_id) {
-                queue_tracks.push(track.clone());
-            }
+        let before = queue_entries.len();
+        // Drop entries whose track row no longer exists. Leaving them in the
+        // database while omitting them from the UI shifted every later row,
+        // so clicking a queue row could play or remove a different song.
+        queue_entries.retain(|entry| all_tracks.iter().any(|track| track.id == entry.track_id));
+        if queue_entries.len() != before {
+            let _ = db_lock.save_queue(&queue_entries);
         }
-        queue_tracks
+        queue_entries.into_iter()
+            .filter_map(|entry| all_tracks.iter().find(|track| track.id == entry.track_id).cloned())
+            .collect::<Vec<_>>()
     };
     let slint_queue = unified_tracks_to_slint(&queue_tracks);
     ui.set_queue_list(slint::ModelRc::new(slint::VecModel::from(slint_queue)));
