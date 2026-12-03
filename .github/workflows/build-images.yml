@@ -278,7 +278,7 @@ jobs:
           submodules: recursive
 
       - name: Download shared Raptor app payloads
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           name: raptor-app-payloads
           path: files/staging
