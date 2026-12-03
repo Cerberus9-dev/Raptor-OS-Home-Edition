@@ -103,6 +103,13 @@ case "${first,,}" in
     shift
     exec wine msiexec /i "$first" "$@"
     ;;
+  *.lnk)
+    # A .lnk is a Windows shortcut, not an executable. Let Wine resolve it so
+    # shortcuts copied out of a prefix still open their target with the right
+    # working directory, instead of failing with "not a valid Win32 application".
+    shift
+    exec wine start /unix "$first" "$@"
+    ;;
   *.exe|*.com|*.bat)
     exec wine "$@"
     ;;
@@ -125,9 +132,16 @@ Raptor Proton — Proton-powered Windows games and applications.
 
 Usage:
   raptor-wine-proton program.exe [arguments...]
+  RAPTOR_WINE_GAME_ID=my-game raptor-wine-proton game.exe
 
 Raptor Proton uses UMU and the Steam Linux Runtime without requiring the
 Steam client. Installed programs can be added to the application menu.
+
+A new program gets its own prefix under ~/Games/umu, named from its
+executable. Set RAPTOR_WINE_GAME_ID (or GAMEID) to choose the name. An
+existing shared umu-default prefix is reused so upgrades keep their saves.
+
+Diagnostics: raptor-wine-doctor
 HELP
   [[ $# -gt 0 ]] || exit 0
 fi
@@ -140,7 +154,47 @@ command -v umu-run >/dev/null 2>&1 || {
   exit 1
 }
 
-export GAMEID="${RAPTOR_WINE_GAME_ID:-umu-default}"
+target="${1:-}"
+shift || true
+[[ -n "$target" && -f "$target" ]] || {
+  if [[ -n "$target" ]]; then
+    echo "Raptor Proton: could not find the Windows program '$target' — check the file name and try again." >&2
+  else
+    echo "Raptor Proton: no Windows program was given. Run it as: raptor-wine-proton program.exe" >&2
+  fi
+  exit 2
+}
+
+# UMU turns GAMEID into a directory name, so reject path separators and
+# shell-hostile characters instead of letting a typo create or use an
+# unexpected prefix. An explicit WINEPREFIX still wins for existing setups.
+#
+# New setups get one prefix per program, named from the executable. An
+# existing shared umu-default prefix is kept for compatibility, so upgrading
+# Raptor does not strand an already-installed game and its saves.
+game_id="${RAPTOR_WINE_GAME_ID:-${GAMEID:-}}"
+if [[ -z "$game_id" ]]; then
+  if [[ -n "${WINEPREFIX:-}" ]]; then
+    # The caller chose the prefix explicitly; keep UMU's app ID stable instead
+    # of inventing one that does not match that folder.
+    game_id="umu-default"
+  elif [[ -d "$HOME/Games/umu/umu-default/drive_c" ]]; then
+    game_id="umu-default"
+  else
+    slug="$(basename -- "$target")"
+    slug="${slug%.*}"
+    slug="${slug//[^A-Za-z0-9._-]/-}"
+    slug="${slug#-}"
+    slug="${slug%-}"
+    [[ -n "$slug" ]] || slug="game"
+    game_id="raptor-${slug:0:48}"
+  fi
+fi
+if [[ ! "$game_id" =~ ^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$ ]]; then
+  echo "Raptor Proton: GAMEID must be 1-64 letters, numbers, dots, dashes or underscores; using umu-default." >&2
+  game_id="umu-default"
+fi
+export GAMEID="$game_id"
 export WINEPREFIX="${WINEPREFIX:-$HOME/Games/umu/$GAMEID}"
 [[ -z "${RAPTOR_WINE_STORE:-}" ]] || export STORE="$RAPTOR_WINE_STORE"
 [[ -z "${RAPTOR_WINE_PROTONPATH:-}" ]] || export PROTONPATH="$RAPTOR_WINE_PROTONPATH"
@@ -154,17 +208,6 @@ fi
 if [[ "${WINEDEBUG:-}" == "-all" ]]; then
   export WINEDEBUG="-all,+err"
 fi
-
-target="${1:-}"
-shift || true
-[[ -n "$target" && -f "$target" ]] || {
-  if [[ -n "$target" ]]; then
-    echo "Raptor Proton: could not find the Windows program '$target' — check the file name and try again." >&2
-  else
-    echo "Raptor Proton: no Windows program was given. Run it as: raptor-wine-proton program.exe" >&2
-  fi
-  exit 2
-}
 
 # Pick the graphics path for this machine's GPU.
 #
@@ -323,7 +366,18 @@ if [[ -d "$WINEPREFIX" && ! -d "$WINEPREFIX/drive_c" ]]; then
   echo "Move that folder out of the way and try again — UMU will build a fresh prefix." >&2
 fi
 
-register_after="${RAPTOR_PROTON_REGISTER_AFTER:-0}"
+# Direct CLI launches of an installer should offer to add the installed app
+# to the menu too, not only launches that came through raptor-proton-open.
+# An explicit RAPTOR_PROTON_REGISTER_AFTER always wins.
+register_after="${RAPTOR_PROTON_REGISTER_AFTER:-}"
+if [[ -z "$register_after" ]]; then
+  case "${target,,}" in
+    *.msi|*setup*.exe|*install*.exe|*installer*.exe|*bootstrap*.exe)
+      register_after=1
+      ;;
+    *) register_after=0 ;;
+  esac
+fi
 marker=""
 if [[ "$register_after" == "1" ]]; then
   marker="$(mktemp "${TMPDIR:-/tmp}/raptor-proton-before.XXXXXX")"
@@ -505,23 +559,19 @@ if [[ $# -lt 1 || ! -f "$1" ]]; then
 fi
 target="$1"
 shift
-state_dir="${XDG_STATE_HOME:-$HOME/.local/state}/raptor"
-mkdir -p "$state_dir"
-chmod 700 "$state_dir"
-umask 077
-stamp="$(date +%Y%m%d-%H%M%S)"
 case "$mode" in
   wine) command=(/usr/bin/raptor-wine "$target" "$@"); label="Raptor Wine" ;;
   proton) command=(/usr/bin/raptor-wine-proton "$target" "$@"); label="Raptor Proton" ;;
   *) echo "Unknown Raptor compatibility mode: $mode" >&2; exit 2 ;;
 esac
-log="$state_dir/${mode}-${stamp}-$$.log"
-# Create the log before detaching so the path in the notification always exists.
-if ! (umask 077; : > "$log") || [[ ! -f "$log" ]]; then
-  command -v notify-send >/dev/null 2>&1 && notify-send --app-name="Raptor OS" --urgency=critical "$label could not start" "Cannot create diagnostic log in $state_dir. Check home-directory permissions and free space."
+state_dir="${XDG_STATE_HOME:-$HOME/.local/state}/raptor"
+umask 077
+if ! mkdir -p "$state_dir" 2>/dev/null || ! chmod 700 "$state_dir" 2>/dev/null; then
+  command -v notify-send >/dev/null 2>&1 && notify-send --app-name="Raptor OS" --urgency=critical "$label could not start" "Cannot create the diagnostics folder in $state_dir. Check home-directory permissions and free space."
   exit 1
 fi
-chmod 600 "$log"
+stamp="$(date +%Y%m%d-%H%M%S)"
+log="$state_dir/${mode}-${stamp}-$$.log"
 # Create the log before detaching so the path in the notification always exists.
 if ! (umask 077; : > "$log") || [[ ! -f "$log" ]]; then
   command -v notify-send >/dev/null 2>&1 && notify-send --app-name="Raptor OS" --urgency=critical "$label could not start" "Cannot create diagnostic log in $state_dir. Check home-directory permissions and free space."
@@ -624,6 +674,140 @@ command -v kbuildsycoca6 >/dev/null 2>&1 && kbuildsycoca6 --noincremental >/dev/
 ASSOC
 chmod 0755 /usr/bin/raptor-wine-associations
 
+cat <<'DOCTOR' > /usr/bin/raptor-wine-doctor
+#!/usr/bin/env bash
+set -euo pipefail
+
+# Raptor Wine / Proton diagnostics. This is read-only: it never creates a
+# prefix, installs a dependency, changes a DLL override or writes to a game
+# folder. Run it when a Windows app fails before the launcher has a useful
+# error to show.
+if [[ "${1:-}" == "--gui" ]]; then
+  tmp="$(mktemp "${TMPDIR:-/tmp}/raptor-wine-doctor.XXXXXX")"
+  trap 'rm -f "$tmp"' EXIT
+  "$0" --plain >"$tmp" 2>&1 || true
+  if command -v kdialog >/dev/null 2>&1; then
+    kdialog --title "Raptor Wine / Proton diagnostics" --textbox "$tmp" 780 580
+  elif command -v zenity >/dev/null 2>&1; then
+    zenity --text-info --title="Raptor Wine / Proton diagnostics" \
+      --filename="$tmp" --width=780 --height=580 2>/dev/null || true
+  else
+    cat "$tmp"
+  fi
+  exit 0
+fi
+
+status=0
+say() { printf '%s\n' "$*"; }
+missing() { say "  [missing] $1"; status=1; }
+
+say "Raptor Wine / Proton diagnostics"
+say "Date: $(date --iso-8601=seconds 2>/dev/null || date)"
+say "Session: ${XDG_SESSION_TYPE:-unknown}; desktop: ${XDG_CURRENT_DESKTOP:-unknown}"
+say "Home: $HOME"
+say ""
+
+say "Wine"
+if command -v wine >/dev/null 2>&1; then
+  say "  [ok] $(command -v wine)"
+  wine --version 2>&1 | sed 's/^/  /' || true
+  say "  WINEPREFIX: ${WINEPREFIX:-$HOME/.wine}"
+else
+  missing "wine (install Wine from the Raptor App Picker)"
+fi
+if command -v winetricks >/dev/null 2>&1; then
+  say "  [ok] winetricks: $(command -v winetricks)"
+else
+  say "  [optional] winetricks is not installed"
+fi
+
+say ""
+say "Proton / UMU"
+if command -v umu-run >/dev/null 2>&1; then
+  say "  [ok] $(command -v umu-run)"
+  umu-run --version 2>&1 | sed 's/^/  /' || true
+else
+  missing "umu-run (install the Wine picker entry to get UMU)"
+fi
+if command -v protontricks-launch >/dev/null 2>&1; then
+  say "  [ok] protontricks-launch"
+else
+  say "  [optional] protontricks-launch is not installed"
+fi
+configured_game_id="${RAPTOR_WINE_GAME_ID:-${GAMEID:-}}"
+if [[ -n "$configured_game_id" ]]; then
+  say "  GAMEID: $configured_game_id"
+  say "  WINEPREFIX: ${WINEPREFIX:-$HOME/Games/umu/$configured_game_id}"
+else
+  say "  GAMEID: auto per program (existing umu-default is reused)"
+  say "  WINEPREFIX: ${WINEPREFIX:-auto}"
+fi
+
+say ""
+say "Graphics / Vulkan"
+if command -v vulkaninfo >/dev/null 2>&1; then
+  api="$(vulkaninfo --summary 2>/dev/null | \
+    grep -oE 'apiVersion[[:space:]]*=[[:space:]]*[0-9]+\.[0-9]+' | \
+    head -n 1 | grep -oE '[0-9]+\.[0-9]+$' || true)"
+  if [[ -n "$api" ]]; then
+    say "  [ok] Vulkan $api"
+  else
+    say "  [warning] vulkaninfo ran but reported no API version"
+    status=1
+  fi
+else
+  say "  [warning] vulkaninfo is not installed; checking driver metadata"
+  api="$(grep -hoE '"api_version"[[:space:]]*:[[:space:]]*"[0-9]+\.[0-9]+' \
+    /usr/share/vulkan/icd.d/*.json /etc/vulkan/icd.d/*.json \
+    "$HOME"/.local/share/vulkan/icd.d/*.json 2>/dev/null | \
+    grep -oE '[0-9]+\.[0-9]+$' | sort -V | tail -n 1 || true)"
+  if [[ -n "$api" ]]; then
+    say "  Vulkan driver reports $api"
+  else
+    say "  [warning] no Vulkan driver metadata found"
+    status=1
+  fi
+fi
+
+say ""
+say "Prefix health"
+checked_prefix=0
+for prefix in "${WINEPREFIX:-$HOME/.wine}" "$HOME/Games/umu/umu-default" \
+  "$HOME/Games/umu"/*; do
+  [[ -e "$prefix" ]] || continue
+  checked_prefix=1
+  if [[ -d "$prefix/drive_c" && -f "$prefix/system.reg" ]]; then
+    say "  [ok] $prefix"
+  elif [[ -d "$prefix/drive_c" ]]; then
+    say "  [warning] $prefix has drive_c but no system.reg; it may still be initializing"
+  else
+    say "  [warning] $prefix is missing drive_c and may be broken"
+  fi
+done
+(( checked_prefix )) || say "  No prefixes found yet. The first launch creates one."
+
+say ""
+say "Recent launch logs"
+log_dir="${XDG_STATE_HOME:-$HOME/.local/state}/raptor"
+if [[ -d "$log_dir" ]]; then
+  find "$log_dir" -maxdepth 1 -type f -name '*.log' -printf '%TY-%Tm-%Td %TH:%TM  %p\n' \
+    2>/dev/null | sort -r | head -n 5 || true
+else
+  say "  No launch logs yet."
+fi
+
+say ""
+say "Disk space for prefixes"
+if ! df -h "$HOME" 2>/dev/null | tail -n 1; then
+  say "  Disk usage is unavailable for $HOME."
+fi
+
+say ""
+say "No passwords, tokens or environment dumps are printed here."
+exit "$status"
+DOCTOR
+chmod 0755 /usr/bin/raptor-wine-doctor
+
 cat <<'UNIT' > /usr/lib/systemd/user/raptor-wine-associations.service
 [Unit]
 Description=Set Raptor Wine as the default Windows executable handler
@@ -638,7 +822,7 @@ ExecStart=/usr/bin/raptor-wine-associations
 WantedBy=graphical-session.target
 UNIT
 
-cat <<'MANAGER' > /usr/bin/raptor-wine-manager
+cat <<'WINEMANAGER' > /usr/bin/raptor-wine-manager
 #!/usr/bin/env bash
 set -euo pipefail
 
@@ -655,11 +839,47 @@ if ! command -v wine >/dev/null 2>&1; then
 fi
 
 if command -v kdialog >/dev/null 2>&1; then
+  action="$(kdialog --title="Raptor Wine" --menu="Choose an action" \
+    launch "Run a Windows program" \
+    config "Open Wine configuration" \
+    drive "Open the C: drive" \
+    doctor "Run diagnostics")" || exit 0
+else
+  action="$(zenity --list --radiolist --title="Raptor Wine" \
+    --text="Choose what you want to do." \
+    --column="" --column="Action" TRUE "Run a Windows program" \
+    FALSE "Open Wine configuration" FALSE "Open the C: drive" \
+    FALSE "Run diagnostics" 2>/dev/null)" || exit 0
+  case "$action" in
+    "Run a Windows program") action="launch" ;;
+    "Open Wine configuration") action="config" ;;
+    "Open the C: drive") action="drive" ;;
+    "Run diagnostics") action="doctor" ;;
+    *) exit 0 ;;
+  esac
+fi
+
+case "$action" in
+  config) exec winecfg ;;
+  drive)
+    prefix="${WINEPREFIX:-$HOME/.wine}"
+    if [[ ! -d "$prefix/drive_c" ]]; then
+      echo "Raptor Wine: the prefix ($prefix) has no C: drive yet. Launch a program once to create it." >&2
+      exit 1
+    fi
+    exec xdg-open "$prefix/drive_c"
+    ;;
+  doctor) exec /usr/bin/raptor-wine-doctor --gui ;;
+  launch) ;;
+  *) exit 0 ;;
+esac
+
+if command -v kdialog >/dev/null 2>&1; then
   file="$(kdialog --title="Raptor Wine" --getopenfilename "$HOME" \
-    "Windows programs (*.exe *.msi *.com *.bat)")" || exit 0
+    "Windows programs (*.exe *.msi *.com *.bat *.lnk)")" || exit 0
 elif command -v zenity >/dev/null 2>&1; then
   file="$(zenity --file-selection --title="Raptor Wine — Choose a Windows program" \
-    --file-filter="Windows programs | *.exe *.msi *.com *.bat")" || exit 0
+    --file-filter="Windows programs | *.exe *.msi *.com *.bat *.lnk")" || exit 0
 else
   command -v notify-send >/dev/null 2>&1 && notify-send --app-name="Raptor OS" \
     "Raptor Wine unavailable" "A graphical file chooser is not available."
@@ -667,11 +887,11 @@ else
 fi
 [[ -n "$file" && -f "$file" ]] || exit 0
 exec /usr/bin/raptor-wine-open "$file"
-MANAGER
-cat <<'MANAGER' > /usr/bin/raptor-proton-manager
+WINEMANAGER
+cat <<'PROTONMANAGER' > /usr/bin/raptor-proton-manager
 #!/usr/bin/env bash
 set -euo pipefail
-prefix="\${WINEPREFIX:-$HOME/Games/umu/umu-default}"
+prefix="${WINEPREFIX:-$HOME/Games/umu/${RAPTOR_WINE_GAME_ID:-${GAMEID:-umu-default}}}"
 
 # UMU comes with the Wine picker entry now, so it may not be here yet.
 if ! command -v umu-run >/dev/null 2>&1; then
@@ -689,23 +909,32 @@ if command -v kdialog >/dev/null 2>&1; then
   action="$(kdialog --title="Raptor Proton" --menu="Choose an action" \
     launch "Launch a Windows app or game" \
     install "Install a Windows application" \
-    register "Add an installed app to the menu")" || exit 0
+    register "Add an installed app to the menu" \
+    prefixes "Manage Steam / Proton prefixes" \
+    doctor "Run diagnostics")" || exit 0
 else
   action="$(zenity --list --radiolist --title="Raptor Proton" \
     --text="Choose what you want to do." \
-    --column="" --column="Action" TRUE "Launch" FALSE "Install" FALSE "Add installed app" \
-    2>/dev/null)" || exit 0
+    --column="" --column="Action" TRUE "Launch" FALSE "Install" \
+    FALSE "Add installed app" FALSE "Manage Steam / Proton prefixes" \
+    FALSE "Run diagnostics" 2>/dev/null)" || exit 0
   case "$action" in
     Launch) action="launch" ;;
     Install) action="install" ;;
     "Add installed app") action="register" ;;
+    "Manage Steam / Proton prefixes") action="prefixes" ;;
+    "Run diagnostics") action="doctor" ;;
     *) exit 0 ;;
   esac
 fi
 
-if [[ "$action" == "register" ]]; then
-  exec /usr/bin/raptor-proton-register-apps "$prefix" --manual
-fi
+case "$action" in
+  register) exec /usr/bin/raptor-proton-register-apps "$prefix" --manual ;;
+  prefixes) exec /usr/bin/raptor-proton-prefix-manager ;;
+  doctor) exec /usr/bin/raptor-wine-doctor --gui ;;
+  launch|install) ;;
+  *) exit 0 ;;
+esac
 
 if command -v kdialog >/dev/null 2>&1; then
   file="$(kdialog --title="Raptor Proton" --getopenfilename "$HOME" \
@@ -722,7 +951,7 @@ else
   export RAPTOR_PROTON_REGISTER_AFTER=0
 fi
 exec /usr/bin/raptor-proton-open "$file"
-MANAGER
+PROTONMANAGER
 cat <<'PREFIX' > /usr/bin/raptor-proton-prefix-manager
 #!/usr/bin/env bash
 set -euo pipefail
@@ -774,7 +1003,14 @@ dlg_name() {
 command -v protontricks-launch >/dev/null 2>&1 || { dlg_error 'Protontricks launcher is not installed.'; exit 1; }
 declare -a ids=()
 declare -A roots=()
-for root in "$HOME/.steam/steam/steamapps/compatdata" "$HOME/.local/share/Steam/steamapps/compatdata"; do
+# Native Steam, the legacy ~/.steam symlink, and the official Flatpak. The
+# Flatpak keeps compatdata under its own ~/.var/app tree, which the old
+# two-path scan never looked at.
+for root in \
+  "$HOME/.steam/steam/steamapps/compatdata" \
+  "$HOME/.local/share/Steam/steamapps/compatdata" \
+  "$HOME/.var/app/com.valvesoftware.Steam/.local/share/Steam/steamapps/compatdata" \
+  "$HOME/.var/app/com.valvesoftware.Steam/data/Steam/steamapps/compatdata"; do
   [[ -d "$root" ]] || continue
   for prefix in "$root"/*/pfx; do
     [[ -d "$prefix" ]] || continue
@@ -791,20 +1027,37 @@ exe="$(dlg_file "$prefix/drive_c")" || exit 0
 name="$(dlg_name 'Name shown in the application launcher:' "$(basename "$exe" .exe)")" || exit 0
 [[ -n "$name" ]] || exit 0
 safe="$(printf '%s' "$name" | tr -cd '[:alnum:] _.-' | sed 's/[[:space:]]\+/-/g')"
+safe="${safe:-app}"
 dir="$HOME/.local/share/applications/raptor-proton-apps"
 mkdir -p "$dir"
 desktop="$dir/raptor-proton-$choice-$safe.desktop"
-cat > "$desktop" <<EOF
-[Desktop Entry]
-Type=Application
-Version=1.1
-Name=$name
-Comment=Launch $name from Steam/Proton prefix $choice
-Exec=/usr/bin/raptor-proton-prefix-open $choice "$exe"
-Icon=applications-games
-Terminal=false
-Categories=Game;Utility;
-EOF
+# Desktop files are not shell scripts. Escape the name and quote the executable
+# path so spaces, quotes and dollar signs in a Windows install folder cannot
+# produce a broken launcher.
+desktop_escape() {
+  local value="$1"
+  value="${value//\\/\\\\}"
+  value="${value//$'\n'/ }"
+  value="${value//$'\r'/}"
+  printf '%s' "$value"
+}
+desktop_exec_quote() {
+  local value="$1"
+  value="${value//\\/\\\\}"
+  value="${value//\"/\\\"}"
+  value="${value//\$/\\\$}"
+  value="${value//%/%%}"
+  printf '"%s"' "$value"
+}
+{
+  printf '%s\n' '[Desktop Entry]' 'Type=Application' 'Version=1.1'
+  printf 'Name=%s\n' "$(desktop_escape "$name")"
+  printf 'Comment=%s\n' "Launch $(desktop_escape "$name") from Steam/Proton prefix $choice"
+  printf 'Exec=/usr/bin/raptor-proton-prefix-open %s %s\n' \
+    "$choice" "$(desktop_exec_quote "$exe")"
+  printf '%s\n' 'TryExec=/usr/bin/raptor-proton-prefix-open' \
+    'Icon=applications-games' 'Terminal=false' 'StartupNotify=false' 'Categories=Game;Utility;'
+} > "$desktop"
 chmod 0644 "$desktop"
 command -v update-desktop-database >/dev/null 2>&1 && update-desktop-database "$dir" >/dev/null 2>&1 || true
 command -v kbuildsycoca6 >/dev/null 2>&1 && kbuildsycoca6 --noincremental >/dev/null 2>&1 || true
@@ -900,11 +1153,12 @@ SERVICE
 
 update-desktop-database /usr/share/applications >/dev/null 2>&1 || true
 
-for required in /usr/bin/raptor-wine /usr/bin/raptor-wine-proton /usr/bin/raptor-wine-open /usr/bin/raptor-proton-open /usr/bin/raptor-proton-register-apps /usr/bin/raptor-proton-launch-installed /usr/bin/raptor-proton-prefix-manager /usr/bin/raptor-proton-prefix-open /usr/lib/raptor/launch-windows-app /usr/bin/raptor-wine-associations /usr/lib/systemd/user/raptor-wine-associations.service /usr/share/applications/raptor-wine-manager.desktop /usr/share/applications/raptor-proton-manager.desktop /usr/share/applications/raptor-proton-prefix-manager.desktop /usr/share/applications/raptor-wine-open.desktop /usr/share/applications/raptor-proton-open.desktop /usr/share/kio/servicemenus/raptor-wine.desktop; do
+for required in /usr/bin/raptor-wine /usr/bin/raptor-wine-proton /usr/bin/raptor-wine-open /usr/bin/raptor-proton-open /usr/bin/raptor-wine-doctor /usr/bin/raptor-proton-register-apps /usr/bin/raptor-proton-launch-installed /usr/bin/raptor-proton-prefix-manager /usr/bin/raptor-proton-prefix-open /usr/lib/raptor/launch-windows-app /usr/bin/raptor-wine-associations /usr/lib/systemd/user/raptor-wine-associations.service /usr/share/applications/raptor-wine-manager.desktop /usr/share/applications/raptor-proton-manager.desktop /usr/share/applications/raptor-proton-prefix-manager.desktop /usr/share/applications/raptor-wine-open.desktop /usr/share/applications/raptor-proton-open.desktop /usr/share/kio/servicemenus/raptor-wine.desktop; do
   [[ -s "$required" ]] || { echo "RAPTOR_WINE_PAYLOAD_MISSING:$required" >&2; exit 1; }
 done
 bash -n /usr/bin/raptor-wine
 bash -n /usr/bin/raptor-wine-proton
+bash -n /usr/bin/raptor-wine-doctor
 bash -n /usr/lib/raptor/launch-windows-app
 bash -n /usr/bin/raptor-wine-open
 bash -n /usr/bin/raptor-proton-open
