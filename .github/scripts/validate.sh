@@ -310,7 +310,7 @@ assert_contains .github/workflows/build-images.yml 'cargo test --workspace --man
 assert_contains .github/workflows/build-images.yml 'test -x files/staging/raptor-music'
 assert_contains .github/workflows/build-images.yml 'test -x files/staging/raptor-shroudly'
 assert_contains .github/workflows/build-images.yml 'Verify both apps inside the published image'
-assert_not_contains .github/workflows/build-images.yml 'PR validation only: built Raptor Music without staging it into the image.'
+assert_not_contains .github/workflows/build-images.yml 'validation only: built Raptor Music without staging it into the image.'
 assert_not_contains files/scripts/raptor-update/install.sh "for line in user_proc.stdout"
 assert_not_contains files/scripts/raptor-update/install.sh "for line in fp_proc.stdout"
 
@@ -397,7 +397,7 @@ assert_contains .github/workflows/build-iso.yml 'ghcr.io/cerberus9-dev/${IMAGE}:
 assert_contains .github/workflows/build-iso.yml "cosign verify --key cosign.pub --output json"
 assert_contains .github/workflows/build-iso.yml "dnf install -y lorax xorriso isomd5sum pykickstart"
 assert_contains .github/workflows/build-iso.yml 'sha256sum "$BASE_NAME" > "$BASE_NAME.sha256"'
-# The image workflow must restore the modes that upload-artifact drops.
+# The image build must restore the modes that upload-artifact drops.
 assert_contains .github/workflows/build-images.yml "chmod 0755 files/staging/raptor-music files/staging/raptor-shroudly"
 assert_contains README.md "raptor-os-xfce-edition.iso"
 assert_contains README.md "Intel Core i5-8250U"
@@ -958,7 +958,7 @@ assert_not_contains files/scripts/raptor-gpu-profile/install.sh '__GL_SHADER_DIS
 assert_not_contains files/scripts/raptor-gpu-profile/install.sh '__GL_THREADED_OPTIMIZATIONS='
 echo "GPU vendor-safe defaults passed."
 
-echo "=== Checking CI image tag and generated app payload staging ==="
+echo "=== Checking the image tag and generated app payload staging ==="
 assert_contains .github/workflows/build-images.yml 'IMAGE_VERSION_SUFFIX="${IMAGE_VERSION##*-}"'
 assert_contains .github/workflows/build-images.yml 'IMAGE_TAG="pr-$PR_NUMBER-$IMAGE_VERSION_SUFFIX"'
 assert_contains .github/workflows/build-images.yml 'IMAGE_TAG="${GITHUB_SHA:0:7}-$IMAGE_VERSION_SUFFIX"'
@@ -1498,7 +1498,7 @@ assert_contains files/system_files/xfwm4.xml 'name="double_click_action" type="s
 assert_contains files/system_files/xfwm4.xml 'name="borderless_maximize" type="bool" value="false"'
 assert_contains files/system_files/xfwm4.xml 'name="titleless_maximize" type="bool" value="false"'
 assert_contains files/system_files/thunar.xml 'name="misc-single-click" type="bool" value="false"'
-# One image workflow builds both recipes through a matrix: Plasma builds
+# The image build covers both recipes through a matrix: Plasma builds
 # recipe.yml as raptor-os, Xfce builds recipe-xfce.yml as raptor-os-xfce,
 # each with its own image tag and the same quality gates.
 assert_contains .github/workflows/build-images.yml "name: Build Raptor OS"
@@ -1513,7 +1513,7 @@ assert_contains .github/workflows/build-images.yml "npm run test:net"
 assert_contains .github/workflows/build-images.yml "Verify both apps inside the published image"
 assert_contains .github/workflows/build-images.yml "/usr/bin/raptor-music"
 assert_contains .github/workflows/build-images.yml "/usr/bin/raptor-shroudly"
-# The split image workflows and the one-time cosign bootstrap are gone.
+# The split image builds and the one-time cosign bootstrap are gone.
 test ! -e .github/workflows/build.yml
 test ! -e .github/workflows/build-plasma.yml
 test ! -e .github/workflows/build-xfce.yml

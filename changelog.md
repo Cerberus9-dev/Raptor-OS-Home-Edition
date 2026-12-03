@@ -78,7 +78,7 @@ Major update to the V3 line — the Raptor apps got a full fix round, plus other
 
 ### Raptor Shroudly
 - The app now calls itself Raptor Shroudly everywhere you can see it — window title, tray, menus, and the app launcher. Nothing under the hood moved: your settings, the updater, and the original credits and design are all untouched, because this is a port and it should stay honest about that.
-- Games and apps mode now runs the packet engine for UDP only, so Roblox and voice chat get the decoy handling they need while regular web traffic stays on the proxy. Advanced mode still takes over the whole connection when you turn it on, and only one engine ever runs at a time.
+- Games and apps mode now runs the packet engine for UDP only on Linux, so Roblox and voice chat get the decoy handling they need while regular web traffic stays on the proxy. Advanced mode still takes over the whole connection when you turn it on, and only one engine ever runs at a time.
 
 ### Raptor Tasks
 - One bad task no longer wipes the whole list — broken entries are skipped with a note, and the good ones stay. Deleting a task now has an Undo button, and a failed save no longer leaves the checkbox lying about the state.
@@ -95,7 +95,7 @@ Major update to the V3 line — the Raptor apps got a full fix round, plus other
 - The low-end vs average split is by which ISO you install, not a question in the picker. The Plasma image is the main one for machines with 8 GB RAM or more; a separate Xfce image covers old PCs and craptops (4 GB RAM, dated CPU/GPU) with X11 and the NVIDIA 470 driver for Kepler cards.
 - Raptor Wine and Raptor Proton are more forgiving now. Proton checks the GPU's Vulkan version and picks a renderer that actually works — OpenGL-based Wine on Vulkan 1.2-only hardware like Kepler cards, the usual DXVK path on 1.3 and newer — instead of failing on a renderer the card can't run. Both wrappers say plainly what's missing when something isn't installed, and a broken Wine prefix gets set aside (never deleted) with a note instead of crashing.
 - Old AMD GCN 1.0/1.1 cards (HD 7000, R9 200/300) now get the amdgpu kernel parameters set automatically at boot, so they use the amdgpu driver and RADV Vulkan instead of falling back to the radeon driver with no Vulkan at all.
-- CI now reports the image size after each build, so growth in the image is visible instead of guessed at.
+- The image build now reports its size after each run, so growth in the image is visible instead of guessed at.
 - The README now spells out the old-hardware limits in one place: the Vulkan 1.2 ceiling on Kepler cards, the x86-64-v2 CPU floor, UEFI-only install, and the fact that pre-Broadwell Intel graphics and pre-GCN AMD graphics are OpenGL-only with no Vulkan or Proton path.
 
 ### Windows-like window behaviour
@@ -116,7 +116,7 @@ Major update to the V3 line — the Raptor apps got a full fix round, plus other
 - The right-click Wine entries work on Xfce now, as Thunar custom actions — right-click a .exe or .msi and pick Run with Raptor Wine or Run with Raptor Proton, same as on Plasma. The battery and AC defaults from the gaming setup carry over as xfce4-power-manager settings (screen blanking, lid actions, and hibernating on a critical battery). GameMode now switches the xfwm4 compositor off while a game runs and restores it after, where it used to do nothing on Xfce.
 - Windows feel like Windows on the Xfce image too. The same windowing defaults from the Plasma image are ported over as xfwm4 settings: the app menu on the left of the title bar with minimize, maximize, and close on the right, edge and window snapping, dragging to a screen edge to tile or maximize, click to focus, and double-clicking a title bar to maximize. Files and folders open on a double-click in Thunar, same as on Plasma.
 - A few things still don't carry over, and they can't: the Raptor HUD shell itself is Plasma-only, its plasmoid files still land but sit inert, and the KWin-only pieces (the DrKonqi mask, Flight Deck, Dolphin stability) have no Xfce equivalent to port to.
-- Both images build from one workflow now, each through its own recipe and tag — `raptor-os` for Plasma and `raptor-os-xfce` for Xfce — with the same checks: the apps build and pass their tests, the image size is reported, and both apps are verified inside the published image. The installer ISO workflow builds both variants in one run — `raptor-os-home-edition.iso` for Plasma and `raptor-os-xfce-edition.iso` for Xfce — each with its own checksum and pinned image digest.
+- Both images build in one run now, each through its own recipe and tag — `raptor-os` for Plasma and `raptor-os-xfce` for Xfce — with the same checks: the apps build and pass their tests, the image size is reported, and both apps are verified inside the published image. The installer ISO build produces both variants in one run — `raptor-os-home-edition.iso` for Plasma and `raptor-os-xfce-edition.iso` for Xfce — each with its own checksum and pinned image digest.
 
 ### Raptor Music
 
@@ -168,7 +168,7 @@ Major update to the V3 line — the Raptor apps got a full fix round, plus other
 - Moved Wi-Fi power-save handling from a forced global override to an opt-in Raptor Cortex setting. NetworkManager defaults and scan-MAC randomization are preserved for battery life and privacy; if your adapter has reconnect or latency problems, you can disable 802.11 power saving from the GUI.
 - Added a bounded privileged helper that atomically updates the NetworkManager override, reloads configuration, restores the previous file on reload failure, and tells you to reconnect for the active connection to adopt the change.
 
-- Added CI checks that extract and compile the embedded Python entry points, including Raptor Cortex.
+- Added build checks that extract and compile the embedded Python entry points, including Raptor Cortex.
 - Added a regression check that prevents the image from depending on `systemd-udev-settle.service`.
 
 - GPU detection now performs one bounded PCI display-device probe instead of repeatedly invoking `lspci`; the optional verbose AMD iGPU probe is also bounded.
@@ -180,8 +180,8 @@ Major update to the V3 line — the Raptor apps got a full fix round, plus other
 
 ### Image build and app-payload verification fixes
 
-- Corrected post-build verification to use BlueBuild's actual version-suffixed image tags. The previous verifier attempted `pr-N`/ `latest`, while the build published `pr-N-VERSION` and branch-version tags, causing a false-negative after a successful image build.
-- Raptor Music and Shroudly installers now fall back to the source-files bind mount when the temporary staging destination is not visible to a later script module. This addresses a real build log where both installers skipped despite the workflow having built and staged their payloads.
+- Corrected post-build verification to use BlueBuild's actual version-suffixed image tags. The previous verifier attempted a change tag without the version suffix and `latest`, while the build published version-suffixed change tags and branch-version tags, causing a false-negative after a successful image build.
+- Raptor Music and Shroudly installers now fall back to the source-files bind mount when the temporary staging destination is not visible to a later script module. This addresses a real build log where both installers skipped despite the image build having built and staged their payloads.
 - Added regression assertions for tag derivation and both payload fallback paths.
 
 ### GPU compatibility and resource safety
@@ -190,7 +190,7 @@ Major update to the V3 line — the Raptor apps got a full fix round, plus other
 - Removed forced VKD3D feature levels and DXR feature flags. Unsupported capabilities must not be advertised to games by a global environment override.
 - Limited Proton NVAPI enablement to NVIDIA hardware rather than applying it to AMD and Intel systems.
 - Removed experimental RADV performance flags and NVIDIA threaded-optimization overrides from global profiles; removed the setting that disabled NVIDIA shader-cache cleanup to avoid unbounded cache growth.
-- Added CI assertions to prevent these cross-vendor overrides from returning unnoticed.
+- Added build assertions to prevent these cross-vendor overrides from returning unnoticed.
 
 ### Steam behavior and gaming troubleshooting
 
@@ -203,12 +203,12 @@ Major update to the V3 line — the Raptor apps got a full fix round, plus other
 - Added a guarded **Roll Back System** action to Raptor Update Manager. It appears only when rpm-ostree reports a valid current deployment and a previous deployment, confirms before acting, verifies the deployment list again in the privileged helper, and stages `rpm-ostree rollback` without forcing an immediate reboot.
 - Added explicit recovery messaging that distinguishes an OSTree system rollback from Flatpak updates and user-home configuration; the rollback does not promise to restore those independent data stores.
 - Raptor Wallpaper can now apply the selected image to the KDE Plasma lock screen independently of the desktop background. It selects the supported `org.kde.image` wallpaper plugin and writes both the image and preview entries through `kwriteconfig6`, with bounded subprocess calls and visible error reporting.
-- Expanded CI contracts to syntax-check the update manager, parse its embedded Python, and verify the rollback and lock-screen integration points.
+- Expanded the build checks to syntax-check the update manager, parse its embedded Python, and verify the rollback and lock-screen integration points.
 
 ### Continuous quality gate
 
-- Added a lightweight GitHub Actions quality workflow that runs on every push and pull request, independent of path filters. It checks every Actions workflow with actionlint, runs the repository's application/integration validator, and syntax-checks every tracked shell script.
-- The full image workflow remains responsible for image-build and published-image verification; the new quality gate provides faster feedback for documentation-only, workflow-only, and application-only commits too.
+- Added a lightweight quality check that runs on every push and proposed change, independent of path filters. It lints every pipeline file with actionlint, runs the repository's application/integration validator, and syntax-checks every tracked shell script.
+- The full image build remains responsible for image-build and published-image verification; the new checks give faster feedback for documentation-only, build-file-only, and application-only commits too.
 
 ### Desktop theme and wallpapers
 
@@ -221,7 +221,7 @@ Major update to the V3 line — the Raptor apps got a full fix round, plus other
 
 - GPU telemetry now checks PCI vendor IDs before reading AMD or Intel sysfs counters, prefers NVIDIA's own telemetry on hybrid systems, and reports VRAM for all exposed NVIDIA/AMD adapters rather than accidentally treating the first DRM card as the discrete GPU.
 - Moved GPU temperature, model/load/clock/VRAM readings, and read-only fan sensors into Cortex's Graphics tab beside the GPU profile controls, keeping the Overview focused on system memory and CPU health.
-- CI now extracts and byte-compiles the embedded Cortex Python application, and validates the archive installer shell syntax before the image build.
+- The build now extracts and byte-compiles the embedded Cortex Python application, and validates the archive installer shell syntax before the image build.
 
 ### First-login welcome and application tour
 
@@ -245,7 +245,7 @@ Major update to the V3 line — the Raptor apps got a full fix round, plus other
 - Gallery scanning tolerates inaccessible folders and files that disappear during enumeration instead of aborting the whole picker.
 - Both the GUI and Dolphin's direct-apply path reject missing files and unsupported extensions before asking Plasma to apply them.
 - The app now reports when the wallpaper was applied but its preference could not be saved.
-- CI extracts and parses the embedded Python app and checks the recovery, atomic-write, and input-validation paths.
+- The build extracts and parses the embedded Python app and checks the recovery, atomic-write, and input-validation paths.
 
 ### Raptor Tasks fixes
 
@@ -254,7 +254,7 @@ Major update to the V3 line — the Raptor apps got a full fix round, plus other
 - Task storage now writes to a temporary file, flushes it to disk, and atomically replaces the previous JSON file. Failed writes leave the previous file intact and surface a toast instead of silently losing changes.
 - Damaged or invalid task data is preserved under a separate `.corrupt` backup name instead of being silently interpreted as an empty list and overwritten on the next save.
 - Editing uses a working copy so an unsuccessful save does not mutate the existing in-memory task.
-- Added CI extraction and Python AST validation for the embedded Tasks application, plus checks for its shortcut controller, atomic persistence, corruption preservation, and empty state.
+- Added build-time extraction and Python AST validation for the embedded Tasks application, plus checks for its shortcut controller, atomic persistence, corruption preservation, and empty state.
 
 ### App picker and KDE Connect
 
@@ -264,7 +264,7 @@ Major update to the V3 line — the Raptor apps got a full fix round, plus other
 - Updated the README to describe the real post-first-boot installation path rather than implying every catalogue item is available through Discover.
 
 ### Dolphin and archive fixes
-- Corrected the archive-hardening installer so its logging/comment block is valid shell rather than embedding literal `\\n` text in the command; the CI validator now runs `bash -n` against this installer.
+- Corrected the archive-hardening installer so its logging/comment block is valid shell rather than embedding literal `\\n` text in the command; the repository validator now runs `bash -n` against this installer.
 
 - Made Ark, 7-Zip and Info-ZIP unzip explicit image dependencies instead of relying on incidental base-image packages.
 - Routed additional ZIP MIME aliases to Ark, including archives opened from outside Dolphin, avoiding the reported Bazzite behavior where an externally opened ZIP is sent back to Dolphin as a folder.
@@ -302,15 +302,15 @@ Major update to the V3 line — the Raptor apps got a full fix round, plus other
 
 - Kept the normal Wine installer independent of UMU availability: Wine and its KDE integration can still be installed even if the optional Proton launcher is unavailable. The Proton action now checks for UMU only when you invoke it.
 - Corrected the Proton launcher's MSI handling. UMU accepts an executable as its launch target; passing `wine msiexec` as though UMU were a general Wine command wrapper was incorrect. MSI installers now produce a clear instruction to use standard Wine (`wine msiexec /i installer.msi`), while Proton remains available for executable game launches.
-- Added CI assertions to prevent the optional UMU dependency from blocking the normal Wine installer and to guard against reintroducing the invalid MSI invocation.
+- Added build assertions to prevent the optional UMU dependency from blocking the normal Wine installer and to guard against reintroducing the invalid MSI invocation.
 
 ### Build reliability and persistent app integration
 
-- Raptor Music and the Raptor Shroudly desktop app are built and staged during every image build. Their installers verify the actual staged payload and safely skip only when a local build intentionally omits CI-generated staging files.
-- The workflow verifies both applications inside the resulting GHCR image instead of relying on a one-time marker or a first-build-only integration lock.
-- Static validation and workflow linting now run before expensive Shroudly and Raptor Music dependency builds, so shell, embedded-Python, and repository-contract failures surface earlier.
-- After image verification, CI reports the OCI virtual size, largest image layers, and installed filesystem usage. These figures give future builds a baseline for comparison before dependencies are removed.
-- The build workflow remains the update-image workflow: it pushes the OCI image to GHCR and does not create GitHub Releases or downloadable artifacts. ISO creation remains separate.
+- Raptor Music and the Raptor Shroudly desktop app are built and staged during every image build. Their installers verify the actual staged payload and safely skip only when a local build intentionally omits build-generated staging files.
+- The image build verifies both applications inside the resulting GHCR image instead of relying on a one-time marker or a first-build-only integration lock.
+- Static validation and build-file linting now run before expensive Shroudly and Raptor Music dependency builds, so shell, embedded-Python, and repository-contract failures surface earlier.
+- After image verification, the build reports the OCI virtual size, largest image layers, and installed filesystem usage. These figures give future builds a baseline for comparison before dependencies are removed.
+- The image build remains the update-image path: it pushes the OCI image to GHCR and does not create GitHub Releases or downloadable artifacts. ISO creation remains separate.
 
 ### Choice, compatibility, and distribution improvements
 
@@ -319,7 +319,7 @@ Major update to the V3 line — the Raptor apps got a full fix round, plus other
 - Expanded the first-boot chat-client chooser beyond official Discord and Vesktop to include Equibop (Equicord) and GoofCord. All are optional downloads; none is silently preinstalled, and skipping remains supported.
 - Documented Meowcord accurately as a separate self-hosted, federated Discord-like service in very early alpha, not a desktop client that can be installed from the first-boot Flatpak chooser.
 - Browser choice now documents the full optional catalogue: Firefox, Brave, Zen Browser, Floorp, Waterfox, Chromium, Chrome, and Edge. The image remains browser-minimal by default.
-- The Internet Archive item is the sole public ISO distribution destination. Head to the Archive.org page and its matching checksum; instructions to run GitHub Actions or retrieve short-lived CI artifacts have been removed from the user-facing installation guide.
+- The Internet Archive item is the sole public ISO distribution destination. Head to the Archive.org page and its matching checksum; instructions to run the build or retrieve short-lived build artifacts have been removed from the user-facing installation guide.
 - Corrected the window-management documentation: KDE KWin runs on Wayland, while X11 applications use XWayland compatibility. The documentation distinguishes X11 from Microsoft Windows and lists the actual decoration, focus, snapping, and panel features.
 - Repaired the generated Brave launcher that previously emitted malformed shell syntax. Its optional flags are now parsed as an argument array, and the adaptive raster-thread setting remains conservative on low-memory systems.
 - GPU power-profile transitions now use hardware-reported Intel frequency bounds, return AMD DPM to driver-managed modes without leaving manual overdrive caps behind, and restore NVIDIA firmware-default power limits outside Power Saving. Unsupported device controls remain best-effort rather than blocking the desktop.
@@ -336,7 +336,7 @@ Major update to the V3 line — the Raptor apps got a full fix round, plus other
 - ModemManager remains available for WWAN-equipped laptops; Firefox uses the active system DNS resolver instead of forcing Cloudflare DoH, preserving network-provided DNS behavior.
 - Updated Manager now streams every privileged and user-scoped helper through a queue-backed reader with hard deadlines and process-group cleanup. Silent or stalled helpers can no longer block the GUI indefinitely. Flatpak update checks and updates cover system and user installations separately; system refs update as root, user refs update as the logged-in account. Wi-Fi power-save state is restored after system updates.
 - Updated Manager build-time checks now parse its generated Python GUI and polkit XML and syntax-check all generated shell helpers.
-- The ISO workflow no longer depends on the archived `build-container-installer` project. It verifies the signed Raptor image with the repository's Cosign public key, pins the verified digest, verifies the official Fedora 44 Kinoite ISO, and remasters it with `mkksiso`; disk selection remains interactive.
+- The ISO build no longer depends on the archived `build-container-installer` project. It verifies the signed Raptor image with the repository's Cosign public key, pins the verified digest, verifies the official Fedora 44 Kinoite ISO, and remasters it with `mkksiso`; disk selection remains interactive.
 - Game Mode now includes the KDE crash reporter in its reversible optional-process pause list; it is resumed when the game session ends.
 - README hardware requirements now state the Bazzite quad-core ~2 GHz / 8 GB baseline, Vulkan 1.3 capability, clearer AMD/Intel/NVIDIA driver-generation caveats, and the fact that 4 GB is still an unvalidated optimization target rather than a supported minimum.
 
@@ -361,7 +361,7 @@ Major update to the V3 line — the Raptor apps got a full fix round, plus other
 
 - **Raptor Music fresh-database initialization:** schema migration 2 passed two `CREATE INDEX` statements to rusqlite's single-statement `execute()` API, which can reject the second statement and prevent the library from opening on a fresh install. The migration now uses `execute_batch()` inside the existing transaction, with a regression test asserting schema version 2 and both indexes.
 
-- **Pull requests now validate image-workflow edits.** The push trigger watched `.github/workflows/build.yml`, but the pull-request path filter did not, so changes to the main image workflow could merge without running its PR build. Added the workflow file to the PR path filter.
+- **Proposed changes now validate image-build edits.** The push trigger watched the image build file, but the path filter for proposed changes did not, so edits to the main image build could merge without running its build. Added the build file to the path filter.
 
 
 - **Raptor Music queue index consistency:** removing a queue row before the currently playing entry now shifts the active-row index to match the reindexed queue; removing the active entry also resets the visible player state to Idle.
@@ -386,7 +386,7 @@ Major update to the V3 line — the Raptor apps got a full fix round, plus other
 
 - **Raptor Music track switching:** corrected the audio worker's in-session Play handling so next/previous and selecting another queued track actually restart the decoder with the new track and session token instead of dropping the command.
 
-- **Raptor Music CI tests:** the image workflow now runs the complete workspace test suite after compiling the release binaries, so database, resampler, and player regression tests are exercised instead of merely being compiled.
+- **Raptor Music build tests:** the image build now runs the complete workspace test suite after compiling the release binaries, so database, resampler, and player regression tests are exercised instead of merely being compiled.
 
 - **Image signature policy:** added BlueBuild's signing module so the signed OCI image has the verification policy required by signed-image rebases and the ISO installer.
 
@@ -402,7 +402,7 @@ Major update to the V3 line — the Raptor apps got a full fix round, plus other
 
 - **Rapid-push cancellation no longer lets delayed events cancel newer builds.** A lightweight preflight compares each push SHA with the live branch head; superseded events skip before entering the image-build concurrency group. The changelog is included in the push path filter so a final changelog-only commit still starts the build for the latest complete source tree.
 
-- **CI no longer uploads and re-downloads Rust binaries it already has locally.** Both applications are built directly into `files/staging/`, and the BlueBuild recipe copies that directory in the same job. The artifact upload/download round trips wrote to unused temporary paths, so those four redundant steps are removed.
+- **The build no longer uploads and re-downloads Rust binaries it already has locally.** Both applications are built directly into `files/staging/`, and the BlueBuild recipe copies that directory in the same job. The artifact upload/download round trips wrote to unused temporary paths, so those four redundant steps are removed.
 
 - **Cortex GPU temperature selection:** AMD `junction` readings are hotspot temperatures, not the conventional edge/core value. They were incorrectly ranked alongside `edge`, so a junction sensor could win alphabetically. Cortex now prefers edge/core, then generic GPU readings, and uses hotspot/junction only when no better sensor exists.
 
@@ -414,14 +414,14 @@ Major update to the V3 line — the Raptor apps got a full fix round, plus other
   playback position, and the recursive scanner recognizes additional
   Symphonia-supported audio extensions.
 
-- **CI could silently ship a stale Raptor Music binary.** The build workflow
+- **The build could silently ship a stale Raptor Music binary.** The image build
   treated the presence of a cached release executable as proof that the current
   source had already been built, then skipped Cargo entirely. A source-only
   change could therefore bypass compilation and leave an old binary staged.
-  The workflow now always runs `cargo build --release --workspace`; the
+  The build now always runs `cargo build --release --workspace`; the
   existing Cargo target cache remains available for incremental compilation.
 - **Rapid main-branch pushes could run multiple full image builds concurrently.**
-  The build workflow previously cancelled superseded pull-request builds only.
+  The image build previously cancelled superseded change builds only.
   It now cancels an in-progress push build when a newer push arrives on the
   same branch, while scheduled and manually dispatched builds are left alone.
   This prevents stale commits from consuming runner time alongside the newest
@@ -573,7 +573,7 @@ Major update to the V3 line — the Raptor apps got a full fix round, plus other
   performance mode" switch (on by default) controls this; picking a GPU profile
   by hand turns it off as an override. Cortex also shows the GPU model, usage
   and clock next to the GPU temperature.
-- **Failed builds now explain themselves.** A `diagnose` job in the workflow
+- **Failed builds now explain themselves.** A `diagnose` job in the build
   runs only when the build fails and posts the first real error, with context,
   as an annotation on the run.
 - **Image build aborting inside a build script.** `raptor-gaming-devices.sh`
@@ -1185,7 +1185,7 @@ Major update to the V3 line — the Raptor apps got a full fix round, plus other
   checked `raptor-gpu-profile.service`; if `raptor-powerprofile.service` failed
   at boot nothing noticed. Added to the health-check loop
 
-- **`cosign.yml` losing `cosign.pub`** — the previous workflow uploaded the
+- **`cosign.yml` losing `cosign.pub`** — the previous build uploaded the
   public key as a 90-day GitHub artifact which expired and deleted it. The
   public key needs to be permanently in the repository root for image
   verification. Rewritten to auto-commit `cosign.pub` to the repo via
@@ -1612,7 +1612,7 @@ Major update to the V3 line — the Raptor apps got a full fix round, plus other
   the other background services. Its activity-tracking database grows over time
   even if you never touch KDE Activities
 
-- **GitHub Actions workflow overhaul** — `build.yml` now only triggers on changes
+- **Build pipeline overhaul** — `build.yml` now only triggers on changes
   to `recipes/**` and `files/**` (README/changelog edits no longer trigger a
   10–15 minute image build), runs on a weekly schedule to pick up upstream Bazzite
   updates, and cancels in-progress runs when a new push arrives. ISO building moved
@@ -1980,7 +1980,7 @@ Major update to the V3 line — the Raptor apps got a full fix round, plus other
   ("pre-installed" / "will be downloaded from Flathub") to inform you before choosing
 - Per-unit `logger` calls in `raptor-ensure-services.service` — each service enable/fail
   is individually reported to the journal under the `raptor-ensure-services` identifier
-- `build.yml` now triggers on pull requests to `main` so CI validates changes before merge
+- `build.yml` now triggers on proposed changes to `main` so the build validates them before merge
 - `build.yml` weekly scheduled rebuild (Sundays 04:00 UTC) to automatically pick up
   upstream Bazzite base image updates
 - `build.yml` `concurrency` block cancels stale in-progress runs on new pushes
@@ -2006,7 +2006,7 @@ Major update to the V3 line — the Raptor apps got a full fix round, plus other
   `fetch_changelog()` separated as standalone testable functions
 - `build.yml` `registry_token` corrected from deprecated `${{ github.token }}` shorthand
   to `${{ secrets.GITHUB_TOKEN }}`
-- `build.yml` ISO job now skips on pull request events — ISOs are only built on merges to main
+- `build.yml` ISO job now skips on proposed-change events — ISOs are only built on merges to main
 - `build.yml` artifact `retention-days` extended from 5 to 14 days
 - `build.yml` disk cleanup step added to the ISO job (was previously only in the build job)
 
@@ -2222,8 +2222,8 @@ Major update to the V3 line — the Raptor apps got a full fix round, plus other
 ### Windows compatibility: Raptor Wine
 
 - Fixed the optional Proton launcher to capture the executable path and forward remaining arguments correctly; an empty invocation now prints usage instead of attempting to launch an unset target.
-- Updated the user-facing V3.0 README to match the standard-Wine-first workflow and document the release-wide GUI-first, stability-first, hardware-reliability, and honest-compatibility principles.
-- Preserved the ordinary Wine workflow: `wine`, `winecfg`, `wineboot`, `wineserver`, and `winetricks` remain directly available, using Wine's standard `~/.wine` prefix unless you choose otherwise.
+- Updated the user-facing V3.0 README to match the standard-Wine-first setup and document the release-wide GUI-first, stability-first, hardware-reliability, and honest-compatibility principles.
+- Preserved the ordinary Wine setup: `wine`, `winecfg`, `wineboot`, `wineserver`, and `winetricks` remain directly available, using Wine's standard `~/.wine` prefix unless you choose otherwise.
 - Added simple executable handling: opening `.exe` files launches them with Wine, while `.msi` installers are passed to `wine msiexec /i`. KDE's right-click menu offers direct Wine launching without a setup wizard or profile manager.
 - Added an optional Proton game action powered by UMU. Proton supplies its game-focused compatibility patches and supported DXVK/VKD3D graphics translation inside the Steam Linux Runtime, without requiring the Steam client.
 - UMU manages its normal default Proton prefix automatically; no per-game profile setup, storefront selection, or game ID entry is required for ordinary use. You can still override the standard WINEPREFIX or optional UMU settings when needed.

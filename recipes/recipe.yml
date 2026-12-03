@@ -1,6 +1,6 @@
 # yaml-language-server: $schema=https://schema.blue-build.org/recipe-v1.json
 name: raptor-os
-description: Raptor OS — a Bazzite-based custom image for gaming, development, and creative workflows.
+description: Raptor OS — a Bazzite-based custom image for gaming, development, and creative work.
 base-image: ghcr.io/ublue-os/bazzite
 # Pinned to Fedora 44. Bazzite moved its moving `stable` tag from Fedora 44 to Fedora 45 on
 # 2026-11-04, and on a Fedora 45 base `rpm-ostree` commands fail inside the image build
@@ -101,8 +101,8 @@ modules:
         destination: /etc/systemd/system.conf.d/10-raptor-nofile.conf
       - source: ../files/system_files/raptor-nofile.conf
         destination: /etc/systemd/user.conf.d/10-raptor-nofile.conf
-      # ── CI-built Raptor application payloads ─────────────────────────
-      # CI builds and stages Raptor Music and custom Raptor Shroudly for every image.
+      # ── Build-staged Raptor application payloads ─────────────────────
+      # The image build compiles and stages Raptor Music and custom Raptor Shroudly for every image.
       # Local builds without those generated payloads safely skip their installers.
       - source: ../files/staging
         destination: /tmp/raptor-staging

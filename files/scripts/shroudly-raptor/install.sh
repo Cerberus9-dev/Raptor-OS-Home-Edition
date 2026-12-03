@@ -75,7 +75,7 @@ install -Dm0644 "$STAGED_ICON" /usr/share/icons/hicolor/256x256/apps/raptor-shro
 install -Dm0644 "$STAGED_LICENSE" /usr/share/licenses/raptor-shroudly/LICENSE
 install -Dm0644 "$STAGED_POLICY" /usr/share/polkit-1/actions/me.codeshare.shroudly.policy
 
-# Optional NOTICE with explicit upstream credit (created in CI)
+# Optional NOTICE with explicit upstream credit (created during the image build)
 if [[ -s "$STAGED_NOTICE" ]]; then
     install -Dm0644 "$STAGED_NOTICE" /usr/share/doc/raptor-shroudly/NOTICE
 fi

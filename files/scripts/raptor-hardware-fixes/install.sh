@@ -60,7 +60,7 @@ THE RAPTOR OS APP SUITE
   It can help work around deep-packet-inspection (DPI) blocking. Some features
   change proxy or network settings; review its prompts before enabling them.
 
-• Raptor Wine — run Windows applications with the familiar Wine workflow.
+• Raptor Wine — run Windows applications with the familiar Wine setup.
 
 • Raptor Proton — optional Proton-powered compatibility for Windows games.
   It uses UMU/Proton outside the Steam client; normal Windows applications
