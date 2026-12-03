@@ -49,6 +49,7 @@ export struct TrackData {
 export struct PlaylistData {
     id: string,
     name: string,
+    track_count: int,
 }
 
 export struct ImportedProfileData {
@@ -91,6 +92,7 @@ export component MainWindow inherits Window {
     in-out property <int> menu_queue_index: -1;
     in-out property <string> menu_track_source: "";
     in-out property <float> volume: 1.0;
+    in-out property <float> balance: 0.0;
     in-out property <string> current_track_title: "Choose something to play";
     in-out property <string> current_track_artist: "Your music, your library";
     in-out property <image> current_track_cover;
@@ -154,6 +156,7 @@ export component MainWindow inherits Window {
     callback disconnect_youtube_clicked();
     callback play_clicked();
     callback volume_changed(float);
+    callback balance_changed(float);
     callback seek_clicked(float);
     callback previous_clicked();
     callback next_clicked();
@@ -381,10 +384,19 @@ export component MainWindow inherits Window {
                                 text: p.name;
                                 color: index == root.selected_playlist_index ? #d4ed9c : #c1cbc0;
                                 x: 9px;
-                                width: parent.width - 18px;
+                                width: parent.width - 52px;
                                 vertical-alignment: center;
                                 overflow: elide;
                                 font-size: 13px;
+                            }
+                            Text {
+                                text: p.track_count;
+                                color: index == root.selected_playlist_index ? #b4d66d : #7f8d80;
+                                x: parent.width - 36px;
+                                width: 26px;
+                                horizontal-alignment: right;
+                                vertical-alignment: center;
+                                font-size: 11px;
                             }
                             TouchArea { clicked => { root.playlist_selected(index); } }
                         }
@@ -541,11 +553,23 @@ export component MainWindow inherits Window {
                             text: "100% is unity gain. Up to 150% is available for quiet recordings; louder material is clipped at the output, not distorted in the file. Bandcamp's embedded player keeps its own volume control.";
                             color: #879487; font-size: 11px; wrap: word-wrap;
                         }
+                        Text { text: "Stereo balance · centre keeps both channels at full level"; color: #d4ed9c; font-size: 12px; font-weight: 700; }
+                        Slider {
+                            minimum: -1;
+                            maximum: 1;
+                            step: 0.05;
+                            value <=> root.balance;
+                            changed(value) => { root.balance_changed(value); }
+                        }
+                        Text {
+                            text: "Negative moves the image left, positive moves it right. It is applied to native playback and saved for the next launch.";
+                            color: #879487; font-size: 11px; wrap: word-wrap;
+                        }
                         HorizontalLayout {
                             spacing: 8px;
                             Button {
-                                text: "Reset volume";
-                                clicked => { root.volume = 1.0; root.volume_changed(1.0); }
+                                text: "Reset output";
+                                clicked => { root.volume = 1.0; root.volume_changed(1.0); root.balance = 0.0; root.balance_changed(0.0); }
                             }
                         }
                         Rectangle { height: 1px; background: #354236; }

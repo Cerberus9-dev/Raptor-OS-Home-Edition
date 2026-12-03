@@ -201,7 +201,7 @@ assert_not_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs
 assert_not_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs "start_apple_music_library_refresh"
 assert_contains files/scripts/raptor-music/crates/raptor-audio/src/player.rs "download_jamendo_track"
 assert_contains files/scripts/raptor-music/crates/raptor-audio/src/player.rs "is_jamendo_stream_url"
-assert_contains files/scripts/raptor-music/crates/raptor-desktop/ui/main.slint "if root.active_view == \"discover\" || root.active_view == \"library\" : Rectangle {"
+assert_contains files/scripts/raptor-music/crates/raptor-desktop/ui/main.slint "visible: root.active_view == \"home\" || root.active_view == \"library\";"
 assert_contains files/scripts/raptor-music/crates/raptor-desktop/ui/main.slint "Search artists, songs and keywords"
 assert_not_contains files/scripts/raptor-music/crates/raptor-desktop/ui/main.slint "visible: root.active_view == \"settings\""
 assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs "search_spotify_tracks"
@@ -320,15 +320,15 @@ assert_contains files/scripts/raptor-music/crates/raptor-desktop/ui/main.slint '
 assert_contains files/scripts/raptor-music/crates/raptor-desktop/ui/main.slint 'component Button inherits Rectangle {'
 assert_contains files/scripts/raptor-music/crates/raptor-desktop/ui/main.slint 'in property <string> text'
 assert_contains files/scripts/raptor-music/crates/raptor-desktop/ui/main.slint 'LineEdit {'
-assert_contains files/scripts/raptor-music/crates/raptor-desktop/ui/main.slint 'placeholder-text: root.active_view == "discover"'
+assert_contains files/scripts/raptor-music/crates/raptor-desktop/ui/main.slint 'placeholder-text: root.active_view == "home"'
 assert_contains files/scripts/raptor-music/crates/raptor-desktop/ui/main.slint 'min-width: 860px;'
-assert_contains files/scripts/raptor-music/crates/raptor-desktop/ui/main.slint 'Online discovery'
-assert_contains files/scripts/raptor-music/crates/raptor-desktop/ui/main.slint 'in-out property <string> active_view: "discover";'
+assert_contains files/scripts/raptor-music/crates/raptor-desktop/ui/main.slint 'text: "Home";'
+assert_contains files/scripts/raptor-music/crates/raptor-desktop/ui/main.slint 'in-out property <string> active_view: "home";'
 assert_contains files/scripts/raptor-music/crates/raptor-desktop/ui/main.slint 'root.active_view = "library";'
 assert_contains files/scripts/raptor-music/crates/raptor-desktop/ui/main.slint 'No matching local tracks. Import a folder or try a different search.'
 assert_contains files/scripts/raptor-music/crates/raptor-desktop/ui/main.slint 'Nothing queued'
-assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'if ui.get_active_view() != "discover"'
-assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'Online discovery is available in the Discover tab'
+assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'if ui.get_active_view() != "home"'
+assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'Online discovery is available in the Home tab'
 assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'https://api.audius.co/v1/users/search'
 assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'ui.on_artist_selected'
 assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'fetch_audius_artist_profile'
@@ -542,7 +542,8 @@ awk "/^cat <<'REGISTER' > \/usr\/bin\/raptor-proton-register-apps$/ { inside=1; 
 awk "/^cat <<'PREFIXLAUNCH' > \/usr\/bin\/raptor-proton-launch-installed$/ { inside=1; next } /^PREFIXLAUNCH$/ && inside { exit } inside { print }" files/scripts/raptor-wine/install.sh > "$wine_tmp/prefix-launch.sh"
 awk "/^cat <<'LAUNCH' > \/usr\/lib\/raptor\/launch-windows-app$/ { inside=1; next } /^LAUNCH$/ && inside { exit } inside { print }" files/scripts/raptor-wine/install.sh > "$wine_tmp/launch.sh"
 awk "/^cat <<'OPENPROTON' > \/usr\/bin\/raptor-proton-open$/ { inside=1; next } /^OPENPROTON$/ && inside { exit } inside { print }" files/scripts/raptor-wine/install.sh > "$wine_tmp/proton-open.sh"
-awk "/^cat <<'MANAGER' > \/usr\/bin\/raptor-proton-manager$/ { inside=1; next } /^MANAGER$/ && inside { exit } inside { print }" files/scripts/raptor-wine/install.sh > "$wine_tmp/proton-manager.sh"
+awk "/^cat <<'PROTONMANAGER' > \/usr\/bin\/raptor-proton-manager$/ { inside=1; next } /^PROTONMANAGER$/ && inside { exit } inside { print }" files/scripts/raptor-wine/install.sh > "$wine_tmp/proton-manager.sh"
+awk "/^cat <<'WINEMANAGER' > \/usr\/bin\/raptor-wine-manager$/ { inside=1; next } /^WINEMANAGER$/ && inside { exit } inside { print }" files/scripts/raptor-wine/install.sh > "$wine_tmp/wine-manager.sh"
 for embedded in "$wine_tmp"/*.sh; do
   test -s "$embedded"
   bash -n "$embedded"
@@ -928,7 +929,7 @@ assert_contains files/scripts/raptor-update/install.sh 'rpm-ostree rollback'
 assert_contains files/scripts/raptor-update/install.sh 'ROLLBACK_ACTION'
 assert_contains files/scripts/raptor-update/install.sh 'io.github.cerberus9dev.raptorupdate.rollback'
 assert_contains files/scripts/raptor-update/install.sh '/usr/lib/raptor/rollback-helper'
-assert_contains files/scripts/raptor-wallpaper-manager/install.sh 'def apply_lockscreen_wallpaper(image_path, fill_mode=2):'
+assert_contains files/scripts/raptor-wallpaper-manager/install.sh 'def apply_lockscreen_wallpaper(image_path, fill_mode=2, convert_mode="smart", target_size=None):'
 assert_contains files/scripts/raptor-wallpaper-manager/install.sh 'kwriteconfig6'
 assert_contains files/scripts/raptor-wallpaper-manager/install.sh 'WallpaperPlugin'
 assert_contains files/scripts/raptor-wallpaper-manager/install.sh 'PreviewImage'
@@ -1135,7 +1136,11 @@ assert_contains recipes/recipe.yml 'org.raptor.flightdeck'
 echo "=== Checking Raptor Music one-tap controls ==="
 assert_contains files/scripts/raptor-music/crates/raptor-desktop/ui/main.slint 'root.online_track_selected(index); root.play_clicked();'
 assert_contains files/scripts/raptor-music/crates/raptor-desktop/ui/main.slint 'root.track_selected(index); root.play_clicked();'
-assert_contains files/scripts/raptor-music/crates/raptor-desktop/ui/main.slint 'callback track_menu_action(int, string, string, int);'
+assert_contains files/scripts/raptor-music/crates/raptor-desktop/ui/main.slint 'callback track_menu_action(string, string, int);'
+assert_contains files/scripts/raptor-music/crates/raptor-desktop/ui/main.slint 'callback balance_changed(float);'
+assert_contains files/scripts/raptor-music/crates/raptor-desktop/ui/main.slint 'track_count: int,'
+assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'player_balance'
+assert_contains files/scripts/raptor-music/crates/raptor-audio/src/player.rs 'apply_output_gain'
 assert_contains files/scripts/raptor-music/crates/raptor-desktop/ui/main.slint 'text: "Song options"'
 assert_contains files/scripts/raptor-music/crates/raptor-desktop/ui/main.slint 'text: "Save to library"'
 assert_contains files/scripts/raptor-music/crates/raptor-desktop/ui/main.slint 'text: "Find artist"'

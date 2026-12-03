@@ -688,8 +688,15 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             .filter(|value| value.is_finite())
             .unwrap_or(1.0)
             .clamp(0.0, 1.5);
+        let saved_balance = db_lock.get_state_value("player_balance").ok().flatten()
+            .and_then(|value| value.parse::<f32>().ok())
+            .filter(|value| value.is_finite())
+            .unwrap_or(0.0)
+            .clamp(-1.0, 1.0);
         player.set_volume(saved_volume);
         ui.set_volume(saved_volume);
+        player.set_balance(saved_balance);
+        ui.set_balance(saved_balance);
     }
     let discord_connection: Arc<Mutex<Option<DiscordConnection>>> = Arc::new(Mutex::new(None));
     let visible_track_ids = Arc::new(Mutex::new(
@@ -1164,20 +1171,37 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
         let all_tracks = db_for_search.lock().unwrap().get_all_tracks().unwrap_or_default()
             .into_iter().filter(is_local_track).collect::<Vec<_>>();
-        let needle = query.trim().to_lowercase();
-        let tokens = needle.split_whitespace().collect::<Vec<_>>();
-        let filtered = all_tracks.into_iter().filter(|track| {
-            if tokens.is_empty() {
-                return true;
-            }
-            let haystack = format!(
-                "{} {} {}",
-                track.title,
-                track.artist,
-                track.album.as_deref().unwrap_or("")
-            ).to_lowercase();
-            tokens.iter().all(|token| haystack.contains(token))
-        }).collect::<Vec<_>>();
+        // Punctuation should not make a search narrower: "R&B" and "r b"
+        // should find the same local rows. If every token is required and the
+        // result is empty, fall back to any-token matching so a two-word query
+        // still finds a title that only carries one of the words.
+        let tokens = query.to_lowercase()
+            .split(|character: char| !character.is_alphanumeric())
+            .filter(|token| !token.is_empty())
+            .map(str::to_string)
+            .collect::<Vec<_>>();
+        let matching = |require_all: bool| {
+            all_tracks.iter().filter(|track| {
+                if tokens.is_empty() {
+                    return true;
+                }
+                let haystack = format!(
+                    "{} {} {}",
+                    track.title,
+                    track.artist,
+                    track.album.as_deref().unwrap_or("")
+                ).to_lowercase();
+                if require_all {
+                    tokens.iter().all(|token| haystack.contains(token))
+                } else {
+                    tokens.iter().any(|token| haystack.contains(token))
+                }
+            }).cloned().collect::<Vec<_>>()
+        };
+        let mut filtered = matching(true);
+        if filtered.is_empty() && tokens.len() > 1 {
+            filtered = matching(false);
+        }
 
         *visible_ids_for_search.lock().unwrap() = filtered.iter().map(|track| track.id).collect();
         *selected_id_for_search.lock().unwrap() = None;
@@ -2255,6 +2279,16 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         player_for_volume.set_volume(volume);
         if let Ok(db_lock) = db_for_volume.lock() {
             let _ = db_lock.set_state_value("player_volume", &format!("{volume:.3}"));
+        }
+    });
+
+    let player_for_balance = Arc::clone(&player);
+    let db_for_balance = Arc::clone(&db);
+    ui.on_balance_changed(move |balance| {
+        let balance = (balance as f32).clamp(-1.0, 1.0);
+        player_for_balance.set_balance(balance);
+        if let Ok(db_lock) = db_for_balance.lock() {
+            let _ = db_lock.set_state_value("player_balance", &format!("{balance:.3}"));
         }
     });
 
@@ -5529,6 +5563,7 @@ fn refresh_home_sections_inner(ui: &MainWindow, db: &Arc<Mutex<LibraryDatabase>>
     let recent_playlist_rows = recent_playlists(db).into_iter().map(|playlist| PlaylistData {
         id: playlist.id.to_string().into(),
         name: playlist.name.into(),
+        track_count: playlist_track_count(db, playlist.id),
     }).collect::<Vec<_>>();
     ui.set_recent_track_list(slint::ModelRc::new(slint::VecModel::from(recent_rows)));
     ui.set_recommended_track_list(slint::ModelRc::new(slint::VecModel::from(recommended_rows)));
@@ -5606,12 +5641,25 @@ fn refresh_track_list(ui: &MainWindow, db: &Arc<Mutex<LibraryDatabase>>) {
     ui.set_track_list(slint::ModelRc::new(slint::VecModel::from(tracks_to_slint(&initial_tracks))));
 }
 
+fn playlist_track_count(db: &Arc<Mutex<LibraryDatabase>>, playlist_id: Uuid) -> i32 {
+    db.lock().ok()
+        .and_then(|db_lock| db_lock.get_playlist_tracks(playlist_id).ok())
+        .map(|tracks| tracks.len() as i32)
+        .unwrap_or(0)
+}
+
 fn refresh_playlist_list(ui: &MainWindow, db: &Arc<Mutex<LibraryDatabase>>) {
     let db_lock = db.lock().unwrap();
     let playlists = db_lock.get_playlists().unwrap_or_default();
-    let rows = playlists.into_iter().map(|playlist| PlaylistData {
-        id: playlist.id.to_string().into(),
-        name: playlist.name.into(),
+    let rows = playlists.into_iter().map(|playlist| {
+        let track_count = db_lock.get_playlist_tracks(playlist.id)
+            .map(|tracks| tracks.len() as i32)
+            .unwrap_or(0);
+        PlaylistData {
+            id: playlist.id.to_string().into(),
+            name: playlist.name.into(),
+            track_count,
+        }
     }).collect::<Vec<_>>();
     ui.set_playlist_list(slint::ModelRc::new(slint::VecModel::from(rows)));
 }
