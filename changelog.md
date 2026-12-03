@@ -78,7 +78,7 @@ Major update to the V3 line — the Raptor apps got a full fix round, plus other
 
 ### Raptor Shroudly
 - The app now calls itself Raptor Shroudly everywhere you can see it — window title, tray, menus, and the app launcher. Nothing under the hood moved: your settings, the updater, and the original credits and design are all untouched, because this is a port and it should stay honest about that.
-- Games and apps mode now runs the packet engine for UDP only, so Roblox and voice chat get the decoy handling they need while regular web traffic stays on the proxy. Advanced mode still takes over the whole connection when you turn it on, and only one engine ever runs at a time.
+- Games and apps mode now runs the packet engine for UDP only on Linux, so Roblox and voice chat get the decoy handling they need while regular web traffic stays on the proxy. Advanced mode still takes over the whole connection when you turn it on, and only one engine ever runs at a time.
 
 ### Raptor Tasks
 - One bad task no longer wipes the whole list — broken entries are skipped with a note, and the good ones stay. Deleting a task now has an Undo button, and a failed save no longer leaves the checkbox lying about the state.
