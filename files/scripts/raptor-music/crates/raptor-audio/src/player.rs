@@ -141,9 +141,12 @@ impl ToneProcessor {
         } else {
             0.0
         };
-        let low = (self.sample_rate * 0.01).max(40.0).min(200.0);
-        let mid = (self.sample_rate * 0.04).max(500.0).min(2_000.0);
-        let high = (self.sample_rate * 0.14).max(3_000.0).min(12_000.0);
+        // Keep the controls where the labels say they are. The Nyquist guard
+        // only matters for unusually low output sample rates.
+        let ceiling = self.sample_rate * 0.45;
+        let low = 200.0_f32.min(ceiling);
+        let mid = 1_000.0_f32.min(ceiling);
+        let high = 6_000.0_f32.min(ceiling);
         let coefficients = match band {
             0 => low_shelf_coefficients(self.sample_rate, low, gain_db),
             1 => peaking_coefficients(self.sample_rate, mid, gain_db, 0.8),
@@ -1563,7 +1566,7 @@ mod tests {
     }
 
     #[test]
-    fn bass_boost_lifts_a_low_sine_but_not_a_high_one() {
+    fn bass_boost_lifts_a_low_sine() {
         let sample_rate = 48_000.0_f32;
         let low = (0..12_000)
             .flat_map(|index| {
@@ -1571,10 +1574,8 @@ mod tests {
                 [value, value]
             })
             .collect::<Vec<_>>();
-        let high = low.clone();
-        let mut tone = ToneProcessor::new(48_000, 2);
         let mut boosted = low.clone();
-        tone.process(&mut boosted, [12.0, 0.0, 0.0]);
+        ToneProcessor::new(48_000, 2).process(&mut boosted, [12.0, 0.0, 0.0]);
 
         let rms = |samples: &[f32]| {
             let start = 2_000;
@@ -1582,10 +1583,32 @@ mod tests {
             (energy / (samples.len() - start) as f32).sqrt()
         };
         assert!(rms(&boosted) > rms(&low) * 1.5, "80 Hz should get a clear bass lift");
+    }
 
-        let mut other = ToneProcessor::new(48_000, 2);
-        let mut high_boosted = high.clone();
-        other.process(&mut high_boosted, [12.0, 0.0, 0.0]);
-        assert!(rms(&high_boosted) > rms(&high), "the low shelf should not cut the rest");
+    #[test]
+    fn each_tone_band_lifts_its_stated_centre() {
+        let sample_rate = 48_000.0_f32;
+        for (band, frequency) in [(0, 200.0_f32), (1, 1_000.0_f32), (2, 6_000.0_f32)] {
+            let source = (0..12_000)
+                .flat_map(|index| {
+                    let value = (std::f32::consts::TAU * frequency * index as f32 / sample_rate).sin() * 0.1;
+                    [value, value]
+                })
+                .collect::<Vec<_>>();
+            let mut processed = source.clone();
+            let mut gains = [0.0; 3];
+            gains[band] = 12.0;
+            ToneProcessor::new(48_000, 2).process(&mut processed, gains);
+
+            let rms = |samples: &[f32]| {
+                let start = 2_000;
+                let energy = samples[start..].iter().map(|sample| sample * sample).sum::<f32>();
+                (energy / (samples.len() - start) as f32).sqrt()
+            };
+            assert!(
+                rms(&processed) > rms(&source) * 1.5,
+                "band {band} should lift {frequency} Hz"
+            );
+        }
     }
 }
