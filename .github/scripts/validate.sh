@@ -199,8 +199,8 @@ assert_not_contains files/scripts/raptor-music/crates/raptor-desktop/ui/main.sli
 assert_contains files/scripts/raptor-music/crates/raptor-desktop/ui/main.slint "Connect YouTube Music"
 assert_not_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs "start_apple_music_connection"
 assert_not_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs "start_apple_music_library_refresh"
-assert_contains files/scripts/raptor-music/crates/raptor-audio/src/player.rs "download_jamendo_track"
-assert_contains files/scripts/raptor-music/crates/raptor-audio/src/player.rs "is_jamendo_stream_url"
+assert_contains files/scripts/raptor-music/crates/raptor-desktop/ui/main.slint "Connect YouTube Music"
+assert_not_contains files/scripts/raptor-music/crates/raptor-desktop/ui/main.slint "Open YouTube Music"
 assert_contains files/scripts/raptor-music/crates/raptor-desktop/ui/main.slint "if root.active_view == \"discover\" || root.active_view == \"library\" : Rectangle {"
 assert_contains files/scripts/raptor-music/crates/raptor-desktop/ui/main.slint "Search artists, songs and keywords"
 assert_not_contains files/scripts/raptor-music/crates/raptor-desktop/ui/main.slint "visible: root.active_view == \"settings\""
@@ -210,7 +210,7 @@ assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs "se
 assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs "search_bandcamp_tracks"
 assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs "merge_provider_tracks"
 assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs "on_open_external_service_clicked"
-assert_contains files/scripts/raptor-music/crates/raptor-desktop/ui/main.slint "Open YouTube Music"
+assert_not_contains files/scripts/raptor-music/crates/raptor-desktop/ui/main.slint "Open YouTube Music"
 assert_not_contains files/scripts/raptor-music/crates/raptor-desktop/ui/main.slint "Open TIDAL"
 assert_not_contains files/scripts/raptor-music/crates/raptor-desktop/ui/main.slint "Open Jamendo"
 assert_not_contains files/scripts/raptor-music/crates/raptor-desktop/ui/main.slint "Open Audius"
@@ -316,7 +316,9 @@ assert_not_contains files/scripts/raptor-update/install.sh "for line in fp_proc.
 echo "=== Checking Raptor Music desktop experience ==="
 assert_contains files/scripts/raptor-music/crates/raptor-desktop/ui/main.slint 'preferred-width: 1180px;'
 assert_contains files/scripts/raptor-music/crates/raptor-desktop/ui/main.slint 'preferred-height: 760px;'
-assert_contains files/scripts/raptor-music/crates/raptor-desktop/ui/main.slint 'import { Button, CheckBox, LineEdit, ListView, Slider } from "std-widgets.slint";'
+assert_contains files/scripts/raptor-music/crates/raptor-desktop/ui/main.slint 'import { CheckBox, LineEdit, ListView, Slider } from "std-widgets.slint";'
+assert_contains files/scripts/raptor-music/crates/raptor-desktop/ui/main.slint 'component Button inherits Rectangle {'
+assert_contains files/scripts/raptor-music/crates/raptor-desktop/ui/main.slint 'in property <string> text'
 assert_contains files/scripts/raptor-music/crates/raptor-desktop/ui/main.slint 'LineEdit {'
 assert_contains files/scripts/raptor-music/crates/raptor-desktop/ui/main.slint 'placeholder-text: root.active_view == "discover"'
 assert_contains files/scripts/raptor-music/crates/raptor-desktop/ui/main.slint 'min-width: 860px;'
@@ -336,7 +338,8 @@ assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'se
 assert_contains files/scripts/raptor-music/crates/raptor-desktop/ui/main.slint 'Connect Spotify'
 assert_contains files/scripts/raptor-music/crates/raptor-desktop/ui/main.slint 'callback connect_spotify_clicked();'
 assert_not_contains files/scripts/raptor-music/crates/raptor-desktop/ui/main.slint 'approval pending'
-assert_contains files/scripts/raptor-music/crates/raptor-desktop/ui/main.slint 'Connect YouTube account'
+assert_not_contains files/scripts/raptor-music/crates/raptor-desktop/ui/main.slint 'Connect YouTube account'
+assert_contains files/scripts/raptor-music/crates/raptor-desktop/ui/main.slint 'Connect YouTube Music'
 assert_contains files/scripts/raptor-music/crates/raptor-desktop/ui/main.slint 'avatar: image'
 assert_contains files/scripts/raptor-music/crates/raptor-desktop/ui/main.slint 'source: p.avatar;'
 assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'fn cache_profile_avatar'
@@ -1019,6 +1022,9 @@ assert_contains files/scripts/raptor-music/crates/raptor-library/src/lib.rs 'imp
 assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'ui.on_confirm_profile_import_clicked'
 assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'serde_json::to_string(&profile)'
 assert_contains files/scripts/raptor-music/crates/raptor-desktop/ui/main.slint 'Confirm profile import'
+assert_contains files/scripts/raptor-music/crates/raptor-desktop/ui/main.slint 'root.confirm_profile_import_clicked();'
+assert_contains files/scripts/raptor-music/crates/raptor-desktop/ui/main.slint 'text: root.profile_import_status;'
+assert_contains files/scripts/raptor-music/crates/raptor-desktop/ui/main.slint 'callback confirm_profile_import_clicked();'
 assert_contains files/scripts/raptor-music/crates/raptor-desktop/ui/main.slint 'Imported profiles'
 assert_contains files/scripts/raptor-music/crates/raptor-desktop/ui/main.slint 'imported_profile_selected'
 assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'refresh_imported_profile_list'
@@ -1028,6 +1034,12 @@ assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'Co
 assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'delete_imported_profile(profile_id)'
 assert_contains files/scripts/raptor-music/crates/raptor-desktop/ui/main.slint 'Remove selected profile'
 assert_contains files/scripts/raptor-music/crates/raptor-desktop/ui/main.slint 'callback delete_imported_profile_clicked();'
+assert_contains files/scripts/raptor-music/crates/raptor-desktop/ui/main.slint 'Add playlists to library'
+assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'on_add_imported_playlists_clicked'
+assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'materialize_imported_profile'
+assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'add_derived_albums'
+assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'add_derived_artists '
+assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'is_removed_catalogue'
 
 echo "=== Checking embedded Raptor Cortex Python ==="
 cortex_tmp="$(mktemp --suffix=.py)"
@@ -1508,11 +1520,19 @@ assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'ma
 assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'PlaybackFailed { session_token, error_message }'
 assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'Playback failed: {}'
 
-echo "=== Checking MusicBrainz stays in-app and metadata-only ==="
-assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'Artist discographies and release details stay inside the app'
-assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'MusicBrainz metadata and has no playable audio'
-assert_not_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'musicbrainz_web_url'
+echo "=== Checking removed catalogue hand-offs ==="
+# MusicBrainz, Apple Music and Jamendo were removed from playable search.
+# Results must stay in the app, and the remaining services must not hand
+# playback off to a browser. MusicBrainz discography metadata may still be
+# shown, but it must not offer an external destination or pretend to play.
 assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'musicbrainz_artist_results_have_no_external_destination'
+assert_not_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'musicbrainz_web_url'
+assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'This result has no audio that Raptor Music can play'
+assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'Start song radio'
+assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'action == "radio"'
+assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'Remove from queue'
+assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'action == "remove"'
+assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'spotify_web_login'
 
 echo "=== Checking successful-playback listening history ==="
 assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'remember_recent_track(&db_l, track_id)'
@@ -1585,3 +1605,7 @@ assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'Co
 assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'ui.set_discord_presence_status(status.into())'
 
 assert_contains files/scripts/raptor-music/crates/raptor-desktop/ui/main.slint 'Save & Test Connection'
+assert_contains files/scripts/raptor-music/crates/raptor-desktop/ui/main.slint 'Reset defaults'
+assert_contains files/scripts/raptor-music/crates/raptor-desktop/ui/main.slint 'Connect YouTube Music'
+assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'on_reset_discord_presence_clicked'
+assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'discord_presence_preview'

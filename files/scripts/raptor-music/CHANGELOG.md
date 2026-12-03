@@ -2,37 +2,51 @@
 
 ## Unreleased
 
-Search finally covers the whole catalogue, and connecting a Spotify account
-just works now.
+Songs play again, the search box is back on screen, and the profile import
+screen now signs into your real services.
 
-Discover searches Spotify, YouTube, SoundCloud, Bandcamp, Audius and Jamendo
-in one go, and the results are mixed together instead of one provider filling
-the whole list. A small artist from Bandcamp or SoundCloud shows up next to
-a big name from Spotify, and a mid-tier act like femtanyl — big online
-following, not top 40 — turns up from the places it actually lives. When
-the same song appears on more than one service it collapses into a single
-row, and the copy that plays best is the one you get.
+Search covers Spotify, YouTube, SoundCloud, Bandcamp and Audius in one go,
+and mixes the results instead of letting one provider fill the whole list. A
+small artist from Bandcamp or SoundCloud shows up next to a big name from
+Spotify, and the same song on two services collapses into one row. Spotify
+metadata comes from the same anonymous session the official web player uses
+while logged out, and its audio comes from YouTube through yt-dlp. YouTube
+search and playback run through yt-dlp as well. SoundCloud uses its public
+search and plays through yt-dlp, and Audius and Bandcamp work as before.
+Nothing needs an API key for search, and MusicBrainz, Apple Music and
+Jamendo are no longer offered as playable catalogues — MusicBrainz was
+metadata-only and always sent you to its website, and the other two needed
+developer credentials the app cannot ship. Nothing hands playback off to a
+browser any more, and a result with no in-app audio says so instead.
 
-Nothing needs a key any more for search. Spotify metadata comes from the
-same anonymous session the official web player uses when you're logged out,
-and the audio for those tracks comes from YouTube, the way Spotube does it.
-YouTube search and playback run through yt-dlp, which ships with the image
-now. SoundCloud uses its own public search, and its audio comes through
-yt-dlp too. Audius and Bandcamp work the way they did before. Jamendo still
-needs its free client ID if you want it included.
+Connecting Spotify no longer asks for a developer app or opens a loopback
+redirect. It opens Spotify's real sign-in inside Raptor Music and imports
+your library, playlists, saved tracks and followed artists. YouTube Music
+has the same in-app sign-in now: it saves the site's own session for search
+and playback, so subscriptions and age-restricted items work. Neither one
+needs a Google or Spotify developer client. TIDAL and Apple Music no longer
+appear as connection options, because there is no public client to borrow
+and a developer token is not something you should have to supply. The old
+Open Audius and Open Jamendo buttons, and the Music Providers settings tab,
+are gone as well.
 
-When a search comes back empty, the status line now says why instead of
-just saying nothing matched — which providers failed, and which ones simply
-aren't set up.
+When a search comes back empty, the status line says why: which provider
+failed, and which one simply has no match.
 
-Connecting Spotify no longer asks for a developer app. It signs in with your
-normal Spotify account, the same way the official web player does, and keeps
-your tokens in the OS credential store. Your library, playlists, saved
-tracks and followed artists import from there. TIDAL finally has a connect
-button in Settings too, though it still needs a TIDAL developer client ID
-first — there's no public client to borrow for TIDAL the way there is for
-Spotify. YouTube account connect is unchanged and still needs a Google
-client ID for the same reason.
+Signing in to Spotify or YouTube Music now puts the imported playlists and
+saved tracks into Your playlists as real, playable playlists. Spotify tracks
+keep their provider IDs and play through the same YouTube audio match as a
+search result; YouTube Music tracks play through yt-dlp with the signed-in
+session. Reconnecting does not duplicate playlists, and the Imported Profiles
+screen has an Add playlists to library button for profiles imported before
+this change. The summary also says how many playlists and tracks were added.
+Song menus are a centered popup with Play now, Play next, Add to queue,
+Start song radio, Find artist, Find album, Save to library and, in the
+queue, Remove from queue. The home screen has Recently played, Recommended
+for you and Recently played playlists shelves, and the player shows cover art
+for the current track. Settings has a Live preview and Reset defaults for
+Discord Rich Presence, and rarely used buttons are quieter, with primary
+actions highlighted.
 
 No ads, no tracking, nothing about what you listen to leaves your machine.
 Searches go to the providers you asked about, and that's it.
