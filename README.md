@@ -112,7 +112,7 @@ Raptor Wallpaper also supports setting the desktop and lock-screen image indepen
 
 ## Installation
 
-**Official downloads:** [Raptor OS on Internet Archive](https://archive.org/details/raptor-os_202605). Use an ISO only when the release page lists it with its matching SHA-256 checksum. The image and ISO workflows are separate; CI artifacts are not stable release downloads. The installer leaves disk selection and partitioning interactive and does not automatically erase a drive.
+**Official downloads:** [Raptor OS on Internet Archive](https://archive.org/details/raptor-os_202605). Use an ISO only when the release page lists it with its matching SHA-256 checksum. The image and ISO builds are separate; build artifacts are not stable release downloads. The installer leaves disk selection and partitioning interactive and does not automatically erase a drive.
 
 After downloading the ISO, flash it to a USB drive:
 
@@ -224,7 +224,7 @@ Rodio now copies authorized HTTPS responses to an unnamed temporary file in 64 K
 
 ## Release pipeline (maintainers)
 
-The **Build Raptor OS** workflow builds and publishes both signed OCI images from one matrix run — Plasma (`raptor-os`) and Xfce (`raptor-os-xfce`) — for existing installations and Raptor Update Manager. It does not create an installer ISO. The separate **Build Raptor OS ISOs** workflow builds both installer ISOs from those published images in one run: `raptor-os-home-edition.iso` for Plasma and `raptor-os-xfce-edition.iso` for Xfce, each with a SHA-256 checksum and the pinned image digest. The ISOs are network installers built from Fedora 44's Everything netinst image: installation needs a working network connection, the workflow verifies Fedora's signed checksum and the image's cosign signature before installing the image by digest, and the installed system is switched to the mutable `:latest` tag so updates keep arriving through Raptor Update Manager. Publish the ISOs and checksums to the Internet Archive release page before treating them as public releases.
+The **Build Raptor OS** build publishes both signed OCI images from one matrix run — Plasma (`raptor-os`) and Xfce (`raptor-os-xfce`) — for existing installations and Raptor Update Manager. It does not create an installer ISO. The separate **Build Raptor OS ISOs** build produces both installer ISOs from those published images in one run: `raptor-os-home-edition.iso` for Plasma and `raptor-os-xfce-edition.iso` for Xfce, each with a SHA-256 checksum and the pinned image digest. The ISOs are network installers built from Fedora 44's Everything netinst image: installation needs a working network connection, the build verifies Fedora's signed checksum and the image's cosign signature before installing the image by digest, and the installed system is switched to the mutable `:latest` tag so updates keep arriving through Raptor Update Manager. Publish the ISOs and checksums to the Internet Archive release page before treating them as public releases.
 
 ## Discord alternatives
 
@@ -248,7 +248,7 @@ Raptor Shroudly is a ported version of Shroudly, ported and updated for compatib
 - **`WINE_FULLSCREEN_FSR` and `DXVK_ASYNC` not set globally** — both caused flickering in OpenGL games (Project Zomboid). Set per-game in Steam launch options instead
 
 ### Wine & Windows Apps
-- **Normal Wine is the default:** use `wine program.exe`, `winecfg`, `wineboot`, `wineserver`, and `winetricks` as expected. The standard `~/.wine` prefix remains the default; no mandatory profile manager, wizard, storefront setup, or custom prefix workflow is imposed.
+- **Normal Wine is the default:** use `wine program.exe`, `winecfg`, `wineboot`, `wineserver`, and `winetricks` as expected. The standard `~/.wine` prefix remains the default; no mandatory profile manager, wizard, storefront setup, or custom prefix setup is imposed.
 - **Simple desktop integration:** opening a Windows executable can launch it with Wine, and MSI installers are passed to `wine msiexec /i`. KDE's context menu offers a direct **Open with Raptor Wine** action.
 - **Optional Proton for games:** **Run with Raptor Proton** uses UMU to launch Windows executables with Proton, its game-focused patches, and supported DXVK/VKD3D translation in the Steam Linux Runtime. The Steam client is not required. UMU may download its runtime and Proton components on first use. MSI installers remain on the normal Wine path (`wine msiexec /i installer.msi`); the Proton helper is for executable game launches.
 - **Keep the layers separate:** regular desktop applications stay on Wine by default; you choose Proton only when a game or application benefits from it. Existing Wine commands and user-supplied `WINEPREFIX` values remain usable.

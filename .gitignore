@@ -4,6 +4,6 @@ files/scripts/raptor-music/**/target/
 files/scripts/shroudly-raptor/target/
 files/scripts/shroudly-raptor/**/target/
 
-# Binaries staged by CI before the image build (see .github/workflows/build.yml)
+# Binaries staged before the image build
 /files/staging/*
 !/files/staging/.gitkeep

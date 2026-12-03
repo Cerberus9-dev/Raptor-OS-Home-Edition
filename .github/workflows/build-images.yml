@@ -72,7 +72,7 @@ jobs:
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
           submodules: recursive
 
-      - name: Lint all GitHub Actions workflows
+      - name: Lint all GitHub Actions files
         run: docker run --rm -v "$PWD:/repo" --workdir /repo rhysd/actionlint:1.7.12 -color
 
       - name: Validate scripts
@@ -334,7 +334,7 @@ jobs:
 
           git -c user.name="github-actions[bot]" \
             -c user.email="41898282+github-actions[bot]@users.noreply.github.com" \
-            commit --no-verify -m "ci: include Raptor app payloads in image context"
+            commit --no-verify -m "build: include Raptor app payloads in image context"
 
       - name: Build and push image
         uses: blue-build/github-action@v1
@@ -378,7 +378,7 @@ jobs:
           fi
 
           # BlueBuild publishes the short commit-SHA tag for push, and
-          # pr-<number> for pull requests, each suffixed with the
+          # a per-change tag, each suffixed with the
           # image-version number (e.g. 44 from stable-44).
           if [[ "$EVENT_NAME" == "pull_request" ]]; then
             IMAGE_TAG="pr-$PR_NUMBER-$IMAGE_VERSION_SUFFIX"
@@ -474,7 +474,7 @@ jobs:
           except Exception as exc:  # reporting only, never fail
               # The image is public, so fall back to an anonymous token
               # rather than skipping the report (e.g. a restricted token
-              # on a fork PR).
+              # on a forked branch).
               print(f"::warning::Authenticated GHCR token failed ({exc}); retrying anonymously.")
               try:
                   token_body = request(
@@ -568,7 +568,7 @@ jobs:
           fi
 
           # BlueBuild publishes the short commit-SHA tag for push, and
-          # pr-<number> for pull requests, each suffixed with the
+          # a per-change tag, each suffixed with the
           # image-version number (e.g. 44 from stable-44).
           if [[ "$EVENT_NAME" == "pull_request" ]]; then
             IMAGE_TAG="pr-$PR_NUMBER-$IMAGE_VERSION_SUFFIX"

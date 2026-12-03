@@ -1,9 +1,9 @@
 #!/bin/bash
 set -euo pipefail
 
-# Raptor Music: install the desktop binary built and staged by CI for every image build.
+# Raptor Music: install the desktop binary built and staged for every image build.
 # The binary is built from ../../raptor-music and staged into files/staging/
-# by .github/workflows/build.yml on every image build, then copied to
+# during every image build, then copied to
 # /tmp/raptor-staging by the recipe's files module. Local builds without a binary are skipped
 # with a warning instead of failing the whole image build.
 
@@ -17,7 +17,7 @@ if [[ ! -x "$SRC_BIN" && -x "/tmp/files/staging/raptor-music" ]]; then
     SRC_BIN="${STAGE_DIR}/raptor-music"
 fi
 
-# CI stages this executable for every image build. Local builds without a binary
+# The image build stages this executable. Local builds without a binary
 # safely skip; no separate marker file is needed.
 if [[ ! -x "$SRC_BIN" ]]; then
     echo "RAPTOR_MUSIC_SKIP: no Raptor Music payload in this image build."
