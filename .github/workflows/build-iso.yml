@@ -16,7 +16,7 @@ jobs:
       fail-fast: false
       matrix:
         # One matrix entry per image: each installer ISO wraps the signed
-        # image published by the matching update workflow.
+        # image published by the matching image build.
         include:
           - variant: plasma
             label: Plasma
@@ -95,7 +95,7 @@ jobs:
           curl -fsSL --retry 5 --retry-delay 5 https://fedoraproject.org/fedora.gpg -o fedora.gpg
 
           # Resolve the newest Fedora Everything netinst from the mirror index
-          # so a point release does not need a workflow edit. The pinned name
+          # so a point release does not need a file edit. The pinned name
           # is only a fallback; it is never trusted without the signed
           # CHECKSUM below.
           ISO_NAME=""
@@ -119,7 +119,7 @@ jobs:
           curl -fL --retry 5 --retry-delay 5 "$BASE_URL/$CHECKSUM_NAME" -o "$CHECKSUM_NAME"
           # Fedora signs the CHECKSUM file with its release key. gpgv makes
           # that file the trust anchor for both the hash and the byte size,
-          # instead of relying on a value copied into this workflow. Pin the
+          # instead of relying on a value copied into this file. Pin the
           # Fedora 44 primary key fingerprint so a replaced keyring cannot
           # vouch for a different CHECKSUM.
           gpgv --keyring ./fedora.gpg --status-fd 1 "$CHECKSUM_NAME" > gpgv-status.txt

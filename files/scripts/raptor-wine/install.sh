@@ -1,7 +1,7 @@
 #!/bin/bash
 set -euo pipefail
 
-# Raptor Wine keeps the ordinary Wine workflow intact. The system "wine"
+# Raptor Wine keeps the ordinary Wine setup intact. The system "wine"
 # command, default ~/.wine prefix, winecfg, wineboot, wineserver and winetricks
 # remain the primary interface. Raptor adds simple desktop integration and an
 # optional Proton path for games that benefit from Proton's runtime/patches.
