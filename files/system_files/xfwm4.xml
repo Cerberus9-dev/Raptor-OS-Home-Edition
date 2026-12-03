@@ -15,11 +15,15 @@
      in its themerc wins over this setting. The stock Default theme
      doesn't pin one (checked against xfwm4's own source), so the layout
      here applies unless the user picks a theme that does.
-     Deliberately NOT set here: the compositor (GameMode switches
-     use_compositing off while a game runs and restores it after — see
-     files/scripts/raptor-cortex/install.sh — so this file doesn't touch
-     it), and KWin's CenterSnapZone and SnapOnlyWhenOverlapping, which
-     have no xfwm4 equivalent: xfwm4 has no center snapping, and it
+     The compositor is off by default: this image targets old GPUs and
+     4 GB machines where XRender compositing costs real frames, and Xfce's
+     own screen tearing and transparency effects are not worth that on a
+     GTX 780 or an integrated GPU. GameMode still saves the current value,
+     turns compositing off for a game and restores the saved value after —
+     see files/scripts/raptor-cortex/install.sh — so this is a starting
+     point, not a locked setting; the user can turn it back on in Settings.
+     Also NOT set here: KWin's CenterSnapZone and SnapOnlyWhenOverlapping,
+     which have no xfwm4 equivalent: xfwm4 has no center snapping, and it
      snaps whenever the pointer is inside the snap zone. -->
 <channel name="xfwm4" version="1.0">
   <property name="general" type="empty">
@@ -32,5 +36,6 @@
     <property name="double_click_action" type="string" value="maximize"/>
     <property name="borderless_maximize" type="bool" value="false"/>
     <property name="titleless_maximize" type="bool" value="false"/>
+    <property name="use_compositing" type="bool" value="false"/>
   </property>
 </channel>

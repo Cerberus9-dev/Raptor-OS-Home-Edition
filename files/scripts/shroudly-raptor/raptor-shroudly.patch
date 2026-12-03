@@ -131,10 +131,53 @@ index 7742446..0098dba 100644
  
  #endif
 diff --git a/core/src/raw_linux.c b/core/src/raw_linux.c
-index a5d773d..3bd99a8 100644
 --- a/core/src/raw_linux.c
 +++ b/core/src/raw_linux.c
-@@ -186,16 +186,29 @@ static void iptables_udp_drain(int which) {
+@@ -155,7 +155,7 @@
+  * fallback returns 127 (never 0) when no UDP feature is on, so a "-D" drain
+  * loop stops at once. */
+ enum { UDPR_QUIC = 0, UDPR_DISCOVERY, UDPR_STUN, UDPR_PORTS };
+-static int iptables_udp_rule(const char *op, int which) {
++static int iptables_udp_rule_pos(const char *op, int which, int pos) {
+   const char *ports, *u32 = NULL;
+   switch (which) {
+     case UDPR_QUIC:      ports = "443";         u32 = UDP_U32_QUIC_LONG; break;
+@@ -165,14 +165,21 @@
+       if (!g_udp_ports[0]) return 127;
+       ports = g_udp_ports;
+   }
+-  char q[16], mark[32];
++  char q[16], mark[32], posbuf[8];
+   snprintf(q, sizeof(q), "%d", g_queue_num);
+   snprintf(mark, sizeof(mark), "0x%x/0x%x", SHROUDLY_FWMARK, SHROUDLY_FWMARK);
+   char *argv[32];
+   int n = 0;
+-  char *head[] = { "iptables", "-w", "-t", "mangle", (char *)op, "OUTPUT", "-p", "udp",
+-                   "-m", "multiport", "--dports", (char *)ports };
++  char *head[] = { "iptables", "-w", "-t", "mangle", (char *)op, "OUTPUT" };
+   for (size_t i = 0; i < sizeof(head) / sizeof(head[0]); i++) argv[n++] = head[i];
++  /* A rule number is only valid for -I. It lets the UDP catch-all sit after
++   * our tested rules but before whatever the user already had in OUTPUT. */
++  if (pos > 0) {
++    snprintf(posbuf, sizeof(posbuf), "%d", pos);
++    argv[n++] = posbuf;
++  }
++  char *head2[] = { "-p", "udp", "-m", "multiport", "--dports", (char *)ports };
++  for (size_t i = 0; i < sizeof(head2) / sizeof(head2[0]); i++) argv[n++] = head2[i];
+   if (u32) { argv[n++] = "-m"; argv[n++] = "u32"; argv[n++] = "--u32"; argv[n++] = (char *)u32; }
+   char *tail[] = { "-m", "mark", "!", "--mark", mark, "-j", "NFQUEUE", "--queue-num", q, "--queue-bypass" };
+   for (size_t i = 0; i < sizeof(tail) / sizeof(tail[0]); i++) argv[n++] = tail[i];
+@@ -180,22 +187,48 @@
+   return run_quiet(argv);
+ }
+ 
++static int iptables_udp_rule(const char *op, int which) {
++  return iptables_udp_rule_pos(op, which, 0);
++}
++
+ /* Remove every rule of one UDP kind (at most a few left by crashed runs). */
+ static void iptables_udp_drain(int which) {
+   for (int i = 0; i < 8 && iptables_udp_rule("-D", which) == 0; i++) {}
  }
  
  /* The UDP rules for the features that are on: the tested ones when the
@@ -152,11 +195,20 @@ index a5d773d..3bd99a8 100644
 -  if (ok) { g_udp_match = 1; return; }
 +  if (ok) {
 +    /* Raptor: game UDP (Roblox and the like) is not STUN-shaped, so no
-+     * payload test matches it and it would never reach the loop. Append the
-+     * ports-alone rule after the tested ones, so a datagram no test matches
-+     * still gets queued and the loop can send decoys ahead of it. Appended,
-+     * not inserted: the tested rules must stay first. */
-+    if (!g_udp_fake || iptables_udp_rule("-A", UDPR_PORTS) == 0) {
++     * payload test matches it and it would never reach the loop. Put the
++     * ports-alone rule after the tested ones, with an explicit rule number:
++     * -A would land behind any user ACCEPT already in OUTPUT, which would
++     * bypass game UDP while the engine still reported itself active. */
++    if (g_cfg.udp_only) {
++      int tested = (g_quic_block ? 1 : 0) + (g_udp_fake ? 2 : 0);
++      if (iptables_udp_rule_pos("-I", UDPR_PORTS, tested + 1) == 0) {
++        g_udp_match = 1;
++        return 1;
++      }
++    } else {
++      /* Advanced mode keeps the tested rules only: queueing every UDP port
++       * there would change traffic it never inspected before the Raptor
++       * game-UDP path existed. */
 +      g_udp_match = 1;
 +      return 1;
 +    }
@@ -169,7 +221,7 @@ index a5d773d..3bd99a8 100644
  }
  
  /* INBOUND rule: queue inbound tcp from 80/443 whose flags match `flags`/`mask`
-@@ -264,6 +277,20 @@ static void ipt_clean_all(void) {
+@@ -264,6 +297,20 @@
  static int install_rule(void) {
    build_udp_ports();
    ipt_clean_all();
@@ -190,7 +242,7 @@ index a5d773d..3bd99a8 100644
    if (ipt_out("-I") == 0) {
      g_rule = RULE_IPTABLES;
      if (g_cfg.tlsrec)   ipt_in_all443("-I");      /* every inbound 443 segment, for ack translation */
-@@ -282,10 +309,12 @@ static int install_rule(void) {
+@@ -282,10 +329,12 @@
    nft("delete table ip shroudly");
    if (nft("add table ip shroudly") != 0) return -1;
    if (nft("add chain ip shroudly out { type filter hook output priority -150 ; }") != 0) { nft("delete table ip shroudly"); return -1; }
@@ -207,7 +259,7 @@ index a5d773d..3bd99a8 100644
    if (g_cfg.dns_gate > 0) {
      snprintf(rule, sizeof(rule),
        "add rule ip shroudly out udp dport 53 ip daddr != 127.0.0.0/8 meta mark and 0x%x == 0 queue num %d bypass",
-@@ -314,14 +343,32 @@ static int install_rule(void) {
+@@ -314,14 +363,34 @@
          SHROUDLY_FWMARK, g_queue_num);
        ok = ok && nft(rule) == 0;
      }
@@ -218,7 +270,9 @@ index a5d773d..3bd99a8 100644
 +       * ports too (games), after the tested rules, so a datagram no test
 +       * matches still reaches the loop. If nft refuses the catch-all, fail
 +       * instead of saying the engine is ready with games left uncovered. */
-+      if (g_udp_fake) {
++      if (g_cfg.udp_only) {
++        /* Raptor: only Games and apps mode queues the whole game-port range;
++         * Advanced users keep exactly the tested rules they had. */
 +        snprintf(rule, sizeof(rule),
 +          "add rule ip shroudly out udp dport { %s } meta mark and 0x%x == 0 queue num %d bypass",
 +          g_udp_nft, SHROUDLY_FWMARK, g_queue_num);
@@ -242,7 +296,7 @@ index a5d773d..3bd99a8 100644
    if (nft("add chain ip shroudly in { type filter hook input priority -150 ; }") != 0) {
      if (g_cfg.drop_rst || g_cfg.autottl || g_cfg.tlsrec) { nft("delete table ip shroudly"); return -1; }
    } else if (g_cfg.tlsrec) {
-@@ -722,6 +769,17 @@ static uint32_t judge(const nfq_packet *q) {
+@@ -722,6 +791,17 @@
        else if (udp_flow_note(&g_flows, ip->saddr, udp->source, ip->daddr, udp->dest, (uint32_t)now_ms()))
          send_udp_decoys(ip, udp, plen);
      }
@@ -496,10 +550,25 @@ index 68f817c..934fe7f 100644
  module.exports.setArgs = setArgs;
  module.exports.unsetArgs = unsetArgs;
 diff --git a/electron/main.js b/electron/main.js
-index b8a07c5..e0f9a07 100644
 --- a/electron/main.js
 +++ b/electron/main.js
-@@ -351,7 +351,7 @@ function securityBlocked(info, { quiet = false } = {}) {
+@@ -195,8 +195,13 @@
+ // (flatpak-env.js). Where there is no flatpak, this stays null.
+ const flatpakEnv = FlatpakEnv.availableSync() ? new FlatpakEnv({ log: (l, m) => addLog(l, m) }) : null;
+ /* Games and apps mode can be offered where either way of reaching programs
+- * works: the session's environment (macOS, Windows) or Flatpak (Linux). */
+-const appModeSupported = () => AppEnv.supported() || !!flatpakEnv;
++ * works: the session's environment (macOS, Windows), Flatpak (Linux), or —
++ * for strict game UDP — the Linux packet engine on its own. Native clients
++ * such as Vinegar or a Sober AppImage are neither Flatpak nor covered by a
++ * session proxy, but their UDP traffic is exactly what the game engine is
++ * for. */
++const appModeSupported = () => AppEnv.supported() || !!flatpakEnv
++  || (process.platform === 'linux' && !!(advanced && advanced.available()));
+ let siteList = null;
+ // "Share my connection" (share.js).
+ let share = null;
+@@ -351,7 +356,7 @@
      securityTold.add(info.part);
      const s = tr();
      const sure = info.certain !== false;
@@ -508,7 +577,7 @@ index b8a07c5..e0f9a07 100644
        : (sure ? s.notifySecurityEngine : s.notifySecurityEngineMaybe));
    }
    if (engine) {
-@@ -411,18 +411,18 @@ function saveLogs() {
+@@ -411,18 +416,18 @@
   * from a program without a window (Wayland), the window opens on the Logs
   * panel, whose button can, and the notification says so. */
  function trayCopyLogs(s) {
@@ -531,7 +600,7 @@ index b8a07c5..e0f9a07 100644
  }
  
  /* ── tray + status ───────────────────────────────────────────────────────── */
-@@ -532,7 +532,7 @@ function rebuildTrayMenu(active = trayActive) {
+@@ -532,7 +537,7 @@
      { label: s.trayQuit, click: () => { app.isQuitting = true; shutdownAndQuit(); } },
    ]);
    tray.setContextMenu(menu);
@@ -540,7 +609,7 @@ index b8a07c5..e0f9a07 100644
    // Only when it changes: a new image makes some Linux panels redraw the
    // whole icon.
    const look = !!active;
-@@ -722,7 +722,7 @@ async function releaseWindow(reason) {
+@@ -722,7 +727,7 @@
    win.destroy();
    if (reason === 'idle' && wasOnScreen && !idleNoticeShown) {
      idleNoticeShown = true;
@@ -549,7 +618,7 @@ index b8a07c5..e0f9a07 100644
    }
  }
  
-@@ -796,7 +796,7 @@ async function createWindow({ show = true, minimised = false, quiet = false } =
+@@ -796,7 +801,7 @@
        spellcheck: false,
      },
      icon: trayIconPath(),
@@ -558,7 +627,7 @@ index b8a07c5..e0f9a07 100644
      // Native window buttons drawn over our own title bar (components/TitleBar):
      // traffic lights on macOS, the system caption buttons on Windows/Linux.
      ...(process.platform === 'darwin'
-@@ -905,7 +905,7 @@ async function createWindow({ show = true, minimised = false, quiet = false } =
+@@ -905,7 +910,7 @@
        // notification centre. macOS has a menu bar where the others have a tray.
        if (!store.get('closeToldInTray', false)) {
          try { store.set('closeToldInTray', true); } catch {}
@@ -567,7 +636,7 @@ index b8a07c5..e0f9a07 100644
        }
      }
    });
-@@ -1002,7 +1002,7 @@ async function safeStart({ user = false } = {}) {
+@@ -1002,7 +1007,7 @@
      broadcastStatus(true);
      // Started, but browsers are not going through it yet: said so, not "on".
      const routed = !notRouting();
@@ -576,7 +645,7 @@ index b8a07c5..e0f9a07 100644
      syncPresence();
      if (user) advancedProtection.started().catch(() => {});
      // Whether this network blocks what the installed apps need, before they
-@@ -1045,7 +1045,7 @@ async function safeStop({ user = false } = {}) {
+@@ -1045,7 +1050,7 @@
      await advancedProtection.stopped({ user });
      await engine.stop({ user });
      broadcastStatus(false);
@@ -585,7 +654,7 @@ index b8a07c5..e0f9a07 100644
      syncPresence();
      return { success: true };
    } catch (e) {
-@@ -1101,7 +1101,7 @@ function setAutoStart(enable, exe = launcherPath()) {
+@@ -1101,7 +1106,7 @@
        const q = (a) => `"${String(a).replace(/(["`$\\])/g, '\\$1')}"`;
        fs.mkdirSync(dir, { recursive: true });
        fs.writeFileSync(file,
@@ -594,7 +663,7 @@ index b8a07c5..e0f9a07 100644
      } else if (fs.existsSync(file)) {
        fs.unlinkSync(file);
      }
-@@ -1142,7 +1142,7 @@ function windowsStartupOff() {
+@@ -1142,7 +1147,7 @@
  function setAppMenu() {
    if (process.platform !== 'darwin') { Menu.setApplicationMenu(null); return; }
    const s = tr();
@@ -603,7 +672,7 @@ index b8a07c5..e0f9a07 100644
      { role: 'about', label: s.menuAbout }, { type: 'separator' },
      { role: 'hide', label: s.menuHide }, { role: 'hideOthers', label: s.menuHideOthers }, { role: 'unhide', label: s.menuShowAll },
      { type: 'separator' }, { role: 'quit', label: s.quitApp },
-@@ -1360,7 +1360,16 @@ app.whenReady().then(async () => {
+@@ -1360,7 +1365,16 @@
    if (store.get('snowflakeOn') === true) snowflake.start().catch((e) => addLog('warning', `Helping people in censored countries could not start: ${e.message}`));
    advanced = new AdvancedMode(addLog);
    // The backend ended by itself: the window must not keep saying it is on.
@@ -621,7 +690,7 @@ index b8a07c5..e0f9a07 100644
    // Ended from outside while it ran, its files gone with it.
    advanced.onSecurityBlock = (info) => securityBlocked(info);
    // Protection as the user left it (see safeStart and below). Recovery needs
-@@ -1399,7 +1408,7 @@ app.whenReady().then(async () => {
+@@ -1399,7 +1413,7 @@
      // install that asks for a password (a Linux package) or an
      // administrator's permission (Windows, installed for everyone), which
      // only the button starts.
@@ -630,7 +699,7 @@ index b8a07c5..e0f9a07 100644
      // macOS, Applications not this account's to change: what the password
      // dialog says it is for.
      adminPrompt: (version) => tr().updAdminPrompt.replace('{version}', version),
-@@ -1541,7 +1550,7 @@ app.whenReady().then(async () => {
+@@ -1541,7 +1555,7 @@
        && !(engine.advice.security && engine.advice.security.part === 'engine'),
      start: () => safeStart(),
      log: addLog,
@@ -639,7 +708,7 @@ index b8a07c5..e0f9a07 100644
    });
    keeper.begin();
    startedUp = true;
-@@ -1727,7 +1736,7 @@ ipcMain.handle('advanced:start', async () => {
+@@ -1727,7 +1741,7 @@
  ipcMain.handle('advanced:stop', async () => {
    advancedProtection.offByHand();
    if (autopilot) autopilot.userSet('advancedMode', false);
@@ -648,7 +717,7 @@ index b8a07c5..e0f9a07 100644
    catch (e) { return { success: false, error: e.message }; }
  });
  ipcMain.handle('app:placement', () => ({ move: outsideApplications() }));
-@@ -2362,14 +2371,56 @@ function applyAppMode(on) {
+@@ -2362,14 +2376,56 @@
    return run;
  }
  
@@ -706,7 +775,50 @@ index b8a07c5..e0f9a07 100644
      appState.foreign = false;
      appState.studioReopenAt = 0;
      appState.studioReopenId = null;
-@@ -2413,6 +2464,20 @@ async function applyAppModeNow(on) {
+@@ -2397,7 +2453,13 @@
+     // Linux: the session's environment reaches no sandboxed program, so the
+     // Flatpak ones are pointed at Shroudly through their own override.
+     let done = [];
+-    try { done = await flatpakEnv.apply(AppProxy.proxyUrl(port)); setAt = Date.now(); } catch (e) {
++    try {
++      // No Flatpak installed: native programs cannot be pointed at the proxy
++      // through an override. Leave `done` empty and fall through to the
++      // UDP-only path below, which needs no program-specific setting.
++      if (flatpakEnv) done = await flatpakEnv.apply(AppProxy.proxyUrl(port));
++      setAt = Date.now();
++    } catch (e) {
+       addLog('error', `Games and apps: ${e.message}`);
+       appProxy.stop();
+       appState.failed = true;
+@@ -2405,14 +2467,45 @@
+       return { success: false, code: 'edit_failed' };
+     }
+     if (!done.length) {
++      // Raptor: native game clients (Vinegar, a Sober AppImage, a launcher
++      // script) are not Flatpak programs, so there is no app proxy target.
++      // Strict game UDP is still the part that makes Roblox fail on a
++      // filtered network, so turn on the packet engine for UDP only and keep
++      // the mode on. If the engine cannot start, say so instead of leaving a
++      // toggle lit over nothing.
++      store.set('appMode', true);
++      await startAppUdpEngine();
++      const packetOn = !!(advanced && advanced.active);
++      if (!packetOn) {
++        store.set('appMode', false);
++        appProxy.stop();
++        addLog('warning', 'Games and apps: no Flatpak program was found and the UDP engine could not start, so strict game traffic is not protected');
++        appState.failed = true;
++        sendAppState();
++        return { success: false, code: 'udp_unavailable' };
++      }
+       appProxy.stop();
+-      addLog('warning', 'Games and apps: none of the Flatpak programs Shroudly covers is installed, so there was nothing to point at it');
+-      appState.failed = true;
++      appState.foreign = false;
++      addLog('success', 'Games and apps mode on for strict game UDP: no Flatpak program needs the proxy, but Roblox and similar games get packet-level UDP handling');
+       sendAppState();
+-      return { success: false, code: 'no_apps' };
++      return { success: true };
      }
      appState.foreign = false;
      store.set('appMode', true);
@@ -727,7 +839,7 @@ index b8a07c5..e0f9a07 100644
      addLog('success', `Games and apps mode on: ${done.join(', ')} go through Shroudly`);
      sendAppState();
      return { success: true };
-@@ -2434,6 +2499,7 @@ async function applyAppModeNow(on) {
+@@ -2434,6 +2527,7 @@
    }
    appState.foreign = false;
    store.set('appMode', true);
@@ -735,7 +847,7 @@ index b8a07c5..e0f9a07 100644
    announceLater();
    // Another program's proxy for programs that points at nothing any more
    // (app-env.js _gone): set over, and said once.
-@@ -2487,7 +2553,7 @@ let autoLatest = null;
+@@ -2487,7 +2581,7 @@
  const WINDOW_ONLY = ['autoSecurityAdvanced', 'autoSiteUnreachable'];
  function autoTell(id, params = {}) {
    const text = String(tr()[id] || '').replace(/\{(\w+)\}/g, (m, k) => (params[k] != null ? String(params[k]) : m));
@@ -744,7 +856,7 @@ index b8a07c5..e0f9a07 100644
    const n = { id, params, at: Date.now() };
    if (!STUDIO_LINES.includes(id)) autoLatest = n;
    toWindow('auto:notice', n);
-@@ -2850,17 +2916,23 @@ if (process.platform === 'win32') {
+@@ -2850,17 +2944,23 @@
  
  /* Advanced mode, started from the window or by the autopilot. */
  async function startAdvanced() {
@@ -773,7 +885,7 @@ index b8a07c5..e0f9a07 100644
        // Split the ClientHello's TLS record for networks that reassemble the TCP
        // stream before they inspect (Türkiye's Superonline, #48). OPT-IN, not a
        // default: Advanced mode's broadened capture would otherwise also catch
-@@ -2879,8 +2951,13 @@ async function startAdvanced() {
+@@ -2879,8 +2979,13 @@
      let rival = [];
      try { rival = await Rivals.running(); } catch {}
      opts.keepDriver = rival.length > 0;
@@ -787,7 +899,7 @@ index b8a07c5..e0f9a07 100644
      // Running: an antivirus block told earlier is over.
      advancedBlocked = false;
      if (engine && engine.advice.security && engine.advice.security.part === 'advanced') engine._setAdvice({ security: null });
-@@ -2893,6 +2970,9 @@ async function startAdvanced() {
+@@ -2893,6 +2998,9 @@
      advancedState(true);
      return r || { success: true };
    } catch (e) {
@@ -931,7 +1043,7 @@ index 51c0abc..af48851 100644
    "appModeLabel": "Games and apps (Roblox)",
 -  "appModeDesc": "Sends Roblox, its installer and other programs that ignore the system proxy through Shroudly as well. Shroudly turns this on by itself when Roblox is blocked.",
 -  "appForeign": "A proxy for programs (HTTPS_PROXY) is already set on this computer, so Shroudly left it as it is. Games and apps mode can only work once it is removed.",
-+  "appModeDesc": "Sends Roblox, its installer and other programs that ignore the system proxy through Raptor Shroudly as well. Raptor Shroudly turns this on by itself when Roblox is blocked.",
++  "appModeDesc": "Helps Roblox and other programs that ignore the system proxy, and on Linux runs the strict-UDP packet engine for games. Raptor Shroudly turns this on by itself when Roblox is blocked.",
 +  "appForeign": "A proxy for programs (HTTPS_PROXY) is already set on this computer, so Raptor Shroudly left it as it is. Games and apps mode can only work once it is removed.",
    "appFailed": "Games and apps mode could not be turned on. The log has the details.",
    "logAppsOn": "Games and apps mode on: Roblox and similar programs go through Shroudly",

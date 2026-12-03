@@ -2,7 +2,7 @@
 set -e
 
 # =============================================================================
-# Fedora 44 akmods in an image build
+# akmods in a Fedora image build
 # =============================================================================
 # akmods 0.6.2 added a guard to /usr/sbin/akmodsbuild:
 #
@@ -14,7 +14,7 @@ set -e
 # The guard assumes the script only ever runs inside the rpm-ostree %post
 # sandbox, where /var is a read-only rofiles-fuse mount. A container image
 # build has a writable /var, so the guard fires and the akmod's %post aborts
-# the whole rpm-ostree transaction. That is exactly what stopped the Xfce
+# the whole package transaction. That is exactly what stopped the Xfce
 # image: akmod-nvidia-470xx could not build its module and the transaction
 # rolled back.
 #

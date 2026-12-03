@@ -1,0 +1,235 @@
+name: Prune old container package versions
+
+# GHCR keeps every image version the image build has ever pushed. The two
+# package names themselves are required — Raptor Update Manager, the README
+# rebase instructions and the ISO build all pull `raptor-os` / `raptor-os-xfce`
+# — so only old versions are removed here. `latest` and `44` are always kept,
+# and the run defaults to a dry run that lists what it would delete.
+on:
+  workflow_dispatch:
+    inputs:
+      package:
+        description: Which image package to prune.
+        type: choice
+        default: both
+        options:
+          - both
+          - raptor-os
+          - raptor-os-xfce
+      dry_run:
+        description: Only list the versions that would be deleted.
+        type: boolean
+        default: true
+      keep_recent:
+        description: Number of newest versions to keep per package.
+        type: string
+        default: "20"
+      keep_tags:
+        description: Comma-separated tags that are always kept.
+        type: string
+        default: "latest,44"
+      min_age_days:
+        description: Never delete versions newer than this many days.
+        type: string
+        default: "7"
+      max_delete:
+        description: Safety cap on deletions in one run.
+        type: string
+        default: "1000"
+
+permissions:
+  contents: read
+  packages: write
+
+concurrency:
+  group: prune-container-package-versions
+  cancel-in-progress: false
+
+jobs:
+  prune:
+    name: Prune old container versions
+    runs-on: ubuntu-latest
+    steps:
+      - name: Delete old versions
+        uses: actions/github-script@v7
+        env:
+          OWNER: ${{ github.repository_owner }}
+          PACKAGE: ${{ inputs.package }}
+          DRY_RUN: ${{ inputs.dry_run }}
+          KEEP_RECENT: ${{ inputs.keep_recent }}
+          KEEP_TAGS: ${{ inputs.keep_tags }}
+          MIN_AGE_DAYS: ${{ inputs.min_age_days }}
+          MAX_DELETE: ${{ inputs.max_delete }}
+        with:
+          script: |
+            const owner = process.env.OWNER;
+            const dryRun = String(process.env.DRY_RUN).toLowerCase() === "true";
+            const keepRecent = Number.parseInt(process.env.KEEP_RECENT, 10);
+            const minAgeDays = Number.parseInt(process.env.MIN_AGE_DAYS, 10);
+            const maxDelete = Number.parseInt(process.env.MAX_DELETE, 10);
+            const keepTags = new Set(
+              String(process.env.KEEP_TAGS || "")
+                .split(",")
+                .map((tag) => tag.trim())
+                .filter(Boolean)
+            );
+            const requested = String(process.env.PACKAGE || "both");
+            const packages =
+              requested === "both" ? ["raptor-os", "raptor-os-xfce"] : [requested];
+
+            if (!Number.isInteger(keepRecent) || keepRecent < 1 || keepRecent > 500) {
+              core.setFailed("keep_recent must be a whole number between 1 and 500.");
+              return;
+            }
+            if (!Number.isInteger(minAgeDays) || minAgeDays < 0 || minAgeDays > 365) {
+              core.setFailed("min_age_days must be a whole number between 0 and 365.");
+              return;
+            }
+            if (!Number.isInteger(maxDelete) || maxDelete < 1 || maxDelete > 5000) {
+              core.setFailed("max_delete must be a whole number between 1 and 5000.");
+              return;
+            }
+            if (!["both", "raptor-os", "raptor-os-xfce"].includes(requested)) {
+              core.setFailed(`Unknown package selection: ${requested}`);
+              return;
+            }
+
+            const cutoff = Date.now() - minAgeDays * 24 * 60 * 60 * 1000;
+
+            function tagsOf(version) {
+              const container = (version.metadata && version.metadata.container) || {};
+              return Array.isArray(container.tags) ? container.tags : [];
+            }
+
+            // A package can belong to a user or an organisation. Try the user
+            // endpoint first, then the org endpoint, and reuse whichever one
+            // answered for the delete calls.
+            async function listVersions(name) {
+              const versions = [];
+              let base = "";
+              for (let page = 1; page <= 100; page += 1) {
+                let response = null;
+                let lastError = null;
+                for (const prefix of ["users", "orgs"]) {
+                  const url = `/${prefix}/${encodeURIComponent(owner)}/packages/container/${encodeURIComponent(name)}/versions`;
+                  try {
+                    response = await github.request(`GET ${url}`, {
+                      per_page: 100,
+                      page,
+                      headers: { "X-GitHub-Api-Version": "2022-11-28" },
+                    });
+                    base = prefix;
+                    break;
+                  } catch (error) {
+                    lastError = error;
+                    if (error.status !== 404) throw error;
+                  }
+                }
+                if (!response) {
+                  throw new Error(
+                    `Could not list ${name} versions for ${owner}: ` +
+                      (lastError ? lastError.message : "no API endpoint answered")
+                  );
+                }
+                versions.push(...response.data);
+                if (response.data.length < 100) break;
+              }
+              return { versions, base };
+            }
+
+            for (const name of packages) {
+              core.info(`Package ${name}`);
+              core.info(`  keep newest: ${keepRecent} versions`);
+              core.info(`  always keep tags: ${[...keepTags].join(", ") || "(none)"}`);
+              core.info(`  keep versions newer than: ${minAgeDays} day(s)`);
+
+              const { versions, base } = await listVersions(name);
+              if (versions.length === 0) {
+                core.info(`  no versions found; nothing to prune.`);
+                continue;
+              }
+              versions.sort(
+                (left, right) => Date.parse(right.created_at) - Date.parse(left.created_at)
+              );
+
+              const keepIds = new Set();
+              versions.slice(0, keepRecent).forEach((version) => keepIds.add(version.id));
+              let protectedCount = 0;
+              for (const version of versions) {
+                if (version.id === undefined) continue;
+                const tags = tagsOf(version);
+                const tagged = tags.some((tag) => keepTags.has(tag));
+                if (tagged) protectedCount += 1;
+                if (keepIds.has(version.id)) continue;
+                if (tagged) {
+                  keepIds.add(version.id);
+                  continue;
+                }
+                const created = Date.parse(version.created_at);
+                if (Number.isFinite(created) && created > cutoff) {
+                  keepIds.add(version.id);
+                }
+              }
+
+              const deletable = versions.filter((version) => !keepIds.has(version.id));
+              core.info(
+                `  ${versions.length} version(s): ${keepIds.size} kept ` +
+                  `(${protectedCount} tagged), ${deletable.length} to delete.`
+              );
+
+              if (deletable.length === 0) {
+                core.info("  already pruned.");
+                continue;
+              }
+
+              let deleted = 0;
+              let failed = 0;
+              for (const version of deletable) {
+                if (deleted >= maxDelete) {
+                  core.warning(
+                    `Stopped at max_delete=${maxDelete}; run the job again to remove the rest.`
+                  );
+                  break;
+                }
+                const tags = tagsOf(version);
+                const label = `${name} ${version.id} ${version.created_at} [${
+                  tags.join(", ") || "untagged"
+                }]`;
+                if (dryRun) {
+                  core.info(`  would delete ${label}`);
+                  continue;
+                }
+                try {
+                  await github.request(
+                    `DELETE /${base}/${encodeURIComponent(owner)}/packages/container/` +
+                      `${encodeURIComponent(name)}/versions/${version.id}`,
+                    { headers: { "X-GitHub-Api-Version": "2022-11-28" } }
+                  );
+                  deleted += 1;
+                  core.info(`  deleted ${label}`);
+                } catch (error) {
+                  failed += 1;
+                  core.warning(`  could not delete ${label}: ${error.message}`);
+                  if (error.status === 401 || error.status === 403) {
+                    core.warning(
+                      "Stopping: the job token cannot delete this package. Check that the " +
+                        "package is linked to this repository and that Actions has packages: write."
+                    );
+                    break;
+                  }
+                }
+                // Stay well inside the API rate limit on a large cleanup.
+                await new Promise((resolve) => setTimeout(resolve, 100));
+              }
+
+              if (dryRun) {
+                core.info(
+                  `Dry run: ${deletable.length} version(s) would be deleted. ` +
+                    "Run again with dry_run disabled to delete them."
+                );
+              } else {
+                core.info(`  deleted ${deleted}, failed ${failed}.`);
+                const remaining = await listVersions(name);
+                core.info(`  ${remaining.versions.length} version(s) remain.`);
+              }
+            }
