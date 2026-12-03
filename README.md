@@ -39,7 +39,7 @@ Raptor OS is an atomic image. Applications are baked into the image at build tim
 
 #### Raptor Shroudly specifically
 
-- **Raptor Shroudly is a ported version of upstream Shroudly**, ported and updated for compatibility by Cerberus. The **upstream Shroudly Electron application** is the functional core (engine + UI), sourced from the pinned submodule and credited; Raptor keeps upstream intact and applies its own changes (the footer credit, the Advanced-engine build, and game-UDP handling) as a patch at build time. Its packaged Electron payload is included in the image and verified by the build.
+- **Raptor Shroudly is a ported version of upstream Shroudly**, ported and updated for compatibility by Me. The **upstream Shroudly Electron application** is the functional core (engine + UI), sourced from the pinned submodule and credited; Raptor keeps upstream intact and applies its own changes (the footer credit, the Advanced-engine build, and game-UDP handling) as a patch at build time. Its packaged Electron payload is included in the image and verified by the build.
 - The **Rust/Slint dashboard** (`files/scripts/shroudly-raptor/crates/shroudly-raptor`) is the future native Raptor layer. It does not yet perform network routing; it is intentionally separate from the upstream project.
 
 This separation is deliberate, not accidental duplication.
