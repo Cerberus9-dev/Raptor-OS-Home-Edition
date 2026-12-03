@@ -1792,14 +1792,26 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             ui.set_player_state_label("Select a track and playlist".into());
             return;
         }
-        if let (Some(track), Some(playlist)) = (
+        let added = if let (Some(track), Some(playlist)) = (
             tracks.iter().find(|track| Some(track.id) == selected_id),
             playlists.get(playlist_index as usize),
         ) {
             match db_lock.add_track_to_playlist(playlist.id, track.id) {
-                Ok(()) => ui.set_player_state_label(format!("Added {} to {}", track.title, playlist.name).into()),
-                Err(error) => ui.set_player_state_label(format!("Could not add this track: {error}").into()),
+                Ok(()) => Some((track.title.clone(), playlist.name.clone())),
+                Err(error) => {
+                    ui.set_player_state_label(format!("Could not add this track: {error}").into());
+                    None
+                }
             }
+        } else {
+            None
+        };
+        // Drop the connection lock before rebuilding the sidebar: the refresh
+        // reads the same database and would deadlock while this handler holds it.
+        drop(db_lock);
+        if let Some((title, name)) = added {
+            refresh_playlist_list(&ui, &db_for_playlist_add);
+            ui.set_player_state_label(format!("Added {title} to {name}").into());
         }
     });
 
@@ -4467,18 +4479,34 @@ fn refine_online_results(
     if needle.is_empty() {
         return tracks;
     }
-    let tokens = needle.split_whitespace().collect::<Vec<_>>();
+    // Punctuation is not part of a title or artist name for matching. Treat
+    // "R&B" and "r b" the same, and if a scoped multi-word query is too narrow
+    // for every token, keep the scoped rows that match any token instead of
+    // returning an empty list.
+    let tokens = needle
+        .split(|character: char| !character.is_alphanumeric())
+        .filter(|token| !token.is_empty())
+        .collect::<Vec<_>>();
     let mut refined = tracks;
     if scope != SearchScope::All {
-        refined.retain(|track| {
-            let field = match scope {
-                SearchScope::Artist => track.artists.join(" ").to_lowercase(),
-                SearchScope::Album => track.album.as_deref().unwrap_or("").to_lowercase(),
-                SearchScope::Title => track.title.to_lowercase(),
-                SearchScope::All => String::new(),
-            };
+        let field_for = |track: &UnifiedTrack| match scope {
+            SearchScope::Artist => track.artists.join(" ").to_lowercase(),
+            SearchScope::Album => track.album.as_deref().unwrap_or("").to_lowercase(),
+            SearchScope::Title => track.title.to_lowercase(),
+            SearchScope::All => String::new(),
+        };
+        let all_matches = refined.iter().filter(|track| {
+            let field = field_for(track);
             tokens.iter().all(|token| field.contains(token))
-        });
+        }).cloned().collect::<Vec<_>>();
+        refined = if all_matches.is_empty() && tokens.len() > 1 {
+            refined.iter().filter(|track| {
+                let field = field_for(track);
+                tokens.iter().any(|token| field.contains(token))
+            }).cloned().collect()
+        } else {
+            all_matches
+        };
     }
     refined.sort_by(|left, right| {
         search_relevance_score(right, &needle)
@@ -5560,10 +5588,13 @@ fn refresh_home_sections_inner(ui: &MainWindow, db: &Arc<Mutex<LibraryDatabase>>
     let recommended = home_recommended_tracks(db);
     let recent_rows = unified_tracks_to_slint(&recent);
     let recommended_rows = unified_tracks_to_slint(&recommended);
+    let playlist_counts = db.lock().ok()
+        .and_then(|db_lock| db_lock.get_playlist_track_counts().ok())
+        .unwrap_or_default();
     let recent_playlist_rows = recent_playlists(db).into_iter().map(|playlist| PlaylistData {
         id: playlist.id.to_string().into(),
         name: playlist.name.into(),
-        track_count: playlist_track_count(db, playlist.id),
+        track_count: playlist_counts.get(&playlist.id).copied().unwrap_or(0) as i32,
     }).collect::<Vec<_>>();
     ui.set_recent_track_list(slint::ModelRc::new(slint::VecModel::from(recent_rows)));
     ui.set_recommended_track_list(slint::ModelRc::new(slint::VecModel::from(recommended_rows)));
@@ -5641,25 +5672,14 @@ fn refresh_track_list(ui: &MainWindow, db: &Arc<Mutex<LibraryDatabase>>) {
     ui.set_track_list(slint::ModelRc::new(slint::VecModel::from(tracks_to_slint(&initial_tracks))));
 }
 
-fn playlist_track_count(db: &Arc<Mutex<LibraryDatabase>>, playlist_id: Uuid) -> i32 {
-    db.lock().ok()
-        .and_then(|db_lock| db_lock.get_playlist_tracks(playlist_id).ok())
-        .map(|tracks| tracks.len() as i32)
-        .unwrap_or(0)
-}
-
 fn refresh_playlist_list(ui: &MainWindow, db: &Arc<Mutex<LibraryDatabase>>) {
     let db_lock = db.lock().unwrap();
     let playlists = db_lock.get_playlists().unwrap_or_default();
-    let rows = playlists.into_iter().map(|playlist| {
-        let track_count = db_lock.get_playlist_tracks(playlist.id)
-            .map(|tracks| tracks.len() as i32)
-            .unwrap_or(0);
-        PlaylistData {
-            id: playlist.id.to_string().into(),
-            name: playlist.name.into(),
-            track_count,
-        }
+    let counts = db_lock.get_playlist_track_counts().unwrap_or_default();
+    let rows = playlists.into_iter().map(|playlist| PlaylistData {
+        id: playlist.id.to_string().into(),
+        name: playlist.name.into(),
+        track_count: counts.get(&playlist.id).copied().unwrap_or(0) as i32,
     }).collect::<Vec<_>>();
     ui.set_playlist_list(slint::ModelRc::new(slint::VecModel::from(rows)));
 }

@@ -1,5 +1,6 @@
 use raptor_core::models::{AudioSourceKind, PlaybackAccess, PlaybackSource, PlaybackTarget, Track, UnifiedTrack};
 use rusqlite::{params, Connection, OptionalExtension};
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use uuid::Uuid;
 use thiserror::Error;
@@ -644,6 +645,21 @@ impl LibraryDatabase {
         )?;
         tx.commit()?;
         Ok(())
+    }
+
+    pub fn get_playlist_track_counts(&self) -> Result<HashMap<Uuid, usize>, LibraryError> {
+        let mut stmt = self.conn.prepare(
+            "SELECT playlist_id, COUNT(*) FROM playlist_tracks GROUP BY playlist_id"
+        )?;
+        let rows = stmt.query_map([], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?))
+        })?;
+        let mut counts = HashMap::new();
+        for row in rows {
+            let (id, count) = row?;
+            counts.insert(Uuid::parse_str(&id)?, count.max(0) as usize);
+        }
+        Ok(counts)
     }
 
     pub fn get_playlist_tracks(&self, playlist_id: Uuid) -> Result<Vec<Track>, LibraryError> {
