@@ -2,7 +2,7 @@
 
 **Current version:** v3.0.0
 
-Raptor OS is a Bazzite-based Linux distribution with KDE Plasma. It uses an atomic system image and includes tools for updates, hardware controls, local music, and task management.
+Raptor OS is a Bazzite-based Linux distribution I maintain, with KDE Plasma on an atomic image. It includes the tools I want on a desktop: updates, hardware controls, local music, and task management.
 
 
 > **Before installing:** Back up important files. Test Raptor OS in a virtual machine or on a separate drive first. Allow at least 50 GB for a dual-boot installation. The OCI image build and fresh-install ISO build are separate; use only an ISO and checksum published on the official release page.

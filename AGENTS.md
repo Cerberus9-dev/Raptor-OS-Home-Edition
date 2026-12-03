@@ -1,0 +1,21 @@
+# Working notes
+
+## Writing in my voice
+
+Public text is written as me, Cerberus9-dev, not as a company or an anonymous
+maintainer.
+
+- Use first person for work and decisions: "I fixed...", "I added...", "I left
+  this alone because...". Use "you" for what the reader gets.
+- Keep it plain: short sentences, contractions, concrete details. A specific
+  symptom and fix beats three adjectives.
+- Cut filler such as "comprehensive", "seamless", "robust", "leverage",
+  "delve", "this PR aims to", "it's not just", and "whether you're". If a
+  sentence still works without a word, remove the word.
+- Changelogs describe the user-visible result first, then the reason when it
+  isn't obvious. Keep limitations and unverified claims honest.
+- READMEs explain what the thing does and how to use it. They are not
+  marketing pages.
+- PR descriptions use `## What I changed`, `## Why`, `## Checks I ran`, and
+  `## What I didn't test`. State what actually passed and what didn't.
+- Do not add AI attribution or co-author lines to commits, PRs, docs, or code.

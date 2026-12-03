@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+Here's what I changed since v3.0.0. I'll fold this into the next release notes when it ships.
+
 ### Raptor Music
 - Songs actually play when you click them. YouTube results now go through the built-in player instead of a separate embedded window, queue rows play on the first click, and a search result stays playable even if saving it to the local library fails.
 - The song menu is a centered popup now, so it always fits on screen and no longer pushes the queue around. It has Play now, Play next, Add to queue, Start song radio, Find artist, Find album, Save to library and a Save to playlist list. Queue rows add Remove from queue.

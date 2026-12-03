@@ -2,8 +2,8 @@
 
 ## Unreleased
 
-Songs play again, the search box is back on screen, and the profile import
-screen now signs into your real services.
+I fixed playback, brought the search box back on screen, and made profile
+imports sign into your real services.
 
 Search covers Spotify, YouTube, SoundCloud, Bandcamp and Audius in one go,
 and mixes the results instead of letting one provider fill the whole list. A

@@ -1,24 +1,26 @@
-## What changed
+## What I changed
 
-Describe the user-visible or maintenance change. Name the affected app, service, or workflow.
+Say what I changed and which app, service, or workflow it touches. Name the user-visible result, not just the code.
 
 ## Why
 
-What issue or need does this address?
+What was broken, missing, or annoying? Link the issue or log if there is one.
 
-## Checks
+## Checks I ran
 
-List the checks run and link to their results. Mark anything still running or requiring a real-device test.
+List the commands and workflow runs that actually passed. Link the run. If something only ran locally, say so.
 
-## Review
+## What I didn't test
 
-- [ ] User-facing wording and code comments were checked for filler, repetition, promotional claims, and generic phrasing.
-- [ ] Technical comments explain behavior or constraints and were kept where useful.
-- [ ] README, changelog, version references, and feature descriptions match the implementation.
-- [ ] No stale instructions, obsolete markers, placeholders, or unsupported claims remain.
+Be specific about hardware, sign-in flows, or edge cases I couldn't exercise. Write "none" only if that's true.
 
-Write for someone who uses or maintains Raptor OS. Avoid padded intros, repeated claims, vague marketing language, and lists that restate the same point. Do not describe planned work as shipped or report checks as passed unless the results confirm it.
+## Notes
 
-## Limitations
+Anything a reviewer should know before merging. Remove this section if there's nothing.
 
-List known gaps or compatibility concerns. Remove this section if there are none.
+<!--
+Write this as me, not as a release-note generator. First person, plain English,
+short sentences, contractions are fine. Cut "comprehensive", "seamless",
+"robust", "leverage", "this PR aims to", and similar filler. Keep technical
+details and limitations honest. No AI attribution.
+-->
