@@ -9,6 +9,7 @@ mod embedded_player;
 mod web_signin;
 mod ytmusic;
 mod local_artwork;
+mod search_text;
 
 fn refresh_provider_tokens_if_needed(
     provider: provider_auth::OAuthProvider,
@@ -697,6 +698,19 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         ui.set_volume(saved_volume);
         player.set_balance(saved_balance);
         ui.set_balance(saved_balance);
+        for (band, key) in [("bass", "player_tone_bass"), ("mid", "player_tone_mid"), ("treble", "player_tone_treble")] {
+            let gain = db_lock.get_state_value(key).ok().flatten()
+                .and_then(|value| value.parse::<f32>().ok())
+                .filter(|value| value.is_finite())
+                .unwrap_or(0.0)
+                .clamp(-12.0, 12.0);
+            player.set_tone_band(band, gain);
+            match band {
+                "bass" => ui.set_tone_bass(gain),
+                "mid" => ui.set_tone_mid(gain),
+                _ => ui.set_tone_treble(gain),
+            }
+        }
     }
     let discord_connection: Arc<Mutex<Option<DiscordConnection>>> = Arc::new(Mutex::new(None));
     let visible_track_ids = Arc::new(Mutex::new(
@@ -1175,27 +1189,16 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         // should find the same local rows. If every token is required and the
         // result is empty, fall back to any-token matching so a two-word query
         // still finds a title that only carries one of the words.
-        let tokens = query.to_lowercase()
-            .split(|character: char| !character.is_alphanumeric())
-            .filter(|token| !token.is_empty())
-            .map(str::to_string)
-            .collect::<Vec<_>>();
+        let tokens = search_text::tokens(&query);
         let matching = |require_all: bool| {
             all_tracks.iter().filter(|track| {
-                if tokens.is_empty() {
-                    return true;
-                }
                 let haystack = format!(
                     "{} {} {}",
                     track.title,
                     track.artist,
                     track.album.as_deref().unwrap_or("")
                 ).to_lowercase();
-                if require_all {
-                    tokens.iter().all(|token| haystack.contains(token))
-                } else {
-                    tokens.iter().any(|token| haystack.contains(token))
-                }
+                search_text::matches(&haystack, &tokens, require_all)
             }).cloned().collect::<Vec<_>>()
         };
         let mut filtered = matching(true);
@@ -1310,7 +1313,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             // bury the rest: a mainstream hit, a SoundCloud upload, a
             // Bandcamp release and an Audius track sit side by side instead
             // of one provider's first fifty rows filling the whole list.
-            let tracks = refine_online_results(
+            let mut tracks = refine_online_results(
                 merge_provider_tracks(vec![
                     spotify_tracks,
                     soundcloud_tracks,
@@ -1321,6 +1324,20 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 &query_for_thread,
                 query_scope,
             );
+            // Providers see the raw query. If that returned nothing at all,
+            // retry once with punctuation reduced to spaces; the result still
+            // goes through the same scope filter and ranking.
+            let mut broadened = false;
+            if tracks.is_empty() {
+                let fallback_query = search_text::normalized_query(&query_for_thread);
+                if !fallback_query.is_empty() && fallback_query != query_for_thread.trim().to_lowercase() {
+                    let fallback = fallback_provider_tracks(&fallback_query, &sort_method);
+                    if !fallback.is_empty() {
+                        tracks = refine_online_results(fallback, &fallback_query, query_scope);
+                        broadened = !tracks.is_empty();
+                    }
+                }
+            }
             let count = tracks.len();
             // Cached covers render immediately. Fill in the rest in the
             // background and refresh the list without delaying search.
@@ -1372,6 +1389,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             *online_collections.lock().unwrap() = collections.clone();
             *online_artists.lock().unwrap() = artists.clone();
             let mut status = format!("{count} tracks · {artist_count} artists · {collection_count} albums and playlists");
+            if broadened {
+                status.push_str(" · broader punctuation match");
+            }
             if derived_album_count > 0 || derived_artist_count > 0 {
                 status.push_str(&format!(
                     " · {derived_album_count} albums and {derived_artist_count} artists from these results"
@@ -2388,6 +2408,23 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         player_for_balance.set_balance(balance);
         if let Ok(db_lock) = db_for_balance.lock() {
             let _ = db_lock.set_state_value("player_balance", &format!("{balance:.3}"));
+        }
+    });
+
+    let player_for_tone = Arc::clone(&player);
+    let db_for_tone = Arc::clone(&db);
+    ui.on_tone_changed(move |band, value| {
+        let value = (value as f32).clamp(-12.0, 12.0);
+        let band = band.as_str();
+        player_for_tone.set_tone_band(band, value);
+        let key = match band {
+            "bass" => "player_tone_bass",
+            "mid" => "player_tone_mid",
+            "treble" => "player_tone_treble",
+            _ => return,
+        };
+        if let Ok(db_lock) = db_for_tone.lock() {
+            let _ = db_lock.set_state_value(key, &format!("{value:.3}"));
         }
     });
 
@@ -4570,10 +4607,7 @@ fn refine_online_results(
     // "R&B" and "r b" the same, and if a scoped multi-word query is too narrow
     // for every token, keep the scoped rows that match any token instead of
     // returning an empty list.
-    let tokens = needle
-        .split(|character: char| !character.is_alphanumeric())
-        .filter(|token| !token.is_empty())
-        .collect::<Vec<_>>();
+    let tokens = search_text::tokens(&needle);
     let mut refined = tracks;
     if scope != SearchScope::All {
         let field_for = |track: &UnifiedTrack| match scope {
@@ -4584,12 +4618,12 @@ fn refine_online_results(
         };
         let all_matches = refined.iter().filter(|track| {
             let field = field_for(track);
-            tokens.iter().all(|token| field.contains(token))
+            search_text::matches(&field, &tokens, true)
         }).cloned().collect::<Vec<_>>();
         refined = if all_matches.is_empty() && tokens.len() > 1 {
             refined.iter().filter(|track| {
                 let field = field_for(track);
-                tokens.iter().any(|token| field.contains(token))
+                search_text::matches(&field, &tokens, false)
             }).cloned().collect()
         } else {
             all_matches
@@ -4643,6 +4677,41 @@ fn merge_provider_tracks(lists: Vec<Vec<UnifiedTrack>>) -> Vec<UnifiedTrack> {
         }
     }
     merged
+}
+
+/// A second, smaller provider pass for searches that only failed because the
+/// query contained punctuation. It runs only when the normal pass is empty,
+/// so a working query never pays for a duplicate network round.
+fn fallback_provider_tracks(query: &str, sort_method: &str) -> Vec<UnifiedTrack> {
+    let q = query.to_string();
+    let sort = sort_method.to_string();
+    let spotify = {
+        let query = q.clone();
+        std::thread::spawn(move || search_spotify_tracks(&query))
+    };
+    let youtube = {
+        let query = q.clone();
+        std::thread::spawn(move || search_youtube_tracks(&query))
+    };
+    let bandcamp = {
+        let query = q.clone();
+        std::thread::spawn(move || search_bandcamp_tracks(&query))
+    };
+    let soundcloud = {
+        let query = q.clone();
+        std::thread::spawn(move || search_soundcloud_tracks(&query))
+    };
+    let audius = std::thread::spawn(move || search_audius_tracks(&q, &sort));
+
+    let spotify = spotify.join().ok().and_then(Result::ok).unwrap_or_default();
+    let youtube = youtube.join().ok().and_then(Result::ok).unwrap_or_default();
+    let bandcamp = bandcamp.join().ok().and_then(Result::ok).unwrap_or_default();
+    let soundcloud = soundcloud.join().ok().and_then(Result::ok).unwrap_or_default();
+    let audius = audius.join().ok().and_then(Result::ok).unwrap_or_default()
+        .into_iter()
+        .map(|track| raptor_library::normalize_legacy_track(&track))
+        .collect::<Vec<_>>();
+    merge_provider_tracks(vec![spotify, soundcloud, youtube, audius, bandcamp])
 }
 
 fn search_audius_tracks(query: &str, sort_method: &str) -> Result<Vec<Track>, String> {
