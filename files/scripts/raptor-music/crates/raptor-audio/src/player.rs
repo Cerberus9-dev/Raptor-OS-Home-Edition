@@ -5,7 +5,7 @@ use crate::resample::LinearResampler;
 use crate::channel::convert_channels;
 use crossbeam_channel::{unbounded, Receiver, Sender, TryRecvError};
 use std::sync::{Arc, Mutex};
-use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 use std::thread;
 use std::io::{Read, Write};
 use std::time::Duration;
@@ -327,6 +327,35 @@ pub struct AudioPlayer {
     state: Arc<Mutex<PlayerState>>,
     position_secs: Arc<Mutex<u64>>,
     duration_secs: Arc<Mutex<Option<u64>>>,
+    // Gain and balance are read by the audio worker while it feeds the output
+    // ring buffer, so changing them never restarts the track.
+    volume: Arc<AtomicU32>,
+    balance: Arc<AtomicU32>,
+}
+
+/// Apply gain and stereo balance to interleaved samples. A negative balance
+/// attenuates the right channel, a positive one attenuates the left, and the
+/// centre keeps both untouched. Samples are clipped because a boost above
+/// unity must never wrap around in the output device.
+fn apply_output_gain(samples: &mut [f32], channels: usize, gain: f32, balance: f32) {
+    let gain = if gain.is_finite() { gain.clamp(0.0, 1.5) } else { 1.0 };
+    let balance = if balance.is_finite() { balance.clamp(-1.0, 1.0) } else { 0.0 };
+    if (gain - 1.0).abs() <= f32::EPSILON && balance.abs() <= f32::EPSILON {
+        return;
+    }
+    let channels = channels.max(1);
+    for (index, sample) in samples.iter_mut().enumerate() {
+        let channel = index % channels;
+        let mut scale = gain;
+        if channels >= 2 {
+            if channel == 0 && balance > 0.0 {
+                scale *= 1.0 - balance;
+            } else if channel == 1 && balance < 0.0 {
+                scale *= 1.0 + balance;
+            }
+        }
+        *sample = (*sample * scale).clamp(-1.0, 1.0);
+    }
 }
 
 impl AudioPlayer {
@@ -336,16 +365,39 @@ impl AudioPlayer {
         let state = Arc::new(Mutex::new(PlayerState::Idle));
         let position_secs = Arc::new(Mutex::new(0));
         let duration_secs = Arc::new(Mutex::new(None));
+        let volume = Arc::new(AtomicU32::new(1.0f32.to_bits()));
+        let balance = Arc::new(AtomicU32::new(0.0f32.to_bits()));
 
         let state_clone = Arc::clone(&state);
         let pos_clone = Arc::clone(&position_secs);
         let duration_clone = Arc::clone(&duration_secs);
+        let volume_clone = Arc::clone(&volume);
+        let balance_clone = Arc::clone(&balance);
 
         thread::spawn(move || {
-            Self::audio_worker_loop(command_rx, event_tx, state_clone, pos_clone, duration_clone);
+            Self::audio_worker_loop(
+                command_rx, event_tx, state_clone, pos_clone, duration_clone,
+                volume_clone, balance_clone,
+            );
         });
 
-        Self { command_tx, event_rx, state, position_secs, duration_secs }
+        Self { command_tx, event_rx, state, position_secs, duration_secs, volume, balance }
+    }
+
+    /// Set output gain. 1.0 is unity; values above it are a deliberate boost
+    /// and are clamped again when samples are written to the output.
+    pub fn set_volume(&self, volume: f32) {
+        if volume.is_finite() {
+            self.volume.store(volume.clamp(0.0, 1.5).to_bits(), Ordering::Relaxed);
+        }
+    }
+
+    /// Set stereo balance from -1.0 (left only) through 0.0 (centre) to
+    /// 1.0 (right only).
+    pub fn set_balance(&self, balance: f32) {
+        if balance.is_finite() {
+            self.balance.store(balance.clamp(-1.0, 1.0).to_bits(), Ordering::Relaxed);
+        }
     }
 
     pub fn play(&self, source: PlaybackSource, track_id: Uuid, queue_entry_id: Uuid, session_token: Uuid) -> Result<(), String> {
@@ -399,6 +451,8 @@ impl AudioPlayer {
         state: Arc<Mutex<PlayerState>>,
         position_secs: Arc<Mutex<u64>>,
         duration_secs: Arc<Mutex<Option<u64>>>,
+        volume: Arc<AtomicU32>,
+        balance: Arc<AtomicU32>,
     ) {
         let host = cpal::default_host();
         let is_paused_shared = Arc::new(AtomicBool::new(false));
@@ -937,6 +991,9 @@ impl AudioPlayer {
                                     break 'play_session;
                                 }
 
+                                let gain = f32::from_bits(volume.load(Ordering::Relaxed));
+                                let balance_value = f32::from_bits(balance.load(Ordering::Relaxed));
+                                apply_output_gain(&mut mapped, target_channels, gain, balance_value);
                                 let frame_size = target_channels;
                                 let aligned_len = (mapped.len() / frame_size) * frame_size;
                                 let final_chunk = &mapped[..aligned_len];
@@ -1019,6 +1076,9 @@ impl AudioPlayer {
                                 let mut mapped_flush = Vec::new();
                                 match convert_channels(&flushed, decoder_channels, target_channels, &mut mapped_flush) {
                                     Ok(()) => {
+                                        let gain = f32::from_bits(volume.load(Ordering::Relaxed));
+                                        let balance_value = f32::from_bits(balance.load(Ordering::Relaxed));
+                                        apply_output_gain(&mut mapped_flush, target_channels, gain, balance_value);
                                         let frame_size = target_channels;
                                         let aligned_len = (mapped_flush.len() / frame_size) * frame_size;
                                         let final_flush_chunk = &mapped_flush[..aligned_len];
@@ -1243,5 +1303,29 @@ mod tests {
 
         let events = player.poll_events();
         assert!(!events.is_empty() || player.get_state() == PlayerState::Error);
+    }
+
+    #[test]
+    fn balance_attenuates_one_channel_without_changing_the_other() {
+        let mut left_only = [1.0, 1.0, -1.0, -1.0];
+        apply_output_gain(&mut left_only, 2, 1.0, -1.0);
+        assert_eq!(left_only, [1.0, 0.0, -1.0, 0.0]);
+
+        let mut right_only = [1.0, 1.0, -1.0, -1.0];
+        apply_output_gain(&mut right_only, 2, 1.0, 1.0);
+        assert_eq!(right_only, [0.0, 1.0, 0.0, -1.0]);
+    }
+
+    #[test]
+    fn output_gain_clips_boost_and_ignores_non_finite_values() {
+        let mut boosted = [0.9, -0.9, f32::NAN];
+        apply_output_gain(&mut boosted, 1, 1.5, 0.0);
+        assert_eq!(boosted[0], 1.0);
+        assert_eq!(boosted[1], -1.0);
+        assert!(boosted[2].is_nan());
+
+        let mut muted = [0.5, -0.5];
+        apply_output_gain(&mut muted, 2, f32::NAN, f32::NAN);
+        assert_eq!(muted, [0.5, -0.5]);
     }
 }

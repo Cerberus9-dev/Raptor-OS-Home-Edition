@@ -3,7 +3,7 @@ set -e
 
 # =============================================================================
 # Raptor OS — Update Manager
-# GTK4/Adwaita GUI: check for updates, show changelog, update + reboot
+# GTK4/Adwaita GUI: check for updates, show update history, update + reboot
 # =============================================================================
 
 # ── Polkit policy ─────────────────────────────────────────────────────────────
@@ -598,8 +598,6 @@ from gi.repository import Gtk, Adw, GLib
 
 import subprocess
 import threading
-import ssl
-import urllib.request
 import sys
 import re
 import json
@@ -610,9 +608,6 @@ import os
 import shutil
 import time
 
-CHANGELOG_URL         = "https://raw.githubusercontent.com/Cerberus9-dev/Raptor-OS-Home-Edition/refs/heads/main/changelog.md"
-CHANGELOG_CACHE       = os.path.expanduser("~/.cache/raptor-update/changelog.md")
-CHANGELOG_MAX_BYTES   = 256 * 1024  # never dump an unbounded file into the changelog view
 UPDATE_HELPER         = "/usr/lib/raptor/update-helper"
 FLATPAK_UPDATE_HELPER = "/usr/lib/raptor/flatpak-update-helper"
 REBOOT_HELPER         = "/usr/lib/raptor/reboot-helper"
@@ -802,36 +797,64 @@ def write_seen_whats_new(payload):
             pass
 
 
-def extract_changelog_section(text, version=""):
-    """Return the changelog `## ` section for a version, else the newest one."""
-    if not isinstance(text, str) or not text.strip():
-        return ""
-    lines = text.replace("\r\n", "\n").split("\n")
-    while lines and (not lines[0].strip() or lines[0].startswith("(")):
-        lines.pop(0)
-    sections = []
-    current = []
-    for line in lines:
-        if line.startswith("## "):
-            if current:
-                sections.append("\n".join(current).strip())
-            current = [line]
-        elif current:
-            current.append(line)
-    if current:
-        sections.append("\n".join(current).strip())
-    if not sections:
-        return "\n".join(lines).strip()[:8000]
-    needle = (version or "").strip().lower().lstrip("v")
-    if needle:
-        for section in sections:
-            heading = section.split("\n", 1)[0].lower()
-            if needle in heading:
-                return section[:8000]
-    return sections[0][:8000]
+HISTORY_HEADER_RE = re.compile(r"^=== (.+?) · (.+?) ===$")
 
 
-def format_staged_whats_new(payload, changelog=""):
+def read_update_history():
+    """Read the local update log, newest content last.
+
+    Returns (text, error). A missing log is not an error; it is an empty
+    history. The read is bounded to the same window the writer keeps.
+    """
+    try:
+        with open(UPDATE_HISTORY_FILE, "rb") as history:
+            history.seek(max(0, os.path.getsize(UPDATE_HISTORY_FILE) - UPDATE_HISTORY_MAX_BYTES))
+            text = history.read(UPDATE_HISTORY_MAX_BYTES).decode("utf-8", errors="replace")
+        return text, None
+    except FileNotFoundError:
+        return "", None
+    except OSError as error:
+        return "", str(error)
+
+
+def parse_update_history_entries(text, limit=3):
+    """Return the most recent history entries, newest first.
+
+    The writer's format is a `=== timestamp · outcome ===` header followed by
+    free-form output. A size-truncated log can begin in the middle of an old
+    entry, so lines before the first header are ignored.
+    """
+    entries = []
+    current = None
+    for raw_line in (text or "").splitlines():
+        line = raw_line.rstrip()
+        match = HISTORY_HEADER_RE.match(line)
+        if match:
+            if current is not None:
+                entries.append(current)
+            current = {
+                "timestamp": match.group(1).strip(),
+                "outcome": match.group(2).strip(),
+                "details": [],
+            }
+        elif current is not None and line.strip():
+            current["details"].append(line.strip())
+    if current is not None:
+        entries.append(current)
+    return entries[-max(0, limit):][::-1] if limit else entries[::-1]
+
+
+def history_entry_summary(entry, max_chars=180):
+    """One readable line for the in-window history row."""
+    details = [line for line in entry.get("details", []) if line.strip()]
+    summary = " · ".join(details[:2]) if details else "No details recorded."
+    summary = " ".join(summary.split())
+    if len(summary) > max_chars:
+        summary = summary[: max_chars - 1].rstrip() + "…"
+    return summary
+
+
+def format_staged_whats_new(payload):
     """Render the one-time post-update popup text."""
     if not isinstance(payload, dict):
         return ""
@@ -859,9 +882,6 @@ def format_staged_whats_new(payload, changelog=""):
             lines.append(f"  … and {len(packages) - 200} more (see Update History).")
     else:
         lines.append("No package-level details were reported for this update.")
-    section = extract_changelog_section(changelog, payload.get("version", ""))
-    if section:
-        lines.extend(["", "Release notes:", section])
     return "\n".join(lines).strip()
 
 
@@ -884,51 +904,6 @@ def format_package_summary(payload):
         lines.append("Package changes:")
         lines.append(payload["summary"][:16000])
     return "\n".join(lines).strip()
-
-
-def fetch_changelog():
-    """Fetch the remote changelog over verified TLS. No insecure fallback.
-
-    A good fetch is cached under ~/.cache/raptor-update/ (capped in size) so
-    an offline launch still shows something, labelled with when it was
-    fetched. Nothing here raises — callers always get readable text.
-    """
-    try:
-        ctx = ssl.create_default_context()
-        req = urllib.request.Request(
-            CHANGELOG_URL,
-            headers={"User-Agent": "RaptorOS-UpdateManager/3"},
-        )
-        with urllib.request.urlopen(req, context=ctx, timeout=12) as r:
-            raw = r.read().decode("utf-8")
-            if raw.strip():
-                text = raw[:CHANGELOG_MAX_BYTES]
-                try:
-                    os.makedirs(os.path.dirname(CHANGELOG_CACHE), exist_ok=True)
-                    with open(CHANGELOG_CACHE, "w", encoding="utf-8") as cache:
-                        cache.write(text)
-                except OSError:
-                    pass  # cache is best-effort; the fresh text still shows
-                return text
-    except Exception:
-        pass
-    try:
-        if os.path.exists(CHANGELOG_CACHE):
-            with open(CHANGELOG_CACHE, encoding="utf-8") as cache:
-                cached = cache.read()
-            if cached.strip():
-                when = time.strftime(
-                    "%Y-%m-%d %H:%M",
-                    time.localtime(os.path.getmtime(CHANGELOG_CACHE)),
-                )
-                return f"(Offline — showing the changelog cached on {when}.)\n\n{cached}"
-    except OSError:
-        pass
-    return (
-        "Could not load changelog.\n\n"
-        "Check your internet connection or visit:\n"
-        "https://github.com/Cerberus9-dev/Raptor-OS-Home-Edition/blob/main/changelog.md"
-    )
 
 
 def _read_ostree_status():
@@ -1464,15 +1439,11 @@ class RaptorUpdateWindow(Adw.ApplicationWindow):
         # but their idle_add callbacks must not touch widgets after the
         # window is gone — every UI callback below checks this first.
         self._destroyed = False
-        # Cached so the post-update popup can use the changelog the window
-        # already fetched instead of issuing a second request.
-        self._changelog_text = ""
         self._staged_popup_shown = False
         self.connect("close-request", self._on_close_request)
         self._build_ui()
         self._validate_installation()
         threading.Thread(target=self._do_check,       daemon=True).start()
-        threading.Thread(target=self._load_changelog, daemon=True).start()
         threading.Thread(target=self._check_rollback_available, daemon=True).start()
         # Let the window present first; the popup itself never blocks startup.
         GLib.timeout_add(1200, self._startup_whats_new)
@@ -1584,29 +1555,36 @@ class RaptorUpdateWindow(Adw.ApplicationWindow):
         self.flatpak_row.add_suffix(self.flatpak_spinner)
         status_group.add(self.flatpak_row)
 
-        # Changelog
-        cl_group = Adw.PreferencesGroup(title="Changelog")
-        content.append(cl_group)
+        # Update History — the local record replaces the old remote changelog
+        # panel. It is built from history.log, so it works offline and does
+        # not send a request just to open the update manager.
+        self.history_group = Adw.PreferencesGroup(title="Update History")
+        self.history_group.set_description(
+            "Recent system and app updates recorded on this device. "
+            "The full output stays available in Update History.")
+        content.append(self.history_group)
 
-        cl_scroll = Gtk.ScrolledWindow()
-        cl_scroll.set_policy(Gtk.PolicyType.AUTOMATIC, Gtk.PolicyType.AUTOMATIC)
-        cl_scroll.set_min_content_height(180)
-        cl_scroll.set_vexpand(True)
-        cl_scroll.add_css_class("card")
+        self.history_empty_row = Adw.ActionRow(
+            title="No updates recorded yet",
+            subtitle="Completed and failed update runs will appear here.")
+        empty_icon = Gtk.Image.new_from_icon_name("document-open-recent-symbolic")
+        empty_icon.add_css_class("dim-label")
+        self.history_empty_row.add_prefix(empty_icon)
+        self.history_group.add(self.history_empty_row)
 
-        self.cl_view = Gtk.TextView()
-        self.cl_view.set_editable(False)
-        self.cl_view.set_cursor_visible(False)
-        self.cl_view.set_wrap_mode(Gtk.WrapMode.WORD_CHAR)
-        self.cl_view.set_margin_top(12)
-        self.cl_view.set_margin_bottom(12)
-        self.cl_view.set_margin_start(12)
-        self.cl_view.set_margin_end(12)
-        self.cl_view.add_css_class("monospace")
-        self.cl_buffer = self.cl_view.get_buffer()
-        self.cl_buffer.set_text("Loading changelog…")
-        cl_scroll.set_child(self.cl_view)
-        cl_group.add(cl_scroll)
+        self.history_view_row = Adw.ActionRow(
+            title="View full history",
+            subtitle="Open the complete local update log")
+        self.history_view_row.set_activatable(True)
+        self.history_view_row.connect(
+            "activated", lambda _row: self.on_update_history_clicked(None))
+        self.history_view_row.add_prefix(
+            Gtk.Image.new_from_icon_name("document-open-recent-symbolic"))
+        self.history_view_row.add_suffix(
+            Gtk.Image.new_from_icon_name("go-next-symbolic"))
+        self.history_group.add(self.history_view_row)
+        self.history_entry_rows = []
+        self._refresh_history_view()
 
         # Console — visible from the start so the update check shows its
         # live progress instead of looking hung while metadata refreshes.
@@ -1644,10 +1622,13 @@ class RaptorUpdateWindow(Adw.ApplicationWindow):
         btn_box.append(self.check_btn)
 
         # Lazily fetches the pending package/app diff only when opened, so
-        # the normal check stays fast. Enabled only when an update exists.
+        # the normal check stays fast. These stay clickable even with no saved
+        # record. The handlers show a clear empty state instead of leaving a
+        # greyed-out button that looks broken; a real record is picked up as
+        # soon as one is written.
         self.whats_new_btn = Gtk.Button(label="What's New")
         self.whats_new_btn.add_css_class("pill")
-        self.whats_new_btn.set_sensitive(os.path.isfile(WHATS_NEW_FILE))
+        self.whats_new_btn.set_sensitive(True)
         self.whats_new_btn.set_tooltip_text(
             "See the exact packages this update changes, or what your last update changed")
         self.whats_new_btn.connect("clicked", self.on_whats_new_clicked)
@@ -1655,7 +1636,7 @@ class RaptorUpdateWindow(Adw.ApplicationWindow):
 
         self.history_btn = Gtk.Button(label="Update History")
         self.history_btn.add_css_class("pill")
-        self.history_btn.set_sensitive(os.path.isfile(UPDATE_HISTORY_FILE))
+        self.history_btn.set_sensitive(True)
         self.history_btn.set_tooltip_text("View the exact output from completed updates")
         self.history_btn.connect("clicked", self.on_update_history_clicked)
         btn_box.append(self.history_btn)
@@ -1781,25 +1762,56 @@ class RaptorUpdateWindow(Adw.ApplicationWindow):
             self.rollback_btn.set_sensitive(True)
             self.update_btn.set_sensitive(self._ostree_has_update or self._flatpak_has_update)
 
-    # ── Changelog ─────────────────────────────────────────────────────────────
+    # ── Update History panel ─────────────────────────────────────────────────
 
-    def _load_changelog(self):
-        text = fetch_changelog()
-        GLib.idle_add(self._set_changelog, text)
-
-    def _set_changelog(self, text):
+    def _refresh_history_view(self):
+        """Rebuild the compact history rows from the local log."""
         if self._destroyed:
             return
-        self._changelog_text = text or ""
-        self.cl_buffer.set_text(text)
-        self.cl_view.scroll_to_iter(self.cl_buffer.get_start_iter(), 0, False, 0, 0)
+        for row in self.history_entry_rows:
+            self.history_group.remove(row)
+        self.history_entry_rows.clear()
+        # Re-add the empty and footer rows after the entries so the footer is
+        # always last, including on the first call during _build_ui().
+        for row in (self.history_empty_row, self.history_view_row):
+            try:
+                if row.get_parent() is not None:
+                    self.history_group.remove(row)
+            except AttributeError:
+                pass
+
+        text, error = read_update_history()
+        entries = parse_update_history_entries(text, limit=3) if not error else []
+        if error:
+            self.history_empty_row.set_title("Update history is unavailable")
+            self.history_empty_row.set_subtitle(f"Could not read the local log: {error}")
+        else:
+            self.history_empty_row.set_title("No updates recorded yet")
+            self.history_empty_row.set_subtitle(
+                "Completed and failed update runs will appear here.")
+
+        if not entries:
+            self.history_group.add(self.history_empty_row)
+        for entry in entries:
+            row = Adw.ActionRow(
+                title=entry["outcome"] or "Update",
+                subtitle=f"{entry['timestamp']} · {history_entry_summary(entry)}")
+            failed = any(
+                marker in entry["outcome"].lower()
+                for marker in ("fail", "error", "cancel", "rollback"))
+            icon = Gtk.Image.new_from_icon_name(
+                "dialog-warning-symbolic" if failed else "emblem-ok-symbolic")
+            icon.add_css_class("warning" if failed else "success")
+            row.add_prefix(icon)
+            self.history_group.add(row)
+            self.history_entry_rows.append(row)
+        self.history_group.add(self.history_view_row)
 
     # ── Update check ──────────────────────────────────────────────────────────
 
     def on_check_clicked(self, btn):
         self.check_btn.set_sensitive(False)
         self.update_btn.set_sensitive(False)
-        self.whats_new_btn.set_sensitive(False)
         self.check_spinner.start()
         self.flatpak_spinner.start()
         self._set_row_status(self.status_row, self.status_icon,
@@ -1836,6 +1848,7 @@ class RaptorUpdateWindow(Adw.ApplicationWindow):
     def _on_check_done(self, ostree_has, ostree_msg, fp_has, fp_msg):
         if self._destroyed:
             return
+        self._refresh_history_view()
         self._ostree_has_update  = ostree_has
         self._flatpak_has_update = fp_has
         any_update = ostree_has or fp_has
@@ -1893,7 +1906,7 @@ class RaptorUpdateWindow(Adw.ApplicationWindow):
             self.banner_icon.set_from_icon_name("emblem-ok-symbolic")
 
         self.update_btn.set_sensitive(any_update)
-        self.whats_new_btn.set_sensitive(any_update or os.path.isfile(WHATS_NEW_FILE))
+        self.whats_new_btn.set_sensitive(True)
         if self._reboot_pending:
             # An update is already staged and waiting for a reboot; the
             # button reboots instead of re-running the whole update.
@@ -1918,7 +1931,6 @@ class RaptorUpdateWindow(Adw.ApplicationWindow):
     def on_whats_new_clicked(self, btn):
         if self._update_running:
             return
-        self.whats_new_btn.set_sensitive(False)
         self.whats_new_btn.set_label("Loading details…")
         threading.Thread(target=self._load_whats_new, daemon=True).start()
 
@@ -1936,93 +1948,60 @@ class RaptorUpdateWindow(Adw.ApplicationWindow):
         # another; never risk showing the same popup on every launch.
         if not any(identity) or identity == read_seen_whats_new():
             return
-        changelog = self._changelog_text or fetch_changelog()
-        GLib.idle_add(self._present_staged_whats_new, payload, changelog)
+        GLib.idle_add(self._present_staged_whats_new, payload)
 
-    def _present_staged_whats_new(self, payload, changelog):
+    def _present_staged_whats_new(self, payload):
         if self._destroyed or self._update_running or self._staged_popup_shown:
             return False
-        text = format_staged_whats_new(payload, changelog)
+        text = format_staged_whats_new(payload)
         if not text:
             return False
         self._staged_popup_shown = True
-
-        view = Gtk.TextView()
-        view.set_editable(False)
-        view.set_cursor_visible(False)
-        view.set_wrap_mode(Gtk.WrapMode.WORD_CHAR)
-        view.set_margin_top(10)
-        view.set_margin_bottom(10)
-        view.set_margin_start(10)
-        view.set_margin_end(10)
-        view.add_css_class("monospace")
-        view.get_buffer().set_text(text)
-
-        scroller = Gtk.ScrolledWindow()
-        scroller.set_policy(Gtk.PolicyType.AUTOMATIC, Gtk.PolicyType.AUTOMATIC)
-        scroller.set_min_content_height(340)
-        scroller.set_min_content_width(560)
-        scroller.add_css_class("card")
-        scroller.set_child(view)
-
-        def mark_seen(dialog, _response):
-            write_seen_whats_new(payload)
-            dialog.close()
 
         body = (
             "Raptor OS was updated. This list is the exact package change "
             "recorded when the update was staged. It is also saved in Update History."
         )
-        try:
-            dialog = Adw.AlertDialog(
-                heading="What's new in this update",
-                body=body,
-            )
-            dialog.add_response("close", "Got it")
-            dialog.set_default_response("close")
-            dialog.set_extra_child(scroller)
-            dialog.connect("response", mark_seen)
-            dialog.present(self)
-        except (AttributeError, TypeError):
-            dialog = Adw.MessageDialog(
-                transient_for=self,
-                heading="What's new in this update",
-                body=body,
-            )
-            dialog.add_response("close", "Got it")
-            dialog.set_default_response("close")
-            if hasattr(dialog, "set_extra_child"):
-                dialog.set_extra_child(scroller)
-            dialog.connect("response", mark_seen)
-            dialog.present()
+        self._present_text_dialog(
+            "What's new in this update",
+            body,
+            text,
+            close_label="Got it",
+            on_close=lambda: write_seen_whats_new(payload),
+        )
         return False
 
     def _load_whats_new(self):
-        if self._ostree_has_update or self._flatpak_has_update:
-            text = gather_whats_new()
-            heading = "What's new in this update"
-            body = "These are the packages and apps waiting to be installed."
-        else:
-            payload = read_staged_whats_new()
-            if payload:
-                text = format_staged_whats_new(payload, self._changelog_text)
-                heading = "What changed in your last update"
-                body = "The exact packages recorded when your last system update was staged."
+        try:
+            if self._ostree_has_update or self._flatpak_has_update:
+                text = gather_whats_new()
+                heading = "What's new in this update"
+                body = "These are the packages and apps waiting to be installed."
             else:
-                text = ("No completed update record is available yet.\n\n"
-                        "Run Check Again first; this view fills in after an update is staged.")
-                heading = "What's new"
-                body = "No update details are available yet."
+                payload = read_staged_whats_new()
+                if payload:
+                    text = format_staged_whats_new(payload)
+                    heading = "What changed in your last update"
+                    body = "The exact packages recorded when your last system update was staged."
+                else:
+                    text = ("No completed update record is available yet.\n\n"
+                            "Run Check Again first; this view fills in after an update is staged.")
+                    heading = "What's new"
+                    body = "No update details are available yet."
+        except Exception as error:
+            text = f"Could not read update details: {error}"
+            heading = "What's new"
+            body = "The update details could not be read."
         GLib.idle_add(self._show_whats_new, text, heading, body)
 
     def _show_whats_new(self, text, heading, body):
         if self._destroyed:
             return
         self.whats_new_btn.set_label("What's New")
-        self.whats_new_btn.set_sensitive(
-            self._ostree_has_update or self._flatpak_has_update
-            or os.path.isfile(WHATS_NEW_FILE))
+        self.whats_new_btn.set_sensitive(True)
+        self._present_text_dialog(heading, body, text, close_label="Close")
 
+    def _text_view(self, text):
         view = Gtk.TextView()
         view.set_editable(False)
         view.set_cursor_visible(False)
@@ -2032,83 +2011,124 @@ class RaptorUpdateWindow(Adw.ApplicationWindow):
         view.set_margin_start(10)
         view.set_margin_end(10)
         view.add_css_class("monospace")
-        view.get_buffer().set_text(text)
+        view.get_buffer().set_text(text or "")
+        return view
 
+    def _text_scroller(self, text):
         scroller = Gtk.ScrolledWindow()
         scroller.set_policy(Gtk.PolicyType.AUTOMATIC, Gtk.PolicyType.AUTOMATIC)
         scroller.set_min_content_height(340)
         scroller.set_min_content_width(560)
         scroller.add_css_class("card")
-        scroller.set_child(view)
+        scroller.set_child(self._text_view(text))
+        return scroller
 
+    def _present_text_dialog(self, heading, body, text, close_label="Close",
+                             on_close=None):
+        """Present a readable text view with the available libadwaita API.
+
+        Adw.AlertDialog and the deprecated Adw.MessageDialog are tried in
+        order. A plain Gtk.Window is the final fallback, so a saved record is
+        never unreachable just because the installed libadwaita is older than
+        the preferred dialog object.
+        """
+        if self._destroyed:
+            return
+        scroller = self._text_scroller(text)
+
+        def finish(dialog, _response=None):
+            if on_close is not None:
+                try:
+                    on_close()
+                except Exception:
+                    pass
+            try:
+                dialog.close()
+            except Exception:
+                pass
+
+        # Preferred path: libadwaita 1.5+.
         try:
             dialog = Adw.AlertDialog(heading=heading, body=body)
-            dialog.add_response("close", "Close")
+            dialog.add_response("close", close_label)
             dialog.set_default_response("close")
             dialog.set_extra_child(scroller)
+            dialog.connect("response", finish)
             dialog.present(self)
+            return
         except (AttributeError, TypeError):
+            pass
+
+        # Older libadwaita: MessageDialog.
+        try:
             dialog = Adw.MessageDialog(
                 transient_for=self,
                 heading=heading,
                 body=body,
             )
-            dialog.add_response("close", "Close")
+            dialog.add_response("close", close_label)
             dialog.set_default_response("close")
             if hasattr(dialog, "set_extra_child"):
                 dialog.set_extra_child(scroller)
-            dialog.connect("response", lambda d, _r: d.close())
+            else:
+                # A very old libadwaita may support MessageDialog without
+                # extra children. Keep the content visible in the body rather
+                # than opening an empty dialog.
+                detail = text if len(text) <= 12000 else text[:12000] + "\n… truncated …"
+                dialog.set_body(f"{body}\n\n{detail}")
+            dialog.connect("response", finish)
             dialog.present()
+            return
+        except (AttributeError, TypeError):
+            pass
+
+        # Last resort: a normal GTK window, guaranteed to exist on GTK4.
+        try:
+            window = Gtk.Window(transient_for=self, modal=True, title=heading)
+            window.set_default_size(620, 440)
+            header = Gtk.HeaderBar()
+            window.set_titlebar(header)
+            box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
+            box.set_margin_top(12)
+            box.set_margin_bottom(12)
+            box.set_margin_start(12)
+            box.set_margin_end(12)
+            label = Gtk.Label(label=body, xalign=0, wrap=True)
+            label.add_css_class("dim-label")
+            box.append(label)
+            box.append(scroller)
+            close_btn = Gtk.Button(label=close_label)
+            close_btn.set_halign(Gtk.Align.END)
+
+            def close_fallback(*_args):
+                if on_close is not None:
+                    try:
+                        on_close()
+                    except Exception:
+                        pass
+                window.close()
+
+            close_btn.connect("clicked", close_fallback)
+            box.append(close_btn)
+            window.set_child(box)
+            window.present()
+        except Exception as error:
+            self._append_log(f"Could not open {heading}: {error}\n")
 
     def on_update_history_clicked(self, _btn):
-        try:
-            with open(UPDATE_HISTORY_FILE, "rb") as history:
-                history.seek(max(0, os.path.getsize(UPDATE_HISTORY_FILE) - UPDATE_HISTORY_MAX_BYTES))
-                text = history.read(UPDATE_HISTORY_MAX_BYTES).decode("utf-8", errors="replace")
-        except FileNotFoundError:
-            text = "No completed update history has been saved yet."
-        except OSError as error:
+        text, error = read_update_history()
+        if error:
             text = f"Could not read update history: {error}"
-
-        view = Gtk.TextView()
-        view.set_editable(False)
-        view.set_cursor_visible(False)
-        view.set_wrap_mode(Gtk.WrapMode.WORD_CHAR)
-        view.set_margin_top(10)
-        view.set_margin_bottom(10)
-        view.set_margin_start(10)
-        view.set_margin_end(10)
-        view.add_css_class("monospace")
-        view.get_buffer().set_text(text)
-
-        scroller = Gtk.ScrolledWindow()
-        scroller.set_policy(Gtk.PolicyType.AUTOMATIC, Gtk.PolicyType.AUTOMATIC)
-        scroller.set_min_content_height(340)
-        scroller.set_min_content_width(560)
-        scroller.add_css_class("card")
-        scroller.set_child(view)
-
-        try:
-            dialog = Adw.AlertDialog(
-                heading="Completed update history",
-                body="A local record of the packages and apps changed by completed updates.",
-            )
-            dialog.add_response("close", "Close")
-            dialog.set_default_response("close")
-            dialog.set_extra_child(scroller)
-            dialog.present(self)
-        except (AttributeError, TypeError):
-            dialog = Adw.MessageDialog(
-                transient_for=self,
-                heading="Completed update history",
-                body="A local record of the packages and apps changed by completed updates.",
-            )
-            dialog.add_response("close", "Close")
-            dialog.set_default_response("close")
-            if hasattr(dialog, "set_extra_child"):
-                dialog.set_extra_child(scroller)
-            dialog.connect("response", lambda d, _r: d.close())
-            dialog.present()
+        elif not text.strip():
+            text = ("No completed update history has been saved yet.\n\n"
+                    "After an update finishes or fails, its output is recorded here.")
+        self.history_btn.set_sensitive(True)
+        self._present_text_dialog(
+            "Completed update history",
+            "A local record of the packages and apps changed by completed updates.",
+            text,
+            close_label="Close",
+        )
 
     def _record_update_history(self, outcome, extra_text=""):
         details = self._update_log_capture
@@ -2119,6 +2139,7 @@ class RaptorUpdateWindow(Adw.ApplicationWindow):
             self._append_log(error + "\n")
         else:
             self.history_btn.set_sensitive(True)
+            self._refresh_history_view()
 
     # ── Update + reboot ───────────────────────────────────────────────────────
 
@@ -2178,7 +2199,6 @@ class RaptorUpdateWindow(Adw.ApplicationWindow):
         self._reboot_cancelled = False
         self.update_btn.set_sensitive(False)
         self.check_btn.set_sensitive(False)
-        self.whats_new_btn.set_sensitive(False)
         self.update_spinner.start()
         self.log_group.set_visible(True)
         self.log_buffer.set_text("")
@@ -2335,7 +2355,6 @@ class RaptorUpdateWindow(Adw.ApplicationWindow):
         self._set_status("Flatpak apps updated. No reboot required.",
                          "emblem-ok-symbolic", "success")
         self.subtitle.set_text("Apps updated successfully.")
-        self.on_update_history_clicked(None)
         self.update_btn.set_sensitive(False)
         self.check_btn.set_sensitive(True)
 
@@ -2365,7 +2384,6 @@ class RaptorUpdateWindow(Adw.ApplicationWindow):
         package_summary = format_package_summary(read_staged_whats_new())
         self._record_update_history("System update staged — reboot required", package_summary)
         self.whats_new_btn.set_sensitive(True)
-        self.on_update_history_clicked(None)
         self._set_status(
             "Update installed.",
             "emblem-ok-symbolic", "success")

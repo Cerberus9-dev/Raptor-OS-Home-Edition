@@ -21,6 +21,7 @@ use std::collections::HashSet;
 use std::fs::OpenOptions;
 use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -42,6 +43,9 @@ const SPOTIFY_LOGIN_URL: &str =
     "https://accounts.spotify.com/en/login?continue=https%3A%2F%2Fopen.spotify.com%2F";
 const YOUTUBE_MUSIC_URL: &str = "https://music.youtube.com/";
 const SPOTIFY_ACCOUNT_URL: &str = "https://api.spotify.com/v1/me";
+/// The helper prints exactly one marker line so GTK/WebKit diagnostics on
+/// stdout can never be mistaken for the session payload.
+const SIGNIN_RESULT_MARKER: &str = "RAPTOR_SIGNIN_RESULT=";
 
 /// The Spotify session the listener just signed in with.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -416,8 +420,8 @@ fn fetch_spotify_display_name(access_token: &str) -> Option<String> {
 /// Signs in to Spotify inside a Raptor Music window and returns the listener's
 /// web-player session. The token is never opened in the system browser and is
 /// never included in an error string.
-pub fn spotify_web_login() -> Result<SpotifyWebSession, String> {
-    let (body, _window, _webview) = run_login_window(
+fn spotify_web_login_in_process() -> Result<SpotifyWebSession, String> {
+    let (body, window, webview) = run_login_window(
         "Raptor Music · Spotify sign-in",
         520.0,
         760.0,
@@ -425,8 +429,78 @@ pub fn spotify_web_login() -> Result<SpotifyWebSession, String> {
         SPOTIFY_INITIALIZATION_SCRIPT,
         &["open.spotify.com"],
     )?;
-    let (access_token, expires_at_unix) = parse_spotify_token_payload(&body, now_unix())?;
+    let parsed = parse_spotify_token_payload(&body, now_unix());
+    // WebKitGTK can deadlock while a WebView is being destroyed. This helper
+    // process exits immediately after writing its result, so leaving the view
+    // alive is both safe and intentional.
+    std::mem::forget(window);
+    std::mem::forget(webview);
+    let (access_token, expires_at_unix) = parsed?;
     let display_name = fetch_spotify_display_name(&access_token);
+    Ok(SpotifyWebSession {
+        access_token,
+        expires_at_unix,
+        display_name,
+    })
+}
+
+/// Runs the provider window in a separate process. Creating a tao/wry window
+/// from the Slint application's worker thread fails with “the window handle
+/// kind is not supported”, and WebKitGTK is not safe to drive from that
+/// thread. A small child process owns its own main thread and exits as soon
+/// as it has the session, which also keeps a provider page crash from taking
+/// Raptor Music down with it.
+fn run_signin_helper(provider: &str) -> Result<serde_json::Value, String> {
+    let executable = std::env::current_exe()
+        .map_err(|error| format!("Could not locate the Raptor Music executable: {error}"))?;
+    let output = Command::new(executable)
+        .arg("--provider-signin")
+        .arg(provider)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .output()
+        .map_err(|error| format!("Could not start the provider sign-in window: {error}"))?;
+    if !output.status.success() {
+        let detail = String::from_utf8_lossy(&output.stderr)
+            .lines()
+            .map(str::trim)
+            .filter(|line| !line.is_empty())
+            .last()
+            .unwrap_or("the sign-in window closed without a result")
+            .chars()
+            .take(240)
+            .collect::<String>();
+        return Err(format!("Provider sign-in failed: {detail}"));
+    }
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let payload = stdout
+        .lines()
+        .filter_map(|line| line.strip_prefix(SIGNIN_RESULT_MARKER))
+        .last()
+        .ok_or_else(|| "The provider sign-in window did not return a session".to_string())?;
+    serde_json::from_str(payload)
+        .map_err(|_| "The provider sign-in window returned an unreadable session".to_string())
+}
+
+pub fn spotify_web_login() -> Result<SpotifyWebSession, String> {
+    let value = run_signin_helper("spotify")?;
+    if value.get("provider").and_then(serde_json::Value::as_str) != Some("spotify") {
+        return Err("The provider sign-in window returned an unexpected provider".into());
+    }
+    let access_token = value
+        .get("access_token")
+        .and_then(serde_json::Value::as_str)
+        .map(str::to_owned)
+        .ok_or_else(|| "Spotify did not return an account session".to_string())?;
+    let expires_at_unix = value
+        .get("expires_at_unix")
+        .and_then(serde_json::Value::as_u64)
+        .ok_or_else(|| "Spotify did not return a valid session lifetime".to_string())?;
+    let display_name = value
+        .get("display_name")
+        .and_then(serde_json::Value::as_str)
+        .and_then(safe_display_name);
     Ok(SpotifyWebSession {
         access_token,
         expires_at_unix,
@@ -617,8 +691,8 @@ fn write_youtube_cookie_file(rows: &[CookieRow]) -> Result<PathBuf, String> {
 
 /// Signs in to YouTube Music in a Raptor Music window and saves its account
 /// cookies for yt-dlp. No Google developer project or OAuth client is needed.
-pub fn youtube_music_web_login() -> Result<YouTubeMusicWebSession, String> {
-    let (body, _window, webview) = run_login_window(
+fn youtube_music_web_login_in_process() -> Result<YouTubeMusicWebSession, String> {
+    let (body, window, webview) = run_login_window(
         "Raptor Music · YouTube Music sign-in",
         1100.0,
         760.0,
@@ -626,45 +700,106 @@ pub fn youtube_music_web_login() -> Result<YouTubeMusicWebSession, String> {
         YOUTUBE_MUSIC_INITIALIZATION_SCRIPT,
         &["music.youtube.com", "www.youtube.com"],
     )?;
-    let message: serde_json::Value = serde_json::from_str(&body)
-        .map_err(|_| "YouTube Music returned an unreadable sign-in response".to_string())?;
-    if message.get("provider").and_then(serde_json::Value::as_str) != Some("ytmusic") {
-        return Err("YouTube Music returned an unexpected sign-in response".into());
+    let parsed = (|| -> Result<YouTubeMusicWebSession, String> {
+        let message: serde_json::Value = serde_json::from_str(&body)
+            .map_err(|_| "YouTube Music returned an unreadable sign-in response".to_string())?;
+        if message.get("provider").and_then(serde_json::Value::as_str) != Some("ytmusic") {
+            return Err("YouTube Music returned an unexpected sign-in response".into());
+        }
+        let account_name = message
+            .get("accountName")
+            .and_then(serde_json::Value::as_str)
+            .and_then(sanitize_account_name);
+
+        let cookies = webview
+            .cookies()
+            .map_err(|error| format!("Could not read the YouTube Music session cookies: {error}"))?;
+        let rows: Vec<CookieRow> = cookies
+            .iter()
+            .filter_map(|cookie| {
+                let domain = cookie.domain()?.to_string();
+                if !is_allowed_cookie_domain(&domain) {
+                    return None;
+                }
+                let name = cookie.name().to_string();
+                let value = cookie.value().to_string();
+                if !valid_cookie_name(&name) || !valid_cookie_value(&value) {
+                    return None;
+                }
+                Some(CookieRow {
+                    domain,
+                    path: cookie.path().unwrap_or("/").to_string(),
+                    secure: cookie.secure().unwrap_or(true),
+                    name,
+                    value,
+                })
+            })
+            .collect();
+        let cookie_file = write_youtube_cookie_file(&rows)?;
+        Ok(YouTubeMusicWebSession {
+            cookie_file,
+            account_name,
+        })
+    })();
+    std::mem::forget(window);
+    std::mem::forget(webview);
+    parsed
+}
+
+pub fn youtube_music_web_login() -> Result<YouTubeMusicWebSession, String> {
+    let value = run_signin_helper("ytmusic")?;
+    if value.get("provider").and_then(serde_json::Value::as_str) != Some("ytmusic") {
+        return Err("The provider sign-in window returned an unexpected provider".into());
     }
-    let account_name = message
-        .get("accountName")
+    let expected = youtube_cookie_file_path()?;
+    let cookie_file = value
+        .get("cookie_file")
+        .and_then(serde_json::Value::as_str)
+        .map(PathBuf::from)
+        .ok_or_else(|| "YouTube Music did not return a saved session".to_string())?;
+    if cookie_file != expected || !has_youtube_cookie_file(&expected) {
+        return Err("YouTube Music did not save a usable session".into());
+    }
+    let account_name = value
+        .get("account_name")
         .and_then(serde_json::Value::as_str)
         .and_then(sanitize_account_name);
-
-    let cookies = webview
-        .cookies()
-        .map_err(|error| format!("Could not read the YouTube Music session cookies: {error}"))?;
-    let rows: Vec<CookieRow> = cookies
-        .iter()
-        .filter_map(|cookie| {
-            let domain = cookie.domain()?.to_string();
-            if !is_allowed_cookie_domain(&domain) {
-                return None;
-            }
-            let name = cookie.name().to_string();
-            let value = cookie.value().to_string();
-            if !valid_cookie_name(&name) || !valid_cookie_value(&value) {
-                return None;
-            }
-            Some(CookieRow {
-                domain,
-                path: cookie.path().unwrap_or("/").to_string(),
-                secure: cookie.secure().unwrap_or(true),
-                name,
-                value,
-            })
-        })
-        .collect();
-    let cookie_file = write_youtube_cookie_file(&rows)?;
     Ok(YouTubeMusicWebSession {
         cookie_file,
         account_name,
     })
+}
+
+/// Child-process entry point used by the desktop app. It prints one marker
+/// line with the session and then exits, leaving GTK/WebKit teardown to the
+/// process exit. Secrets only travel over the child's stdout pipe.
+pub fn run_signin_cli(provider: &str) -> Result<(), String> {
+    let payload = match provider {
+        "spotify" => {
+            let session = spotify_web_login_in_process()?;
+            serde_json::json!({
+                "provider": "spotify",
+                "access_token": session.access_token,
+                "expires_at_unix": session.expires_at_unix,
+                "display_name": session.display_name,
+            })
+        }
+        "ytmusic" => {
+            let session = youtube_music_web_login_in_process()?;
+            serde_json::json!({
+                "provider": "ytmusic",
+                "cookie_file": session.cookie_file.to_string_lossy(),
+                "account_name": session.account_name,
+            })
+        }
+        _ => return Err("Unknown provider sign-in target".to_string()),
+    };
+    println!(
+        "{SIGNIN_RESULT_MARKER}{}",
+        serde_json::to_string(&payload)
+            .map_err(|_| "Could not encode the provider session".to_string())?
+    );
+    Ok(())
 }
 
 /// Removes the saved YouTube Music session. Kept here so the desktop layer has
