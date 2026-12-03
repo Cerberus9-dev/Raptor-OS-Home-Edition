@@ -238,7 +238,7 @@ jobs:
           test -s files/staging/raptor-shroudly-notice
           test -s files/staging/raptor-shroudly-app/resources/app.asar.unpacked/electron/tools/core/linux-x64/shroudly-core-adv
       - name: Upload shared Raptor app payloads
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: raptor-app-payloads
           path: files/staging/
