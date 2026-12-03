@@ -89,7 +89,7 @@ jobs:
           df -h
 
       - name: Cache Raptor Music workspace
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: files/scripts/raptor-music/target
           key: raptor-music-target-${{ runner.os }}-${{ hashFiles('files/scripts/raptor-music/Cargo.toml', 'files/scripts/raptor-music/crates/**/Cargo.toml') }}
