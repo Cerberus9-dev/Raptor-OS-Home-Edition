@@ -131,44 +131,66 @@ index 7742446..0098dba 100644
  
  #endif
 diff --git a/core/src/raw_linux.c b/core/src/raw_linux.c
-index a5d773d..651b96f 100644
+index a5d773d..3bd99a8 100644
 --- a/core/src/raw_linux.c
 +++ b/core/src/raw_linux.c
-@@ -193,7 +193,16 @@ static void iptables_udp_install(void) {
+@@ -186,16 +186,29 @@ static void iptables_udp_drain(int which) {
+ }
+ 
+ /* The UDP rules for the features that are on: the tested ones when the
+- * kernel has u32, else the ports alone. Best effort: TCP works without any. */
+-static void iptables_udp_install(void) {
++ * kernel has u32, else the ports alone. Returns 1 when a UDP rule is in
++ * place. TCP works without any. */
++static int iptables_udp_install(void) {
+   g_udp_match = 0;
+-  if (!g_udp_ports[0]) return;
++  if (!g_udp_ports[0]) return 0;
    int ok = 1;
    if (g_quic_block) ok = iptables_udp_rule("-I", UDPR_QUIC) == 0;
    if (ok && g_udp_fake) ok = iptables_udp_rule("-I", UDPR_DISCOVERY) == 0 && iptables_udp_rule("-I", UDPR_STUN) == 0;
 -  if (ok) { g_udp_match = 1; return; }
 +  if (ok) {
-+    g_udp_match = 1;
 +    /* Raptor: game UDP (Roblox and the like) is not STUN-shaped, so no
 +     * payload test matches it and it would never reach the loop. Append the
 +     * ports-alone rule after the tested ones, so a datagram no test matches
 +     * still gets queued and the loop can send decoys ahead of it. Appended,
 +     * not inserted: the tested rules must stay first. */
-+    if (g_udp_fake) iptables_udp_rule("-A", UDPR_PORTS);
-+    return;
++    if (!g_udp_fake || iptables_udp_rule("-A", UDPR_PORTS) == 0) {
++      g_udp_match = 1;
++      return 1;
++    }
 +  }
++  /* No u32, or the catch-all after the tested rules was refused. Drain any
++   * partial set and queue the ports alone: game UDP matters more here. */
    for (int k = UDPR_QUIC; k <= UDPR_STUN; k++) iptables_udp_drain(k);
-   iptables_udp_rule("-I", UDPR_PORTS);
+-  iptables_udp_rule("-I", UDPR_PORTS);
++  return iptables_udp_rule("-I", UDPR_PORTS) == 0;
  }
-@@ -264,6 +273,15 @@ static void ipt_clean_all(void) {
+ 
+ /* INBOUND rule: queue inbound tcp from 80/443 whose flags match `flags`/`mask`
+@@ -264,6 +277,20 @@ static void ipt_clean_all(void) {
  static int install_rule(void) {
    build_udp_ports();
    ipt_clean_all();
++  if (g_cfg.udp_only && !g_udp_ports[0]) return -1;
 +  if (g_cfg.udp_only) {
 +    /* Raptor: Games and apps mode only needs the packet engine for UDP
 +     * (game/voice decoys, QUIC, DNS). TCP is the proxy's job, so no TCP
 +     * rule is installed and no TCP packet ever reaches the queue. */
-+    iptables_udp_install();
-+    if (g_cfg.dns_gate > 0 && ipt_dns("-I") != 0) g_cfg.dns_gate = 0;
-+    g_rule = RULE_IPTABLES;
-+    return 0;
++    if (iptables_udp_install()) {
++      if (g_cfg.dns_gate > 0 && ipt_dns("-I") != 0) g_cfg.dns_gate = 0;
++      g_rule = RULE_IPTABLES;
++      return 0;
++    }
++    /* No iptables, or no rule it would take. Clean up and use the nftables
++     * path below, which installs the UDP rule and no TCP rule in this mode. */
++    ipt_clean_all();
 +  }
    if (ipt_out("-I") == 0) {
      g_rule = RULE_IPTABLES;
      if (g_cfg.tlsrec)   ipt_in_all443("-I");      /* every inbound 443 segment, for ack translation */
-@@ -282,10 +300,12 @@ static int install_rule(void) {
+@@ -282,10 +309,12 @@ static int install_rule(void) {
    nft("delete table ip shroudly");
    if (nft("add table ip shroudly") != 0) return -1;
    if (nft("add chain ip shroudly out { type filter hook output priority -150 ; }") != 0) { nft("delete table ip shroudly"); return -1; }
@@ -185,7 +207,7 @@ index a5d773d..651b96f 100644
    if (g_cfg.dns_gate > 0) {
      snprintf(rule, sizeof(rule),
        "add rule ip shroudly out udp dport 53 ip daddr != 127.0.0.0/8 meta mark and 0x%x == 0 queue num %d bypass",
-@@ -314,7 +334,18 @@ static int install_rule(void) {
+@@ -314,14 +343,32 @@ static int install_rule(void) {
          SHROUDLY_FWMARK, g_queue_num);
        ok = ok && nft(rule) == 0;
      }
@@ -194,19 +216,21 @@ index a5d773d..651b96f 100644
 +      g_udp_match = 1;
 +      /* Raptor: as with iptables above, queue the rest of the UDP on these
 +       * ports too (games), after the tested rules, so a datagram no test
-+       * matches still reaches the loop. */
++       * matches still reaches the loop. If nft refuses the catch-all, fail
++       * instead of saying the engine is ready with games left uncovered. */
 +      if (g_udp_fake) {
 +        snprintf(rule, sizeof(rule),
 +          "add rule ip shroudly out udp dport { %s } meta mark and 0x%x == 0 queue num %d bypass",
 +          g_udp_nft, SHROUDLY_FWMARK, g_queue_num);
-+        nft(rule);
++        if (nft(rule) != 0) { nft("delete table ip shroudly"); return -1; }
 +      }
 +    }
      else {
        snprintf(rule, sizeof(rule),
          "add rule ip shroudly out udp dport { %s } meta mark and 0x%x == 0 queue num %d bypass",
-@@ -322,6 +353,12 @@ static int install_rule(void) {
-       nft(rule);
+         g_udp_nft, SHROUDLY_FWMARK, g_queue_num);
+-      nft(rule);
++      if (nft(rule) != 0) { nft("delete table ip shroudly"); return -1; }
      }
    }
 +  if (g_cfg.udp_only) {
@@ -218,7 +242,7 @@ index a5d773d..651b96f 100644
    if (nft("add chain ip shroudly in { type filter hook input priority -150 ; }") != 0) {
      if (g_cfg.drop_rst || g_cfg.autottl || g_cfg.tlsrec) { nft("delete table ip shroudly"); return -1; }
    } else if (g_cfg.tlsrec) {
-@@ -722,6 +759,17 @@ static uint32_t judge(const nfq_packet *q) {
+@@ -722,6 +769,17 @@ static uint32_t judge(const nfq_packet *q) {
        else if (udp_flow_note(&g_flows, ip->saddr, udp->source, ip->daddr, udp->dest, (uint32_t)now_ms()))
          send_udp_decoys(ip, udp, plen);
      }
@@ -291,7 +315,7 @@ index 5495f5e..789cff2 100644
    CHECK(discord_voice_port(3479) == 0);
    CHECK(discord_voice_port(19302) == 1);
 diff --git a/electron/advanced-mode.js b/electron/advanced-mode.js
-index bfc6e71..10a85b1 100644
+index bfc6e71..68ef53f 100644
 --- a/electron/advanced-mode.js
 +++ b/electron/advanced-mode.js
 @@ -188,6 +188,9 @@ function buildArgs(o) {
@@ -304,7 +328,44 @@ index bfc6e71..10a85b1 100644
    if (o.quicBlock === false) args.push('--no-quic-block');
    if (o.udpFake === false) args.push('--no-udp-fake');
    if (Number(o.fakeRepeats) > 0) args.push('--fake-repeats', String(Math.floor(Number(o.fakeRepeats))));
-@@ -265,6 +268,7 @@ class AdvancedMode {
+@@ -204,6 +207,36 @@ function buildArgs(o) {
+   return args;
+ }
+ 
++/* Raptor: a school or company proxy already set on this network is the only
++ * way out. Do not force its QUIC to TCP or send its DNS to our forwarder. */
++function networkOptions(priorProxy, quicBlock, dohPort) {
++  return {
++    // An explicit QUIC choice wins; the network default only applies when the
++    // user has not chosen one (undefined).
++    quicBlock: priorProxy && quicBlock === undefined ? false : quicBlock !== false,
++    dnsGate: priorProxy ? 0 : (Number(dohPort) || 0),
++  };
++}
++
++/* Raptor: wait for an in-flight start, then clear a UDP-only engine so the
++ * full Advanced engine can take the queue. Returns whether it stopped one, so
++ * the caller can put it back if the full start fails. */
++async function handoffFromAppUdp(advanced) {
++  if (!advanced) return false;
++  if (advanced._starting) { try { await advanced._starting; } catch {} }
++  const appUdp = !!(advanced.active && advanced.mode === 'udp-only');
++  if (appUdp) { try { await advanced.stop(); } catch {} }
++  return appUdp;
++}
++
++/* Games and apps mode's packet options: decoys for game and voice UDP only.
++ * QUIC and other programs' DNS are deliberately left alone. Both are
++ * network-wide changes that can break school, intranet and captive-portal
++ * sites; Advanced mode keeps them, this mode does not. */
++function appUdpOptions(udpFake) {
++  return { quicBlock: false, udpFake: udpFake !== false };
++}
++
+ /* One argument as Windows reads it back (CommandLineToArgvW, the C runtime):
+  * left alone when it has no space, tab or quote; otherwise quoted, with the
+  * backslashes before a quote doubled and the quote escaped, and backslashes
+@@ -265,6 +298,7 @@ class AdvancedMode {
      this.log = log || (() => {});
      this.platform = process.platform;
      this.active = false;
@@ -312,7 +373,7 @@ index bfc6e71..10a85b1 100644
      this.dir = null;
      this.statusFile = null;
      this.child = null;      // pkexec / direct child on Linux; none on Windows
-@@ -499,6 +503,14 @@ class AdvancedMode {
+@@ -499,6 +533,14 @@ class AdvancedMode {
      return this._starting;
    }
  
@@ -327,7 +388,7 @@ index bfc6e71..10a85b1 100644
    async _start(fakeTtl, opts) {
      if (this.active) return { success: true, alreadyActive: true };
      const code = this.reasonCode();
-@@ -515,7 +527,7 @@ class AdvancedMode {
+@@ -515,7 +557,7 @@ class AdvancedMode {
      this.statusFile = path.join(this.dir, 'status.log');
      const args = buildArgs({
        ttl, statusFile: this.statusFile, parentPid: process.pid, platform: this.platform,
@@ -336,7 +397,7 @@ index bfc6e71..10a85b1 100644
      });
  
      this.log('info', 'Advanced mode: asking for administrator permission');
-@@ -524,7 +536,8 @@ class AdvancedMode {
+@@ -524,7 +566,8 @@ class AdvancedMode {
        else await this._launchLinux(advBinaryPath(), args);
        const ready = await this._waitReady();
        this.active = true;
@@ -346,7 +407,7 @@ index bfc6e71..10a85b1 100644
        // The engine takes only the first datagrams of a call where the
        // system's packet filter can look inside them (udpdpi.h); where it
        // cannot, every datagram on the voice ports passes through the engine.
-@@ -595,9 +608,11 @@ class AdvancedMode {
+@@ -595,9 +638,11 @@ class AdvancedMode {
    async stop() {
      clearInterval(this.monitor);
      await this._requestStop();
@@ -359,8 +420,83 @@ index bfc6e71..10a85b1 100644
      return { success: true };
    }
  
+@@ -610,6 +655,9 @@ class AdvancedMode {
+ 
+ module.exports = AdvancedMode;
+ module.exports.buildArgs = buildArgs;
++module.exports.appUdpOptions = appUdpOptions;
++module.exports.handoffFromAppUdp = handoffFromAppUdp;
++module.exports.networkOptions = networkOptions;
+ module.exports.winQuoteArg = winQuoteArg;
+ /* The TCP options' own name for the same argv (fakeTtl, opts). */
+ module.exports.buildAdvancedArgs = ({ fakeTtl, opts, ...rest }) => buildArgs({ ...rest, ttl: fakeTtl, opts });
+diff --git a/electron/flatpak-env.js b/electron/flatpak-env.js
+index 68f817c..934fe7f 100644
+--- a/electron/flatpak-env.js
++++ b/electron/flatpak-env.js
+@@ -45,6 +45,18 @@ const KNOWN_APPS = [
+   'com.valvesoftware.Steam',
+ ];
+ 
++/* What those programs are called in the window and the log. An app not
++ * listed here keeps its own id, which is still better than nothing. */
++const KNOWN_NAMES = {
++  'org.vinegarhq.Sober': 'Sober',
++  'org.vinegarhq.Vinegar': 'Vinegar',
++  'com.discordapp.Discord': 'Discord',
++  'dev.vencord.Vesktop': 'Vesktop',
++  'io.github.spacingbat3.webcord': 'WebCord',
++  'com.valvesoftware.Steam': 'Steam',
++};
++function labelOf(app) { return KNOWN_NAMES[app] || String(app); }
++
+ function run(cmd, args, timeout = 8000) {
+   return new Promise((resolve) => execFile(cmd, args, { windowsHide: true, timeout, maxBuffer: 4 * 1024 * 1024 },
+     (err, out) => resolve({ ok: !err, out: String(out || '') })));
+@@ -55,6 +67,13 @@ function parseInstalled(out) {
+   return String(out || '').split(/\r?\n/).map((l) => l.trim()).filter((l) => /^[A-Za-z0-9_.-]+$/.test(l) && l.includes('.'));
+ }
+ 
++/* `flatpak ps --columns=application`: one application id per line for the
++ * programs running now. A header line ("Application") has no dot and is
++ * dropped by the same rule as installed(). */
++function parseRunning(out) {
++  return parseInstalled(out);
++}
++
+ /* `flatpak override --show <app>`: an ini. Only [Environment] interests us. */
+ function parseShowEnv(out) {
+   const env = new Map();
+@@ -126,6 +145,16 @@ class FlatpakEnv {
+     return this.apps.filter((a) => have.has(a));
+   }
+ 
++  /* The known programs running now, optionally limited to the ones this run
++   * changed. Empty when flatpak cannot say: a missing answer must not keep the
++   * mode from being turned on. */
++  async running(apps = this.apps) {
++    const r = await this.exec('flatpak', ['ps', '--columns=application']);
++    if (!r.ok) return [];
++    const have = new Set(parseRunning(r.out));
++    return apps.filter((a) => have.has(a));
++  }
++
+   async showEnv(app) {
+     const r = await this.exec('flatpak', ['override', '--user', '--show', app]);
+     return r.ok ? parseShowEnv(r.out) : new Map();
+@@ -210,7 +239,10 @@ module.exports = FlatpakEnv;
+ module.exports.MARK = MARK;
+ module.exports.PROXY_VARS = PROXY_VARS;
+ module.exports.KNOWN_APPS = KNOWN_APPS;
++module.exports.KNOWN_NAMES = KNOWN_NAMES;
++module.exports.label = labelOf;
+ module.exports.parseInstalled = parseInstalled;
++module.exports.parseRunning = parseRunning;
+ module.exports.parseShowEnv = parseShowEnv;
+ module.exports.setArgs = setArgs;
+ module.exports.unsetArgs = unsetArgs;
 diff --git a/electron/main.js b/electron/main.js
-index b8a07c5..7dbf10c 100644
+index b8a07c5..e0f9a07 100644
 --- a/electron/main.js
 +++ b/electron/main.js
 @@ -351,7 +351,7 @@ function securityBlocked(info, { quiet = false } = {}) {
@@ -467,7 +603,25 @@ index b8a07c5..7dbf10c 100644
      { role: 'about', label: s.menuAbout }, { type: 'separator' },
      { role: 'hide', label: s.menuHide }, { role: 'hideOthers', label: s.menuHideOthers }, { role: 'unhide', label: s.menuShowAll },
      { type: 'separator' }, { role: 'quit', label: s.quitApp },
-@@ -1399,7 +1399,7 @@ app.whenReady().then(async () => {
+@@ -1360,7 +1360,16 @@ app.whenReady().then(async () => {
+   if (store.get('snowflakeOn') === true) snowflake.start().catch((e) => addLog('warning', `Helping people in censored countries could not start: ${e.message}`));
+   advanced = new AdvancedMode(addLog);
+   // The backend ended by itself: the window must not keep saying it is on.
+-  advanced.onExit = () => advancedState(false);
++  advanced.onExit = () => {
++    advancedState(false);
++    // If the full engine had taken over from Games and apps mode and then
++    // ended, put the app UDP engine back. A udp-only engine that ends is left
++    // alone, so an engine that keeps failing cannot restart in a loop.
++    if (!app.isQuitting && advanced.mode === 'advanced' && store.get('appMode') === true) {
++      // Let the exited engine remove its status directory first.
++      setTimeout(() => { if (!app.isQuitting) startAppUdpEngine(); }, 0);
++    }
++  };
+   // Ended from outside while it ran, its files gone with it.
+   advanced.onSecurityBlock = (info) => securityBlocked(info);
+   // Protection as the user left it (see safeStart and below). Recovery needs
+@@ -1399,7 +1408,7 @@ app.whenReady().then(async () => {
      // install that asks for a password (a Linux package) or an
      // administrator's permission (Windows, installed for everyone), which
      // only the button starts.
@@ -476,7 +630,7 @@ index b8a07c5..7dbf10c 100644
      // macOS, Applications not this account's to change: what the password
      // dialog says it is for.
      adminPrompt: (version) => tr().updAdminPrompt.replace('{version}', version),
-@@ -1541,7 +1541,7 @@ app.whenReady().then(async () => {
+@@ -1541,7 +1550,7 @@ app.whenReady().then(async () => {
        && !(engine.advice.security && engine.advice.security.part === 'engine'),
      start: () => safeStart(),
      log: addLog,
@@ -485,7 +639,7 @@ index b8a07c5..7dbf10c 100644
    });
    keeper.begin();
    startedUp = true;
-@@ -1727,7 +1727,7 @@ ipcMain.handle('advanced:start', async () => {
+@@ -1727,7 +1736,7 @@ ipcMain.handle('advanced:start', async () => {
  ipcMain.handle('advanced:stop', async () => {
    advancedProtection.offByHand();
    if (autopilot) autopilot.userSet('advancedMode', false);
@@ -494,7 +648,7 @@ index b8a07c5..7dbf10c 100644
    catch (e) { return { success: false, error: e.message }; }
  });
  ipcMain.handle('app:placement', () => ({ move: outsideApplications() }));
-@@ -2362,6 +2362,30 @@ function applyAppMode(on) {
+@@ -2362,14 +2371,56 @@ function applyAppMode(on) {
    return run;
  }
  
@@ -504,44 +658,76 @@ index b8a07c5..7dbf10c 100644
 + * only starts when it is off; Advanced mode takes over when it turns on. */
 +async function startAppUdpEngine() {
 +  try {
-+    if (!advanced || advanced.active) return;
++    // Only Linux has the UDP-only backend. On Windows the app mode is the
++    // HTTPS proxy and the Roblox watch; starting the full engine there would
++    // intercept every TCP connection, which is not what this mode promises.
++    if (process.platform !== 'linux' || app.isQuitting) return;
++    if (!advanced || store.get('appMode') !== true || advanced.active) return;
++    // An Advanced start already owns the packet queue. Wait for its answer;
++    // if it fails, this mode's UDP engine still gets its turn below.
++    if (advanced._starting) {
++      try { await advanced._starting; } catch {}
++      if (advanced.active || store.get('appMode') !== true) return;
++    }
 +    const ttl = Number(store.get('fakeTtl', 4)) || 4;
-+    const opts = {
-+      quicBlock: store.get('advancedQuicBlock', true) !== false,
-+      udpFake: store.get('advancedUdpFake', true) !== false,
-+      dnsGate: engine && engine.dohPort ? engine.dohPort : 0,
-+    };
-+    await advanced.startUdpOnly(ttl, opts);
++    await advanced.startUdpOnly(ttl, AdvancedMode.appUdpOptions(store.get('advancedUdpFake', true)));
++    // The mode may have been turned off while the permission prompt was up.
++    if (store.get('appMode') !== true) {
++      if (advanced.active && advanced.mode === 'udp-only') { try { await advanced.stop(); } catch {} }
++      return;
++    }
++    addLog('info', 'Games and apps: UDP handling on; browser QUIC and system DNS are left alone');
 +  } catch (e) {
-+    addLog('warning', `Games and apps: the UDP engine could not start (${e.message})`);
++    addLog('warning', `Games and apps: the UDP engine could not start (${e.message}); Roblox and other games may not join a network that filters UDP`);
 +  }
 +}
 +async function stopAppUdpEngine() {
 +  try {
-+    if (advanced && advanced.active && advanced.mode === 'udp-only') await advanced.stop();
++    if (!advanced || app.isQuitting) return;
++    // A start still waiting for the permission prompt owns the queue; wait for
++    // its answer so turning the mode off does not leave an engine behind.
++    if (advanced._starting) { try { await advanced._starting; } catch {} }
++    if (advanced.active && advanced.mode === 'udp-only') await advanced.stop();
 +  } catch {}
 +}
 +
  async function applyAppModeNow(on) {
    if (!appModeSupported()) return { success: false, code: 'unsupported' };
    appState.failed = false;
-@@ -2369,6 +2393,7 @@ async function applyAppModeNow(on) {
+   if (!on) {
++    // Set this before waiting on any in-flight engine start: a start that
++    // resolves after this point must see the mode is off and stop itself.
++    store.set('appMode', false);
      try { appEnv.clearSync(); } catch {}
      if (flatpakEnv) { try { await flatpakEnv.clear(); } catch {} }
      appProxy.stop();
+-    store.set('appMode', false);
 +    await stopAppUdpEngine();
-     store.set('appMode', false);
      appState.foreign = false;
      appState.studioReopenAt = 0;
-@@ -2413,6 +2438,7 @@ async function applyAppModeNow(on) {
+     appState.studioReopenId = null;
+@@ -2413,6 +2464,20 @@ async function applyAppModeNow(on) {
      }
      appState.foreign = false;
      store.set('appMode', true);
++    // A Flatpak program that was already open keeps the environment it
++    // started with, so it is still going around Shroudly. Name the ones that
++    // need a restart; the log window shows the same line as the Windows watch.
++    const running = await flatpakEnv.running(done).catch(() => []);
++    if (running.length) {
++      const names = running.map(FlatpakEnv.label).join(', ');
++      addLog('warning', `${names} was already running when protection started. Close it completely and reopen it so it uses the protected connection.`);
++      // The log is easy to miss when the window is in the tray: say it once,
++      // in the same words the blocked-site notice uses.
++      const title = String(tr().restartAppsTitle || '').replace('{apps}', names);
++      const body = String(tr().restartAppsBody || '').replace('{apps}', names);
++      if (title && body) notify(title, body);
++    }
 +    await startAppUdpEngine();
      addLog('success', `Games and apps mode on: ${done.join(', ')} go through Shroudly`);
      sendAppState();
      return { success: true };
-@@ -2434,6 +2460,7 @@ async function applyAppModeNow(on) {
+@@ -2434,6 +2499,7 @@ async function applyAppModeNow(on) {
    }
    appState.foreign = false;
    store.set('appMode', true);
@@ -549,7 +735,7 @@ index b8a07c5..7dbf10c 100644
    announceLater();
    // Another program's proxy for programs that points at nothing any more
    // (app-env.js _gone): set over, and said once.
-@@ -2487,7 +2514,7 @@ let autoLatest = null;
+@@ -2487,7 +2553,7 @@ let autoLatest = null;
  const WINDOW_ONLY = ['autoSecurityAdvanced', 'autoSiteUnreachable'];
  function autoTell(id, params = {}) {
    const text = String(tr()[id] || '').replace(/\{(\w+)\}/g, (m, k) => (params[k] != null ? String(params[k]) : m));
@@ -558,16 +744,59 @@ index b8a07c5..7dbf10c 100644
    const n = { id, params, at: Date.now() };
    if (!STUDIO_LINES.includes(id)) autoLatest = n;
    toWindow('auto:notice', n);
-@@ -2879,6 +2906,9 @@ async function startAdvanced() {
+@@ -2850,17 +2916,23 @@ if (process.platform === 'win32') {
+ 
+ /* Advanced mode, started from the window or by the autopilot. */
+ async function startAdvanced() {
++  // Raptor: Games and apps mode's UDP engine is stopped below so the full
++  // engine can take the queue. If the full engine fails, it is put back.
++  let appUdp = false;
+   try {
+     const ttl = Number(store.get('fakeTtl', 4)) || 4;
++    // A school or company proxy that was already set is the only way out on
++    // that network. Leave its QUIC and DNS alone; the full engine still covers
++    // TCP, but it must not make the network's own resolver or UDP path worse.
++    let priorProxy = null;
++    try { priorProxy = engine && engine.proxy && engine.proxy.priorProxy ? engine.proxy.priorProxy() : null; } catch {}
++    // Only a choice the user actually made overrides the network-proxy default.
++    const quicChoice = store.has && store.has('advancedQuicBlock') ? store.get('advancedQuicBlock') !== false : undefined;
+     // QUIC forced to TCP and Discord-voice decoys are on by default; a user can
+     // turn either off in settings without the browser losing TCP coverage.
+     const opts = {
+-      quicBlock: store.get('advancedQuicBlock', true) !== false,
++      ...AdvancedMode.networkOptions(priorProxy, quicChoice, engine && engine.dohPort ? engine.dohPort : 0),
+       udpFake: store.get('advancedUdpFake', true) !== false,
+-      // Programs that ignore the proxy (a bot on Node, a launcher) get their
+-      // DNS from the encrypted-DNS forwarder too, not the network's forged
+-      // answers. Its port stays the same across a Stop and Start.
+-      dnsGate: engine && engine.dohPort ? engine.dohPort : 0,
+       // Split the ClientHello's TLS record for networks that reassemble the TCP
+       // stream before they inspect (Türkiye's Superonline, #48). OPT-IN, not a
+       // default: Advanced mode's broadened capture would otherwise also catch
+@@ -2879,8 +2951,13 @@ async function startAdvanced() {
      let rival = [];
      try { rival = await Rivals.running(); } catch {}
      opts.keepDriver = rival.length > 0;
-+    // Raptor: a UDP-only engine from Games and apps mode is already running:
-+    // stop it first, so the full engine can take over the queue.
-+    if (advanced.active && advanced.mode === 'udp-only') { try { await advanced.stop(); } catch {} }
++    // Raptor: a UDP-only engine, or a start still waiting for the permission
++    // prompt, may own the queue. Wait for that answer, then stop the UDP-only
++    // engine so the full one can take over.
++    appUdp = await AdvancedMode.handoffFromAppUdp(advanced);
      const r = await advanced.start(ttl, opts);
      addLog('success', 'Advanced mode enabled');
++    if (priorProxy) addLog('info', `Advanced mode: this network already had a proxy set, so system DNS is left alone${quicChoice === true ? '; browser QUIC stays on because you chose it' : ' and browser QUIC is left alone'}`);
      // Running: an antivirus block told earlier is over.
+     advancedBlocked = false;
+     if (engine && engine.advice.security && engine.advice.security.part === 'advanced') engine._setAdvice({ security: null });
+@@ -2893,6 +2970,9 @@ async function startAdvanced() {
+     advancedState(true);
+     return r || { success: true };
+   } catch (e) {
++    // Raptor: the full engine did not start. Put Games and apps mode's UDP
++    // engine back, or turning Advanced mode on would leave Roblox worse off.
++    if (appUdp) await startAppUdpEngine();
+     // An antivirus that removed its files or refused it: told as that, in
+     // its own line (securityBlocked).
+     const blocked = (e.code === 'security_blocked' || e.code === 'files_missing') && e.info;
 diff --git a/locales/en.json b/locales/en.json
 index 51c0abc..af48851 100644
 --- a/locales/en.json
@@ -1371,6 +1600,121 @@ index 51c0abc..af48851 100644
 +  "snowflakeWhenApple": "Raptor Shroudly helps while it is open on iPhone and iPad, and while it runs on a Mac. Off until you turn it on.",
 +  "snowflakeWhenAndroid": "Raptor Shroudly helps while protection is on and the phone is charging on Wi-Fi, so it costs no battery and no mobile data. Off until you turn it on."
  }
+diff --git a/tests/net/advanced.test.js b/tests/net/advanced.test.js
+index 31de21f..b683102 100644
+--- a/tests/net/advanced.test.js
++++ b/tests/net/advanced.test.js
+@@ -16,7 +16,7 @@ const fs = require('fs');
+ const os = require('os');
+ const { ROOT, suite } = require('./helpers');
+ 
+-const { buildArgs, buildAdvancedArgs, winQuoteArg, launcherArgs } = require(path.join(ROOT, 'electron', 'advanced-mode.js'));
++const { buildArgs, buildAdvancedArgs, winQuoteArg, launcherArgs, appUdpOptions, networkOptions, handoffFromAppUdp } = require(path.join(ROOT, 'electron', 'advanced-mode.js'));
+ const t = suite('advanced');
+ 
+ /* The new packet-layer flags must reach the privileged engine as argv, with the
+@@ -77,6 +77,23 @@ t.ok(!def.includes('--queue'), 'win32: no NFQUEUE flag');
+ const lin = buildArgs({ ...ubase, platform: 'linux' });
+ t.ok(lin.includes('--queue'), 'linux: --queue present');
+ 
++// Games and apps mode: UDP only, and no network-wide browser/DNS changes.
++const udpOnly = buildArgs({ ...ubase, platform: 'linux', udpOnly: true, quicBlock: false });
++t.ok(udpOnly.includes('--udp-only'), 'udpOnly -> --udp-only');
++t.ok(udpOnly.includes('--no-quic-block'), 'app mode leaves QUIC alone');
++const appOpts = appUdpOptions(true);
++t.ok(appOpts.quicBlock === false && appOpts.udpFake === true, 'app mode opts: decoys on, QUIC untouched');
++t.ok(appUdpOptions(false).udpFake === false, 'app mode opts: decoys can be switched off');
++const prior = networkOptions({ kind: 'manual' }, undefined, 5353);
++t.ok(prior.quicBlock === false && prior.dnsGate === 0, 'an unset network proxy default keeps its QUIC and DNS');
++const priorChosen = networkOptions({ kind: 'manual' }, true, 5353);
++t.ok(priorChosen.quicBlock === true && priorChosen.dnsGate === 0, 'an explicit QUIC choice wins over the proxy default');
++const direct = networkOptions(null, undefined, 5353);
++t.ok(direct.quicBlock === true && direct.dnsGate === 5353, 'without a proxy, Advanced keeps its QUIC and DNS');
++const chosen = networkOptions(null, false, 0);
++t.ok(chosen.quicBlock === false && chosen.dnsGate === 0, 'the user can still turn them off');
++
++
+ // turning QUIC off adds only its flag
+ const noQuic = buildArgs({ ...ubase, platform: 'linux', quicBlock: false });
+ t.ok(noQuic.includes('--no-quic-block'), 'quicBlock:false -> --no-quic-block');
+@@ -425,5 +442,22 @@ function windowsArgv(line) {
+     'and /tmp where it is mounted noexec, not set, missing, or off Linux');
+     fs.rmSync(run, { recursive: true, force: true });
+   }
++  // a UDP-only start still waiting for the permission prompt is awaited, then
++  // stopped so the full Advanced engine can take the queue
++  const order = [];
++  const pendingApp = {
++    active: false, mode: null,
++    _starting: Promise.resolve().then(() => { pendingApp.active = true; pendingApp.mode = 'udp-only'; order.push('ready'); }),
++    stop: async () => { order.push('stop'); pendingApp.active = false; pendingApp.mode = null; },
++  };
++  t.ok(await handoffFromAppUdp(pendingApp) === true && order.join(',') === 'ready,stop', 'a pending app engine is awaited and stopped');
++  const full = { active: true, mode: 'advanced', _starting: null, stop: async () => { order.push('bad'); } };
++  t.ok(await handoffFromAppUdp(full) === false && !order.includes('bad'), 'an active full engine is left alone');
++  const pendingFull = {
++    active: false, mode: null,
++    _starting: Promise.resolve().then(() => { pendingFull.active = true; pendingFull.mode = 'advanced'; }),
++    stop: async () => { order.push('bad-full'); },
++  };
++  t.ok(await handoffFromAppUdp(pendingFull) === false && !order.includes('bad-full'), 'a pending full start is left alone');
+   console.log(`advanced: ${t.count} passed`);
+ })();
+diff --git a/tests/net/flatpak-env.test.js b/tests/net/flatpak-env.test.js
+index 1b1eb4a..90052a2 100644
+--- a/tests/net/flatpak-env.test.js
++++ b/tests/net/flatpak-env.test.js
+@@ -17,6 +17,9 @@ const URL = 'http://127.0.0.1:10809';
+ /* ── reading flatpak's output ── */
+ t.ok(F.parseInstalled('org.vinegarhq.Sober\ncom.valvesoftware.Steam\n\n').length === 2, 'installed ids read');
+ t.ok(F.parseInstalled('Application\nnot an id!\n').length === 0, 'a header or rubbish line is not an id');
++t.ok(F.parseRunning('org.vinegarhq.Sober\ncom.valvesoftware.Steam\n').length === 2, 'running ids read');
++t.ok(F.label('org.vinegarhq.Sober') === 'Sober', 'a known program gets its name, not its id');
++t.ok(F.label('org.example.Other') === 'org.example.Other', 'an unknown program keeps its id');
+ 
+ const show = '[Context]\nsockets=wayland;\n\n[Environment]\nhttps_proxy=http://127.0.0.1:10809\nSHROUDLY_APP_PROXY=http://127.0.0.1:10809\nLANG=tr_TR.UTF-8\n';
+ const env = F.parseShowEnv(show);
+@@ -42,13 +45,14 @@ t.ok(F.unsetArgs('x').filter((a) => a.startsWith('--unset-env=')).length === F.P
+ t.ok(F.emptyArgs('x').every((a) => !a.startsWith('--unset-env=')), 'the fallback empties instead of unsetting');
+ 
+ /* ── a fake flatpak ── */
+-function fake({ installed = ['org.vinegarhq.Sober'], start = {}, noUnset = false } = {}) {
++function fake({ installed = ['org.vinegarhq.Sober'], running = [], start = {}, noUnset = false } = {}) {
+   const state = new Map(Object.entries(start).map(([k, v]) => [k, new Map(Object.entries(v))]));
+   const calls = [];
+   const run = async (cmd, args) => {
+     calls.push(args.join(' '));
+     if (args[0] === '--version') return { ok: true, out: 'Flatpak 1.14.4\n' };
+     if (args[0] === 'list') return { ok: true, out: installed.join('\n') };
++    if (args[0] === 'ps') return { ok: true, out: running.join('\n') };
+     if (args[0] !== 'override') return { ok: false, out: '' };
+     const app = args.includes('--show') ? args[args.length - 1] : args[2];
+     if (!state.has(app)) state.set(app, new Map());
+@@ -106,14 +110,22 @@ function fake({ installed = ['org.vinegarhq.Sober'], start = {}, noUnset = false
+   const e4 = new F({ run: f4.run });
+   t.ok((await e4.clear()).join() === 'org.vinegarhq.Sober', 'a leftover from an earlier run is taken out');
+ 
++  // what is running, by the programs this mode knows
++  const f6 = fake({ running: ['org.vinegarhq.Sober', 'com.discordapp.Discord', 'org.example.Other'] });
++  const e6 = new F({ run: f6.run });
++  t.ok((await e6.running()).join() === 'org.vinegarhq.Sober,com.discordapp.Discord', 'running: only known programs, and it says which');
++  t.ok((await e6.running(['org.vinegarhq.Sober'])).join() === 'org.vinegarhq.Sober', 'running: limited to the programs this run changed');
++  t.ok(f6.calls.includes('ps --columns=application'), 'running: one flatpak ps, no shell');
++
+   // nothing installed: nothing done, no error
+   const f5 = fake({ installed: [] });
+   const e5 = new F({ run: f5.run });
+   t.ok((await e5.apply(URL)).length === 0 && (await e5.clear()).length === 0, 'no Flatpak programs, nothing to do');
+ 
+   // no flatpak at all
+-  const e6 = new F({ run: async () => ({ ok: false, out: '' }) });
+-  t.ok(!(await e6.available()) && (await e6.apply(URL)).length === 0, 'without flatpak nothing is attempted');
++  const e7 = new F({ run: async () => ({ ok: false, out: '' }) });
++  t.ok(!(await e7.available()) && (await e7.apply(URL)).length === 0, 'without flatpak nothing is attempted');
++  t.ok((await e7.running()).length === 0, 'without flatpak nothing is reported running');
+ 
+   console.log(fails ? `flatpak-env: ${fails} failed` : 'flatpak-env: all passed');
+   process.exit(fails ? 1 : 0);
 diff --git a/tests/net/languages.test.js b/tests/net/languages.test.js
 index d9613ad..9f826bf 100644
 --- a/tests/net/languages.test.js
