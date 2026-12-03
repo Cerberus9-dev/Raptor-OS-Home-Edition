@@ -351,7 +351,19 @@ fn download_youtube_audio(video_id: &str) -> Result<tempfile::NamedTempFile, Str
     }
     let url = crate::adapters::YouTubeAdapter::direct_audio_url(video_id)
         .map_err(|error| format!("YouTube audio is unavailable: {error}"))?;
-    download_direct_audio_url(&url, "youtube-audio-", ".m4a")
+    // googlevideo URLs can expire or reject the direct request (403) even
+    // though yt-dlp just resolved them. Fall back to letting yt-dlp download
+    // the complete audio file so the track still plays instead of sitting in
+    // the queue with a generic playback error.
+    match download_direct_audio_url(&url, "youtube-audio-", ".m4a") {
+        Ok(file) => Ok(file),
+        Err(direct_error) => {
+            let page_url = format!("https://www.youtube.com/watch?v={video_id}");
+            download_via_ytdlp_to_temp(&page_url, "youtube-audio-", ".m4a").map_err(|fallback| {
+                format!("{direct_error}; the full yt-dlp download also failed: {fallback}")
+            })
+        }
+    }
 }
 
 /// Resolves a SoundCloud track link to its audio and buffers it.
