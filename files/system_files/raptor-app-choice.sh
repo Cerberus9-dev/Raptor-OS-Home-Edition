@@ -262,6 +262,7 @@ APP_CATALOGUE=(
     "Productivity|Zotero|org.zotero.Zotero|Research reference manager"
     "Productivity|Okular|org.kde.okular|PDF and document viewer with annotations"
     "Productivity|RSS Guard|io.github.martinrotter.rssguard|RSS/Atom feed reader"
+    "Productivity|Minder|com.github.phase1geo.minder|Mind maps for planning and brainstorming"
     # Passwords & Authenticators
     "Passwords & 2FA|Bitwarden|com.bitwarden.desktop|Open-source password manager"
     "Passwords & 2FA|KeePassXC|org.keepassxc.KeePassXC|Offline password manager, no cloud needed"
@@ -274,6 +275,8 @@ APP_CATALOGUE=(
     "Privacy & Security|Proton VPN|com.protonvpn.www|Privacy-first VPN"
     "Privacy & Security|Cryptomator|org.cryptomator.Cryptomator|Encrypt files before uploading to the cloud"
     "Privacy & Security|Metadata Cleaner|fr.romainvigier.MetadataCleaner|Strip metadata from files before sharing"
+    "Privacy & Security|Wireshark|org.wireshark.Wireshark|Inspect network traffic when you need to see what is leaving the machine"
+    "Privacy & Security|GNU Privacy Assistant|org.gnupg.GPA|Graphical front end for GnuPG keys and encryption"
     # De-Googled
     "De-Googled|LibreWolf|io.gitlab.librewolf-community|Hardened Firefox fork"
     "De-Googled|Ungoogled Chromium|io.github.ungoogled_software.ungoogled_chromium|Chromium with Google services removed"
@@ -309,11 +312,17 @@ APP_CATALOGUE=(
     "Audio & Players|Amberol|io.bassi.Amberol|Simple music player"
     "Audio & Players|Spotify|com.spotify.Client|Music streaming"
     "Audio & Players|Plex|tv.plex.PlexDesktop|Plex desktop client"
-    "Audio & Players|Audacity|org.audacityteam.Audacity|Audio recording and editing"
-    "Audio & Players|LMMS|io.lmms.LMMS|Music production"
-    "Audio & Players|Ardour|org.ardour.Ardour|Professional audio workstation"
     "Audio & Players|EasyEffects|com.github.wwmm.easyeffects|EQ, bass boost and noise reduction"
     "Audio & Players|Helvum|org.pipewire.Helvum|PipeWire audio patchbay"
+    # Music Production
+    "Music Production|Audacity|org.audacityteam.Audacity|Audio recording and editing"
+    "Music Production|LMMS|io.lmms.LMMS|Music production"
+    "Music Production|Ardour|org.ardour.Ardour|Professional audio workstation"
+    "Music Production|MuseScore|org.musescore.MuseScore|Write, play and print sheet music"
+    "Music Production|Mixxx|org.mixxx.Mixxx|DJ software for digital and vinyl setups"
+    "Music Production|Hydrogen|org.hydrogenmusic.Hydrogen|Pattern-based drum machine"
+    "Music Production|Zrythm|org.zrythm.Zrythm|Digital audio workstation"
+    "Music Production|Bitwig Studio|com.bitwig.BitwigStudio|Modern DAW with a 30-day trial"
     # Game Launchers & Compatibility
     "Gaming|Wine|rpm:wine wine-mono mingw32-wine-gecko mingw64-wine-gecko winetricks protontricks umu-launcher|Run Windows apps and games — Steam and Proton still work without it, they ship their own runtime; includes Protontricks and umu-launcher — reboot required"
     "Gaming|Heroic Games Launcher|com.heroicgameslauncher.hgl|Epic, GOG and Amazon games"
@@ -328,6 +337,7 @@ APP_CATALOGUE=(
     "Gaming|Moonlight|com.moonlight_stream.Moonlight|Stream games from a PC"
     "Gaming|Sunshine|dev.lizardbyte.app.Sunshine|Game streaming host for Moonlight"
     "Gaming|Chiaki|re.chiaki.chiaki4deck|PlayStation 4/5 Remote Play"
+    "Gaming|RetroDECK|net.retrodeck.retrodeck|All-in-one retro gaming setup built on EmulationStation"
     # Emulators
     "Emulators|RetroArch|org.libretro.RetroArch|Multi-system emulator frontend"
     "Emulators|Dolphin Emulator|org.DolphinEmu.dolphin-emu|GameCube and Wii"
@@ -337,11 +347,17 @@ APP_CATALOGUE=(
     "Emulators|Flycast|org.flycast.Flycast|Dreamcast and Naomi"
     "Emulators|ScummVM|org.scummvm.ScummVM|Classic point-and-click adventures"
     "Emulators|OpenRA|net.openra.OpenRA|Red Alert, Tiberian Dawn and Dune 2000 remakes"
+    "Emulators|Cemu|info.cemu.Cemu|Wii U emulator"
+    "Emulators|PPSSPP|org.ppsspp.PPSSPP|PlayStation Portable emulator"
+    "Emulators|mGBA|io.mgba.mGBA|Game Boy Advance emulator"
+    "Emulators|xemu|app.xemu.xemu|Original Xbox emulator"
+    "Emulators|DOSBox-X|com.dosbox_x.DOSBox-X|DOS, Windows 3.x and 9x emulator with debugging tools"
     # Gaming Devices & Accessibility
     "Devices & Accessibility|Solaar|io.github.pwr_solaar.solaar|Logitech wireless devices - battery, DPI, pairing"
     "Devices & Accessibility|Piper|org.freedesktop.Piper|Configure gaming mice (Logitech, Razer and others)"
     "Devices & Accessibility|OpenRGB|org.openrgb.OpenRGB|RGB lighting control for many brands"
     "Devices & Accessibility|Speech Note|net.mkiol.SpeechNote|Offline speech-to-text, text-to-speech, translation"
+    "Devices & Accessibility|AntiMicroX|io.github.antimicrox.antimicrox|Map gamepads and controllers to keyboard and mouse input"
     # Torrents
     "Torrents|qBittorrent|org.qbittorrent.qBittorrent|Full-featured torrent client"
     "Torrents|Transmission|com.transmissionbt.Transmission|Lightweight torrent client"
@@ -358,6 +374,7 @@ APP_CATALOGUE=(
     "Education & Science|KGeography|org.kde.kgeography|Geography learning"
     "Education & Science|KTurtle|org.kde.kturtle|Learn programming with LOGO"
     "Education & Science|Anki|net.ankiweb.Anki|Flashcards with spaced repetition"
+    "Education & Science|GeoGebra|org.geogebra.GeoGebra|Interactive maths, geometry and graphing"
     # Development
     "Development|VSCodium|com.vscodium.codium|VS Code without telemetry (Flatpak, sandboxed)"
     "Development|VSCodium Native (Full System Access)|rpm:vscodium|Native install, not sandboxed - reboot required"
@@ -370,6 +387,17 @@ APP_CATALOGUE=(
     "Development|GitHub CLI|rpm:gh|gh command - reboot required"
     "Development|Neovim|rpm:neovim|Terminal editor - reboot required"
     "Development|C/C++ toolchain|rpm:gcc make cmake|GCC, Make, CMake - reboot required"
+    "Development|Zed|dev.zed.Zed|Fast collaborative code editor"
+    "Development|Lapce|dev.lapce.lapce|Lightweight code editor written in Rust"
+    "Development|GitKraken|com.axosoft.GitKraken|Graphical Git client"
+    "Development|Postman|com.getpostman.Postman|Build and test HTTP APIs"
+    "Development|Insomnia|rest.insomnia.Insomnia|REST and GraphQL API client"
+    "Development|DBeaver Community|io.dbeaver.DBeaverCommunity|Database browser and SQL editor"
+    "Development|Arduino IDE|cc.arduino.IDE2|Write and upload Arduino sketches"
+    "Development|KiCad|org.kicad.KiCad|Design printed circuit boards and schematics"
+    "Development|FreeCAD|org.freecad.FreeCAD|Parametric 3D CAD modeller"
+    "Development|Eclipse IDE|org.eclipse.Java|Java and enterprise development environment"
+    "Development|Android Studio|com.google.AndroidStudio|Android app development"
     # System & Utilities
     "System & Utilities|LocalSend|org.localsend.localsend_app|Send files between nearby devices over your local network without cloud accounts"
     "System & Utilities|Save Desktop|io.github.vikdevelop.SaveDesktop|Back up and restore themes, wallpapers, Flatpaks and desktop settings"
@@ -381,6 +409,9 @@ APP_CATALOGUE=(
     "System & Utilities|BleachBit|org.bleachbit.BleachBit|Cache and junk cleanup"
     "System & Utilities|Filelight|org.kde.filelight|See what is using disk space"
     "System & Utilities|GNOME Disks|org.gnome.DiskUtility|Disk health, partitions and disk images"
+    "System & Utilities|Disk Usage Analyzer|org.gnome.baobab|Find what is using disk space"
+    "System & Utilities|PeaZip|io.github.peazip.PeaZip|Archive manager with broad format support"
+    "System & Utilities|Document Scanner|org.gnome.SimpleScan|Scan documents from a flatbed or network scanner"
     "System & Utilities|GParted|rpm:gparted|Partition editor — reboot required"
     "System & Utilities|File Roller|org.gnome.FileRoller|Alternative archive manager"
     "System & Utilities|Impression|io.gitlab.adhami3310.Impression|Write OS images to USB drives"
@@ -398,21 +429,55 @@ APP_CATALOGUE=(
 )
 
 
-# ── Build zenity argument list (sorted by category, then name) ─────────────────
+# ── Build zenity argument list (category order, then name) ─────────────────────
+# Keep related categories together instead of sorting the whole catalogue
+# alphabetically. That put Development before Communication and hid Music
+# Production at the bottom of the Audio section. Any new category without an
+# entry here sorts last rather than disappearing.
+CATEGORY_ORDER=(
+    "Communication"
+    "Productivity"
+    "Passwords & 2FA"
+    "Privacy & Security"
+    "De-Googled"
+    "Graphics"
+    "Screenshots & Capture"
+    "Video & Streaming"
+    "Audio & Players"
+    "Music Production"
+    "Gaming"
+    "Emulators"
+    "Devices & Accessibility"
+    "Torrents"
+    "Education & Science"
+    "Development"
+    "System & Utilities"
+    "Fun & Reading"
+)
+declare -A CATEGORY_RANK
+for _rank in "${!CATEGORY_ORDER[@]}"; do
+    CATEGORY_RANK["${CATEGORY_ORDER[$_rank]}"]=$_rank
+done
 declare -A SEEN_ID
 ZENITY_ARGS=()
-while IFS='|' read -r cat name id desc; do
+while IFS='|' read -r _rank cat name id desc; do
     [[ -z "${id}" || -n "${SEEN_ID[${id}]:-}" ]] && continue
     SEEN_ID["${id}"]=1
     ZENITY_ARGS+=("FALSE" "${cat}" "${name}" "${id}" "${desc}")
-done < <(printf '%s\n' "${APP_CATALOGUE[@]}" | sort -t'|' -k1,1 -k2,2f)
+done < <(
+    for entry in "${APP_CATALOGUE[@]}"; do
+        IFS='|' read -r cat name id desc <<< "${entry}"
+        printf '%03d|%s|%s|%s|%s\n' \
+            "${CATEGORY_RANK[${cat}]:-999}" "${cat}" "${name}" "${id}" "${desc}"
+    done | sort -t'|' -k1,1n -k2,2f -k3,3f
+)
 
 # ── Show dialog ───────────────────────────────────────────────────────────────
 SELECTED=$(
     zenity \
         --list \
         --title="Raptor OS — Optional Apps" \
-        --text="<b>Pick the apps you want.</b> Nothing is selected by default.\nClick the <b>Category</b> header to group by type. Everything here can be installed later, too." \
+        --text="<b>Pick the apps you want.</b> Nothing is selected until you tick it.\nSearch by name, or click the <b>Category</b> header to group by type. Everything here can be installed later from <b>Raptor App Picker</b> in the app menu." \
         --checklist \
         --column="Install" \
         --column="Category" \

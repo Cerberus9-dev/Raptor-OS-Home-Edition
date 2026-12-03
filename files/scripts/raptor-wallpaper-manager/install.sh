@@ -1,7 +1,7 @@
 #!/bin/bash
 set -euo pipefail
 
-# Raptor Wallpaper v2.1
+# Raptor Wallpaper v2.2
 # GTK4/Adwaita wallpaper picker with KDE Plasma and Xfce integration.
 #
 # The gallery shows images from the user's Pictures folder and bundled Raptor
@@ -11,6 +11,13 @@ set -euo pipefail
 # offers Open / Next / Random. Plasma's empty-desktop menu can't be extended
 # — it's built into the folder containment — so the widget is the supported
 # way to get wallpaper actions onto the desktop itself.
+#
+# Applying a square painting, a portrait photo or a 4:3 image no longer
+# stretches it. The app builds a lossless, screen-sized PNG locally: the
+# original artwork is centred at native resolution on a blurred copy of
+# itself. There is no image generation, no watermark and no network request.
+# Gallery folders and the settings file are monitored, so new images and
+# wallpapers applied from Dolphin/the widget appear without reopening.
 
 mkdir -p /usr/bin \
          /usr/share/applications \
@@ -19,173 +26,54 @@ mkdir -p /usr/bin \
          /usr/share/plasma/plasmoids/org.raptor.wallpaper/contents/ui \
          /usr/share/kio/servicemenus
 
-# ── Bundled Raptor-branded wallpapers ─────────────────────────────────────────
-# Shipped as a real KPackage wallpaper bundle (metadata.desktop plus
-# contents/images/), so the set shows up in Plasma's own wallpaper picker as
-# well as in this app's gallery. The files are SVG, so the gallery's
-# thumbnails need the librsvg gdk-pixbuf loader (package librsvg2 — see
-# recipes/recipe.yml). Bundled wallpapers use the Raptor flight-deck palette.
+# ── Bundled Raptor photographic wallpapers ───────────────────────────────────
+# Four real 1920x1080 photographs ship as a real KPackage wallpaper bundle
+# (metadata.desktop plus contents/images/), so they show up in Plasma's own
+# wallpaper picker as well as in this app's gallery. The source JPEGs live in
+# files/wallpapers/ in the repository. BlueBuild exposes the files tree at
+# /tmp/files during script modules, and local runs can use the repository
+# path relative to this script. The photographs are from Unsplash under its
+# free-to-use license:
+#   https://images.unsplash.com/photo-1500530855697-b586d89ba3ee
+#   https://images.unsplash.com/photo-1507525428034-b723cf961d3e
+#   https://images.unsplash.com/photo-1441974231531-c6227db76b6e
+#   https://images.unsplash.com/photo-1477959858617-67f85cf4f1df
+WALLPAPER_SOURCE=""
+for wallpaper_candidate in \
+    "${CONFIG_DIRECTORY:-}/wallpapers" \
+    "/tmp/files/wallpapers" \
+    "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/../../wallpapers" \
+    "/tmp/wallpapers"; do
+    if [[ -d "$wallpaper_candidate" ]]; then
+        WALLPAPER_SOURCE="$wallpaper_candidate"
+        break
+    fi
+done
+if [[ -z "$WALLPAPER_SOURCE" ]]; then
+    echo "RAPTOR_WALLPAPER_PAYLOAD_MISSING: photographic wallpaper sources not found" >&2
+    exit 1
+fi
 
-cat << 'SVGEOF' > /usr/share/wallpapers/RaptorOS/contents/images/raptor-grid.svg
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1920 1080">
-  <defs>
-    <radialGradient id="vign" cx="50%" cy="45%" r="75%">
-      <stop offset="0%"  stop-color="#0d1512"/>
-      <stop offset="100%" stop-color="#050807"/>
-    </radialGradient>
-    <linearGradient id="floorfade" x1="0" y1="0" x2="0" y2="1">
-      <stop offset="0%"   stop-color="#33FF33" stop-opacity="0"/>
-      <stop offset="70%"  stop-color="#33FF33" stop-opacity="0"/>
-      <stop offset="100%" stop-color="#33FF33" stop-opacity="0.10"/>
-    </linearGradient>
-  </defs>
-  <rect width="1920" height="1080" fill="url(#vign)"/>
-  <g stroke="#33FF33" stroke-width="1" opacity="0.10">
-    <line x1="0" y1="180" x2="1920" y2="180"/>
-    <line x1="0" y1="360" x2="1920" y2="360"/>
-    <line x1="0" y1="540" x2="1920" y2="540"/>
-    <line x1="0" y1="720" x2="1920" y2="720"/>
-    <line x1="0" y1="900" x2="1920" y2="900"/>
-    <line x1="240" y1="0" x2="240" y2="1080"/>
-    <line x1="480" y1="0" x2="480" y2="1080"/>
-    <line x1="720" y1="0" x2="720" y2="1080"/>
-    <line x1="960" y1="0" x2="960" y2="1080"/>
-    <line x1="1200" y1="0" x2="1200" y2="1080"/>
-    <line x1="1440" y1="0" x2="1440" y2="1080"/>
-    <line x1="1680" y1="0" x2="1680" y2="1080"/>
-  </g>
-  <rect width="1920" height="1080" fill="url(#floorfade)"/>
-  <g stroke="#33FF33" stroke-width="2.5" fill="none" opacity="0.55">
-    <path d="M 60 60 L 60 140 M 60 60 L 140 60"/>
-    <path d="M 1860 60 L 1860 140 M 1860 60 L 1780 60"/>
-    <path d="M 60 1020 L 60 940 M 60 1020 L 140 1020"/>
-    <path d="M 1860 1020 L 1860 940 M 1860 1020 L 1780 1020"/>
-  </g>
-</svg>
-SVGEOF
+# Remove the old abstract/radar presets if this script is run over an existing
+# tree. The flight-deck preset was the one requested for removal; the other
+# SVG presets were replaced by the photographs below.
+rm -f /usr/share/wallpapers/RaptorOS/contents/images/raptor-*.svg
 
-cat << 'SVGEOF' > /usr/share/wallpapers/RaptorOS/contents/images/raptor-radar.svg
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1920 1080">
-  <defs>
-    <radialGradient id="bg2" cx="72%" cy="50%" r="60%">
-      <stop offset="0%"  stop-color="#0e1a14"/>
-      <stop offset="100%" stop-color="#050806"/>
-    </radialGradient>
-    <radialGradient id="sweepglow" cx="72%" cy="50%" r="45%">
-      <stop offset="0%"  stop-color="#33FF33" stop-opacity="0.14"/>
-      <stop offset="60%" stop-color="#33FF33" stop-opacity="0.03"/>
-      <stop offset="100%" stop-color="#33FF33" stop-opacity="0"/>
-    </radialGradient>
-  </defs>
-  <rect width="1920" height="1080" fill="url(#bg2)"/>
-  <rect width="1920" height="1080" fill="url(#sweepglow)"/>
-  <g stroke="#33FF33" fill="none">
-    <circle cx="1382" cy="540" r="110" opacity="0.20" stroke-width="1"/>
-    <circle cx="1382" cy="540" r="220" opacity="0.16" stroke-width="1"/>
-    <circle cx="1382" cy="540" r="330" opacity="0.12" stroke-width="1"/>
-    <circle cx="1382" cy="540" r="440" opacity="0.08" stroke-width="1"/>
-  </g>
-  <g stroke="#33FF33" stroke-width="0.75" opacity="0.14">
-    <line x1="942" y1="540" x2="1822" y2="540"/>
-    <line x1="1382" y1="100" x2="1382" y2="980"/>
-  </g>
-  <path d="M 1382 540 L 1382 100 A 440 440 0 0 1 1693 229 Z" fill="#33FF33" opacity="0.06"/>
-  <circle cx="1382" cy="540" r="4" fill="#33FF33" opacity="0.7"/>
-</svg>
-SVGEOF
-
-cat << 'SVGEOF' > /usr/share/wallpapers/RaptorOS/contents/images/raptor-circuit.svg
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1920 1080">
-  <defs>
-    <linearGradient id="cbg" x1="0" y1="0" x2="1" y2="1">
-      <stop offset="0%"   stop-color="#0b120e"/>
-      <stop offset="100%" stop-color="#050706"/>
-    </linearGradient>
-  </defs>
-  <rect width="1920" height="1080" fill="url(#cbg)"/>
-  <g stroke="#33FF33" fill="none" stroke-width="1.5" opacity="0.16" stroke-linecap="round">
-    <path d="M 100 900 L 100 700 L 300 700 L 300 500"/>
-    <path d="M 300 500 L 560 500 L 560 300"/>
-    <path d="M 560 300 L 560 140 L 820 140"/>
-    <path d="M 1920 240 L 1660 240 L 1660 420 L 1440 420"/>
-    <path d="M 1440 420 L 1440 640 L 1220 640"/>
-    <path d="M 1220 640 L 1220 860 L 980 860"/>
-    <path d="M 100 200 L 260 200 L 260 60"/>
-    <path d="M 1920 900 L 1780 900 L 1780 1020"/>
-  </g>
-  <g fill="#33FF33" opacity="0.35">
-    <circle cx="300" cy="700" r="4"/>
-    <circle cx="300" cy="500" r="4"/>
-    <circle cx="560" cy="300" r="4"/>
-    <circle cx="820" cy="140" r="4"/>
-    <circle cx="1660" cy="420" r="4"/>
-    <circle cx="1440" cy="640" r="4"/>
-    <circle cx="1220" cy="860" r="4"/>
-    <circle cx="260" cy="200" r="4"/>
-  </g>
-</svg>
-SVGEOF
-
-cat << 'SVGEOF' > /usr/share/wallpapers/RaptorOS/contents/images/raptor-horizon.svg
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1920 1080">
-  <defs>
-    <linearGradient id="hbg" x1="0" y1="0" x2="0" y2="1">
-      <stop offset="0%"   stop-color="#080c0a"/>
-      <stop offset="55%"  stop-color="#050706"/>
-      <stop offset="100%" stop-color="#020302"/>
-    </linearGradient>
-    <linearGradient id="hline" x1="0" y1="0" x2="1" y2="0">
-      <stop offset="0%"   stop-color="#33FF33" stop-opacity="0"/>
-      <stop offset="50%"  stop-color="#33FF33" stop-opacity="0.55"/>
-      <stop offset="100%" stop-color="#33FF33" stop-opacity="0"/>
-    </linearGradient>
-  </defs>
-  <rect width="1920" height="1080" fill="url(#hbg)"/>
-  <line x1="0" y1="540" x2="1920" y2="540" stroke="url(#hline)" stroke-width="1.5"/>
-  <g stroke="#33FF33" opacity="0.5" stroke-width="1.5">
-    <line x1="940" y1="500" x2="940" y2="540"/>
-    <line x1="980" y1="520" x2="980" y2="540"/>
-    <line x1="940" y1="540" x2="905" y2="540"/>
-    <line x1="1015" y1="540" x2="980" y2="540"/>
-  </g>
-  <circle cx="960" cy="540" r="3" fill="#33FF33" opacity="0.7"/>
-</svg>
-SVGEOF
-
-cat << 'SVGEOF' > /usr/share/wallpapers/RaptorOS/contents/images/raptor-flightdeck.svg
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1920 1080">
-  <defs>
-    <linearGradient id="bg" x2="1" y2="1"><stop offset="0" stop-color="#080f18"/><stop offset="0.55" stop-color="#101e2b"/><stop offset="1" stop-color="#080e16"/></linearGradient>
-    <radialGradient id="glow"><stop offset="0" stop-color="#58b8e8" stop-opacity=".16"/><stop offset="1" stop-color="#58b8e8" stop-opacity="0"/></radialGradient>
-  </defs>
-  <rect width="1920" height="1080" fill="url(#bg)"/>
-  <circle cx="960" cy="510" r="560" fill="url(#glow)"/>
-  <g stroke="#47718b" stroke-width="1" opacity=".18">
-    <path d="M0 180H1920M0 360H1920M0 540H1920M0 720H1920M0 900H1920"/>
-    <path d="M160 0V1080M400 0V1080M640 0V1080M880 0V1080M1120 0V1080M1360 0V1080M1600 0V1080M1840 0V1080"/>
-  </g>
-  <g fill="none" stroke="#58b8e8" opacity=".5">
-    <circle cx="960" cy="520" r="340" stroke-width="1.5"/><circle cx="960" cy="520" r="270" stroke-dasharray="5 12"/><circle cx="960" cy="520" r="185" stroke-dasharray="2 10"/>
-    <path d="M960 130V910M570 520H1350" stroke-dasharray="3 12"/>
-  </g>
-  <g fill="none" stroke="#8bd4f1" stroke-width="3" stroke-linejoin="round" opacity=".9">
-    <path d="M960 300 L985 405 L1085 465 L1195 520 L1095 545 L1010 520 L990 655 L1030 725 L960 695 L890 725 L930 655 L910 520 L825 545 L725 520 L835 465 L935 405 Z"/>
-    <path d="M960 300V695M935 405L960 430L985 405M910 520L960 550L1010 520" opacity=".55"/>
-  </g>
-  <g fill="#d4e2ed" font-family="sans-serif" letter-spacing="5">
-    <text x="112" y="112" font-size="24" opacity=".9">RAPTOR OS / FLIGHT DECK</text>
-    <text x="112" y="151" font-size="13" opacity=".5">AEROSPACE DESKTOP ENVIRONMENT</text>
-    <text x="1808" y="112" font-size="16" text-anchor="end" opacity=".75">SYSTEMS NOMINAL</text>
-    <text x="1808" y="146" font-size="12" text-anchor="end" fill="#65c98f" opacity=".9">READY</text>
-    <text x="112" y="950" font-size="13" opacity=".55">NAV / ORIENTATION</text>
-    <text x="112" y="986" font-size="18" opacity=".9">N 37 14 / W 115 48</text>
-    <text x="1808" y="950" font-size="13" text-anchor="end" opacity=".55">FLIGHT SYSTEMS</text>
-    <text x="1808" y="986" font-size="18" text-anchor="end" opacity=".9">RAPTOR / V3</text>
-  </g>
-  <g stroke="#f5b85c" stroke-width="2" opacity=".65"><path d="M112 205h82m-82 8h46M1726 205h82m-46 8h46M112 860h82m-82 8h46M1726 860h82m-46 8h46"/></g>
-  <g fill="#9aabba" font-family="monospace" font-size="12" opacity=".5"><text x="960" y="190" text-anchor="middle">N</text><text x="960" y="875" text-anchor="middle">S</text><text x="560" y="525" text-anchor="middle">W</text><text x="1360" y="525" text-anchor="middle">E</text></g>
-</svg>
-SVGEOF
+WALLPAPER_FILES=(
+    raptor-desert-road.jpg
+    raptor-coast-sunset.jpg
+    raptor-forest-light.jpg
+    raptor-city-skyline.jpg
+)
+for wallpaper_file in "${WALLPAPER_FILES[@]}"; do
+    wallpaper_path="$WALLPAPER_SOURCE/$wallpaper_file"
+    if [[ ! -s "$wallpaper_path" ]]; then
+        echo "RAPTOR_WALLPAPER_PAYLOAD_MISSING: $wallpaper_path" >&2
+        exit 1
+    fi
+    install -m 0644 "$wallpaper_path" \
+        "/usr/share/wallpapers/RaptorOS/contents/images/$wallpaper_file"
+done
 
 # KPackage metadata: this is what makes Plasma's own wallpaper picker list
 # the RaptorOS set. The image plugin reads the files in contents/images/.
@@ -198,7 +86,7 @@ X-KDE-PluginInfo-Email=
 X-KDE-PluginInfo-Name=RaptorOS
 X-KDE-PluginInfo-Version=1.0
 X-KDE-PluginInfo-Category=
-X-KDE-PluginInfo-License=GPL
+X-KDE-PluginInfo-License=Unsplash License
 X-KDE-PluginInfo-EnabledByDefault=true
 EOF
 
@@ -308,24 +196,46 @@ cat << 'PYEOF' > /usr/bin/raptor-wallpaper
 """Raptor Wallpaper — gallery-style wallpaper picker with KDE Plasma integration."""
 
 import gi
+
 gi.require_version("Gtk", "4.0")
 gi.require_version("Adw", "1")
 gi.require_version("GdkPixbuf", "2.0")
-from gi.repository import Gtk, Adw, GLib, Gio, Gdk, GdkPixbuf
-
+import hashlib
 import json
 import os
 import random
+import re
+import shutil
 import subprocess
 import sys
 import threading
-import shutil
+import time
 from pathlib import Path
+
+from gi.repository import Adw, Gdk, GdkPixbuf, Gio, GLib, Gtk
 
 CONFIG_FILE = Path.home() / ".config" / "raptor-wallpaper.json"
 # KPackage bundle layout: metadata.desktop lives at the top, images in contents/images/.
 BUNDLED_DIR = Path("/usr/share/wallpapers/RaptorOS/contents/images")
 IMAGE_EXTS = (".png", ".jpg", ".jpeg", ".webp", ".bmp", ".svg")
+# Converted frames are lossless PNGs. Keeping them in the cache means a
+# wallpaper is only rendered once per source revision and screen size.
+CONVERTED_DIR = Path(GLib.get_user_cache_dir()) / "raptor-wallpaper" / "converted"
+# Desktop/lock-screen configs point at these copies, not at the disposable
+# conversion cache: pruning old previews must never delete the wallpaper that
+# is currently in use.
+APPLIED_DIR = Path(GLib.get_user_data_dir()) / "raptor-wallpaper"
+
+# How a source image is made to fit the screen. "smart" keeps the whole
+# artwork at native resolution on a blurred copy of itself, so square/portrait
+# art is never stretched, cropped, or watermarked. "fill" is an explicit crop
+# for photos that should cover the screen. "original" leaves the file alone.
+CONVERT_MODES = [
+    ("Smart frame — keep the whole image", "smart"),
+    ("Fill screen — crop the edges", "fill"),
+    ("Original — no conversion", "original"),
+]
+CONVERT_MODE_VERSION = 1
 
 # KDE org.kde.image wallpaper plugin FillMode values. These are Qt's
 # QQuickImage::FillMode numbers (Stretch=0, PreserveAspectFit=1,
@@ -347,7 +257,13 @@ _LEGACY_FILL_MODES = {0: 2, 1: 0, 2: 1, 3: 6, 4: 3}
 
 
 def load_config() -> dict:
-    defaults = {"image": None, "fill_mode": 2, "fill_mode_version": FILL_MODE_VERSION}
+    defaults = {
+        "image": None,
+        "fill_mode": 2,
+        "fill_mode_version": FILL_MODE_VERSION,
+        "convert_mode": "smart",
+        "convert_mode_version": CONVERT_MODE_VERSION,
+    }
     if not CONFIG_FILE.exists():
         return defaults
     migrated = False
@@ -355,11 +271,14 @@ def load_config() -> dict:
         with CONFIG_FILE.open(encoding="utf-8") as stream:
             stored = json.load(stream)
         if not isinstance(stored, dict):
-            raise ValueError("wallpaper settings must be a JSON object")
+            raise TypeError("wallpaper settings must be a JSON object")
         image = stored.get("image")
         mode = stored.get("fill_mode", 2)
+        convert_mode = stored.get("convert_mode", "smart")
         if image is not None and not isinstance(image, str):
             raise ValueError("saved wallpaper path is invalid")
+        if convert_mode not in {value for _, value in CONVERT_MODES}:
+            convert_mode = "smart"
         if stored.get("fill_mode_version") != FILL_MODE_VERSION:
             # Settings written by v2.0 or earlier used the wrong FillMode
             # numbers — translate them once instead of applying the wrong fit.
@@ -368,7 +287,7 @@ def load_config() -> dict:
             migrated = True
         if not isinstance(mode, int) or mode not in {value for _, value in FILL_MODES}:
             raise ValueError("saved wallpaper fit mode is invalid")
-        defaults.update({"image": image, "fill_mode": mode})
+        defaults.update({"image": image, "fill_mode": mode, "convert_mode": convert_mode})
     except (OSError, ValueError, TypeError, json.JSONDecodeError) as exc:
         backup = CONFIG_FILE.with_suffix(".json.corrupt")
         suffix = 1
@@ -387,10 +306,32 @@ def load_config() -> dict:
 
 def save_config(cfg: dict) -> bool:
     CONFIG_FILE.parent.mkdir(parents=True, exist_ok=True)
+    # One writer owns the full schema. Writing only the fields a caller
+    # happened to pass made load_config treat the result as an old v2.0 file
+    # and migrate it again, which flipped Fill into Fit on every restart.
+    try:
+        fill_mode = int(cfg.get("fill_mode", 2))
+    except (TypeError, ValueError):
+        fill_mode = 2
+    if fill_mode not in {value for _, value in FILL_MODES}:
+        fill_mode = 2
+    convert_mode = cfg.get("convert_mode", "smart")
+    if convert_mode not in {value for _, value in CONVERT_MODES}:
+        convert_mode = "smart"
+    image = cfg.get("image")
+    if image is not None and not isinstance(image, str):
+        image = None
+    normalized = {
+        "image": image,
+        "fill_mode": fill_mode,
+        "fill_mode_version": FILL_MODE_VERSION,
+        "convert_mode": convert_mode,
+        "convert_mode_version": CONVERT_MODE_VERSION,
+    }
     temporary = CONFIG_FILE.with_suffix(".json.tmp")
     try:
         with temporary.open("w", encoding="utf-8") as stream:
-            json.dump(cfg, stream, indent=2)
+            json.dump(normalized, stream, indent=2)
             stream.write("\n")
             stream.flush()
             os.fsync(stream.fileno())
@@ -403,6 +344,235 @@ def save_config(cfg: dict) -> bool:
             pass
         print(f"[raptor-wallpaper] could not save config: {exc}", file=sys.stderr)
         return False
+
+
+def remember_applied(image_path, fill_mode, convert_mode):
+    return save_config({
+        "image": os.fspath(image_path),
+        "fill_mode": fill_mode,
+        "convert_mode": convert_mode,
+    })
+
+
+def screen_size():
+    """Return the primary monitor's physical pixel size. GDK geometry is in
+    logical pixels, so a 4K panel at 200% must be multiplied by 2 before the
+    wallpaper is rendered; otherwise Plasma upscales it and loses detail."""
+    try:
+        display = Gdk.Display.get_default()
+        if display is not None:
+            monitors = display.get_monitors()
+            if monitors is not None:
+                best = None
+                for index in range(monitors.get_n_items()):
+                    monitor = monitors.get_item(index)
+                    geometry = monitor.get_geometry()
+                    scale = max(1, int(monitor.get_scale_factor()))
+                    width = geometry.width * scale
+                    height = geometry.height * scale
+                    if width < 640 or height < 480:
+                        continue
+                    # One image is applied to every desktop, so render for
+                    # the largest panel instead of assuming monitor 0 is it.
+                    if best is None or width * height > best[0] * best[1]:
+                        best = (width, height)
+                if best is not None:
+                    return best
+    except (AttributeError, GLib.Error, RuntimeError, TypeError) as exc:
+        print(f"[raptor-wallpaper] could not read the monitor size: {exc}", file=sys.stderr)
+    return 1920, 1080
+
+
+def _load_source_pixbuf(path, target_width, target_height):
+    """Decode once, apply EXIF orientation, and render SVGs at a useful size."""
+    if path.suffix.lower() == ".svg":
+        return GdkPixbuf.Pixbuf.new_from_file_at_scale(
+            str(path), max(target_width, 1920), max(target_height, 1080), True
+        )
+    pixbuf = GdkPixbuf.Pixbuf.new_from_file(str(path))
+    try:
+        oriented = pixbuf.apply_embedded_orientation()
+        if oriented is not None:
+            pixbuf = oriented
+    except (AttributeError, GLib.Error):
+        pass
+    return pixbuf
+
+
+def _cover_pixbuf(pixbuf, width, height):
+    """Scale proportionally and crop the centre — never stretch pixels."""
+    source_width = max(1, pixbuf.get_width())
+    source_height = max(1, pixbuf.get_height())
+    scale = max(width / source_width, height / source_height)
+    scaled_width = max(width, round(source_width * scale))
+    scaled_height = max(height, round(source_height * scale))
+    scaled = pixbuf.scale_simple(
+        scaled_width, scaled_height, GdkPixbuf.InterpType.HYPER
+    )
+    if scaled is None:
+        raise ValueError("the image could not be scaled")
+    return scaled.new_subpixbuf(
+        (scaled_width - width) // 2, (scaled_height - height) // 2, width, height
+    )
+
+
+def _soften_pixbuf(pixbuf, width, height):
+    """Cheap, deterministic blur: shrink hard, then interpolate back up. It is
+    a backdrop, not an upscale of the artwork, and it adds no generated detail."""
+    tiny_width = max(1, width // 40)
+    tiny_height = max(1, height // 40)
+    tiny = pixbuf.scale_simple(
+        tiny_width, tiny_height, GdkPixbuf.InterpType.BILINEAR
+    )
+    if tiny is None:
+        return pixbuf
+    softened = tiny.scale_simple(width, height, GdkPixbuf.InterpType.BILINEAR)
+    return softened or pixbuf
+
+
+def _smart_frame(pixbuf, width, height):
+    """Keep every pixel of the artwork, at native resolution, on a blurred
+    copy of itself. This is what turns a square painting into a 16:9 frame
+    without cropping the text at its edges or stretching its faces."""
+    source_width = max(1, pixbuf.get_width())
+    source_height = max(1, pixbuf.get_height())
+
+    background = _soften_pixbuf(_cover_pixbuf(pixbuf, width, height), width, height)
+    shade = GdkPixbuf.Pixbuf.new(GdkPixbuf.Colorspace.RGB, True, 8, width, height)
+    shade.fill(0x0b0f14a0)
+    background.composite(
+        shade, 0, 0, width, height, 0, 0, 1, 1,
+        GdkPixbuf.InterpType.BILINEAR, 255,
+    )
+
+    # Never enlarge the artwork past 100%: a 736 px painting stays 736 px and
+    # remains sharp, while the backdrop supplies the rest of the screen.
+    scale = min(1.0, width / source_width, height / source_height)
+    foreground_width = max(1, round(source_width * scale))
+    foreground_height = max(1, round(source_height * scale))
+    if scale < 0.999:
+        foreground = pixbuf.scale_simple(
+            foreground_width, foreground_height, GdkPixbuf.InterpType.HYPER
+        )
+        if foreground is None:
+            raise ValueError("the artwork could not be scaled")
+    else:
+        foreground = pixbuf
+
+    x = (width - foreground_width) // 2
+    y = (height - foreground_height) // 2
+    background.composite(
+        foreground, x, y, foreground_width, foreground_height,
+        x, y, 1, 1, GdkPixbuf.InterpType.HYPER, 255,
+    )
+    return background
+
+
+def _persist_applied(image_path, name):
+    """Copy a prepared image beside the app's data so cache pruning and source
+    deletions cannot break the desktop or lock screen that uses it."""
+    source = Path(image_path)
+    APPLIED_DIR.mkdir(parents=True, exist_ok=True, mode=0o700)
+    suffix = source.suffix.lower() or ".png"
+    destination = APPLIED_DIR / f"{name}{suffix}"
+    temporary = destination.with_name(
+        f".{destination.name}.{os.getpid()}.{threading.get_ident()}.tmp"
+    )
+    try:
+        shutil.copy2(source, temporary)
+        temporary.replace(destination)
+    except OSError as exc:
+        try:
+            temporary.unlink(missing_ok=True)
+        except OSError:
+            pass
+        raise ValueError(f"the wallpaper could not be kept for the session: {exc}") from exc
+    return destination
+
+
+def _prune_converted_cache(keep=16):
+    # Never prune a frame that another apply/preview thread has just created
+    # but not yet copied to APPLIED_DIR; only old previews are disposable.
+    cutoff = time.time() - 60
+    rendered = []
+    try:
+        for item in CONVERTED_DIR.glob("*.png"):
+            try:
+                if item.stat().st_mtime <= cutoff:
+                    rendered.append(item)
+            except OSError:
+                continue
+        rendered.sort(key=lambda item: item.stat().st_mtime, reverse=True)
+    except OSError:
+        return
+    for stale in rendered[keep:]:
+        try:
+            stale.unlink()
+        except OSError:
+            pass
+
+
+def _paths_equal(first, second):
+    try:
+        return Path(first).expanduser().resolve() == Path(second).expanduser().resolve()
+    except (OSError, RuntimeError):
+        return os.fspath(first) == os.fspath(second)
+
+
+def prepare_wallpaper(image_path, mode="smart", target_size=None):
+    """Return a lossless PNG sized for the screen, cached per source revision.
+
+    No network call, no generated pixels and no watermark: the output is the
+    original artwork plus a blurred, darkened copy of the same artwork. The
+    source is never overwritten.
+    """
+    source = Path(image_path).expanduser()
+    if not source.is_file() or source.suffix.lower() not in IMAGE_EXTS:
+        raise ValueError("choose an existing supported image")
+    if mode not in {value for _, value in CONVERT_MODES}:
+        raise ValueError("unknown wallpaper conversion mode")
+    if mode == "original":
+        return source
+
+    width, height = target_size or screen_size()
+    width, height = int(width), int(height)
+    if width < 320 or height < 240:
+        raise ValueError("the screen size is not usable")
+
+    try:
+        stat = source.stat()
+    except OSError as exc:
+        raise ValueError(f"the image could not be read: {exc}") from exc
+    key = (
+        f"{source.resolve()}|{stat.st_mtime_ns}|{stat.st_size}|"
+        f"{width}x{height}|{mode}|{CONVERT_MODE_VERSION}"
+    )
+    digest = hashlib.sha256(key.encode("utf-8")).hexdigest()[:16]
+    stem = re.sub(r"[^A-Za-z0-9._-]+", "-", source.stem).strip("-.")[:48] or "wallpaper"
+    CONVERTED_DIR.mkdir(parents=True, exist_ok=True, mode=0o700)
+    output = CONVERTED_DIR / f"{stem}-{width}x{height}-{mode}-{digest}.png"
+    try:
+        if output.is_file() and output.stat().st_size > 0:
+            return output
+    except OSError:
+        pass
+
+    pixbuf = _load_source_pixbuf(source, width, height)
+    result = _cover_pixbuf(pixbuf, width, height) if mode == "fill" else _smart_frame(pixbuf, width, height)
+    temporary = output.with_name(
+        f".{output.name}.{os.getpid()}.{threading.get_ident()}.tmp"
+    )
+    try:
+        result.savev(str(temporary), "png", [], [])
+        temporary.replace(output)
+    except (GLib.Error, OSError) as exc:
+        try:
+            temporary.unlink(missing_ok=True)
+        except OSError:
+            pass
+        raise ValueError(f"the converted wallpaper could not be saved: {exc}") from exc
+    _prune_converted_cache()
+    return output
 
 
 def scan_gallery_images():
@@ -438,7 +608,16 @@ def scan_gallery_images():
     return unique
 
 
-def apply_lockscreen_wallpaper(image_path, fill_mode=2):
+def is_xfce_session():
+    desktop = (
+        os.environ.get("XDG_CURRENT_DESKTOP", "")
+        + ":"
+        + os.environ.get("DESKTOP_SESSION", "")
+    ).lower()
+    return "xfce" in desktop
+
+
+def apply_lockscreen_wallpaper(image_path, fill_mode=2, convert_mode="smart", target_size=None):
     """Set the lock-screen image without changing the desktop wallpaper.
 
     On Plasma this writes the KDE lock-screen config (kscreenlockerrc) and
@@ -450,8 +629,31 @@ def apply_lockscreen_wallpaper(image_path, fill_mode=2):
     path = Path(image_path).expanduser()
     if not path.is_file() or path.suffix.lower() not in IMAGE_EXTS:
         return False, "Choose an existing supported image file"
-    writer = shutil.which("kwriteconfig6")
-    if writer:
+    try:
+        path = _persist_applied(
+            prepare_wallpaper(path, convert_mode, target_size), "lockscreen"
+        )
+    except (ValueError, OSError) as exc:
+        return False, f"Could not prepare the lock-screen image: {exc}"
+    desktop = (
+        os.environ.get("XDG_CURRENT_DESKTOP", "")
+        + ":"
+        + os.environ.get("DESKTOP_SESSION", "")
+    ).lower()
+    is_kde = "kde" in desktop or "plasma" in desktop
+
+    if is_xfce_session():
+        if not shutil.which("xfconf-query"):
+            return False, "Xfce's xfconf-query is unavailable, so the wallpaper could not be set"
+        ok, _msg = apply_wallpaper(path, fill_mode, "original", target_size)
+        if ok:
+            return True, "On Xfce the lock screen shows the desktop wallpaper, so the wallpaper was set — lock the screen to see it."
+        return False, "Could not set the wallpaper on Xfce"
+
+    if is_kde:
+        writer = shutil.which("kwriteconfig6")
+        if not writer:
+            return False, "KDE configuration utility kwriteconfig6 is unavailable"
         base = [
             writer, "--file", "kscreenlockerrc",
             "--group", "Greeter", "--group", "Wallpaper",
@@ -461,35 +663,44 @@ def apply_lockscreen_wallpaper(image_path, fill_mode=2):
             plugin = subprocess.run(
                 [writer, "--file", "kscreenlockerrc", "--group", "Greeter",
                  "--key", "WallpaperPlugin", "org.kde.image"],
-                capture_output=True, text=True, timeout=10,
+                check=False, capture_output=True, text=True, timeout=10,
             )
             if plugin.returncode != 0:
                 return False, plugin.stderr.strip() or "Could not configure the lock-screen image plugin"
+            # KDE's own wallpaper portal stores a file:// URL here, not a bare
+            # path; using the URI avoids failures with spaces and non-ASCII names.
+            image_uri = path.resolve().as_uri()
             for key in ("Image", "PreviewImage"):
                 result = subprocess.run(
-                    base + ["--key", key, str(path)],
-                    capture_output=True, text=True, timeout=10,
+                    base + ["--key", key, image_uri],
+                    check=False, capture_output=True, text=True, timeout=10,
                 )
                 if result.returncode != 0:
                     return False, result.stderr.strip() or f"Could not save lock-screen {key}"
             return True, "Lock-screen wallpaper saved. Lock the screen again to see the change."
         except (OSError, subprocess.TimeoutExpired) as exc:
             return False, f"Could not update lock-screen settings: {exc}"
-    if shutil.which("xfconf-query"):
-        ok, _msg = apply_wallpaper(image_path, fill_mode)
-        if ok:
-            return True, "On Xfce the lock screen shows the desktop wallpaper, so the wallpaper was set — lock the screen to see it."
-        return False, "Could not set the wallpaper on Xfce"
-    return False, "KDE configuration utility kwriteconfig6 is unavailable"
+
+    return False, "Lock-screen wallpapers are supported on KDE Plasma and Xfce"
 
 
-def apply_wallpaper(image_path, fill_mode):
+def apply_wallpaper(image_path, fill_mode, convert_mode="smart", target_size=None):
     """Apply the wallpaper. On Xfce set the desktop backdrop directly with
     xfconf-query; on Plasma use KDE's scripting bridge (sets both Image and
-    FillMode together), falling back to plasma-apply-wallpaperimage."""
+    FillMode together), falling back to plasma-apply-wallpaperimage.
+
+    The source is converted for the actual screen first, so square art and
+    portrait photos fill a 16:9 desktop without being stretched or cropped.
+    """
     image_path = os.path.abspath(os.fspath(image_path))
     if not os.path.isfile(image_path) or Path(image_path).suffix.lower() not in IMAGE_EXTS:
         return False, "Select an existing supported image file"
+    try:
+        image_path = os.fspath(_persist_applied(
+            prepare_wallpaper(image_path, convert_mode, target_size), "desktop"
+        ))
+    except (ValueError, OSError) as exc:
+        return False, f"Could not prepare the wallpaper: {exc}"
     # The path is embedded in a JavaScript string that Plasma evaluates, and in
     # a URL. Both must be escaped: a filename containing a quote, backslash, '#'
     # or '%' used to break the script (or inject into it) and fail silently.
@@ -516,18 +727,18 @@ def apply_wallpaper(image_path, fill_mode):
                 [xfconf, "-c", "xfce4-desktop",
                  "-p", "/backdrop/screen0/monitor0/workspace0/last-image",
                  "-n", "-t", "string", "-s", image_path],
-                capture_output=True, text=True, timeout=5,
+                check=False, capture_output=True, text=True, timeout=5,
             )
             if image_result.returncode == 0:
                 subprocess.run(
                     [xfconf, "-c", "xfce4-desktop",
                      "-p", "/backdrop/screen0/monitor0/workspace0/image-style",
                      "-n", "-t", "int", "-s", str(style)],
-                    capture_output=True, text=True, timeout=5,
+                    check=False, capture_output=True, text=True, timeout=5,
                 )
                 return True, "Wallpaper applied"
-        except Exception:
-            pass
+        except (OSError, subprocess.SubprocessError) as exc:
+            print(f"[raptor-wallpaper] xfconf failed: {exc}", file=sys.stderr)
     script = f"""
 var allDesktops = desktops();
 for (var i = 0; i < allDesktops.length; i++) {{
@@ -544,13 +755,14 @@ for (var i = 0; i < allDesktops.length; i++) {{
             result = subprocess.run(
                 [qdbus_cmd, "org.kde.plasmashell", "/PlasmaShell",
                  "org.kde.PlasmaShell.evaluateScript", script],
-                capture_output=True, text=True, timeout=5,
+                check=False, capture_output=True, text=True, timeout=5,
             )
             if result.returncode == 0:
                 return True, "Wallpaper applied"
         except FileNotFoundError:
             continue
-        except Exception:
+        except (OSError, subprocess.SubprocessError) as exc:
+            print(f"[raptor-wallpaper] {qdbus_cmd} failed: {exc}", file=sys.stderr)
             continue
 
     # plasma-apply-wallpaperimage gained --fill-mode in Plasma 6.2; older
@@ -562,13 +774,14 @@ for (var i = 0; i < allDesktops.length; i++) {{
         try:
             result = subprocess.run(
                 fallback_cmd,
-                capture_output=True, text=True, timeout=5,
+                check=False, capture_output=True, text=True, timeout=5,
             )
             if result.returncode == 0:
                 if "--fill-mode" in fallback_cmd:
                     return True, "Wallpaper applied"
                 return True, "Wallpaper applied (fit mode not changed — set manually if needed)"
-        except Exception:
+        except (OSError, subprocess.SubprocessError) as exc:
+            print(f"[raptor-wallpaper] {fallback_cmd[0]} failed: {exc}", file=sys.stderr)
             continue
 
     return False, "Plasma is not responding — is a session running?"
@@ -585,7 +798,7 @@ def load_picture_async(picture, image_path, width, height):
     def worker():
         try:
             pixbuf = GdkPixbuf.Pixbuf.new_from_file_at_scale(path, width, height, True)
-        except Exception:
+        except (GLib.Error, OSError, ValueError):
             pixbuf = None
         GLib.idle_add(_set_picture, pixbuf)
 
@@ -595,8 +808,8 @@ def load_picture_async(picture, image_path, width, height):
                 picture.set_pixbuf(pixbuf)
             else:
                 picture.set_filename(path)
-        except Exception:
-            pass
+        except (GLib.Error, OSError, TypeError) as exc:
+            print(f"[raptor-wallpaper] could not show {path}: {exc}", file=sys.stderr)
         return False
 
     threading.Thread(target=worker, daemon=True).start()
@@ -617,6 +830,8 @@ class WallpaperCard(Gtk.Button):
 
         picture = Gtk.Picture()
         picture.set_content_fit(Gtk.ContentFit.COVER)
+        picture.set_halign(Gtk.Align.FILL)
+        picture.set_valign(Gtk.Align.FILL)
         load_picture_async(picture, image_path, 480, 300)
         overlay.set_child(picture)
 
@@ -649,11 +864,19 @@ class RaptorWallpaperWindow(Adw.ApplicationWindow):
         self._cfg = load_config()
         self._selected_path = self._cfg.get("image")
         self._fill_mode = self._cfg.get("fill_mode", 2)
+        self._convert_mode = self._cfg.get("convert_mode", "smart")
+        self._screen_size = screen_size()
         self._cards = []
         self._search_text = ""
+        self._monitors = []
+        self._watched_folders = set()
+        self._gallery_reload_source = 0
+        self._config_reload_source = 0
+        self._preview_generation = 0
 
         self._build_ui()
         self._populate_gallery()
+        self._watch_sources()
 
     def _build_ui(self):
         root = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
@@ -667,6 +890,12 @@ class RaptorWallpaperWindow(Adw.ApplicationWindow):
         browse_btn.set_tooltip_text("Browse for an image…")
         browse_btn.connect("clicked", self._on_browse_clicked)
         hb.pack_start(browse_btn)
+
+        refresh_btn = Gtk.Button()
+        refresh_btn.set_child(Gtk.Image.new_from_icon_name("view-refresh-symbolic"))
+        refresh_btn.set_tooltip_text("Rescan your Pictures folder now")
+        refresh_btn.connect("clicked", lambda *_: self._reload_gallery())
+        hb.pack_end(refresh_btn)
 
         self.toast_overlay = Adw.ToastOverlay()
         self.toast_overlay.set_vexpand(True)
@@ -688,8 +917,12 @@ class RaptorWallpaperWindow(Adw.ApplicationWindow):
         content.append(gallery_label)
 
         self.preview = Gtk.Picture()
+        # Show the whole converted frame, not a centre crop: the point of the
+        # preview is to prove that edge text and faces survived conversion.
         self.preview.set_content_fit(Gtk.ContentFit.CONTAIN)
-        self.preview.set_size_request(-1, 190)
+        self.preview.set_size_request(-1, 240)
+        self.preview.set_halign(Gtk.Align.FILL)
+        self.preview.set_valign(Gtk.Align.FILL)
         self.preview.add_css_class("card")
         content.append(self.preview)
 
@@ -699,7 +932,8 @@ class RaptorWallpaperWindow(Adw.ApplicationWindow):
 
         subtitle = Gtk.Label(
             label="Click any thumbnail to preview it, then Apply below. "
-                  "Includes Raptor OS wallpapers and images from your Pictures folder.",
+                  "Includes Raptor OS wallpapers and images from your Pictures folder. "
+                  "New images appear here automatically.",
             xalign=0, wrap=True
         )
         subtitle.add_css_class("dim-label")
@@ -745,6 +979,30 @@ class RaptorWallpaperWindow(Adw.ApplicationWindow):
         self.fill_row.set_selected(current_index)
         self.fill_row.connect("notify::selected", self._on_fill_mode_changed)
         options_group.add(self.fill_row)
+
+        self.convert_row = Adw.ComboRow()
+        self.convert_row.set_title("If the image isn't 16:9")
+        self.convert_row.set_subtitle(
+            "Smart frame keeps every pixel at its original size on a blurred "
+            "copy of the same image — no stretching, cropping, or generated detail."
+        )
+        convert_model = Gtk.StringList.new([name for name, _ in CONVERT_MODES])
+        self.convert_row.set_model(convert_model)
+        convert_index = next(
+            (i for i, (_, value) in enumerate(CONVERT_MODES) if value == self._convert_mode),
+            0,
+        )
+        self.convert_row.set_selected(convert_index)
+        self.convert_row.connect("notify::selected", self._on_convert_mode_changed)
+        options_group.add(self.convert_row)
+
+        conversion_note = Gtk.Label(
+            label="Conversions are made on this computer, saved losslessly as PNG, "
+                  "and never uploaded. Your original file is left untouched.",
+            xalign=0, wrap=True,
+        )
+        conversion_note.add_css_class("dim-label")
+        content.append(conversion_note)
 
         btn_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=12)
         btn_box.set_halign(Gtk.Align.CENTER)
@@ -814,15 +1072,161 @@ class RaptorWallpaperWindow(Adw.ApplicationWindow):
         return False
 
     def _populate_gallery(self):
+        # Clear first: the same cards must not accumulate when a file monitor
+        # event or the refresh button rescans the folders.
+        for card in self._cards:
+            self.flow_box.remove(card)
+        self._cards.clear()
         for image_path in scan_gallery_images():
             self._add_card(image_path)
+        if self._selected_path and Path(self._selected_path).is_file():
+            if not any(_paths_equal(card.image_path, self._selected_path) for card in self._cards):
+                # A wallpaper applied from Dolphin or the widget may live outside
+                # Pictures. Keep it in the grid so it still has a selected card.
+                self._add_card(Path(self._selected_path), select_after=True)
+        else:
+            self._selected_path = None
+            self.preview.set_pixbuf(None)
+            self.selected_label.set_text("No wallpaper selected")
+        self.flow_box.invalidate_filter()
         self._update_empty_state()
+
+    def _watch_folder(self, folder):
+        try:
+            key = str(folder.resolve())
+        except (OSError, RuntimeError):
+            key = str(folder)
+        if key in self._watched_folders or not folder.is_dir():
+            return
+        try:
+            monitor = Gio.File.new_for_path(str(folder)).monitor_directory(
+                Gio.FileMonitorFlags.NONE, None
+            )
+            if monitor is not None:
+                monitor.connect("changed", self._on_gallery_changed)
+                self._monitors.append(monitor)
+                self._watched_folders.add(key)
+        except GLib.Error as exc:
+            print(f"[raptor-wallpaper] cannot watch {folder}: {exc}", file=sys.stderr)
+
+    def _watch_sources(self):
+        """Watch the gallery folders and the settings file. New images and
+        wallpapers applied from elsewhere show up without restarting the app."""
+        folders = {
+            BUNDLED_DIR,
+            Path.home() / "Pictures",
+            Path.home() / "Pictures" / "Wallpapers",
+        }
+        for folder in folders:
+            self._watch_folder(folder)
+        # If ~/Pictures is created after the app opened, watch the home folder
+        # for that one name so the new gallery folder starts updating too.
+        try:
+            home_monitor = Gio.File.new_for_path(str(Path.home())).monitor_directory(
+                Gio.FileMonitorFlags.NONE, None
+            )
+            if home_monitor is not None:
+                home_monitor.connect("changed", self._on_home_changed)
+                self._monitors.append(home_monitor)
+        except GLib.Error as exc:
+            print(f"[raptor-wallpaper] cannot watch the home folder: {exc}", file=sys.stderr)
+        # Watch the config folder, not the file inode: save_config writes a
+        # temporary file and renames it into place, which detaches a file
+        # monitor from the new file on some GIO backends.
+        try:
+            CONFIG_FILE.parent.mkdir(parents=True, exist_ok=True)
+            monitor = Gio.File.new_for_path(str(CONFIG_FILE.parent)).monitor_directory(
+                Gio.FileMonitorFlags.NONE, None
+            )
+            if monitor is not None:
+                monitor.connect("changed", self._on_config_changed)
+                self._monitors.append(monitor)
+        except (GLib.Error, OSError) as exc:
+            print(f"[raptor-wallpaper] cannot watch settings: {exc}", file=sys.stderr)
+
+    def _on_home_changed(self, _monitor, file, other_file, _event_type):
+        names = {
+            item.get_basename()
+            for item in (file, other_file)
+            if item is not None
+        }
+        if names.isdisjoint({"Pictures", "Wallpapers"}):
+            return
+        self._watch_folder(Path.home() / "Pictures")
+        self._watch_folder(Path.home() / "Pictures" / "Wallpapers")
+        if self._gallery_reload_source:
+            return
+        self._gallery_reload_source = GLib.timeout_add(300, self._reload_gallery)
+
+    def _on_gallery_changed(self, _monitor, _file, _other_file, _event_type):
+        # A new Wallpapers subfolder may have appeared inside Pictures; add its
+        # monitor before the debounced rescan so later additions stay live.
+        self._watch_folder(Path.home() / "Pictures" / "Wallpapers")
+        # A save can produce several events (create, change, close-write). One
+        # short debounce keeps a bulk copy from rebuilding the grid repeatedly.
+        if self._gallery_reload_source:
+            return
+        self._gallery_reload_source = GLib.timeout_add(300, self._reload_gallery)
+
+    def _reload_gallery(self):
+        self._gallery_reload_source = 0
+        self._populate_gallery()
+        return False
+
+    def _on_config_changed(self, _monitor, file, other_file, _event_type):
+        # Atomic saves report the temp file as `file` and the real config as
+        # `other_file` on RENAMED, so checking only the first name missed the
+        # event that matters. Both names are accepted here.
+        names = {
+            item.get_basename()
+            for item in (file, other_file)
+            if item is not None
+        }
+        expected = {CONFIG_FILE.name, CONFIG_FILE.name + ".tmp"}
+        if names.isdisjoint(expected):
+            return
+        if self._config_reload_source:
+            return
+        self._config_reload_source = GLib.timeout_add(250, self._reload_config)
+
+    def _reload_config(self):
+        self._config_reload_source = 0
+        cfg = load_config()
+        self._cfg = cfg
+        self._fill_mode = cfg.get("fill_mode", 2)
+        self._convert_mode = cfg.get("convert_mode", "smart")
+        for index, (_name, value) in enumerate(FILL_MODES):
+            if value == self._fill_mode:
+                self.fill_row.set_selected(index)
+                break
+        for index, (_name, value) in enumerate(CONVERT_MODES):
+            if value == self._convert_mode:
+                self.convert_row.set_selected(index)
+                break
+        selected = cfg.get("image")
+        if selected and Path(selected).is_file():
+            changed = not _paths_equal(selected, self._selected_path or "")
+            self._selected_path = selected
+            card = next(
+                (c for c in self._cards if _paths_equal(c.image_path, selected)), None
+            )
+            if card is None:
+                card = self._add_card(Path(selected), select_after=True)
+            elif changed:
+                self._select_card(card)
+        else:
+            # The selected file was removed or the config was cleared. Do not
+            # keep showing a preview of a wallpaper that no longer exists.
+            self._selected_path = None
+            self.preview.set_pixbuf(None)
+            self.selected_label.set_text("No wallpaper selected")
+        return False
 
     def _add_card(self, image_path, select_after=False):
         card = WallpaperCard(image_path, self._on_card_selected)
         self.flow_box.append(card)
         self._cards.append(card)
-        if select_after or str(image_path) == self._selected_path:
+        if select_after or (self._selected_path and _paths_equal(image_path, self._selected_path)):
             self._select_card(card)
         return card
 
@@ -833,8 +1237,47 @@ class RaptorWallpaperWindow(Adw.ApplicationWindow):
         for c in self._cards:
             c.set_selected(c is card)
         self._selected_path = str(card.image_path)
-        load_picture_async(self.preview, self._selected_path, 1400, 900)
         self.selected_label.set_text(card.image_path.name)
+        self._update_preview(card.image_path)
+
+    def _update_preview(self, image_path):
+        """Render the converted frame for the preview, not the raw square image.
+        The generation check discards a slow render whose selection is stale."""
+        self._preview_generation += 1
+        generation = self._preview_generation
+        mode = self._convert_mode
+        source = os.fspath(image_path)
+        # Keep the preview in the same aspect ratio as the screen that will
+        # receive the final wallpaper (ultrawide panels are not 16:9).
+        screen_width, screen_height = self._screen_size
+        preview_width = 1280
+        preview_height = max(1, round(preview_width * screen_height / screen_width))
+
+        def worker():
+            try:
+                prepared = (
+                    source if mode == "original"
+                    else str(prepare_wallpaper(source, mode, (preview_width, preview_height)))
+                )
+            except (ValueError, OSError) as exc:
+                print(f"[raptor-wallpaper] preview failed: {exc}", file=sys.stderr)
+                prepared = source
+            GLib.idle_add(self._set_preview, generation, prepared)
+
+        threading.Thread(target=worker, daemon=True).start()
+
+    def _set_preview(self, generation, path):
+        if generation != self._preview_generation:
+            return False
+        load_picture_async(self.preview, path, 1400, 900)
+        return False
+
+    def _on_convert_mode_changed(self, row, _param):
+        index = row.get_selected()
+        if 0 <= index < len(CONVERT_MODES):
+            self._convert_mode = CONVERT_MODES[index][1]
+            if self._selected_path and Path(self._selected_path).is_file():
+                self._update_preview(self._selected_path)
 
     def _on_browse_clicked(self, _btn):
         dialog = Gtk.FileChooserDialog(
@@ -893,12 +1336,15 @@ class RaptorWallpaperWindow(Adw.ApplicationWindow):
 
         selected_path = self._selected_path
         fill_mode = self._fill_mode
+        convert_mode = self._convert_mode
+        screen = self._screen_size
         self.apply_btn.set_sensitive(False)
+        self.lock_btn.set_sensitive(False)
         self.spinner.start()
 
         def worker():
-            ok, msg = apply_wallpaper(selected_path, fill_mode)
-            if ok and not save_config({"image": selected_path, "fill_mode": fill_mode}):
+            ok, msg = apply_wallpaper(selected_path, fill_mode, convert_mode, screen)
+            if ok and not remember_applied(selected_path, fill_mode, convert_mode):
                 msg += " (settings could not be saved)"
             GLib.idle_add(self._on_apply_done, ok, msg)
 
@@ -918,9 +1364,18 @@ class RaptorWallpaperWindow(Adw.ApplicationWindow):
         self.apply_btn.set_sensitive(False)
         self.lock_btn.set_sensitive(False)
         self.spinner.start()
+        fill_mode = self._fill_mode
+        convert_mode = self._convert_mode
+        screen = self._screen_size
 
         def worker():
-            ok, msg = apply_lockscreen_wallpaper(selected_path, self._fill_mode)
+            ok, msg = apply_lockscreen_wallpaper(
+                selected_path, fill_mode, convert_mode, screen
+            )
+            if ok and is_xfce_session() and not remember_applied(
+                selected_path, fill_mode, convert_mode
+            ):
+                msg += " (settings could not be saved)"
             GLib.idle_add(self._on_lock_done, ok, msg)
 
         threading.Thread(target=worker, daemon=True).start()
@@ -932,8 +1387,11 @@ class RaptorWallpaperWindow(Adw.ApplicationWindow):
         self._toast(msg)
 
     def _toast(self, msg):
+        # Non-blocking and self-dismissing: applying a wallpaper must not leave
+        # a dialog the user has to close. Errors are toasts too; the full log
+        # is still written by raptor-wallpaper-launch for real startup failures.
         toast = Adw.Toast.new(msg)
-        toast.set_timeout(4)
+        toast.set_timeout(3)
         self.toast_overlay.add_toast(toast)
 
 
@@ -969,8 +1427,11 @@ def main():
         image_path = os.path.abspath(sys.argv[2])
         cfg = load_config()
         fill_mode = _parse_fill_mode_arg(sys.argv, cfg.get("fill_mode", 2))
-        ok, msg = apply_wallpaper(image_path, fill_mode)
-        if ok and not save_config({"image": image_path, "fill_mode": fill_mode}):
+        convert_mode = cfg.get("convert_mode", "smart")
+        ok, msg = apply_wallpaper(
+            image_path, fill_mode, convert_mode, screen_size()
+        )
+        if ok and not remember_applied(image_path, fill_mode, convert_mode):
             msg += " (settings could not be saved)"
         print(msg)
         sys.exit(0 if ok else 1)
@@ -996,8 +1457,11 @@ def main():
                 index = -1
             choice = images[(index + 1) % len(images)]
         fill_mode = cfg.get("fill_mode", 2)
-        ok, msg = apply_wallpaper(choice, fill_mode)
-        if ok and not save_config({"image": choice, "fill_mode": fill_mode}):
+        convert_mode = cfg.get("convert_mode", "smart")
+        ok, msg = apply_wallpaper(
+            choice, fill_mode, convert_mode, screen_size()
+        )
+        if ok and not remember_applied(choice, fill_mode, convert_mode):
             msg += " (settings could not be saved)"
         print(msg)
         sys.exit(0 if ok else 1)
@@ -1047,7 +1511,7 @@ Version=1.1
 Type=Application
 Name=Raptor Wallpaper
 GenericName=Wallpaper Picker
-Comment=Browse and apply wallpapers — Raptor OS originals or your own images
+Comment=Browse and apply wallpapers — Raptor OS originals or your own images, converted for your screen
 Exec=/usr/bin/raptor-wallpaper-launch
 TryExec=/usr/bin/raptor-wallpaper-launch
 Icon=raptor-wallpaper
@@ -1100,7 +1564,7 @@ cat << 'EOF' > /usr/share/kio/servicemenus/raptor-set-wallpaper.desktop
 [Desktop Entry]
 Type=Service
 X-KDE-ServiceTypes=KonqPopupMenu/Plugin
-MimeType=image/png;image/jpeg;image/webp;image/bmp;image/svg+xml;image/avif;image/jxl;image/tiff;image/gif;
+MimeType=image/png;image/jpeg;image/webp;image/bmp;image/svg+xml;
 Actions=setRaptorWallpaper;
 X-KDE-Priority=TopLevel
 
@@ -1128,9 +1592,19 @@ raptor_missing=""
 for raptor_f in $RAPTOR_EXPECTED_PAYLOAD; do
     [ -s "$raptor_f" ] || raptor_missing="$raptor_missing $raptor_f"
 done
-# The wallpaper bundle is only useful with images in it.
-[ -n "$(ls /usr/share/wallpapers/RaptorOS/contents/images/*.svg 2>/dev/null)" ] \
-    || raptor_missing="$raptor_missing /usr/share/wallpapers/RaptorOS/contents/images/*.svg"
+# The wallpaper bundle is only useful with the four photographs in it.
+for raptor_wallpaper in \
+    raptor-desert-road.jpg \
+    raptor-coast-sunset.jpg \
+    raptor-forest-light.jpg \
+    raptor-city-skyline.jpg; do
+    [ -s "/usr/share/wallpapers/RaptorOS/contents/images/$raptor_wallpaper" ] \
+        || raptor_missing="$raptor_missing /usr/share/wallpapers/RaptorOS/contents/images/$raptor_wallpaper"
+done
+# The removed abstract SVG presets must not come back; the bundle is photos only.
+if compgen -G "/usr/share/wallpapers/RaptorOS/contents/images/raptor-*.svg" >/dev/null; then
+    raptor_missing="$raptor_missing old SVG wallpaper preset(s) in /usr/share/wallpapers/RaptorOS/contents/images"
+fi
 if [ -n "$raptor_missing" ]; then
     echo "RAPTOR_WALLPAPER_PAYLOAD_MISSING:$raptor_missing" >&2
     exit 1
