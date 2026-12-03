@@ -95,7 +95,7 @@ Major update to the V3 line — the Raptor apps got a full fix round, plus other
 - The low-end vs average split is by which ISO you install, not a question in the picker. The Plasma image is the main one for machines with 8 GB RAM or more; a separate Xfce image covers old PCs and craptops (4 GB RAM, dated CPU/GPU) with X11 and the NVIDIA 470 driver for Kepler cards.
 - Raptor Wine and Raptor Proton are more forgiving now. Proton checks the GPU's Vulkan version and picks a renderer that actually works — OpenGL-based Wine on Vulkan 1.2-only hardware like Kepler cards, the usual DXVK path on 1.3 and newer — instead of failing on a renderer the card can't run. Both wrappers say plainly what's missing when something isn't installed, and a broken Wine prefix gets set aside (never deleted) with a note instead of crashing.
 - Old AMD GCN 1.0/1.1 cards (HD 7000, R9 200/300) now get the amdgpu kernel parameters set automatically at boot, so they use the amdgpu driver and RADV Vulkan instead of falling back to the radeon driver with no Vulkan at all.
-- The build now reports the image size after each build, so growth in the image is visible instead of guessed at.
+- The image build now reports its size after each run, so growth in the image is visible instead of guessed at.
 - The README now spells out the old-hardware limits in one place: the Vulkan 1.2 ceiling on Kepler cards, the x86-64-v2 CPU floor, UEFI-only install, and the fact that pre-Broadwell Intel graphics and pre-GCN AMD graphics are OpenGL-only with no Vulkan or Proton path.
 
 ### Windows-like window behaviour
@@ -180,7 +180,7 @@ Major update to the V3 line — the Raptor apps got a full fix round, plus other
 
 ### Image build and app-payload verification fixes
 
-- Corrected post-build verification to use BlueBuild's actual version-suffixed image tags. The previous verifier attempted an unversioned change tag and `latest`, while the build published version-suffixed change tags and branch-version tags, causing a false-negative after a successful image build.
+- Corrected post-build verification to use BlueBuild's actual version-suffixed image tags. The previous verifier attempted a change tag without the version suffix and `latest`, while the build published version-suffixed change tags and branch-version tags, causing a false-negative after a successful image build.
 - Raptor Music and Shroudly installers now fall back to the source-files bind mount when the temporary staging destination is not visible to a later script module. This addresses a real build log where both installers skipped despite the image build having built and staged their payloads.
 - Added regression assertions for tag derivation and both payload fallback paths.
 
@@ -207,7 +207,7 @@ Major update to the V3 line — the Raptor apps got a full fix round, plus other
 
 ### Continuous quality gate
 
-- Added a lightweight quality check that runs on every push and proposed change, independent of path filters. It lints every GitHub Actions file with actionlint, runs the repository's application/integration validator, and syntax-checks every tracked shell script.
+- Added a lightweight quality check that runs on every push and proposed change, independent of path filters. It lints every pipeline file with actionlint, runs the repository's application/integration validator, and syntax-checks every tracked shell script.
 - The full image build remains responsible for image-build and published-image verification; the new checks give faster feedback for documentation-only, build-file-only, and application-only commits too.
 
 ### Desktop theme and wallpapers
@@ -361,7 +361,7 @@ Major update to the V3 line — the Raptor apps got a full fix round, plus other
 
 - **Raptor Music fresh-database initialization:** schema migration 2 passed two `CREATE INDEX` statements to rusqlite's single-statement `execute()` API, which can reject the second statement and prevent the library from opening on a fresh install. The migration now uses `execute_batch()` inside the existing transaction, with a regression test asserting schema version 2 and both indexes.
 
-- **Proposed changes now validate image-build edits.** The push trigger watched the image build file, but the change path filter did not, so edits to the main image build could merge without running its build. Added the build file to the path filter.
+- **Proposed changes now validate image-build edits.** The push trigger watched the image build file, but the path filter for proposed changes did not, so edits to the main image build could merge without running its build. Added the build file to the path filter.
 
 
 - **Raptor Music queue index consistency:** removing a queue row before the currently playing entry now shifts the active-row index to match the reindexed queue; removing the active entry also resets the visible player state to Idle.
@@ -1612,7 +1612,7 @@ Major update to the V3 line — the Raptor apps got a full fix round, plus other
   the other background services. Its activity-tracking database grows over time
   even if you never touch KDE Activities
 
-- **Build pipeline overhaul** — the image build file now only triggers on changes
+- **Build pipeline overhaul** — `build.yml` now only triggers on changes
   to `recipes/**` and `files/**` (README/changelog edits no longer trigger a
   10–15 minute image build), runs on a weekly schedule to pick up upstream Bazzite
   updates, and cancels in-progress runs when a new push arrives. ISO building moved

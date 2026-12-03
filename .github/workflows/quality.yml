@@ -24,7 +24,7 @@ jobs:
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
           submodules: recursive
 
-      - name: Lint every GitHub Actions file
+      - name: Lint every pipeline file
         run: docker run --rm -v "$PWD:/repo" --workdir /repo rhysd/actionlint:1.7.12 -color
 
       - name: Validate Raptor installers, embedded applications, and integration contracts

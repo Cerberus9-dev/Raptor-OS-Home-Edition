@@ -18,3 +18,7 @@ maintainer.
   marketing pages.
 - READMEs and changelogs open with a short first-person note, then switch to
   plain product prose. Don't force "I" into reference material.
+- Every commit is authored and committed as me. Keep any other author off
+  commits, docs, code and the contributor list.
+- Use descriptive branch names (`fix/...`, `feat/...`), not generated ones.
+- Leave changes open for me to merge; never merge or enable auto-merge.
