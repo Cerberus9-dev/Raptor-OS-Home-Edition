@@ -22,6 +22,190 @@ pub enum PlayerCommand {
     Stop { session_token: Uuid },
 }
 
+const MAX_TONE_DB: f32 = 12.0;
+
+/// One RBJ biquad. Coefficients are normalised by a0 when they are set, so
+/// the sample loop only needs two denominator coefficients.
+#[derive(Clone, Copy, Default)]
+struct Biquad {
+    b0: f32,
+    b1: f32,
+    b2: f32,
+    a1: f32,
+    a2: f32,
+    z1: f32,
+    z2: f32,
+}
+
+impl Biquad {
+    fn set(&mut self, b0: f32, b1: f32, b2: f32, a0: f32, a1: f32, a2: f32) {
+        if a0.abs() <= f32::EPSILON {
+            *self = Self::bypass();
+            return;
+        }
+        self.b0 = b0 / a0;
+        self.b1 = b1 / a0;
+        self.b2 = b2 / a0;
+        self.a1 = a1 / a0;
+        self.a2 = a2 / a0;
+    }
+
+    fn bypass() -> Self {
+        Self { b0: 1.0, ..Self::default() }
+    }
+
+    fn process(&mut self, sample: f32) -> f32 {
+        let output = self.b0 * sample + self.z1;
+        self.z1 = self.b1 * sample - self.a1 * output + self.z2;
+        self.z2 = self.b2 * sample - self.a2 * output;
+        output
+    }
+}
+
+fn low_shelf_coefficients(sample_rate: f32, frequency: f32, gain_db: f32) -> (f32, f32, f32, f32, f32, f32) {
+    let a = 10.0_f32.powf(gain_db / 40.0);
+    let w0 = std::f32::consts::TAU * frequency / sample_rate;
+    let cos = w0.cos();
+    let sin = w0.sin();
+    let alpha = sin / 2.0 * std::f32::consts::SQRT_2;
+    let two_sqrt_a_alpha = 2.0 * a.sqrt() * alpha;
+    (
+        a * ((a + 1.0) - (a - 1.0) * cos + two_sqrt_a_alpha),
+        2.0 * a * ((a - 1.0) - (a + 1.0) * cos),
+        a * ((a + 1.0) - (a - 1.0) * cos - two_sqrt_a_alpha),
+        (a + 1.0) + (a - 1.0) * cos + two_sqrt_a_alpha,
+        -2.0 * ((a - 1.0) + (a + 1.0) * cos),
+        (a + 1.0) + (a - 1.0) * cos - two_sqrt_a_alpha,
+    )
+}
+
+fn peaking_coefficients(sample_rate: f32, frequency: f32, gain_db: f32, q: f32) -> (f32, f32, f32, f32, f32, f32) {
+    let a = 10.0_f32.powf(gain_db / 40.0);
+    let w0 = std::f32::consts::TAU * frequency / sample_rate;
+    let cos = w0.cos();
+    let sin = w0.sin();
+    let alpha = sin / (2.0 * q.max(0.1));
+    (
+        1.0 + alpha * a,
+        -2.0 * cos,
+        1.0 - alpha * a,
+        1.0 + alpha / a,
+        -2.0 * cos,
+        1.0 - alpha / a,
+    )
+}
+
+fn high_shelf_coefficients(sample_rate: f32, frequency: f32, gain_db: f32) -> (f32, f32, f32, f32, f32, f32) {
+    let a = 10.0_f32.powf(gain_db / 40.0);
+    let w0 = std::f32::consts::TAU * frequency / sample_rate;
+    let cos = w0.cos();
+    let sin = w0.sin();
+    let alpha = sin / 2.0 * std::f32::consts::SQRT_2;
+    let two_sqrt_a_alpha = 2.0 * a.sqrt() * alpha;
+    (
+        a * ((a + 1.0) + (a - 1.0) * cos + two_sqrt_a_alpha),
+        -2.0 * a * ((a - 1.0) + (a + 1.0) * cos),
+        a * ((a + 1.0) + (a - 1.0) * cos - two_sqrt_a_alpha),
+        (a + 1.0) - (a - 1.0) * cos + two_sqrt_a_alpha,
+        2.0 * ((a - 1.0) - (a + 1.0) * cos),
+        (a + 1.0) - (a - 1.0) * cos - two_sqrt_a_alpha,
+    )
+}
+
+/// Three tone bands that run before the output gain. The filter state stays
+/// in the audio worker, so changing a slider does not restart the track.
+struct ToneProcessor {
+    sample_rate: f32,
+    channels: usize,
+    low_hz: f32,
+    mid_hz: f32,
+    high_hz: f32,
+    bands: Vec<Biquad>,
+    gains: [f32; 3],
+    bypassed: bool,
+}
+
+impl ToneProcessor {
+    fn new(sample_rate: u32, channels: usize) -> Self {
+        let channels = channels.max(1);
+        let sample_rate = sample_rate.max(8_000) as f32;
+        // Keep the controls where the labels say they are. The Nyquist guard
+        // only matters for unusually low output sample rates.
+        let ceiling = sample_rate * 0.45;
+        Self {
+            sample_rate,
+            channels,
+            low_hz: 200.0_f32.min(ceiling),
+            mid_hz: 1_000.0_f32.min(ceiling),
+            high_hz: 6_000.0_f32.min(ceiling),
+            bands: vec![Biquad::bypass(); channels * 3],
+            gains: [0.0; 3],
+            bypassed: true,
+        }
+    }
+
+    fn set_band(&mut self, band: usize, gain_db: f32) {
+        let gain_db = if gain_db.is_finite() {
+            gain_db.clamp(-MAX_TONE_DB, MAX_TONE_DB)
+        } else {
+            0.0
+        };
+        let coefficients = match band {
+            0 => low_shelf_coefficients(self.sample_rate, self.low_hz, gain_db),
+            1 => peaking_coefficients(self.sample_rate, self.mid_hz, gain_db, 0.8),
+            _ => high_shelf_coefficients(self.sample_rate, self.high_hz, gain_db),
+        };
+        for channel in 0..self.channels {
+            self.bands[channel * 3 + band].set(
+                coefficients.0,
+                coefficients.1,
+                coefficients.2,
+                coefficients.3,
+                coefficients.4,
+                coefficients.5,
+            );
+        }
+    }
+
+    fn process(&mut self, samples: &mut [f32], gains: [f32; 3]) {
+        let gains = gains.map(|gain| if gain.is_finite() {
+            gain.clamp(-MAX_TONE_DB, MAX_TONE_DB)
+        } else {
+            0.0
+        });
+        let all_zero = gains.iter().all(|gain| gain.abs() <= f32::EPSILON);
+        if all_zero {
+            if !self.bypassed {
+                for band in &mut self.bands {
+                    band.z1 = 0.0;
+                    band.z2 = 0.0;
+                }
+            }
+            self.gains = gains;
+            self.bypassed = true;
+            return;
+        }
+        if self.bypassed || gains != self.gains {
+            for band in 0..3 {
+                if gains[band] != self.gains[band] || self.bypassed {
+                    self.set_band(band, gains[band]);
+                }
+            }
+            self.gains = gains;
+            self.bypassed = false;
+        }
+        for frame in samples.chunks_exact_mut(self.channels) {
+            for (channel, sample) in frame.iter_mut().enumerate() {
+                let mut value = *sample;
+                for band in 0..3 {
+                    value = self.bands[channel * 3 + band].process(value);
+                }
+                *sample = value;
+            }
+        }
+    }
+}
+
 fn download_audius_track(track_id: &str) -> Result<tempfile::NamedTempFile, String> {
     const MAX_STREAM_BYTES: u64 = 256 * 1024 * 1024;
 
@@ -331,6 +515,9 @@ pub struct AudioPlayer {
     // ring buffer, so changing them never restarts the track.
     volume: Arc<AtomicU32>,
     balance: Arc<AtomicU32>,
+    tone_bass: Arc<AtomicU32>,
+    tone_mid: Arc<AtomicU32>,
+    tone_treble: Arc<AtomicU32>,
 }
 
 /// Apply gain and stereo balance to interleaved samples. A negative balance
@@ -340,9 +527,6 @@ pub struct AudioPlayer {
 fn apply_output_gain(samples: &mut [f32], channels: usize, gain: f32, balance: f32) {
     let gain = if gain.is_finite() { gain.clamp(0.0, 1.5) } else { 1.0 };
     let balance = if balance.is_finite() { balance.clamp(-1.0, 1.0) } else { 0.0 };
-    if (gain - 1.0).abs() <= f32::EPSILON && balance.abs() <= f32::EPSILON {
-        return;
-    }
     let channels = channels.max(1);
     for (index, sample) in samples.iter_mut().enumerate() {
         let channel = index % channels;
@@ -367,21 +551,30 @@ impl AudioPlayer {
         let duration_secs = Arc::new(Mutex::new(None));
         let volume = Arc::new(AtomicU32::new(1.0f32.to_bits()));
         let balance = Arc::new(AtomicU32::new(0.0f32.to_bits()));
+        let tone_bass = Arc::new(AtomicU32::new(0.0f32.to_bits()));
+        let tone_mid = Arc::new(AtomicU32::new(0.0f32.to_bits()));
+        let tone_treble = Arc::new(AtomicU32::new(0.0f32.to_bits()));
 
         let state_clone = Arc::clone(&state);
         let pos_clone = Arc::clone(&position_secs);
         let duration_clone = Arc::clone(&duration_secs);
         let volume_clone = Arc::clone(&volume);
         let balance_clone = Arc::clone(&balance);
+        let bass_clone = Arc::clone(&tone_bass);
+        let mid_clone = Arc::clone(&tone_mid);
+        let treble_clone = Arc::clone(&tone_treble);
 
         thread::spawn(move || {
             Self::audio_worker_loop(
                 command_rx, event_tx, state_clone, pos_clone, duration_clone,
-                volume_clone, balance_clone,
+                volume_clone, balance_clone, bass_clone, mid_clone, treble_clone,
             );
         });
 
-        Self { command_tx, event_rx, state, position_secs, duration_secs, volume, balance }
+        Self {
+            command_tx, event_rx, state, position_secs, duration_secs, volume, balance,
+            tone_bass, tone_mid, tone_treble,
+        }
     }
 
     /// Set output gain. 1.0 is unity; values above it are a deliberate boost
@@ -398,6 +591,22 @@ impl AudioPlayer {
         if balance.is_finite() {
             self.balance.store(balance.clamp(-1.0, 1.0).to_bits(), Ordering::Relaxed);
         }
+    }
+
+    /// Set one tone band in decibels. 0.0 is bypass and the range is -12 to
+    /// +12 dB; the audio worker keeps its filter state while the value moves.
+    pub fn set_tone_band(&self, band: &str, gain_db: f32) {
+        if !gain_db.is_finite() {
+            return;
+        }
+        let gain_db = gain_db.clamp(-MAX_TONE_DB, MAX_TONE_DB);
+        let target = match band {
+            "bass" => &self.tone_bass,
+            "mid" => &self.tone_mid,
+            "treble" => &self.tone_treble,
+            _ => return,
+        };
+        target.store(gain_db.to_bits(), Ordering::Relaxed);
     }
 
     pub fn play(&self, source: PlaybackSource, track_id: Uuid, queue_entry_id: Uuid, session_token: Uuid) -> Result<(), String> {
@@ -453,6 +662,9 @@ impl AudioPlayer {
         duration_secs: Arc<Mutex<Option<u64>>>,
         volume: Arc<AtomicU32>,
         balance: Arc<AtomicU32>,
+        tone_bass: Arc<AtomicU32>,
+        tone_mid: Arc<AtomicU32>,
+        tone_treble: Arc<AtomicU32>,
     ) {
         let host = cpal::default_host();
         let is_paused_shared = Arc::new(AtomicBool::new(false));
@@ -712,6 +924,7 @@ impl AudioPlayer {
                         break 'play_session;
                     }
                 };
+                let mut tone = ToneProcessor::new(target_sample_rate, target_channels);
 
                 let (mut producer, mut consumer) = make_spsc(65536);
                 let (err_tx, err_rx) = unbounded::<cpal::StreamError>();
@@ -993,6 +1206,11 @@ impl AudioPlayer {
 
                                 let gain = f32::from_bits(volume.load(Ordering::Relaxed));
                                 let balance_value = f32::from_bits(balance.load(Ordering::Relaxed));
+                                tone.process(&mut mapped, [
+                                    f32::from_bits(tone_bass.load(Ordering::Relaxed)),
+                                    f32::from_bits(tone_mid.load(Ordering::Relaxed)),
+                                    f32::from_bits(tone_treble.load(Ordering::Relaxed)),
+                                ]);
                                 apply_output_gain(&mut mapped, target_channels, gain, balance_value);
                                 let frame_size = target_channels;
                                 let aligned_len = (mapped.len() / frame_size) * frame_size;
@@ -1078,6 +1296,11 @@ impl AudioPlayer {
                                     Ok(()) => {
                                         let gain = f32::from_bits(volume.load(Ordering::Relaxed));
                                         let balance_value = f32::from_bits(balance.load(Ordering::Relaxed));
+                                        tone.process(&mut mapped_flush, [
+                                            f32::from_bits(tone_bass.load(Ordering::Relaxed)),
+                                            f32::from_bits(tone_mid.load(Ordering::Relaxed)),
+                                            f32::from_bits(tone_treble.load(Ordering::Relaxed)),
+                                        ]);
                                         apply_output_gain(&mut mapped_flush, target_channels, gain, balance_value);
                                         let frame_size = target_channels;
                                         let aligned_len = (mapped_flush.len() / frame_size) * frame_size;
@@ -1327,5 +1550,79 @@ mod tests {
         let mut muted = [0.5, -0.5];
         apply_output_gain(&mut muted, 2, f32::NAN, f32::NAN);
         assert_eq!(muted, [0.5, -0.5]);
+
+        // The tone filters can push a normalised sample past full scale even
+        // when the volume is at unity, so the output stage must always clamp.
+        let mut tone_boosted = [2.0, -2.0, 0.25];
+        apply_output_gain(&mut tone_boosted, 1, 1.0, 0.0);
+        assert_eq!(tone_boosted, [1.0, -1.0, 0.25]);
+    }
+
+    #[test]
+    fn tone_bypass_returns_the_input_unchanged() {
+        let mut samples = vec![0.25, -0.25, 0.5, -0.5, 0.0, 0.1];
+        let original = samples.clone();
+        let mut tone = ToneProcessor::new(48_000, 2);
+        tone.process(&mut samples, [0.0, 0.0, 0.0]);
+        assert_eq!(samples, original);
+
+        let mut non_finite = vec![0.25, -0.25];
+        tone.process(&mut non_finite, [f32::NAN, 0.0, 0.0]);
+        assert_eq!(non_finite, [0.25, -0.25]);
+    }
+
+    #[test]
+    fn bass_boost_lifts_a_low_sine() {
+        let sample_rate = 48_000.0_f32;
+        let low = (0..12_000)
+            .flat_map(|index| {
+                let value = (std::f32::consts::TAU * 80.0 * index as f32 / sample_rate).sin() * 0.1;
+                [value, value]
+            })
+            .collect::<Vec<_>>();
+        let mut boosted = low.clone();
+        ToneProcessor::new(48_000, 2).process(&mut boosted, [12.0, 0.0, 0.0]);
+
+        let rms = |samples: &[f32]| {
+            let start = 2_000;
+            let energy = samples[start..].iter().map(|sample| sample * sample).sum::<f32>();
+            (energy / (samples.len() - start) as f32).sqrt()
+        };
+        assert!(rms(&boosted) > rms(&low) * 1.5, "80 Hz should get a clear bass lift");
+    }
+
+    #[test]
+    fn tone_centres_stay_fixed_and_respect_nyquist() {
+        let tone = ToneProcessor::new(48_000, 2);
+        assert_eq!([tone.low_hz, tone.mid_hz, tone.high_hz], [200.0, 1_000.0, 6_000.0]);
+        let low_rate = ToneProcessor::new(8_000, 2);
+        assert_eq!([low_rate.low_hz, low_rate.mid_hz, low_rate.high_hz], [200.0, 1_000.0, 3_600.0]);
+    }
+
+    #[test]
+    fn each_tone_band_lifts_its_stated_centre() {
+        let sample_rate = 48_000.0_f32;
+        for (band, frequency) in [(0, 200.0_f32), (1, 1_000.0_f32), (2, 6_000.0_f32)] {
+            let source = (0..12_000)
+                .flat_map(|index| {
+                    let value = (std::f32::consts::TAU * frequency * index as f32 / sample_rate).sin() * 0.1;
+                    [value, value]
+                })
+                .collect::<Vec<_>>();
+            let mut processed = source.clone();
+            let mut gains = [0.0; 3];
+            gains[band] = 12.0;
+            ToneProcessor::new(48_000, 2).process(&mut processed, gains);
+
+            let rms = |samples: &[f32]| {
+                let start = 2_000;
+                let energy = samples[start..].iter().map(|sample| sample * sample).sum::<f32>();
+                (energy / (samples.len() - start) as f32).sqrt()
+            };
+            assert!(
+                rms(&processed) > rms(&source) * 1.5,
+                "band {band} should lift {frequency} Hz"
+            );
+        }
     }
 }

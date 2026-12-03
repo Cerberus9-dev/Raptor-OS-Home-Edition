@@ -94,6 +94,9 @@ export component MainWindow inherits Window {
     in-out property <string> menu_track_source: "";
     in-out property <float> volume: 1.0;
     in-out property <float> balance: 0.0;
+    in-out property <float> tone_bass: 0.0;
+    in-out property <float> tone_mid: 0.0;
+    in-out property <float> tone_treble: 0.0;
     in-out property <string> current_track_title: "Choose something to play";
     in-out property <string> current_track_artist: "Your music, your library";
     in-out property <image> current_track_cover;
@@ -162,6 +165,7 @@ export component MainWindow inherits Window {
     callback play_clicked();
     callback volume_changed(float);
     callback balance_changed(float);
+    callback tone_changed(string, float);
     callback seek_clicked(float);
     callback previous_clicked();
     callback next_clicked();
@@ -615,11 +619,46 @@ export component MainWindow inherits Window {
                             text: "Negative moves the image left, positive moves it right. It is applied to native playback and saved for the next launch.";
                             color: #879487; font-size: 11px; wrap: word-wrap;
                         }
+                        Text { text: "Tone controls · three bands, ±12 dB, applied before the output gain"; color: #d4ed9c; font-size: 12px; font-weight: 700; }
+                        Text { text: "Bass · \{root.tone_bass} dB"; color: #c1cbc0; font-size: 11px; }
+                        Slider {
+                            minimum: -12;
+                            maximum: 12;
+                            step: 1;
+                            value <=> root.tone_bass;
+                            changed(value) => { root.tone_changed("bass", value); }
+                        }
+                        Text { text: "Mid · \{root.tone_mid} dB"; color: #c1cbc0; font-size: 11px; }
+                        Slider {
+                            minimum: -12;
+                            maximum: 12;
+                            step: 1;
+                            value <=> root.tone_mid;
+                            changed(value) => { root.tone_changed("mid", value); }
+                        }
+                        Text { text: "Treble · \{root.tone_treble} dB"; color: #c1cbc0; font-size: 11px; }
+                        Slider {
+                            minimum: -12;
+                            maximum: 12;
+                            step: 1;
+                            value <=> root.tone_treble;
+                            changed(value) => { root.tone_changed("treble", value); }
+                        }
+                        Text {
+                            text: "0 dB is bypass. The filters run in the audio worker, so moving a slider does not restart the track. Bandcamp's embedded player keeps its own tone.";
+                            color: #879487; font-size: 11px; wrap: word-wrap;
+                        }
                         HorizontalLayout {
                             spacing: 8px;
                             Button {
                                 text: "Reset output";
-                                clicked => { root.volume = 1.0; root.volume_changed(1.0); root.balance = 0.0; root.balance_changed(0.0); }
+                                clicked => {
+                                    root.volume = 1.0; root.volume_changed(1.0);
+                                    root.balance = 0.0; root.balance_changed(0.0);
+                                    root.tone_bass = 0.0; root.tone_changed("bass", 0.0);
+                                    root.tone_mid = 0.0; root.tone_changed("mid", 0.0);
+                                    root.tone_treble = 0.0; root.tone_changed("treble", 0.0);
+                                }
                             }
                         }
                         Rectangle { height: 1px; background: #354236; }

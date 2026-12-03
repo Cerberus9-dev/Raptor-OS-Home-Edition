@@ -9,6 +9,7 @@ mod embedded_player;
 mod web_signin;
 mod ytmusic;
 mod local_artwork;
+mod search_text;
 
 fn refresh_provider_tokens_if_needed(
     provider: provider_auth::OAuthProvider,
@@ -697,6 +698,19 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         ui.set_volume(saved_volume);
         player.set_balance(saved_balance);
         ui.set_balance(saved_balance);
+        for (band, key) in [("bass", "player_tone_bass"), ("mid", "player_tone_mid"), ("treble", "player_tone_treble")] {
+            let gain = db_lock.get_state_value(key).ok().flatten()
+                .and_then(|value| value.parse::<f32>().ok())
+                .filter(|value| value.is_finite())
+                .unwrap_or(0.0)
+                .clamp(-12.0, 12.0);
+            player.set_tone_band(band, gain);
+            match band {
+                "bass" => ui.set_tone_bass(gain),
+                "mid" => ui.set_tone_mid(gain),
+                _ => ui.set_tone_treble(gain),
+            }
+        }
     }
     let discord_connection: Arc<Mutex<Option<DiscordConnection>>> = Arc::new(Mutex::new(None));
     let visible_track_ids = Arc::new(Mutex::new(
@@ -1175,27 +1189,16 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         // should find the same local rows. If every token is required and the
         // result is empty, fall back to any-token matching so a two-word query
         // still finds a title that only carries one of the words.
-        let tokens = query.to_lowercase()
-            .split(|character: char| !character.is_alphanumeric())
-            .filter(|token| !token.is_empty())
-            .map(str::to_string)
-            .collect::<Vec<_>>();
+        let tokens = search_text::tokens(&query);
         let matching = |require_all: bool| {
             all_tracks.iter().filter(|track| {
-                if tokens.is_empty() {
-                    return true;
-                }
                 let haystack = format!(
                     "{} {} {}",
                     track.title,
                     track.artist,
                     track.album.as_deref().unwrap_or("")
                 ).to_lowercase();
-                if require_all {
-                    tokens.iter().all(|token| haystack.contains(token))
-                } else {
-                    tokens.iter().any(|token| haystack.contains(token))
-                }
+                search_text::matches(&haystack, &tokens, require_all)
             }).cloned().collect::<Vec<_>>()
         };
         let mut filtered = matching(true);
@@ -1251,44 +1254,12 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             let artist_query = query_for_thread.clone();
             let artist_sort_method = sort_method.clone();
             let artist_worker = std::thread::spawn(move || search_audius_artists(&artist_query, &artist_sort_method));
-            let spotify_query = query_for_thread.clone();
-            let spotify_worker = std::thread::spawn(move || search_spotify_tracks(&spotify_query));
-            let youtube_query = query_for_thread.clone();
-            let youtube_worker = std::thread::spawn(move || search_youtube_tracks(&youtube_query));
-            let bandcamp_query = query_for_thread.clone();
-            let bandcamp_worker = std::thread::spawn(move || search_bandcamp_tracks(&bandcamp_query));
-            let soundcloud_query = query_for_thread.clone();
-            let soundcloud_worker = std::thread::spawn(move || search_soundcloud_tracks(&soundcloud_query));
-            let audius_result = if sort_method == "independent" {
-                // Blend relevance-ranked and recent uploads instead of letting
-                // play counts dominate discovery. Alternate sources and dedupe
-                // by stable provider-backed track ID.
-                let recent_query = query_for_thread.clone();
-                let recent_worker = std::thread::spawn(move || search_audius_tracks(&recent_query, "recent"));
-                let relevant = search_audius_tracks(&query_for_thread, "relevant");
-                let recent = recent_worker.join()
-                    .unwrap_or_else(|_| Err("Recent discovery worker stopped unexpectedly".to_string()));
-                match (relevant, recent) {
-                    (Ok(relevant), Ok(recent)) => Ok(merge_independent_discovery(relevant, recent)),
-                    (Ok(relevant), Err(_)) => Ok(relevant),
-                    (Err(_), Ok(recent)) => Ok(recent),
-                    (Err(error), Err(_)) => Err(error),
-                }
-            } else {
-                search_audius_tracks(&query_for_thread, &sort_method)
-            };
             let collection_query = query_for_thread.clone();
             let collection_worker = std::thread::spawn(move || search_audius_collections(&collection_query));
+            let track_results = run_track_provider_searches(&query_for_thread, &sort_method);
             let artist_result = artist_worker.join()
                 .unwrap_or_else(|_| Err("Artist search worker stopped unexpectedly".to_string()));
-            let spotify_result = spotify_worker.join()
-                .unwrap_or_else(|_| Err("Spotify search worker stopped unexpectedly".to_string()));
-            let youtube_result = youtube_worker.join()
-                .unwrap_or_else(|_| Err("YouTube search worker stopped unexpectedly".to_string()));
-            let bandcamp_result = bandcamp_worker.join()
-                .unwrap_or_else(|_| Err("Bandcamp search worker stopped unexpectedly".to_string()));
-            let soundcloud_result = soundcloud_worker.join()
-                .unwrap_or_else(|_| Err("SoundCloud search worker stopped unexpectedly".to_string()));
+            let TrackProviderResults { spotify: spotify_result, youtube: youtube_result, bandcamp: bandcamp_result, soundcloud: soundcloud_result, audius: audius_result } = track_results;
             if generation.load(Ordering::Acquire) != request_generation {
                 return;
             }
@@ -1310,7 +1281,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             // bury the rest: a mainstream hit, a SoundCloud upload, a
             // Bandcamp release and an Audius track sit side by side instead
             // of one provider's first fifty rows filling the whole list.
-            let tracks = refine_online_results(
+            let mut tracks = refine_online_results(
                 merge_provider_tracks(vec![
                     spotify_tracks,
                     soundcloud_tracks,
@@ -1321,6 +1292,21 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 &query_for_thread,
                 query_scope,
             );
+            // Providers see the raw query. If that returned nothing and at
+            // least one provider answered, retry once with punctuation
+            // reduced to spaces; the result still goes through the same scope
+            // filter and ranking.
+            let provider_errors = [&audius_error, &spotify_error, &youtube_error, &soundcloud_error, &bandcamp_error];
+            let mut broadened = false;
+            if provider_fallback_allowed(tracks.is_empty(), &provider_errors) {
+                if let Some(fallback_query) = fallback_search_query(&query_for_thread) {
+                    let fallback = fallback_provider_tracks(&fallback_query, &sort_method);
+                    if !fallback.is_empty() {
+                        tracks = refine_online_results(fallback, &fallback_query, query_scope);
+                        broadened = !tracks.is_empty();
+                    }
+                }
+            }
             let count = tracks.len();
             // Cached covers render immediately. Fill in the rest in the
             // background and refresh the list without delaying search.
@@ -1372,6 +1358,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             *online_collections.lock().unwrap() = collections.clone();
             *online_artists.lock().unwrap() = artists.clone();
             let mut status = format!("{count} tracks · {artist_count} artists · {collection_count} albums and playlists");
+            if broadened {
+                status.push_str(" · broader punctuation match");
+            }
             if derived_album_count > 0 || derived_artist_count > 0 {
                 status.push_str(&format!(
                     " · {derived_album_count} albums and {derived_artist_count} artists from these results"
@@ -2388,6 +2377,23 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         player_for_balance.set_balance(balance);
         if let Ok(db_lock) = db_for_balance.lock() {
             let _ = db_lock.set_state_value("player_balance", &format!("{balance:.3}"));
+        }
+    });
+
+    let player_for_tone = Arc::clone(&player);
+    let db_for_tone = Arc::clone(&db);
+    ui.on_tone_changed(move |band, value| {
+        let value = (value as f32).clamp(-12.0, 12.0);
+        let band = band.as_str();
+        player_for_tone.set_tone_band(band, value);
+        let key = match band {
+            "bass" => "player_tone_bass",
+            "mid" => "player_tone_mid",
+            "treble" => "player_tone_treble",
+            _ => return,
+        };
+        if let Ok(db_lock) = db_for_tone.lock() {
+            let _ = db_lock.set_state_value(key, &format!("{value:.3}"));
         }
     });
 
@@ -4570,10 +4576,7 @@ fn refine_online_results(
     // "R&B" and "r b" the same, and if a scoped multi-word query is too narrow
     // for every token, keep the scoped rows that match any token instead of
     // returning an empty list.
-    let tokens = needle
-        .split(|character: char| !character.is_alphanumeric())
-        .filter(|token| !token.is_empty())
-        .collect::<Vec<_>>();
+    let tokens = search_text::tokens(&needle);
     let mut refined = tracks;
     if scope != SearchScope::All {
         let field_for = |track: &UnifiedTrack| match scope {
@@ -4584,12 +4587,12 @@ fn refine_online_results(
         };
         let all_matches = refined.iter().filter(|track| {
             let field = field_for(track);
-            tokens.iter().all(|token| field.contains(token))
+            search_text::matches(&field, &tokens, true)
         }).cloned().collect::<Vec<_>>();
         refined = if all_matches.is_empty() && tokens.len() > 1 {
             refined.iter().filter(|track| {
                 let field = field_for(track);
-                tokens.iter().any(|token| field.contains(token))
+                search_text::matches(&field, &tokens, false)
             }).cloned().collect()
         } else {
             all_matches
@@ -4643,6 +4646,90 @@ fn merge_provider_tracks(lists: Vec<Vec<UnifiedTrack>>) -> Vec<UnifiedTrack> {
         }
     }
     merged
+}
+
+struct TrackProviderResults {
+    spotify: Result<Vec<UnifiedTrack>, String>,
+    youtube: Result<Vec<UnifiedTrack>, String>,
+    bandcamp: Result<Vec<UnifiedTrack>, String>,
+    soundcloud: Result<Vec<UnifiedTrack>, String>,
+    audius: Result<Vec<Track>, String>,
+}
+
+/// Run all five track providers once and keep each result separate. The normal
+/// search path uses the errors and counts; the punctuation fallback only needs
+/// the merged rows, but both go through this same runner.
+fn run_track_provider_searches(query: &str, sort_method: &str) -> TrackProviderResults {
+    let spotify_query = query.to_string();
+    let spotify = std::thread::spawn(move || search_spotify_tracks(&spotify_query));
+    let youtube_query = query.to_string();
+    let youtube = std::thread::spawn(move || search_youtube_tracks(&youtube_query));
+    let bandcamp_query = query.to_string();
+    let bandcamp = std::thread::spawn(move || search_bandcamp_tracks(&bandcamp_query));
+    let soundcloud_query = query.to_string();
+    let soundcloud = std::thread::spawn(move || search_soundcloud_tracks(&soundcloud_query));
+    let audius_query = query.to_string();
+    let audius_sort = sort_method.to_string();
+    let audius = std::thread::spawn(move || {
+        if audius_sort == "independent" {
+            let recent_query = audius_query.clone();
+            let recent_worker = std::thread::spawn(move || search_audius_tracks(&recent_query, "recent"));
+            let relevant = search_audius_tracks(&audius_query, "relevant");
+            let recent = recent_worker.join()
+                .unwrap_or_else(|_| Err("Recent discovery worker stopped unexpectedly".to_string()));
+            match (relevant, recent) {
+                (Ok(relevant), Ok(recent)) => Ok(merge_independent_discovery(relevant, recent)),
+                (Ok(relevant), Err(_)) => Ok(relevant),
+                (Err(_), Ok(recent)) => Ok(recent),
+                (Err(error), Err(_)) => Err(error),
+            }
+        } else {
+            search_audius_tracks(&audius_query, &audius_sort)
+        }
+    });
+
+    TrackProviderResults {
+        spotify: spotify.join().unwrap_or_else(|_| Err("Spotify search worker stopped unexpectedly".to_string())),
+        youtube: youtube.join().unwrap_or_else(|_| Err("YouTube search worker stopped unexpectedly".to_string())),
+        bandcamp: bandcamp.join().unwrap_or_else(|_| Err("Bandcamp search worker stopped unexpectedly".to_string())),
+        soundcloud: soundcloud.join().unwrap_or_else(|_| Err("SoundCloud search worker stopped unexpectedly".to_string())),
+        audius: audius.join().unwrap_or_else(|_| Err("Audius search worker stopped unexpectedly".to_string())),
+    }
+}
+
+fn provider_fallback_allowed(tracks_empty: bool, errors: &[&Option<String>]) -> bool {
+    // A retry is only useful when at least one provider answered. If every
+    // request failed, another round just doubles the timeout the user sees.
+    tracks_empty && errors.iter().any(|error| error.is_none())
+}
+
+fn fallback_search_query(query: &str) -> Option<String> {
+    let trimmed = query.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let normalized = search_text::normalized_query(trimmed);
+    if normalized.is_empty() || normalized == trimmed.to_lowercase() {
+        None
+    } else {
+        Some(normalized)
+    }
+}
+
+/// A second, smaller provider pass for searches that only failed because the
+/// query contained punctuation. It runs only when the normal pass is empty,
+/// so a working query never pays for a duplicate network round.
+fn fallback_provider_tracks(query: &str, sort_method: &str) -> Vec<UnifiedTrack> {
+    let results = run_track_provider_searches(query, sort_method);
+    let spotify = results.spotify.unwrap_or_default();
+    let youtube = results.youtube.unwrap_or_default();
+    let bandcamp = results.bandcamp.unwrap_or_default();
+    let soundcloud = results.soundcloud.unwrap_or_default();
+    let audius = results.audius.unwrap_or_default()
+        .iter()
+        .map(raptor_library::normalize_legacy_track)
+        .collect::<Vec<_>>();
+    merge_provider_tracks(vec![spotify, soundcloud, youtube, audius, bandcamp])
 }
 
 fn search_audius_tracks(query: &str, sort_method: &str) -> Result<Vec<Track>, String> {
@@ -6566,5 +6653,28 @@ mod imported_profile_tests {
             imported_track_source_id("spotify", "https://open.spotify.com/track/5iAE3uBqaZm9aHUx9yy6a0?si=x"),
             Some("5iAE3uBqaZm9aHUx9yy6a0".into())
         );
+    }
+}
+
+#[cfg(test)]
+mod search_fallback_tests {
+    use super::*;
+
+    #[test]
+    fn provider_fallback_needs_a_provider_that_answered() {
+        let error = Some("timeout".to_string());
+        let answered: Option<String> = None;
+        assert!(provider_fallback_allowed(true, &[&error, &answered]));
+        assert!(!provider_fallback_allowed(false, &[&error, &answered]));
+        assert!(!provider_fallback_allowed(true, &[&error, &error]));
+    }
+
+    #[test]
+    fn provider_fallback_only_runs_for_punctuation_changes() {
+        assert_eq!(fallback_search_query("R&B"), Some("r b".to_string()));
+        assert_eq!(fallback_search_query(" AC/DC "), Some("ac dc".to_string()));
+        assert_eq!(fallback_search_query("blue moon"), None);
+        assert_eq!(fallback_search_query("r b"), None);
+        assert_eq!(fallback_search_query("   "), None);
     }
 }
