@@ -117,6 +117,9 @@ fn high_shelf_coefficients(sample_rate: f32, frequency: f32, gain_db: f32) -> (f
 struct ToneProcessor {
     sample_rate: f32,
     channels: usize,
+    low_hz: f32,
+    mid_hz: f32,
+    high_hz: f32,
     bands: Vec<Biquad>,
     gains: [f32; 3],
     bypassed: bool,
@@ -126,9 +129,15 @@ impl ToneProcessor {
     fn new(sample_rate: u32, channels: usize) -> Self {
         let channels = channels.max(1);
         let sample_rate = sample_rate.max(8_000) as f32;
+        // Keep the controls where the labels say they are. The Nyquist guard
+        // only matters for unusually low output sample rates.
+        let ceiling = sample_rate * 0.45;
         Self {
             sample_rate,
             channels,
+            low_hz: 200.0_f32.min(ceiling),
+            mid_hz: 1_000.0_f32.min(ceiling),
+            high_hz: 6_000.0_f32.min(ceiling),
             bands: vec![Biquad::bypass(); channels * 3],
             gains: [0.0; 3],
             bypassed: true,
@@ -141,16 +150,10 @@ impl ToneProcessor {
         } else {
             0.0
         };
-        // Keep the controls where the labels say they are. The Nyquist guard
-        // only matters for unusually low output sample rates.
-        let ceiling = self.sample_rate * 0.45;
-        let low = 200.0_f32.min(ceiling);
-        let mid = 1_000.0_f32.min(ceiling);
-        let high = 6_000.0_f32.min(ceiling);
         let coefficients = match band {
-            0 => low_shelf_coefficients(self.sample_rate, low, gain_db),
-            1 => peaking_coefficients(self.sample_rate, mid, gain_db, 0.8),
-            _ => high_shelf_coefficients(self.sample_rate, high, gain_db),
+            0 => low_shelf_coefficients(self.sample_rate, self.low_hz, gain_db),
+            1 => peaking_coefficients(self.sample_rate, self.mid_hz, gain_db, 0.8),
+            _ => high_shelf_coefficients(self.sample_rate, self.high_hz, gain_db),
         };
         for channel in 0..self.channels {
             self.bands[channel * 3 + band].set(
@@ -524,9 +527,6 @@ pub struct AudioPlayer {
 fn apply_output_gain(samples: &mut [f32], channels: usize, gain: f32, balance: f32) {
     let gain = if gain.is_finite() { gain.clamp(0.0, 1.5) } else { 1.0 };
     let balance = if balance.is_finite() { balance.clamp(-1.0, 1.0) } else { 0.0 };
-    if (gain - 1.0).abs() <= f32::EPSILON && balance.abs() <= f32::EPSILON {
-        return;
-    }
     let channels = channels.max(1);
     for (index, sample) in samples.iter_mut().enumerate() {
         let channel = index % channels;
@@ -1550,6 +1550,12 @@ mod tests {
         let mut muted = [0.5, -0.5];
         apply_output_gain(&mut muted, 2, f32::NAN, f32::NAN);
         assert_eq!(muted, [0.5, -0.5]);
+
+        // The tone filters can push a normalised sample past full scale even
+        // when the volume is at unity, so the output stage must always clamp.
+        let mut tone_boosted = [2.0, -2.0, 0.25];
+        apply_output_gain(&mut tone_boosted, 1, 1.0, 0.0);
+        assert_eq!(tone_boosted, [1.0, -1.0, 0.25]);
     }
 
     #[test]
@@ -1583,6 +1589,14 @@ mod tests {
             (energy / (samples.len() - start) as f32).sqrt()
         };
         assert!(rms(&boosted) > rms(&low) * 1.5, "80 Hz should get a clear bass lift");
+    }
+
+    #[test]
+    fn tone_centres_stay_fixed_and_respect_nyquist() {
+        let tone = ToneProcessor::new(48_000, 2);
+        assert_eq!([tone.low_hz, tone.mid_hz, tone.high_hz], [200.0, 1_000.0, 6_000.0]);
+        let low_rate = ToneProcessor::new(8_000, 2);
+        assert_eq!([low_rate.low_hz, low_rate.mid_hz, low_rate.high_hz], [200.0, 1_000.0, 3_600.0]);
     }
 
     #[test]

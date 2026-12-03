@@ -1292,11 +1292,13 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 &query_for_thread,
                 query_scope,
             );
-            // Providers see the raw query. If that returned nothing at all,
-            // retry once with punctuation reduced to spaces; the result still
-            // goes through the same scope filter and ranking.
+            // Providers see the raw query. If that returned nothing and at
+            // least one provider answered, retry once with punctuation
+            // reduced to spaces; the result still goes through the same scope
+            // filter and ranking.
+            let provider_errors = [&audius_error, &spotify_error, &youtube_error, &soundcloud_error, &bandcamp_error];
             let mut broadened = false;
-            if tracks.is_empty() {
+            if provider_fallback_allowed(tracks.is_empty(), &provider_errors) {
                 if let Some(fallback_query) = fallback_search_query(&query_for_thread) {
                     let fallback = fallback_provider_tracks(&fallback_query, &sort_method);
                     if !fallback.is_empty() {
@@ -4698,6 +4700,12 @@ fn run_track_provider_searches(query: &str, sort_method: &str) -> TrackProviderR
 /// A second, smaller provider pass for searches that only failed because the
 /// query contained punctuation. It runs only when the normal pass is empty,
 /// so a working query never pays for a duplicate network round.
+fn provider_fallback_allowed(tracks_empty: bool, errors: &[&Option<String>]) -> bool {
+    // A retry is only useful when at least one provider answered. If every
+    // request failed, another round just doubles the timeout the user sees.
+    tracks_empty && errors.iter().any(|error| error.is_none())
+}
+
 fn fallback_search_query(query: &str) -> Option<String> {
     let trimmed = query.trim();
     if trimmed.is_empty() {
@@ -6651,6 +6659,15 @@ mod imported_profile_tests {
 #[cfg(test)]
 mod search_fallback_tests {
     use super::*;
+
+    #[test]
+    fn provider_fallback_needs_a_provider_that_answered() {
+        let error = Some("timeout".to_string());
+        let answered: Option<String> = None;
+        assert!(provider_fallback_allowed(true, &[&error, &answered]));
+        assert!(!provider_fallback_allowed(false, &[&error, &answered]));
+        assert!(!provider_fallback_allowed(true, &[&error, &error]));
+    }
 
     #[test]
     fn provider_fallback_only_runs_for_punctuation_changes() {
