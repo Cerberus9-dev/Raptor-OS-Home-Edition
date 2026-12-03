@@ -693,6 +693,57 @@ impl LibraryDatabase {
         Ok(counts)
     }
 
+    pub fn remove_track_from_playlist_by_track_id(
+        &self,
+        playlist_id: Uuid,
+        track_id: Uuid,
+    ) -> Result<(), LibraryError> {
+        let position: Option<i32> = self.conn.query_row(
+            "SELECT position FROM playlist_tracks WHERE playlist_id = ?1 AND track_id = ?2 \
+             ORDER BY position ASC, id ASC LIMIT 1",
+            params![playlist_id.to_string(), track_id.to_string()],
+            |row| row.get(0),
+        ).optional()?;
+        match position {
+            Some(position) => self.remove_track_from_playlist(playlist_id, position),
+            None => Err(LibraryError::Validation("Track is not in this playlist".into())),
+        }
+    }
+
+    /// Move one playlist entry by track identity. Returns false when the entry
+    /// is already at the requested edge, so callers can leave the playlist
+    /// untouched instead of surfacing an error.
+    pub fn move_playlist_track_by_track_id(
+        &self,
+        playlist_id: Uuid,
+        track_id: Uuid,
+        offset: i32,
+    ) -> Result<bool, LibraryError> {
+        if offset == 0 {
+            return Ok(false);
+        }
+        let position: Option<i32> = self.conn.query_row(
+            "SELECT position FROM playlist_tracks WHERE playlist_id = ?1 AND track_id = ?2 \
+             ORDER BY position ASC, id ASC LIMIT 1",
+            params![playlist_id.to_string(), track_id.to_string()],
+            |row| row.get(0),
+        ).optional()?;
+        let Some(position) = position else {
+            return Ok(false);
+        };
+        let count: i32 = self.conn.query_row(
+            "SELECT COUNT(*) FROM playlist_tracks WHERE playlist_id = ?1",
+            [playlist_id.to_string()],
+            |row| row.get(0),
+        )?;
+        let target = position + offset;
+        if target < 0 || target >= count {
+            return Ok(false);
+        }
+        self.move_track_in_playlist(playlist_id, position, target)?;
+        Ok(true)
+    }
+
     pub fn get_playlist_tracks(&self, playlist_id: Uuid) -> Result<Vec<Track>, LibraryError> {
         let mut stmt = self.conn.prepare(
             "SELECT track_id FROM playlist_tracks WHERE playlist_id = ?1 ORDER BY position ASC, id ASC"

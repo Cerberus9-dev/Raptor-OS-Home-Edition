@@ -141,6 +141,8 @@ export component MainWindow inherits Window {
     callback delete_playlist_clicked();
     callback add_to_playlist_clicked();
     callback remove_from_playlist_clicked();
+    callback move_playlist_track_up_clicked();
+    callback move_playlist_track_down_clicked();
     callback load_playlist_clicked();
     callback remove_queue_clicked();
     callback clear_queue_clicked();
@@ -435,8 +437,24 @@ export component MainWindow inherits Window {
                     }
                     Button {
                         text: "Remove selected track";
-                        enabled: root.selected_playlist_index >= 0 && root.selected_track_index >= 0;
+                        enabled: root.selected_playlist_index >= 0 && (root.selected_track_index >= 0 || root.selected_online_track_index >= 0);
                         clicked => { root.remove_from_playlist_clicked(); }
+                    }
+                    HorizontalLayout {
+                        height: 30px;
+                        spacing: 5px;
+                        Button {
+                            text: "Move up";
+                            horizontal-stretch: 1;
+                            enabled: root.selected_playlist_index >= 0 && (root.selected_track_index >= 0 || root.selected_online_track_index >= 0);
+                            clicked => { root.move_playlist_track_up_clicked(); }
+                        }
+                        Button {
+                            text: "Move down";
+                            horizontal-stretch: 1;
+                            enabled: root.selected_playlist_index >= 0 && (root.selected_track_index >= 0 || root.selected_online_track_index >= 0);
+                            clicked => { root.move_playlist_track_down_clicked(); }
+                        }
                     }
                     Button {
                         text: "Play selected playlist";

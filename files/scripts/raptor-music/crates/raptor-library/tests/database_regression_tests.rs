@@ -263,9 +263,12 @@ fn playlists_create_order_remove_rename_and_persist() {
         db.move_track_in_playlist(playlist_id, 1, 0).unwrap();
         let reordered = db.get_playlist_tracks(playlist_id).unwrap();
         assert_eq!(reordered.iter().map(|t| t.id).collect::<Vec<_>>(), vec![first_id, second_id]);
-        db.move_track_in_playlist(playlist_id, 0, 1).unwrap();
+        assert!(db.move_playlist_track_by_track_id(playlist_id, first_id, 1).unwrap());
+        let tracks = db.get_playlist_tracks(playlist_id).unwrap();
+        assert_eq!(tracks.iter().map(|t| t.id).collect::<Vec<_>>(), vec![second_id, first_id]);
+        assert!(!db.move_playlist_track_by_track_id(playlist_id, second_id, -1).unwrap());
 
-        db.remove_track_from_playlist(playlist_id, 0).unwrap();
+        db.remove_track_from_playlist_by_track_id(playlist_id, second_id).unwrap();
         let tracks = db.get_playlist_tracks(playlist_id).unwrap();
         assert_eq!(tracks.iter().map(|t| t.id).collect::<Vec<_>>(), vec![first_id]);
         assert_eq!(db.get_playlist_track_counts().unwrap().get(&playlist_id), Some(&1));

@@ -1844,6 +1844,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         drop(db_lock);
         if let Some((title, name)) = added {
             refresh_playlist_list(&ui, &db_for_playlist_add);
+            refresh_home_sections(&ui, &db_for_playlist_add);
             ui.set_player_state_label(format!("Added {title} to {name}").into());
         }
     });
@@ -1870,22 +1871,34 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         let playlist = db_lock.get_playlists().unwrap_or_default()
             .get(playlist_index as usize).cloned();
         let Some(playlist) = playlist else { return };
-        let position = db_lock.get_playlist_tracks(playlist.id).ok()
-            .and_then(|tracks| tracks.iter().position(|track| track.id == track_id));
-        let Some(position) = position else {
-            drop(db_lock);
-            ui.set_player_state_label("That track is not in the selected playlist".into());
-            return;
-        };
-        let result = db_lock.remove_track_from_playlist(playlist.id, position as i32);
+        let result = db_lock.remove_track_from_playlist_by_track_id(playlist.id, track_id);
         drop(db_lock);
         match result {
             Ok(()) => {
                 refresh_playlist_list(&ui, &db_for_playlist_remove);
+                refresh_home_sections(&ui, &db_for_playlist_remove);
                 ui.set_selected_track_index(-1);
                 ui.set_player_state_label(format!("Removed track from {}", playlist.name).into());
             }
             Err(error) => ui.set_player_state_label(format!("Could not remove track: {error}").into()),
+        }
+    });
+
+    let db_for_move_up = Arc::clone(&db);
+    let selected_id_for_move_up = Arc::clone(&selected_track_id);
+    let ui_handle_move_up = ui.as_weak();
+    ui.on_move_playlist_track_up_clicked(move || {
+        if let Some(ui) = ui_handle_move_up.upgrade() {
+            move_selected_playlist_track(&ui, &db_for_move_up, &selected_id_for_move_up, -1);
+        }
+    });
+
+    let db_for_move_down = Arc::clone(&db);
+    let selected_id_for_move_down = Arc::clone(&selected_track_id);
+    let ui_handle_move_down = ui.as_weak();
+    ui.on_move_playlist_track_down_clicked(move || {
+        if let Some(ui) = ui_handle_move_down.upgrade() {
+            move_selected_playlist_track(&ui, &db_for_move_down, &selected_id_for_move_down, 1);
         }
     });
 
@@ -5665,11 +5678,7 @@ fn refresh_home_sections_inner(ui: &MainWindow, db: &Arc<Mutex<LibraryDatabase>>
     let playlist_counts = db.lock().ok()
         .and_then(|db_lock| db_lock.get_playlist_track_counts().ok())
         .unwrap_or_default();
-    let recent_playlist_rows = recent_playlists(db).into_iter().map(|playlist| PlaylistData {
-        id: playlist.id.to_string().into(),
-        name: playlist.name.into(),
-        track_count: playlist_counts.get(&playlist.id).copied().unwrap_or(0) as i32,
-    }).collect::<Vec<_>>();
+    let recent_playlist_rows = playlist_rows(recent_playlists(db), &playlist_counts);
     ui.set_recent_track_list(slint::ModelRc::new(slint::VecModel::from(recent_rows)));
     ui.set_recommended_track_list(slint::ModelRc::new(slint::VecModel::from(recommended_rows)));
     ui.set_recent_playlist_list(slint::ModelRc::new(slint::VecModel::from(recent_playlist_rows)));
@@ -5746,16 +5755,52 @@ fn refresh_track_list(ui: &MainWindow, db: &Arc<Mutex<LibraryDatabase>>) {
     ui.set_track_list(slint::ModelRc::new(slint::VecModel::from(tracks_to_slint(&initial_tracks))));
 }
 
+fn playlist_rows(playlists: Vec<Playlist>, counts: &HashMap<Uuid, usize>) -> Vec<PlaylistData> {
+    playlists.into_iter().map(|playlist| PlaylistData {
+        id: playlist.id.to_string().into(),
+        name: playlist.name.into(),
+        track_count: counts.get(&playlist.id).copied().unwrap_or(0) as i32,
+    }).collect()
+}
+
 fn refresh_playlist_list(ui: &MainWindow, db: &Arc<Mutex<LibraryDatabase>>) {
     let db_lock = db.lock().unwrap();
     let playlists = db_lock.get_playlists().unwrap_or_default();
     let counts = db_lock.get_playlist_track_counts().unwrap_or_default();
-    let rows = playlists.into_iter().map(|playlist| PlaylistData {
-        id: playlist.id.to_string().into(),
-        name: playlist.name.into(),
-        track_count: counts.get(&playlist.id).copied().unwrap_or(0) as i32,
-    }).collect::<Vec<_>>();
+    let rows = playlist_rows(playlists, &counts);
     ui.set_playlist_list(slint::ModelRc::new(slint::VecModel::from(rows)));
+}
+
+fn move_selected_playlist_track(
+    ui: &MainWindow,
+    db: &Arc<Mutex<LibraryDatabase>>,
+    selected_id: &Arc<Mutex<Option<Uuid>>>,
+    offset: i32,
+) {
+    let playlist_index = ui.get_selected_playlist_index();
+    let Some(track_id) = *selected_id.lock().unwrap() else {
+        ui.set_player_state_label("Select a track to reorder".into());
+        return;
+    };
+    if playlist_index < 0 {
+        ui.set_player_state_label("Select a playlist".into());
+        return;
+    }
+    let db_lock = db.lock().unwrap();
+    let playlist = db_lock.get_playlists().unwrap_or_default()
+        .get(playlist_index as usize).cloned();
+    let Some(playlist) = playlist else { return };
+    let result = db_lock.move_playlist_track_by_track_id(playlist.id, track_id, offset);
+    drop(db_lock);
+    match result {
+        Ok(true) => {
+            refresh_playlist_list(ui, db);
+            refresh_home_sections(ui, db);
+            ui.set_player_state_label("Playlist order updated".into());
+        }
+        Ok(false) => ui.set_player_state_label("That track is already at the edge of the playlist".into()),
+        Err(error) => ui.set_player_state_label(format!("Could not reorder playlist: {error}").into()),
+    }
 }
 
 fn track_artwork_cache_path(url: &str, extension: &str) -> Result<PathBuf, String> {
