@@ -25,3 +25,5 @@ maintainer.
   code, or the contributor list. Every commit is authored and committed as me.
 - Open PRs from a descriptive branch (`fix/...`, `feat/...`), not a tool-generated
   branch name.
+- Open PRs and leave them unmerged for me. I merge from my own GitHub account;
+  never merge, auto-merge, or turn on auto-merge.
