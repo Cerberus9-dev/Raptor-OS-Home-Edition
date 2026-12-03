@@ -19,8 +19,6 @@ Be specific about hardware, sign-in flows, or edge cases I couldn't exercise. Wr
 Anything a reviewer should know before merging. Remove this section if there's nothing.
 
 <!--
-Write this as me, not as a release-note generator. First person, plain English,
-short sentences, contractions are fine. Cut "comprehensive", "seamless",
-"robust", "leverage", "this PR aims to", and similar filler. Keep technical
-details and limitations honest. No AI attribution.
+Write this as me. The voice rules are in AGENTS.md: first person, plain English,
+concrete details, honest limitations, and no AI attribution.
 -->
