@@ -217,7 +217,7 @@ fn download_audius_track(track_id: &str) -> Result<tempfile::NamedTempFile, Stri
         return Err("Audius returned an invalid track identifier".into());
     }
 
-    let client = reqwest::blocking::Client::builder()
+    let client = crate::public_http_client_builder()
         .user_agent("RaptorMusic/0.2.17")
         .connect_timeout(Duration::from_secs(10))
         .timeout(Duration::from_secs(60))
@@ -302,7 +302,7 @@ fn download_direct_audio_url(
         return Err("The audio stream URL is not a public HTTPS URL".into());
     }
     const MAX_STREAM_BYTES: u64 = 256 * 1024 * 1024;
-    let client = reqwest::blocking::Client::builder()
+    let client = crate::public_http_client_builder()
         .user_agent("RaptorMusic/0.2.17")
         .connect_timeout(Duration::from_secs(10))
         .timeout(Duration::from_secs(90))
@@ -725,7 +725,7 @@ fn download_jamendo_track(track_id: &str) -> Result<tempfile::NamedTempFile, Str
         return Err("Jamendo client ID is empty".into());
     }
 
-    let client = reqwest::blocking::Client::builder()
+    let client = crate::public_http_client_builder()
         .user_agent("RaptorMusic/0.2.18")
         .connect_timeout(Duration::from_secs(10))
         .timeout(Duration::from_secs(90))
@@ -790,7 +790,7 @@ fn download_apple_music_preview(preview_url: &str) -> Result<tempfile::NamedTemp
         return Err("Apple Music returned an unsupported preview URL".into());
     }
 
-    let client = reqwest::blocking::Client::builder()
+    let client = crate::public_http_client_builder()
         .user_agent("RaptorMusic/0.2.18")
         .connect_timeout(Duration::from_secs(8))
         .timeout(Duration::from_secs(45))

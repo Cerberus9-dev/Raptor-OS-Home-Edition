@@ -2,6 +2,8 @@ pub mod ringbuf;
 pub mod resample;
 pub mod channel;
 pub mod decoder;
+pub mod http;
+pub use http::public_http_client_builder;
 pub mod stream;
 pub mod player;
 pub mod backend;
