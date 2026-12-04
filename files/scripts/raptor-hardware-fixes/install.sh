@@ -91,6 +91,7 @@ cat << 'WIFI' > /usr/lib/raptor/wifi-recover
 # usage: wifi-recover pre|resume|watch|force
 MODE="${1:-watch}"
 STATE_DIR="${RAPTOR_STATE_DIR:-/run/raptor}"
+SETTLE="${RAPTOR_WIFI_SETTLE:-8}"          # grace period for NetworkManager after resume
 COUNT_FILE="$STATE_DIR/wifi-fail-count"
 mkdir -p "$STATE_DIR"
 log() { logger -t raptor-wifi "$*" 2>/dev/null || echo "raptor-wifi: $*" >&2; }
@@ -299,7 +300,7 @@ for dev in $(wifi_devs); do
                 # No record at all: the pre hook did not run (or /run was cleared).
                 # Nothing is guessed from that — only a saved network that is in
                 # range is activated, and a user with the radio off was caught above.
-                sleep 8
+                sleep "$SETTLE"
                 connected "$dev" && continue
                 log "resume: no pre-suspend record; trying a saved network in range"
                 if connect_known; then
@@ -309,7 +310,7 @@ for dev in $(wifi_devs); do
                 fi
                 continue
             fi
-            sleep 8                                  # give NetworkManager its normal chance
+            sleep "$SETTLE"                          # give NetworkManager its normal chance
             n=0; while busy "$dev" && (( n++ < 20 )); do sleep 1; done
             connected "$dev" && continue
             log "resume: $dev not connected after resume"
@@ -423,7 +424,7 @@ set_name() { [[ -x /usr/lib/raptor/bt-name ]] && /usr/lib/raptor/bt-name >/dev/n
 # scratch, the same as unplugging and replugging a dongle. Only the exact device
 # that owns a btusb interface is touched, never the hub above it.
 usb_rebind() {
-    local base iface dev found=no
+    local base iface dev found=no failed=no
     local -A seen=()
     base="$SYSFS/bus/usb/drivers"
     [ -w "$base/usb/unbind" ] && [ -w "$base/usb/bind" ] || return 1
@@ -435,11 +436,16 @@ usb_rebind() {
         seen[$dev]=1
         found=yes
         log "$MODE: L4 re-enumerating the Bluetooth USB device $dev"
-        echo "$dev" > "$base/usb/unbind" 2>/dev/null || continue
+        echo "$dev" > "$base/usb/unbind" 2>/dev/null || { failed=yes; continue; }
         nap 3
-        echo "$dev" > "$base/usb/bind" 2>/dev/null || continue
+        if ! echo "$dev" > "$base/usb/bind" 2>/dev/null; then
+            nap 3
+            echo "$dev" > "$base/usb/bind" 2>/dev/null || { failed=yes; continue; }
+        fi
     done
-    [[ "$found" == yes ]]
+    [[ "$found" == yes ]] || return 1          # nothing to re-enumerate
+    [[ "$failed" == no ]] || return 2          # found it, but could not bring it back
+    return 0
 }
 
 case "$MODE" in
@@ -467,9 +473,14 @@ modprobe -r btusb 2>/dev/null; nap 2; modprobe btusb 2>/dev/null
 systemctl start bluetooth.service 2>/dev/null; nap 2; power_on
 wait_healthy 20 && { set_name; log "$MODE: recovered at L3"; exit 0; }
 
-if usb_rebind; then
+rebind=0
+usb_rebind || rebind=$?
+if (( rebind == 0 )); then
     systemctl restart bluetooth.service 2>/dev/null; nap 3; power_on
     wait_healthy 20 && { set_name; log "$MODE: recovered at L4"; exit 0; }
+    log "$MODE: L4 re-enumerated the controller but it still did not answer"
+elif (( rebind == 2 )); then
+    log "$MODE: L4 could not re-bind the Bluetooth USB device"
 else
     log "$MODE: L4 found no Bluetooth USB device to re-enumerate"
 fi
@@ -669,6 +680,19 @@ def is_stream(obj, media_class, states):
             and info.get("state") in states)
 
 
+def is_capture(obj):
+    """Any input stream that is not broken: a paused or muted one still owns the mic.
+
+    Only a running stream counted before, so a muted Discord or a push-to-talk
+    key that was not held let the card move to A2DP; with the automatic profile
+    switch off nothing moves it back, so the next thing that tried to record had
+    a dead microphone. Leaving a card on the phone profile is the lesser problem.
+    """
+    return (obj.get("type") == "PipeWire:Interface:Node"
+            and props(obj).get("media.class") == "Stream/Input/Audio"
+            and (obj.get("info") or {}).get("state") != "error")
+
+
 def errored_bluez_sink(obj):
     """A sink node whose A2DP transport failed: PipeWire keeps it in error state."""
     if obj.get("type") != "PipeWire:Interface:Node":
@@ -743,11 +767,16 @@ def reconnect(mac, reason):
         subprocess.run([BLUETOOTHCTL, "disconnect", mac], check=False,
                        capture_output=True, text=True, timeout=20)
         time.sleep(1)
-        subprocess.run([BLUETOOTHCTL, "connect", mac], check=False,
-                       capture_output=True, text=True, timeout=30)
+        result = subprocess.run([BLUETOOTHCTL, "connect", mac], check=False,
+                                capture_output=True, text=True, timeout=30)
     except Exception:
-        return False
+        result = None
+    # Back off either way: a headset that is out of range must not be
+    # disconnected again on every timer tick.
     write_int(stamp, now)
+    if result is None or result.returncode != 0:
+        print(f"Bluetooth device {mac}: could not be reconnected", flush=True)
+        return False
     print(f"Bluetooth device {mac}: reconnected after {reason}", flush=True)
     return True
 
@@ -758,8 +787,8 @@ def main():
     objects = dump_objects()
     if not objects:
         return 0
-    if any(is_stream(obj, "Stream/Input/Audio", ("running",)) for obj in objects):
-        return 0                      # a call or an app is using the mic
+    if any(is_capture(obj) for obj in objects):
+        return 0                      # something owns the microphone
     playing = any(is_stream(obj, "Stream/Output/Audio", ("running", "error"))
                   for obj in objects)
     if not playing:
