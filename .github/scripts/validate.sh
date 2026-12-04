@@ -1823,6 +1823,8 @@ assert_contains "$hardware_sh" 'reconnected after'
 assert_contains "$hardware_sh" 'could not be reconnected'
 assert_contains "$hardware_sh" 'def is_capture'
 assert_contains "$hardware_sh" 'L4 could not re-bind the Bluetooth USB device'
+assert_contains "$hardware_sh" 'finished re-binding the Bluetooth USB device'
+assert_contains "$hardware_sh" 'connection.autoconnect'
 assert_contains "$hardware_sh" 'errored_bluez_sink'
 assert_contains "$hardware_sh" 'RAPTOR_BLUETOOTHCTL'
 assert_contains files/system_files/99-raptor-wireplumber-alsa.conf 'monitor.bluez.properties'
@@ -1892,6 +1894,7 @@ case "$*" in
   "-t -f SSID device wifi list") printf 'Friends\n' ;;
   "-t -f NAME,TYPE connection show") printf 'Friends:802-11-wireless\n' ;;
   "-g 802-11-wireless.ssid connection show Friends") printf 'Friends\n' ;;
+  "-g connection.autoconnect connection show Friends") printf 'yes\n' ;;
 esac
 exit 0
 NMCLI
@@ -1912,6 +1915,13 @@ printf 'no\n' > "$wifi_resume/run/wifi-was-connected"
 wifi_resume_run
 grep -Fq 'not touching it' "$wifi_resume/log"
 test ! -e "$wifi_resume/state/connected"
+# No record at all: a saved network that is in range is tried, nothing else.
+rm -f "$wifi_resume/state/connected" "$wifi_resume/run/wifi-was-connected"
+: > "$wifi_resume/log"
+wifi_resume_run
+grep -Fq 'no pre-suspend record' "$wifi_resume/log"
+grep -Fq 'resume: wlan0 reconnected' "$wifi_resume/log"
+test -e "$wifi_resume/state/connected"
 rm -rf "$wifi_resume"
 
 # Duplicate pruning: an empty record that shares a paired device's name is
@@ -2129,6 +2139,14 @@ bt_setup "$bt_broken" broken
 bt_run "$bt_broken"
 grep -Fq 'L4 could not re-bind the Bluetooth USB device' "$bt_broken/log"
 grep -Fq 'still not working' "$bt_broken/log"
+# The detached device is remembered and bound back on the next attempt instead of
+# leaving Bluetooth dead until a reboot.
+rmdir "$bt_broken/sys/bus/usb/drivers/usb/bind"
+: > "$bt_broken/sys/bus/usb/drivers/usb/bind"
+: > "$bt_broken/log"
+bt_run "$bt_broken"
+grep -Fq 'finished re-binding the Bluetooth USB device 1-14' "$bt_broken/log"
+grep -Fq 'recovered at L4' "$bt_broken/log"
 rm -rf "$bt_fake" "$bt_broken"
 
 rm -f "$wifi_tmp" "$bt_recover_tmp" "$bt_prune_tmp" "$audio_tmp"

@@ -129,6 +129,9 @@ connect_known() {  # connect_known
     [[ -n "$ssid" ]] || return 1
     while IFS= read -r name; do
         [[ -n "$name" ]] || continue
+        # Only a profile allowed to come up on its own. One the user set to
+        # manual stays manual, even when its network is in range.
+        [[ "$(timeout 3 nmcli -g connection.autoconnect connection show "$name" 2>/dev/null)" == yes ]] || continue
         profile_ssid="$(timeout 3 nmcli -g 802-11-wireless.ssid connection show "$name" 2>/dev/null)"
         [[ -n "$profile_ssid" ]] || continue
         grep -Fxq "$profile_ssid" <<<"$ssid" || continue
@@ -424,10 +427,24 @@ set_name() { [[ -x /usr/lib/raptor/bt-name ]] && /usr/lib/raptor/bt-name >/dev/n
 # scratch, the same as unplugging and replugging a dongle. Only the exact device
 # that owns a btusb interface is touched, never the hub above it.
 usb_rebind() {
-    local base iface dev found=no failed=no
+    local base iface dev found=no failed=no pending
     local -A seen=()
     base="$SYSFS/bus/usb/drivers"
+    pending="$STATE_DIR/bt-usb-rebind"
     [ -w "$base/usb/unbind" ] && [ -w "$base/usb/bind" ] || return 1
+    # A device that was unbound but never bound back is detached, so there is no
+    # btusb interface left to find it by. Finish that bind first: otherwise the
+    # next run reports that there is nothing to re-enumerate and Bluetooth stays
+    # dead until a reboot.
+    if [[ -s "$pending" ]]; then
+        dev="$(cat "$pending" 2>/dev/null || true)"
+        if [[ "$dev" =~ ^[0-9]+- ]] && echo "$dev" > "$base/usb/bind" 2>/dev/null; then
+            rm -f "$pending"
+            log "$MODE: L4 finished re-binding the Bluetooth USB device $dev"
+            return 0
+        fi
+        [[ -n "$dev" ]] && failed=yes
+    fi
     for iface in "$base"/btusb/*:*; do
         [ -e "$iface" ] || continue
         dev="$(basename "$(dirname "$(readlink -f "$iface")")")"
@@ -436,16 +453,22 @@ usb_rebind() {
         seen[$dev]=1
         found=yes
         log "$MODE: L4 re-enumerating the Bluetooth USB device $dev"
-        echo "$dev" > "$base/usb/unbind" 2>/dev/null || { failed=yes; continue; }
+        printf '%s\n' "$dev" > "$pending" 2>/dev/null || true
+        if ! echo "$dev" > "$base/usb/unbind" 2>/dev/null; then
+            rm -f "$pending"
+            failed=yes
+            continue
+        fi
         nap 3
         if ! echo "$dev" > "$base/usb/bind" 2>/dev/null; then
             nap 3
             echo "$dev" > "$base/usb/bind" 2>/dev/null || { failed=yes; continue; }
         fi
+        rm -f "$pending"
     done
-    [[ "$found" == yes ]] || return 1          # nothing to re-enumerate
-    [[ "$failed" == no ]] || return 2          # found it, but could not bring it back
-    return 0
+    [[ "$found" == yes ]] && { [[ "$failed" == no ]] && return 0; return 2; }
+    [[ "$failed" == yes ]] && return 2
+    return 1
 }
 
 case "$MODE" in
