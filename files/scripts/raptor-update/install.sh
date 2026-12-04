@@ -1260,7 +1260,6 @@ def run_privileged(helper_path, action_id=None):
     environment (the pkexec path cannot carry them — polkit sanitises it).
     """
     import io
-    import time
     # Retry knobs the helper reads from its environment; sudo -n would
     # otherwise strip them before the helper ever sees them.
     env_overrides = [
@@ -2056,7 +2055,7 @@ class RaptorUpdateWindow(Adw.ApplicationWindow):
             dialog.connect("response", finish)
             dialog.present(self)
             return
-        except (AttributeError, TypeError):
+        except Exception:
             pass
 
         # Older libadwaita: MessageDialog.
@@ -2079,7 +2078,7 @@ class RaptorUpdateWindow(Adw.ApplicationWindow):
             dialog.connect("response", finish)
             dialog.present()
             return
-        except (AttributeError, TypeError):
+        except Exception:
             pass
 
         # Last resort: a normal GTK window, guaranteed to exist on GTK4.

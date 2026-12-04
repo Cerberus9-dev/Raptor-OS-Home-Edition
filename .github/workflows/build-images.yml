@@ -5,11 +5,12 @@ on:
     branches:
       - main
     paths:
+      # Only files that can change the image. changelog.md and
+      # .github/scripts/validate.sh are covered by the Raptor Quality Gate and
+      # do not alter a shipped image, so they do not trigger a rebuild.
       - "recipes/**"
       - "files/**"
-      - ".github/scripts/**"
       - ".github/workflows/build-images.yml"
-      - "changelog.md"
   pull_request:
     branches:
       - main
@@ -22,15 +23,51 @@ on:
     - cron: "0 4 * * 0"
   workflow_dispatch:
 
+# A new push to the same PR or branch supersedes the previous build. Cancel
+# the old run so iterating on a change does not queue half-hour builds behind
+# each other; the newest commit is the only one worth building.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
 jobs:
   check-latest-push:
     name: Check whether this push is still current
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     permissions:
       contents: read
     outputs:
       should_build: ${{ steps.latest.outputs.should_build }}
     steps:
+      # Push and pull-request builds are already covered by the Raptor Quality
+      # Gate workflow on the same commit. A manual dispatch can point at an
+      # older revision, so validate here too - only for that event, so routine
+      # runs do not pay for the check twice.
+      - name: Checkout for manual dispatch validation
+        if: github.event_name == 'workflow_dispatch'
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ github.sha }}
+          # validate.sh checks files inside the Shroudly submodule.
+          submodules: recursive
+
+      - name: Validate scripts for manual dispatch
+        if: github.event_name == 'workflow_dispatch'
+        run: |
+          chmod +x .github/scripts/validate.sh
+          .github/scripts/validate.sh
+
+      - name: Check signing secret
+        if: github.event_name != 'pull_request'
+        env:
+          SIGNING_SECRET: ${{ secrets.SIGNING_SECRET }}
+        run: |
+          if [ -z "$SIGNING_SECRET" ]; then
+            echo "::error title=Missing secret::SIGNING_SECRET is not set (Settings > Secrets and variables > Actions). The image cannot be signed, so users' updates will be rejected."
+            exit 1
+          fi
+
       - name: Compare event SHA with current branch head
         id: latest
         env:
@@ -58,11 +95,12 @@ jobs:
             echo "should_build=false" >> "$GITHUB_OUTPUT"
           fi
 
-  prepare-apps:
+  prepare-music:
     needs: check-latest-push
     if: ${{ needs.check-latest-push.outputs.should_build == 'true' }}
-    name: Build and test shared Raptor app payloads
+    name: Build and test Raptor Music
     runs-on: ubuntu-latest
+    timeout-minutes: 25
     permissions:
       contents: read
     steps:
@@ -70,32 +108,41 @@ jobs:
         uses: actions/checkout@v7
         with:
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
-          submodules: recursive
+          # Raptor Music only needs this repository; the Shroudly submodule is
+          # built in its own job.
+          submodules: false
 
-      - name: Lint every pipeline file
-        run: docker run --rm -v "$PWD:/repo" --workdir /repo rhysd/actionlint:1.7.12 -color
-
-      - name: Validate scripts
+      # Hash every tracked Raptor Music file, not just the Cargo manifests:
+      # a Slint UI or bundled asset change must also rebuild the binary, and
+      # Cargo.lock is tracked so dependency resolution is part of the hash too.
+      - name: Hash Raptor Music sources
+        id: music-src
         run: |
-          chmod +x .github/scripts/validate.sh
-          .github/scripts/validate.sh
+          echo "hash=$(git ls-files -s files/scripts/raptor-music | sha256sum | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
 
-      - name: Free disk space
-        run: |
-          set -euo pipefail
-          timeout 90s sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/share/boost || {
-            echo "::warning::Optional SDK cleanup timed out; continuing with the runner's remaining free space."
-          }
-          df -h
+      # Skip the build, tests and staging step when every tracked source file
+      # is identical to a run that already passed them. Bump the v1 segment
+      # when the build or test commands change.
+      - name: Restore the built Raptor Music binary
+        id: music-cache
+        uses: actions/cache/restore@v4
+        with:
+          path: files/staging/raptor-music
+          key: raptor-music-bin-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.music-src.outputs.hash }}
+          restore-keys: raptor-music-bin-v1-${{ runner.os }}-${{ runner.arch }}-
 
-      - name: Cache Raptor Music workspace
+      # Keep a target/ cache as well: a cache miss caused by a source edit
+      # then rebuilds incrementally instead of from scratch.
+      - name: Cache Raptor Music build artifacts
+        if: steps.music-cache.outputs.cache-hit != 'true'
         uses: actions/cache@v4
         with:
           path: files/scripts/raptor-music/target
-          key: raptor-music-target-${{ runner.os }}-${{ hashFiles('files/scripts/raptor-music/Cargo.toml', 'files/scripts/raptor-music/crates/**/Cargo.toml') }}
-          restore-keys: raptor-music-target-${{ runner.os }}-
+          key: raptor-music-target-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('files/scripts/raptor-music/Cargo.toml', 'files/scripts/raptor-music/Cargo.lock', 'files/scripts/raptor-music/crates/**/Cargo.toml') }}
+          restore-keys: raptor-music-target-${{ runner.os }}-${{ runner.arch }}-
 
-      - name: Build Raptor Music
+      - name: Install Raptor Music build dependencies
+        if: steps.music-cache.outputs.cache-hit != 'true'
         run: |
           set -euo pipefail
           sudo apt-get -o Acquire::Retries=5 -o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30 update
@@ -113,13 +160,100 @@ jobs:
             install_attempt=$((install_attempt + 1))
           done
 
+      - name: Build Raptor Music
+        if: steps.music-cache.outputs.cache-hit != 'true'
+        run: |
+          set -euo pipefail
           cargo build --release --workspace --manifest-path files/scripts/raptor-music/Cargo.toml
           install -Dm755 files/scripts/raptor-music/target/release/raptor-desktop files/staging/raptor-music
 
       - name: Test Raptor Music workspace
+        if: steps.music-cache.outputs.cache-hit != 'true'
         run: cargo test --workspace --manifest-path files/scripts/raptor-music/Cargo.toml
 
+      - name: Verify the staged Raptor Music binary
+        run: |
+          set -euo pipefail
+          test -x files/staging/raptor-music
+
+      - name: Upload Raptor Music payload
+        uses: actions/upload-artifact@v4
+        with:
+          name: raptor-music-payload
+          path: files/staging/raptor-music
+          if-no-files-found: error
+          compression-level: 6
+          retention-days: 1
+
+      # Save only after the build, tests and staging checks all passed, so a
+      # failed run can never poison the next run with a half-built binary.
+      - name: Save the built Raptor Music binary
+        if: steps.music-cache.outputs.cache-hit != 'true'
+        continue-on-error: true
+        uses: actions/cache/save@v4
+        with:
+          path: files/staging/raptor-music
+          key: ${{ steps.music-cache.outputs.cache-primary-key }}
+
+  prepare-shroudly:
+    needs: check-latest-push
+    if: ${{ needs.check-latest-push.outputs.should_build == 'true' }}
+    name: Build and stage Raptor Shroudly
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          submodules: recursive
+
+      - name: Resolve the upstream Shroudly revision
+        id: upstream
+        run: |
+          echo "sha=$(git -C files/scripts/shroudly-raptor/upstream rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+
+      # Always verify the patch against the checked-out upstream revision, even
+      # on a cache hit: a stale patch must fail loudly, not be hidden by cache.
+      - name: Check the Raptor patch applies
+        working-directory: files/scripts/shroudly-raptor/upstream
+        run: git apply --check "$GITHUB_WORKSPACE/files/scripts/shroudly-raptor/raptor-shroudly.patch"
+
+      # The Electron build is the slowest part of the pipeline (about 15
+      # minutes). Cache the unpacked app for the exact upstream revision plus
+      # patch and lockfile, so recipe/script-only changes reuse it and only a
+      # Shroudly change rebuilds. The cache is written only after test:net and
+      # check:translations passed for those exact inputs. Bump the v1 segment
+      # when the build flags or Node major version change.
+      - name: Restore the built Shroudly app
+        id: shroudly-dist
+        uses: actions/cache/restore@v4
+        with:
+          path: files/scripts/shroudly-raptor/upstream/dist/linux-unpacked
+          key: shroudly-dist-v1-${{ runner.os }}-${{ runner.arch }}-node22-${{ steps.upstream.outputs.sha }}-${{ hashFiles('files/scripts/shroudly-raptor/raptor-shroudly.patch', 'files/scripts/shroudly-raptor/upstream/package-lock.json') }}
+
+      - name: Cache Electron downloads
+        if: steps.shroudly-dist.outputs.cache-hit != 'true'
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cache/electron
+            ~/.cache/electron-builder
+          key: electron-builder-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('files/scripts/shroudly-raptor/upstream/package-lock.json') }}
+          restore-keys: electron-builder-${{ runner.os }}-${{ runner.arch }}-
+
+      - name: Cache the Next.js build cache
+        if: steps.shroudly-dist.outputs.cache-hit != 'true'
+        uses: actions/cache@v4
+        with:
+          path: files/scripts/shroudly-raptor/upstream/.next/cache
+          key: shroudly-next-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('files/scripts/shroudly-raptor/upstream/package-lock.json') }}
+          restore-keys: shroudly-next-${{ runner.os }}-${{ runner.arch }}-
+
       - name: Set up Node.js for upstream Shroudly
+        if: steps.shroudly-dist.outputs.cache-hit != 'true'
         uses: actions/setup-node@v7
         with:
           node-version: 22
@@ -127,6 +261,7 @@ jobs:
           cache-dependency-path: files/scripts/shroudly-raptor/upstream/package-lock.json
 
       - name: Build original Shroudly desktop app
+        if: steps.shroudly-dist.outputs.cache-hit != 'true'
         working-directory: files/scripts/shroudly-raptor/upstream
         env:
           NEXT_TELEMETRY_DISABLED: 1
@@ -135,7 +270,6 @@ jobs:
           # Raptor port: apply the Raptor patch (footer credit, Advanced
           # engine build, game-UDP decoys) to the pristine upstream checkout.
           # The patch lives in the Raptor repo; upstream itself stays clean.
-          git apply --check "$GITHUB_WORKSPACE/files/scripts/shroudly-raptor/raptor-shroudly.patch"
           git apply "$GITHUB_WORKSPACE/files/scripts/shroudly-raptor/raptor-shroudly.patch"
           grep -q 'Ported and updated for compatibility by cerberus' app/page.js
           npm ci
@@ -149,6 +283,10 @@ jobs:
           npm run test:net
           npx electron-builder --linux dir --x64 --publish never
 
+      - name: Stage Raptor Shroudly payload
+        working-directory: files/scripts/shroudly-raptor/upstream
+        run: |
+          set -euo pipefail
           APP_DIR="$PWD/dist/linux-unpacked"
           APP_BIN="$(find "$APP_DIR" -maxdepth 1 -type f -executable -printf '%f\n' | grep -i -x 'shroudly' | head -n1 || true)"
           if [[ -z "$APP_BIN" ]]; then
@@ -160,9 +298,10 @@ jobs:
           STAGE="$GITHUB_WORKSPACE/files/staging"
           rm -rf "$STAGE/raptor-shroudly-app" "$STAGE/raptor-shroudly-app.tar.gz"
           install -d "$STAGE"
+          # Ship only the tarball. The unpacked tree is large, and the installer
+          # already prefers the tarball; not uploading both halves the artifact
+          # size and the BlueBuild build context.
           tar -C "$APP_DIR" -czf "$STAGE/raptor-shroudly-app.tar.gz" .
-          install -d "$STAGE/raptor-shroudly-app"
-          cp -a "$APP_DIR/." "$STAGE/raptor-shroudly-app/"
 
           {
             echo '#!/usr/bin/env bash'
@@ -215,36 +354,81 @@ jobs:
 
           test -x "$STAGE/raptor-shroudly"
           test -s "$STAGE/raptor-shroudly-app.tar.gz"
-          test -s "$STAGE/raptor-shroudly-app/resources/app.asar"
+          # The tarball is what the image installs; check its contents rather
+          # than a second unpacked copy of the app. List once and grep the
+          # file: `tar | grep -q` can SIGPIPE tar and fail under pipefail.
+          TAR_LIST="$RUNNER_TEMP/shroudly-tar-list.txt"
+          tar -tzf "$STAGE/raptor-shroudly-app.tar.gz" > "$TAR_LIST"
+          grep -qx './resources/app.asar' "$TAR_LIST"
           # Advanced engine: without this binary Advanced mode reports
           # 'not_built' and its packet handling never runs.
-          test -s "$STAGE/raptor-shroudly-app/resources/app.asar.unpacked/electron/tools/core/linux-x64/shroudly-core-adv"
+          grep -q 'resources/app.asar.unpacked/electron/tools/core/linux-x64/shroudly-core-adv$' "$TAR_LIST"
           test -s "$STAGE/raptor-shroudly-icon.png"
           test -s "$STAGE/raptor-shroudly-license"
           test -s "$STAGE/raptor-shroudly-policy"
           test -s "$STAGE/raptor-shroudly-notice"
           echo "Staged Shroudly payload successfully"
 
-      - name: Verify staged application payloads
-        run: |
-          set -euo pipefail
-          test -x files/staging/raptor-music
-          test -x files/staging/raptor-shroudly
-          test -s files/staging/raptor-shroudly-app.tar.gz
-          test -s files/staging/raptor-shroudly-app/resources/app.asar
-          test -s files/staging/raptor-shroudly-icon.png
-          test -s files/staging/raptor-shroudly-license
-          test -s files/staging/raptor-shroudly-policy
-          test -s files/staging/raptor-shroudly-notice
-          test -s files/staging/raptor-shroudly-app/resources/app.asar.unpacked/electron/tools/core/linux-x64/shroudly-core-adv
-      - name: Upload shared Raptor app payloads
+      - name: Save the built Shroudly app
+        if: steps.shroudly-dist.outputs.cache-hit != 'true'
+        continue-on-error: true
+        uses: actions/cache/save@v4
+        with:
+          path: files/scripts/shroudly-raptor/upstream/dist/linux-unpacked
+          key: ${{ steps.shroudly-dist.outputs.cache-primary-key }}
+
+      - name: Upload Raptor Shroudly payload
         uses: actions/upload-artifact@v4
         with:
-          name: raptor-app-payloads
-          path: files/staging/
+          name: raptor-shroudly-payload
+          path: |
+            files/staging/raptor-shroudly
+            files/staging/raptor-shroudly-app.tar.gz
+            files/staging/raptor-shroudly-icon.png
+            files/staging/raptor-shroudly-license
+            files/staging/raptor-shroudly-policy
+            files/staging/raptor-shroudly-notice
           if-no-files-found: error
-          compression-level: 6
+          # The tarball is already compressed; recompressing it wastes time.
+          compression-level: 0
           retention-days: 1
+
+  # Kept as a single, stable check name: the old combined job was one green
+  # check on PRs, and this aggregator preserves that while the two real jobs
+  # run in parallel. It runs with !cancelled() because GitHub reports a job
+  # skipped by a failed dependency as Success to branch protection; this job
+  # has to fail itself in that case.
+  prepare-apps:
+    name: Build and test shared Raptor app payloads
+    needs:
+      - check-latest-push
+      - prepare-music
+      - prepare-shroudly
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Verify both payload jobs succeeded
+        env:
+          PREFLIGHT_RESULT: ${{ needs.check-latest-push.result }}
+          SHOULD_BUILD: ${{ needs.check-latest-push.outputs.should_build }}
+          MUSIC_RESULT: ${{ needs.prepare-music.result }}
+          SHROUDLY_RESULT: ${{ needs.prepare-shroudly.result }}
+        run: |
+          set -euo pipefail
+          if [[ "$PREFLIGHT_RESULT" != "success" ]]; then
+            echo "::error::The preflight job did not succeed."
+            exit 1
+          fi
+          if [[ "$SHOULD_BUILD" != "true" ]]; then
+            echo "This push is superseded; the payload builds were intentionally skipped."
+            exit 0
+          fi
+          if [[ "$MUSIC_RESULT" != "success" || "$SHROUDLY_RESULT" != "success" ]]; then
+            echo "::error::A shared Raptor app payload job did not succeed (Music: $MUSIC_RESULT, Shroudly: $SHROUDLY_RESULT)."
+            exit 1
+          fi
+          echo "Raptor Music and Raptor Shroudly payloads are ready."
 
   build:
     needs:
@@ -253,6 +437,7 @@ jobs:
     if: ${{ needs.check-latest-push.outputs.should_build == 'true' }}
     name: Build & Push ${{ matrix.label }} Image
     runs-on: ubuntu-latest
+    timeout-minutes: 75
     permissions:
       contents: read
       packages: write
@@ -275,23 +460,17 @@ jobs:
         uses: actions/checkout@v7
         with:
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
-          submodules: recursive
+          # The image installs Raptor Shroudly from the staged tarball, not
+          # from the submodule checkout, so the build does not need to clone
+          # the upstream tree again for each matrix entry.
+          submodules: false
 
       - name: Download shared Raptor app payloads
         uses: actions/download-artifact@v4
         with:
-          name: raptor-app-payloads
+          pattern: raptor-*-payload
           path: files/staging
-
-      - name: Check signing secret
-        if: github.event_name != 'pull_request'
-        env:
-          SIGNING_SECRET: ${{ secrets.SIGNING_SECRET }}
-        run: |
-          if [ -z "$SIGNING_SECRET" ]; then
-            echo "::error title=Missing secret::SIGNING_SECRET is not set (Settings > Secrets and variables > Actions). The image cannot be signed, so users' updates will be rejected."
-            exit 1
-          fi
+          merge-multiple: true
 
       - name: Free disk space
         run: |
@@ -314,7 +493,10 @@ jobs:
           test -x files/staging/raptor-music
           test -x files/staging/raptor-shroudly
           test -s files/staging/raptor-shroudly-app.tar.gz
-          test -s files/staging/raptor-shroudly-app/resources/app.asar
+          TAR_LIST="$RUNNER_TEMP/shroudly-tar-list.txt"
+          tar -tzf files/staging/raptor-shroudly-app.tar.gz > "$TAR_LIST"
+          grep -qx './resources/app.asar' "$TAR_LIST"
+          grep -q 'resources/app.asar.unpacked/electron/tools/core/linux-x64/shroudly-core-adv$' "$TAR_LIST"
           test -s files/staging/raptor-shroudly-icon.png
           test -s files/staging/raptor-shroudly-license
           test -s files/staging/raptor-shroudly-policy
@@ -325,7 +507,6 @@ jobs:
             files/staging/raptor-music \
             files/staging/raptor-shroudly \
             files/staging/raptor-shroudly-app.tar.gz \
-            files/staging/raptor-shroudly-app/resources/app.asar \
             files/staging/raptor-shroudly-icon.png \
             files/staging/raptor-shroudly-license \
             files/staging/raptor-shroudly-policy \
@@ -379,7 +560,7 @@ jobs:
 
           # BlueBuild publishes the short commit-SHA tag for push, and
           # a per-change tag, each suffixed with the
-          # image-version number (e.g. 44 from stable-44).
+          # image-version number (e.g. 45 from stable-45).
           if [[ "$EVENT_NAME" == "pull_request" ]]; then
             IMAGE_TAG="pr-$PR_NUMBER-$IMAGE_VERSION_SUFFIX"
           else
@@ -569,7 +750,7 @@ jobs:
 
           # BlueBuild publishes the short commit-SHA tag for push, and
           # a per-change tag, each suffixed with the
-          # image-version number (e.g. 44 from stable-44).
+          # image-version number (e.g. 45 from stable-45).
           if [[ "$EVENT_NAME" == "pull_request" ]]; then
             IMAGE_TAG="pr-$PR_NUMBER-$IMAGE_VERSION_SUFFIX"
           else

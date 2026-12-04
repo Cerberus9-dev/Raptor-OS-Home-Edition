@@ -261,6 +261,8 @@ APP_CATALOGUE=(
     "Productivity|MarkText|com.github.marktext.marktext|Clean markdown editor"
     "Productivity|Zotero|org.zotero.Zotero|Research reference manager"
     "Productivity|Okular|org.kde.okular|PDF and document viewer with annotations"
+    "Productivity|Papers|org.gnome.Papers|Lightweight PDF and document viewer (GTK)"
+    "Productivity|draw.io|com.jgraph.drawio.desktop|Diagrams, flowcharts and whiteboards"
     "Productivity|RSS Guard|io.github.martinrotter.rssguard|RSS/Atom feed reader"
     "Productivity|Minder|com.github.phase1geo.minder|Mind maps for planning and brainstorming"
     # Passwords & Authenticators
@@ -293,6 +295,7 @@ APP_CATALOGUE=(
     "Graphics|Pinta|com.github.PintaProject.Pinta|Simple Paint-style image editor"
     "Graphics|Drawing|com.github.maoschanz.drawing|Basic drawing app"
     "Graphics|Upscayl|org.upscayl.Upscayl|AI image upscaling"
+    "Graphics|Simple Scan|org.gnome.SimpleScan|Scan documents and photos from a scanner or all-in-one printer"
     # Screenshots & Capture
     "Screenshots & Capture|Flameshot|org.flameshot.Flameshot|Capture, annotate and share screenshots"
     # Video & Streaming
@@ -331,6 +334,7 @@ APP_CATALOGUE=(
     "Gaming|PortProton|ru.linux_gaming.PortProton|Portable Proton/Wine launcher for Windows games"
     "Gaming|Prism Launcher|org.prismlauncher.PrismLauncher|Minecraft launcher, instances and modpacks"
     "Gaming|Sober|org.vinegarhq.Sober|Roblox on Linux"
+    "Gaming|Vinegar|org.vinegarhq.Vinegar|Roblox Studio for building experiences"
     "Gaming|QRookie|io.github.glaumar.QRookie|Quest/VR game sideloading"
     "Gaming|Cartridges|page.kramo.Cartridges|One library for all your game launchers"
     "Gaming|GOverlay|io.github.benjamimgois.goverlay|GUI for the MangoHud FPS overlay"
@@ -404,6 +408,7 @@ APP_CATALOGUE=(
     "System & Utilities|Gear Lever|it.mijorus.gearlever|Manage AppImages, desktop entries and AppImage updates"
     "System & Utilities|Resources|net.nokyan.Resources|Monitor CPU, memory, GPU, network, storage and running processes"
     "System & Utilities|Mission Center|io.missioncenter.MissionCenter|Windows-style Task Manager - processes, performance, startup"
+    "System & Utilities|Ignition|io.github.flattool.Ignition|Choose which apps start with your desktop"
     "System & Utilities|Warehouse|io.github.flattool.Warehouse|Manage and fully uninstall Flatpaks, including their data"
     "System & Utilities|Flatseal|com.github.tchx84.Flatseal|Flatpak permissions"
     "System & Utilities|BleachBit|org.bleachbit.BleachBit|Cache and junk cleanup"
@@ -411,7 +416,6 @@ APP_CATALOGUE=(
     "System & Utilities|GNOME Disks|org.gnome.DiskUtility|Disk health, partitions and disk images"
     "System & Utilities|Disk Usage Analyzer|org.gnome.baobab|Find what is using disk space"
     "System & Utilities|PeaZip|io.github.peazip.PeaZip|Archive manager with broad format support"
-    "System & Utilities|Document Scanner|org.gnome.SimpleScan|Scan documents from a flatbed or network scanner"
     "System & Utilities|GParted|rpm:gparted|Partition editor — reboot required"
     "System & Utilities|File Roller|org.gnome.FileRoller|Alternative archive manager"
     "System & Utilities|Impression|io.gitlab.adhami3310.Impression|Write OS images to USB drives"

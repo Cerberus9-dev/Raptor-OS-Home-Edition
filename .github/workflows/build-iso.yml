@@ -7,6 +7,11 @@ permissions:
   contents: read
   packages: read
 
+# ISO builds are manual; never cancel one that is already remastering.
+concurrency:
+  group: build-raptor-os-isos-${{ github.ref }}
+  cancel-in-progress: false
+
 jobs:
   build-iso:
     name: Build Raptor OS ISO (${{ matrix.label }})

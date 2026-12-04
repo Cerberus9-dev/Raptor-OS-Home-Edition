@@ -72,7 +72,6 @@ const SPOTIFY_INITIALIZATION_SCRIPT: &str = r#"
   if (window.__raptorSpotifySignIn) return;
   window.__raptorSpotifySignIn = true;
   var sent = false;
-  var asked = false;
 
   function inspect(text) {
     if (sent || !text || text.length > 200000 || text.indexOf('accessToken') === -1) return;
@@ -128,32 +127,21 @@ const SPOTIFY_INITIALIZATION_SCRIPT: &str = r#"
     };
   }
 
-  // The signed-out web player has a Log in button instead of the account
-  // widget. Only the real account widget counts as a completed sign-in.
+  // Ask the signed-in page for the same token its own web player uses. The
+  // endpoint answers isAnonymous=true until login completes, so retry on a
+  // timer instead of depending on a specific account-widget selector.
+  var attempts = 0;
   var timer = setInterval(function () {
     if (sent) {
       clearInterval(timer);
       return;
     }
-    try {
-      for (var i = 0; i < localStorage.length && !sent; i++) {
-        var value = localStorage.getItem(localStorage.key(i));
-        if (value && value.length <= 200000 && value.indexOf('accessToken') !== -1) {
-          inspect(value);
-        }
-      }
-    } catch (_) {}
+    attempts += 1;
+    if (attempts > 90) {
+      clearInterval(timer);
+      return;
+    }
     if (location.hostname !== 'open.spotify.com' || location.protocol !== 'https:') return;
-    var account = document.querySelector(
-      '[data-testid="user-widget-link"], ' +
-      '[data-testid="user-widget-avatar"], ' +
-      'button[aria-label="Account"], ' +
-      'a[href^="/user/"]'
-    );
-    if (!account || asked) return;
-    asked = true;
-    // Use the page's own session cookies; this is the same endpoint the web
-    // player calls, just without relying on a scraped rotating secret.
     fetch('/get_access_token?reason=transport&productType=web_player', {
       credentials: 'include',
       headers: { 'Accept': 'application/json' }
@@ -162,11 +150,7 @@ const SPOTIFY_INITIALIZATION_SCRIPT: &str = r#"
     }).then(function (text) {
       inspectMaybeJson(text, 'application/json');
     }).catch(function () {});
-  }, 1500);
-
-  setTimeout(function () {
-    clearInterval(timer);
-  }, 295000);
+  }, 2500);
 })();
 "#;
 
@@ -188,11 +172,27 @@ const YOUTUBE_MUSIC_INITIALIZATION_SCRIPT: &str = r#"
     if (!avatar) return;
     var barText = (bar.innerText || '').toLowerCase();
     if (barText.indexOf('sign in') !== -1) return;
-    var name = '';
+    // An account avatar is enough to hand the session over. Google gives
+    // many accounts a generated letter avatar that is not hosted on ggpht
+    // or googleusercontent, so requiring a photo URL would leave those users
+    // stuck on the sign-in window forever. Rust still validates the saved
+    // cookies (SAPISID/SID/...) before accepting this session, so a
+    // signed-out page cannot produce a usable login just by having an avatar.
     var image = avatar.tagName === 'IMG' ? avatar : (avatar.querySelector ? avatar.querySelector('img') : null);
-    if (image && image.alt) name = image.alt;
-    var accountLabel = avatar.getAttribute ? (avatar.getAttribute('aria-label') || '') : '';
-    if (accountLabel) name = accountLabel;
+    var generic = /^(account|account menu|sign in|avatar image|profile|google account)$/i;
+    // A generic aria-label can sit beside a perfectly good account name in the
+    // image alt (and vice versa), so examine every label the avatar exposes
+    // instead of trusting the first one.
+    var labels = [
+      avatar.getAttribute ? (avatar.getAttribute('aria-label') || '') : '',
+      avatar.getAttribute ? (avatar.getAttribute('title') || '') : '',
+      image ? (image.alt || '') : ''
+    ].map(function (value) { return String(value || '').trim(); })
+     .filter(function (value) { return value.length > 0 && !generic.test(value); });
+    // No named label is not proof of an account; posting would close the
+    // window before the user can finish signing in.
+    if (labels.length === 0) return;
+    var name = labels[0];
     stopped = true;
     clearInterval(timer);
     window.ipc.postMessage(JSON.stringify({
@@ -356,7 +356,7 @@ fn parse_spotify_token_payload(payload: &str, now: u64) -> Result<(String, u64),
         })
         .ok_or_else(|| "Spotify did not return an account session".to_string())?;
 
-    let expires_at_ms = value
+    let expires_at_raw = value
         .get("expiresAt")
         .or_else(|| value.get("accessTokenExpirationTimestampMs"))
         .and_then(|raw| {
@@ -364,10 +364,18 @@ fn parse_spotify_token_payload(payload: &str, now: u64) -> Result<(String, u64),
                 .or_else(|| raw.as_str().and_then(|text| text.parse::<u64>().ok()))
         })
         .unwrap_or(0);
-    let expires_at_unix = if expires_at_ms > 0 {
-        expires_at_ms / 1_000
+    // Spotify has returned both seconds and milliseconds from this endpoint
+    // over the years. Anything below 10^11 is a Unix timestamp in seconds.
+    let expires_at_unix = if expires_at_raw > 10_000_000_000 {
+        expires_at_raw / 1_000
+    } else if expires_at_raw > 0 {
+        expires_at_raw
     } else {
-        now.saturating_add(3_600)
+        value.get("expiresIn")
+            .and_then(|raw| raw.as_u64()
+                .or_else(|| raw.as_str().and_then(|text| text.parse::<u64>().ok())))
+            .map(|seconds| now.saturating_add(seconds))
+            .unwrap_or_else(|| now.saturating_add(3_600))
     };
     if expires_at_unix <= now.saturating_add(5) {
         return Err("Spotify returned an expired sign-in session".into());
@@ -654,6 +662,24 @@ fn write_youtube_cookie_file(rows: &[CookieRow]) -> Result<PathBuf, String> {
     }
     if written == 0 {
         return Err("YouTube Music did not return any usable account cookies".into());
+    }
+    let has_auth_cookie = rows.iter().any(|row| {
+        matches!(
+            row.name.as_str(),
+            "SAPISID"
+                | "__Secure-3PAPISID"
+                | "__Secure-1PAPISID"
+                | "APISID"
+                | "SID"
+                | "HSID"
+                | "SSID"
+        ) && !row.value.trim().is_empty()
+    });
+    if !has_auth_cookie {
+        return Err(
+            "YouTube Music is still signed out. Sign in until your account avatar appears, then try again."
+                .into(),
+        );
     }
     let path = youtube_cookie_file_path()?;
     if let Some(parent) = path.parent() {

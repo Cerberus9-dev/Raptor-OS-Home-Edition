@@ -11,7 +11,7 @@
 
 use serde_json::Value;
 use std::io::Read;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
@@ -40,7 +40,47 @@ fn saved_youtube_cookie_file() -> Option<PathBuf> {
         && std::fs::metadata(&path)
             .map(|metadata| metadata.len() > 0)
             .unwrap_or(false);
-    usable.then_some(path)
+    // An earlier sign-in could detect the generic signed-out avatar and save
+    // a cookie file with no account session. Passing that file to yt-dlp makes
+    // every search and download fail, so ignore it until a real auth cookie
+    // exists. Signing in again overwrites the file.
+    let has_auth = usable && cookie_file_has_auth(&path);
+    has_auth.then_some(path)
+}
+
+/// Netscape cookie rows are tab-separated; the account cookies Google sets
+/// after login are the only reliable proof that a saved session is usable.
+fn cookie_file_has_auth(path: &Path) -> bool {
+    let Ok(contents) = std::fs::read_to_string(path) else {
+        return false;
+    };
+    contents.lines().any(|line| {
+        if line.starts_with('#') || line.trim().is_empty() {
+            return false;
+        }
+        let mut fields = line.split('\t');
+        let _domain = fields.next();
+        let _include_subdomains = fields.next();
+        let _path = fields.next();
+        let _secure = fields.next();
+        let _expiry = fields.next();
+        let Some(name) = fields.next() else {
+            return false;
+        };
+        let Some(value) = fields.next() else {
+            return false;
+        };
+        matches!(
+            name,
+            "SAPISID"
+                | "__Secure-3PAPISID"
+                | "__Secure-1PAPISID"
+                | "APISID"
+                | "SID"
+                | "HSID"
+                | "SSID"
+        ) && !value.trim().is_empty()
+    })
 }
 
 fn ytdlp_missing(error: &std::io::Error) -> String {
@@ -54,7 +94,35 @@ fn ytdlp_missing(error: &std::io::Error) -> String {
 /// Runs yt-dlp with the given arguments and returns its standard output
 /// and error output. The process is killed if it runs longer than the timeout.
 fn run_ytdlp_raw(args: &[&str], timeout: Duration) -> Result<(bool, String, String), String> {
+    // Fedora's yt-dlp package does not ship yt-dlp-ejs, and since the
+    // 2025.11 YouTube changes a JavaScript runtime is required for full
+    // format support. Node is packaged, so point yt-dlp at it and let it
+    // fetch the EJS solver component when the local package lacks it.
+    match run_ytdlp_once(args, timeout, true)? {
+        (false, stdout, stderr)
+            if stderr.contains("unrecognized arguments")
+                || stderr.contains("no such option")
+                || stderr.contains("unknown option") =>
+        {
+            // Keep working on an older distro yt-dlp that predates these
+            // flags instead of failing every search.
+            run_ytdlp_once(args, timeout, false)
+        }
+        other => Ok(other),
+    }
+}
+
+fn run_ytdlp_once(
+    args: &[&str],
+    timeout: Duration,
+    modern_flags: bool,
+) -> Result<(bool, String, String), String> {
     let mut command = Command::new("yt-dlp");
+    if modern_flags {
+        command
+            .args(["--js-runtimes", "node"])
+            .args(["--remote-components", "ejs:github"]);
+    }
     if let Some(cookie_file) = saved_youtube_cookie_file() {
         command.arg("--cookies").arg(cookie_file);
     }
@@ -280,6 +348,31 @@ pub fn check_direct_audio_host(url: &str, allowed_host_suffixes: &[&str]) -> Res
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn saved_cookie_file_requires_a_real_google_auth_cookie() {
+        let path = std::env::temp_dir().join(format!(
+            "raptor-ytdlp-cookies-{}.txt",
+            std::process::id()
+        ));
+        std::fs::write(
+            &path,
+            "# Netscape HTTP Cookie File\n.youtube.com\tTRUE\t/\tTRUE\t0\tPREF\tnot-an-account\n",
+        )
+        .unwrap();
+        assert!(!cookie_file_has_auth(&path));
+
+        std::fs::write(
+            &path,
+            ".youtube.com\tTRUE\t/\tTRUE\t0\tSAPISID\taccount-value\n",
+        )
+        .unwrap();
+        assert!(cookie_file_has_auth(&path));
+
+        std::fs::write(&path, "# only a header\n").unwrap();
+        assert!(!cookie_file_has_auth(&path));
+        let _ = std::fs::remove_file(&path);
+    }
 
     #[test]
     fn parses_ytsearch_json_lines_and_skips_bad_rows() {
