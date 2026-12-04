@@ -70,6 +70,20 @@ if [[ ${#present[@]} -eq 0 ]]; then
     exit 0
 fi
 
+# Packages that must survive every removal transaction. This script runs right
+# after raptor-remove-packages in the Xfce recipe, and dnf removes direct
+# dependents with the package: removing podman takes bootc and rpm-ostree,
+# and removing gcc or make takes kernel-devel and kernel-devel-matched, which
+# the base cannot reinstall because its dnf excludes kernel packages. Record
+# which ones this base ships so a future base that drops one does not fail.
+REQUIRED_AFTER_REMOVAL=(bootc rpm-ostree kernel-devel kernel-devel-matched)
+required_present=()
+for required in "${REQUIRED_AFTER_REMOVAL[@]}"; do
+    if rpm -q "$required" >/dev/null 2>&1; then
+        required_present+=("$required")
+    fi
+done
+
 # Fedora 45 defaults to dnf5, but some images only ship the dnf5 binary. Use
 # whichever is present so a base-image change cannot turn removal into a no-op.
 if command -v dnf >/dev/null 2>&1; then
@@ -90,14 +104,22 @@ DNF_REMOVE=("$DNF_BIN" -y remove --no-autoremove --setopt=clean_requirements_on_
 echo "Removing Plasma: ${present[*]}"
 if "${DNF_REMOVE[@]}" "${present[@]}"; then
     echo "OK: removed ${#present[@]} Plasma package(s)"
-    exit 0
+else
+    # Batch failed (e.g. one package is required by another) — go one by one
+    # so a single conflict does not leave the whole Plasma desktop installed.
+    echo "WARNING: batch removal failed, retrying one package at a time"
+    for pkg in "${present[@]}"; do
+        rpm -q "$pkg" >/dev/null 2>&1 || continue
+        "${DNF_REMOVE[@]}" "$pkg" || echo "WARNING: could not remove $pkg — leaving it installed"
+    done
 fi
 
-# Batch failed (e.g. one package is required by another) — go one by one so a
-# single conflict does not leave the whole Plasma desktop installed.
-echo "WARNING: batch removal failed, retrying one package at a time"
-for pkg in "${present[@]}"; do
-    rpm -q "$pkg" >/dev/null 2>&1 || continue
-    "${DNF_REMOVE[@]}" "$pkg" || echo "WARNING: could not remove $pkg — leaving it installed"
+# Stop here if a removal took the update path or the akmods toolchain with it,
+# instead of failing later in the kargs module or the NVIDIA driver install.
+for required in "${required_present[@]}"; do
+    if ! rpm -q "$required" >/dev/null 2>&1; then
+        echo "ERROR: $required disappeared during Plasma removal; it is required for image updates (bootc, rpm-ostree) or the NVIDIA driver build (kernel-devel, kernel-devel-matched)." >&2
+        exit 1
+    fi
 done
 exit 0

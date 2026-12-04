@@ -29,8 +29,10 @@ set -uo pipefail
 #     later BlueBuild `kargs` module abort with "'bootc' package is not
 #     installed".
 #   * gcc and make — kernel-devel requires them. Removing either takes
-#     kernel-devel and kernel-devel-matched with it, so the Xfce image can no
-#     longer install `akmods` and its NVIDIA driver builds stop resolving.
+#     kernel-devel and kernel-devel-matched with it, and the base excludes
+#     kernel packages from dnf installs, so they cannot be reinstalled: the
+#     Xfce image can no longer install `akmods` and its NVIDIA driver build
+#     stops resolving.
 #
 # The check at the end fails the build if a future edit ever removes one of
 # these again, rather than shipping an image that cannot update or build its
@@ -70,11 +72,11 @@ if [[ ${#present[@]} -eq 0 ]]; then
 fi
 
 # Packages that must survive every removal transaction: bootc and rpm-ostree
-# are the image update path, and kernel-devel-matched is what akmods (the Xfce
-# NVIDIA/470 driver build) resolves against. Record which ones this base
-# actually ships, so the check below does not demand a package a future base
-# has legitimately dropped.
-REQUIRED_AFTER_REMOVAL=(bootc rpm-ostree kernel-devel-matched)
+# are the image update path, and kernel-devel plus kernel-devel-matched are
+# what akmods (the Xfce NVIDIA/470 driver build) resolves against. Record
+# which ones this base actually ships, so the check below does not demand a
+# package a future base has legitimately dropped.
+REQUIRED_AFTER_REMOVAL=(bootc rpm-ostree kernel-devel kernel-devel-matched)
 required_present=()
 for required in "${REQUIRED_AFTER_REMOVAL[@]}"; do
     if rpm -q "$required" >/dev/null 2>&1; then
@@ -118,7 +120,7 @@ fi
 # worse, publishing an image that cannot update).
 for required in "${required_present[@]}"; do
     if ! rpm -q "$required" >/dev/null 2>&1; then
-        echo "ERROR: $required disappeared during package removal; it is required for image updates (bootc, rpm-ostree) or akmods (kernel-devel-matched)." >&2
+        echo "ERROR: $required disappeared during package removal; it is required for image updates (bootc, rpm-ostree) or the NVIDIA driver build (kernel-devel, kernel-devel-matched)." >&2
         echo "ERROR: check the removal transaction above and drop the package that dragged it in from REMOVE." >&2
         exit 1
     fi
