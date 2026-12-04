@@ -1659,3 +1659,32 @@ assert_contains files/scripts/raptor-music/crates/raptor-desktop/ui/main.slint '
 assert_contains files/scripts/raptor-music/crates/raptor-desktop/ui/main.slint 'Connect YouTube Music'
 assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'on_reset_discord_presence_clicked'
 assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'discord_presence_preview'
+
+echo "=== Checking the image package-removal policy ==="
+# dnf resolves a removal across the dependency graph. Removing podman took
+# bootc and rpm-ostree with it, so the kargs module aborted, and removing gcc
+# or make took kernel-devel and kernel-devel-matched, which the base cannot
+# reinstall because its dnf excludes kernel packages (the Xfce akmods install
+# then failed to resolve). Keep them out of the removal list and keep the
+# post-removal guard in both scripts that remove packages.
+removal_script=files/scripts/raptor-remove-packages/install.sh
+plasma_removal_script=files/scripts/raptor-xfce-plasma-removal/install.sh
+for script in "$removal_script" "$plasma_removal_script"; do
+    assert_contains "$script" "REQUIRED_AFTER_REMOVAL=(bootc rpm-ostree kernel-devel kernel-devel-matched)"
+done
+assert_contains "$removal_script" 'ERROR: $required disappeared during package removal'
+assert_contains "$plasma_removal_script" 'ERROR: $required disappeared during Plasma removal'
+python3 - "$removal_script" <<'PY'
+import re
+import sys
+from pathlib import Path
+
+text = Path(sys.argv[1]).read_text()
+block = re.search(r"^REMOVE=\((.*?)^\)", text, re.S | re.M)
+assert block, "REMOVE array missing from the removal script"
+entries = {line.strip() for line in block.group(1).splitlines() if line.strip()}
+protected = {"podman", "gcc", "make"}
+overlap = entries & protected
+assert not overlap, f"protected packages must not be removed: {sorted(overlap)}"
+assert "podman-compose" in entries, "podman-compose should still be removed"
+PY
