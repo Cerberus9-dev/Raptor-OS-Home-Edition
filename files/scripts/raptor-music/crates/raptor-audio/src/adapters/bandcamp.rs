@@ -23,7 +23,7 @@ pub struct BandcampAdapter {
 
 impl BandcampAdapter {
     pub fn new() -> Result<Self, PlaybackError> {
-        let client = Client::builder()
+        let client = crate::public_http_client_builder()
             .timeout(Duration::from_secs(15))
             .user_agent(concat!("RaptorMusic/", env!("CARGO_PKG_VERSION")))
             .build()

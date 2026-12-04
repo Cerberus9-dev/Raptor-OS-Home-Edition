@@ -84,8 +84,8 @@ Major update to the V3 line — the Raptor apps got a full fix round, plus other
 
 ### Raptor Music provider integration
 - The Discover search bar is actually on screen now. The Settings and imported-profiles panels were hidden with `visible: false`, which in Slint still reserves layout space, so the tall Settings panel pushed the search box and every result below the window. Those panels are now real `if` branches that leave the layout when another view is active, so search and results sit directly under the page title.
-- Added local provider preferences for Apple Music and Jamendo catalogue discovery. Both are off by default and can be enabled independently in Settings; disabled catalogues are skipped instead of contacted on every search.
-- Added Bandcamp track search through the public autocomplete endpoint used by Bandcamp's website. The endpoint is undocumented and may change; playback uses the official embedded player rather than extracting protected media URLs.
+- Removed the Apple Music and Jamendo discovery preferences. Those catalogues are no longer playable, so old rows are refused instead of contacting a provider.
+- Bandcamp search uses the public autocomplete endpoint used by Bandcamp's website. The endpoint is undocumented and may change; playback resolves the public track page and plays it through the local audio engine.
 - YouTube search and playback are keyless now, through yt-dlp — no API key to set up. Audio comes straight from the video through yt-dlp, and ffmpeg handles the remuxing.
 - Search checks every source at once now — Spotify, YouTube, SoundCloud, Audius, and Bandcamp — and mixes the results together, so tiny artists, mid-size indie acts, and the big names all show up side by side. The same song from two places collapses into one row, and a track that only exists on one source is never dropped. When a source fails, the app says which one failed instead of pretending nothing exists.
 - No ads, no tracking. Searches, artwork and stream metadata go to the providers you search; Raptor does not send listening history to a server of its own.

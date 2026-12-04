@@ -1,11 +1,30 @@
 //! URL safety checks shared by the audio stream, podcast feed and enclosure
 //! paths. A remote URL is untrusted input: it must be plain HTTPS on the
-//! default port, resolve to a public host, and stay inside an optional host
-//! allowlist. Redirects are checked with the same rules before they are
-//! followed.
+//! default port, use a public host literal, and stay inside an optional host
+//! allowlist. The shared HTTP client also filters resolved addresses, so a
+//! public name cannot point at a private service. Redirects are checked with
+//! the same rules before they are followed.
 
 use std::net::IpAddr;
 use url::Url;
+
+/// True when an address is a public unicast address. Loopback, private,
+/// link-local, unique-local, unspecified and IPv4-mapped private addresses
+/// are rejected.
+pub fn is_public_ip(ip: IpAddr) -> bool {
+    match ip {
+        IpAddr::V4(ip) => {
+            !(ip.is_loopback() || ip.is_private() || ip.is_link_local() || ip.is_unspecified())
+        }
+        IpAddr::V6(ip) => {
+            !(ip.is_loopback()
+                || ip.is_unspecified()
+                || ip.is_unique_local()
+                || ip.is_unicast_link_local())
+                && ip.to_ipv4_mapped().map_or(true, |ip| is_public_ip(IpAddr::V4(ip)))
+        }
+    }
+}
 
 /// True when `value` is a public HTTPS URL that may be fetched.
 pub fn is_public_https_url(value: &str, allowed_hosts: &[&str]) -> bool {
@@ -41,24 +60,7 @@ pub fn validate_public_https_url(value: &str, allowed_hosts: &[&str]) -> Result<
         .and_then(|value| value.strip_suffix(']'))
         .unwrap_or(host);
     if let Ok(ip) = ip_host.parse::<IpAddr>() {
-        let private = match ip {
-            IpAddr::V4(ip) => {
-                ip.is_loopback() || ip.is_private() || ip.is_link_local() || ip.is_unspecified()
-            }
-            IpAddr::V6(ip) => {
-                ip.is_loopback()
-                    || ip.is_unspecified()
-                    || ip.is_unique_local()
-                    || ip.is_unicast_link_local()
-                    || ip.to_ipv4_mapped().is_some_and(|ip| {
-                        ip.is_loopback()
-                            || ip.is_private()
-                            || ip.is_link_local()
-                            || ip.is_unspecified()
-                    })
-            }
-        };
-        if private {
+        if !is_public_ip(ip) {
             return Err("The URL points at a private address".into());
         }
     }
@@ -98,6 +100,31 @@ mod tests {
                 validate_public_https_url(url, &[]).is_err(),
                 "{url} should not be accepted"
             );
+        }
+    }
+
+    #[test]
+    fn classifies_public_and_private_addresses() {
+        for ip in [
+            "127.0.0.1",
+            "10.0.0.1",
+            "192.168.1.1",
+            "169.254.1.1",
+            "0.0.0.0",
+            "::1",
+            "::",
+            "fd00::1",
+            "fe80::1",
+            "::ffff:127.0.0.1",
+            "::ffff:10.0.0.1",
+        ] {
+            assert!(
+                !is_public_ip(ip.parse().unwrap()),
+                "{ip} should be private"
+            );
+        }
+        for ip in ["8.8.8.8", "1.1.1.1", "2606:4700:4700::1111"] {
+            assert!(is_public_ip(ip.parse().unwrap()), "{ip} should be public");
         }
     }
 

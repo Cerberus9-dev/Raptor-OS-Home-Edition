@@ -43,7 +43,7 @@ struct StreamState {
 impl HttpMediaSource {
     pub fn new(url: &str, max_bytes: u64, allowed_hosts: &[&str]) -> Result<Self, String> {
         let parsed = validate_https_url(url, allowed_hosts)?;
-        let client = Client::builder()
+        let client = crate::public_http_client_builder()
             .user_agent("RaptorMusic/0.2.19")
             .connect_timeout(Duration::from_secs(10))
             // Each request is at most one bounded range, so a stalled read

@@ -4077,7 +4077,7 @@ fn search_jamendo_tracks(query: &str) -> Result<Vec<Track>, String> {
     if client_id.is_empty() {
         return Err("Jamendo catalog client ID is empty".into());
     }
-    let client = reqwest::blocking::Client::builder()
+    let client = raptor_audio::public_http_client_builder()
         .user_agent("RaptorMusic/0.2.18")
         .connect_timeout(Duration::from_secs(8))
         .timeout(Duration::from_secs(20))
@@ -4142,7 +4142,7 @@ fn search_apple_music_tracks(query: &str) -> Result<Vec<Track>, String> {
 
 
 fn apple_music_api_client() -> Result<reqwest::blocking::Client, String> {
-    reqwest::blocking::Client::builder()
+    raptor_audio::public_http_client_builder()
         .user_agent("RaptorMusic/0.2.18")
         .redirect(reqwest::redirect::Policy::none())
         .connect_timeout(Duration::from_secs(8))
@@ -4474,7 +4474,7 @@ fn search_apple_music_collections(query: &str) -> Result<Vec<AudiusCollection>, 
 fn search_audius_collections(query: &str) -> Result<Vec<AudiusCollection>, String> {
     let query = query.trim();
     if query.is_empty() { return Ok(Vec::new()); }
-    let client = reqwest::blocking::Client::builder()
+    let client = raptor_audio::public_http_client_builder()
         .user_agent("RaptorMusic/0.2.18")
         .connect_timeout(Duration::from_secs(8))
         .timeout(Duration::from_secs(15))
@@ -4528,7 +4528,7 @@ fn fetch_apple_music_collection_tracks(collection: &AudiusCollection) -> Result<
         return Err("Apple Music storefront must be a two-letter country code".into());
     }
     let resource = if collection.kind == "Album" { "albums" } else { "playlists" };
-    let client = reqwest::blocking::Client::builder()
+    let client = raptor_audio::public_http_client_builder()
         .user_agent("RaptorMusic/0.2.21")
         .connect_timeout(Duration::from_secs(8))
         .timeout(Duration::from_secs(15))
@@ -4571,7 +4571,7 @@ fn fetch_audius_collection_tracks(collection: &AudiusCollection) -> Result<Vec<T
         || !collection.id.chars().all(|ch| ch.is_ascii_alphanumeric() || ch == '-' || ch == '_') {
         return Err("Invalid album or playlist identifier".to_string());
     }
-    let client = reqwest::blocking::Client::builder()
+    let client = raptor_audio::public_http_client_builder()
         .user_agent("RaptorMusic/0.2.18")
         .connect_timeout(Duration::from_secs(8))
         .timeout(Duration::from_secs(15))
@@ -4709,7 +4709,7 @@ fn add_derived_artists(artists: &mut Vec<AudiusArtist>, tracks: &[UnifiedTrack])
 fn search_audius_artists(query: &str, sort_method: &str) -> Result<Vec<AudiusArtist>, String> {
     let query = query.trim();
     if query.is_empty() { return Ok(Vec::new()); }
-    let client = reqwest::blocking::Client::builder()
+    let client = raptor_audio::public_http_client_builder()
         .user_agent("RaptorMusic/0.2.22")
         .connect_timeout(Duration::from_secs(8))
         .timeout(Duration::from_secs(15))
@@ -4771,7 +4771,7 @@ fn apple_music_catalog_search_pages(
         return Err("Apple Music search page limit must be between 1 and 8".to_string());
     }
     let endpoint = format!("https://api.music.apple.com/v1/catalog/{storefront}/search");
-    let client = reqwest::blocking::Client::builder()
+    let client = raptor_audio::public_http_client_builder()
         .user_agent("RaptorMusic/0.2.19")
         .connect_timeout(Duration::from_secs(8)).timeout(Duration::from_secs(15))
         .redirect(reqwest::redirect::Policy::none()).build()
@@ -4841,7 +4841,7 @@ fn apple_music_artist_discography(artist: &AudiusArtist) -> Result<Vec<AudiusCol
     if storefront.len() != 2 || !storefront.chars().all(|ch| ch.is_ascii_lowercase()) {
         return Err("Apple Music storefront must be a two-letter country code".into());
     }
-    let client = reqwest::blocking::Client::builder()
+    let client = raptor_audio::public_http_client_builder()
         .user_agent("RaptorMusic/0.2.19").connect_timeout(Duration::from_secs(8))
         .timeout(Duration::from_secs(15)).redirect(reqwest::redirect::Policy::none()).build()
         .map_err(|error| format!("Could not initialize Apple Music discography request: {error}"))?;
@@ -4877,7 +4877,7 @@ fn search_apple_music_artists(query: &str) -> Result<Vec<AudiusArtist>, String> 
     if storefront.len() != 2 || !storefront.chars().all(|ch| ch.is_ascii_lowercase()) {
         return Err("Apple Music storefront must be a two-letter country code".into());
     }
-    let client = reqwest::blocking::Client::builder()
+    let client = raptor_audio::public_http_client_builder()
         .user_agent("RaptorMusic/0.2.18")
         .connect_timeout(Duration::from_secs(8))
         .timeout(Duration::from_secs(15))
@@ -4928,7 +4928,7 @@ fn musicbrainz_search_page(
         if elapsed < Duration::from_millis(1100) { std::thread::sleep(Duration::from_millis(1100) - elapsed); }
     }
     *LAST_REQUEST.lock().map_err(|_| "MusicBrainz rate-limit state is unavailable".to_string())? = Some(Instant::now());
-    let client = reqwest::blocking::Client::builder()
+    let client = raptor_audio::public_http_client_builder()
         .user_agent("RaptorMusic/0.2.18 (https://github.com/Cerberus9-dev/Raptor-OS-Home-Edition)")
         .connect_timeout(Duration::from_secs(8)).timeout(Duration::from_secs(15))
         .redirect(reqwest::redirect::Policy::none()).build()
@@ -5093,7 +5093,7 @@ fn fetch_audius_artist_profile(artist: &AudiusArtist) -> Result<AudiusArtistProf
         return Err("Invalid artist identifier".to_string());
     }
 
-    let client = reqwest::blocking::Client::builder()
+    let client = raptor_audio::public_http_client_builder()
         .user_agent("RaptorMusic/0.2.18")
         .connect_timeout(Duration::from_secs(8))
         .timeout(Duration::from_secs(15))
@@ -5563,7 +5563,7 @@ fn search_audius_tracks(query: &str, sort_method: &str) -> Result<Vec<Track>, St
         return Ok(Vec::new());
     }
 
-    let client = reqwest::blocking::Client::builder()
+    let client = raptor_audio::public_http_client_builder()
         .user_agent("RaptorMusic/0.2.17")
         .connect_timeout(Duration::from_secs(8))
         .timeout(Duration::from_secs(15))
@@ -6714,7 +6714,7 @@ fn search_podcast_shows(query: &str) -> Result<Vec<PodcastShow>, String> {
     if query.is_empty() {
         return Ok(Vec::new());
     }
-    let client = reqwest::blocking::Client::builder()
+    let client = raptor_audio::public_http_client_builder()
         .user_agent("RaptorMusic/0.2.24")
         .connect_timeout(Duration::from_secs(8))
         .timeout(Duration::from_secs(20))
@@ -6744,19 +6744,45 @@ fn is_public_podcast_feed_url(url: &reqwest::Url) -> bool {
     raptor_core::net::is_public_https_url(url.as_str(), &[])
 }
 
-/// Decode the feed using the charset from its Content-Type header. Podcast
-/// hosting is not uniformly UTF-8, and a strict string read used to reject a
-/// valid ISO-8859-1 feed before the parser ever saw it.
-fn decode_feed_body(bytes: &[u8], content_type: Option<&str>) -> String {
-    let charset = content_type.and_then(|value| {
-        value.split(';').find_map(|part| {
-            let (name, value) = part.split_once('=')?;
-            name.trim()
-                .eq_ignore_ascii_case("charset")
-                .then(|| value.trim().trim_matches('"'))
+fn charset_from_content_type(value: &str) -> Option<String> {
+    value.split(';').find_map(|part| {
+        let (name, value) = part.split_once('=')?;
+        name.trim().eq_ignore_ascii_case("charset").then(|| {
+            value
+                .trim()
+                .trim_matches('"')
+                .trim_matches('\'')
+                .to_string()
         })
-    });
+    })
+}
+
+fn charset_from_xml_declaration(bytes: &[u8]) -> Option<String> {
+    let head = String::from_utf8_lossy(&bytes[..bytes.len().min(512)]);
+    let lower = head.to_ascii_lowercase();
+    let start = lower.find("encoding")?;
+    let rest = &head[start..];
+    let equals = rest.find('=')?;
+    let quote = rest[equals + 1..].chars().next()?;
+    if quote != '"' && quote != '\'' {
+        return None;
+    }
+    let value_start = equals + 1 + quote.len_utf8();
+    let end = rest[value_start..].find(quote)?;
+    let value = rest[value_start..value_start + end].trim();
+    (!value.is_empty()).then(|| value.to_string())
+}
+
+/// Decode the feed using the charset from its Content-Type header, then the
+/// XML declaration. Podcast hosting is not uniformly UTF-8, and a strict
+/// string read used to reject a valid ISO-8859-1 feed before the parser saw
+/// it.
+fn decode_feed_body(bytes: &[u8], content_type: Option<&str>) -> String {
+    let charset = content_type
+        .and_then(charset_from_content_type)
+        .or_else(|| charset_from_xml_declaration(bytes));
     let encoding = charset
+        .as_deref()
         .and_then(|label| encoding_rs::Encoding::for_label(label.as_bytes()))
         .unwrap_or(encoding_rs::UTF_8);
     let (text, _, _) = encoding.decode(bytes);
@@ -6770,7 +6796,7 @@ fn fetch_podcast_episodes(show: &PodcastShow) -> Result<Vec<UnifiedTrack>, Strin
     if !is_public_podcast_feed_url(&feed_url) {
         return Err("The podcast feed must use a public HTTPS URL".into());
     }
-    let client = reqwest::blocking::Client::builder()
+    let client = raptor_audio::public_http_client_builder()
         .user_agent("RaptorMusic/0.2.24")
         .connect_timeout(Duration::from_secs(10))
         .timeout(Duration::from_secs(30))
@@ -7393,7 +7419,7 @@ fn cache_track_artwork_with_timeout(url: &str, timeout: Duration) -> Result<(), 
     if cached_track_artwork_path(url).is_some() {
         return Ok(());
     }
-    let client = reqwest::blocking::Client::builder()
+    let client = raptor_audio::public_http_client_builder()
         .timeout(timeout)
         // Provider CDNs redirect between their own image hosts. Follow a
         // small number and validate the final URL below.
@@ -7555,7 +7581,7 @@ fn cache_profile_avatar(url: &str, profile_id: Uuid) -> Result<(), String> {
     if !is_approved_profile_artwork_host(host) {
         return Err("Profile artwork host is not an approved provider CDN".into());
     }
-    let client = reqwest::blocking::Client::builder()
+    let client = raptor_audio::public_http_client_builder()
         .timeout(Duration::from_secs(8))
         .redirect(reqwest::redirect::Policy::none())
         .build()
@@ -8209,5 +8235,24 @@ mod search_fallback_tests {
         assert_eq!(fallback_search_query("blue moon"), None);
         assert_eq!(fallback_search_query("r b"), None);
         assert_eq!(fallback_search_query("   "), None);
+    }
+}
+
+#[cfg(test)]
+mod podcast_feed_decode_tests {
+    use super::*;
+
+    #[test]
+    fn uses_the_xml_declared_charset_when_the_header_has_none() {
+        let body = b"<?xml version=\"1.0\" encoding=\"ISO-8859-1\"?>\
+<rss><channel><item><title>Caf\xe9</title></item></channel></rss>";
+        let text = decode_feed_body(body, Some("text/xml"));
+        assert!(text.contains("Café"), "decoded feed: {text}");
+    }
+
+    #[test]
+    fn prefers_the_content_type_charset() {
+        let text = decode_feed_body(b"Caf\xe9", Some("text/xml; charset=ISO-8859-1"));
+        assert!(text.contains("Café"), "decoded feed: {text}");
     }
 }
