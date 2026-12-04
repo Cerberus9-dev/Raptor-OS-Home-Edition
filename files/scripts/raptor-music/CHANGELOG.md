@@ -72,8 +72,9 @@ download because they are usually much larger than a song. Nothing here opens
 a browser, a podcast app or a second player window. Local files and completed
 downloads now seek to the requested position instead of restarting at the
 beginning. The stream, podcast feed and enclosure paths share one public-HTTPS
-guard that checks every redirect, and old playlist rows from removed
-catalogues are skipped when a collection replaces the queue.
+guard that checks every redirect, podcast HLS enclosures are refused
+instead of being passed to the external downloader, and old playlist rows
+from removed catalogues are skipped when a collection replaces the queue.
 
 No ads, no tracking. Searches go to the providers you asked about; Raptor
 does not send listening history anywhere else.
