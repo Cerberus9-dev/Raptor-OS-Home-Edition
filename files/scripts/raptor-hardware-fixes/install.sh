@@ -438,12 +438,20 @@ usb_rebind() {
     # dead until a reboot.
     if [[ -s "$pending" ]]; then
         dev="$(cat "$pending" 2>/dev/null || true)"
-        if [[ "$dev" =~ ^[0-9]+- ]] && echo "$dev" > "$base/usb/bind" 2>/dev/null; then
+        if [[ "$dev" =~ ^[0-9]+- ]] && [ -e "$SYSFS/bus/usb/devices/$dev" ] \
+           && echo "$dev" > "$base/usb/bind" 2>/dev/null; then
             rm -f "$pending"
             log "$MODE: L4 finished re-binding the Bluetooth USB device $dev"
             return 0
         fi
-        [[ -n "$dev" ]] && failed=yes
+        if [[ -n "$dev" ]] && [ ! -e "$SYSFS/bus/usb/devices/$dev" ]; then
+            # The device is gone (unplugged, or the machine has a different
+            # controller now), so the record can never be finished.
+            rm -f "$pending"
+            log "$MODE: L4 dropping the record for the missing USB device $dev"
+        else
+            [[ -n "$dev" ]] && failed=yes
+        fi
     fi
     for iface in "$base"/btusb/*:*; do
         [ -e "$iface" ] || continue
@@ -453,7 +461,12 @@ usb_rebind() {
         seen[$dev]=1
         found=yes
         log "$MODE: L4 re-enumerating the Bluetooth USB device $dev"
-        printf '%s\n' "$dev" > "$pending" 2>/dev/null || true
+        # Never detach a device without a way to find it again.
+        if ! printf '%s\n' "$dev" > "$pending" 2>/dev/null; then
+            log "$MODE: L4 cannot record the Bluetooth USB device; leaving it alone"
+            failed=yes
+            continue
+        fi
         if ! echo "$dev" > "$base/usb/unbind" 2>/dev/null; then
             rm -f "$pending"
             failed=yes
@@ -778,6 +791,15 @@ def write_int(path, value):
         pass
 
 
+def connected_now(mac):
+    try:
+        result = subprocess.run([BLUETOOTHCTL, "info", mac], check=False,
+                                capture_output=True, text=True, timeout=15)
+    except Exception:
+        return False
+    return bool(re.search(r"^\s*Connected: yes$", result.stdout or "", re.M))
+
+
 def reconnect(mac, reason):
     """Do once by hand what makes the headset work again, at most every ten minutes."""
     if not shutil.which(BLUETOOTHCTL):
@@ -794,10 +816,20 @@ def reconnect(mac, reason):
                                 capture_output=True, text=True, timeout=30)
     except Exception:
         result = None
-    # Back off either way: a headset that is out of range must not be
-    # disconnected again on every timer tick.
+    # A zero exit status is not proof: bluetoothctl has versions that print a
+    # failure and still exit 0. Ask BlueZ whether the device is connected before
+    # calling it repaired, and back off either way so an out-of-range headset is
+    # not disconnected on every timer tick.
+    repaired = False
+    if result is not None and result.returncode == 0:
+        for attempt in range(3):
+            if connected_now(mac):
+                repaired = True
+                break
+            if attempt < 2:
+                time.sleep(1)
     write_int(stamp, now)
-    if result is None or result.returncode != 0:
+    if not repaired:
         print(f"Bluetooth device {mac}: could not be reconnected", flush=True)
         return False
     print(f"Bluetooth device {mac}: reconnected after {reason}", flush=True)

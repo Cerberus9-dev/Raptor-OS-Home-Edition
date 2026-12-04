@@ -1894,7 +1894,8 @@ case "$*" in
   "-t -f SSID device wifi list") printf 'Friends\n' ;;
   "-t -f NAME,TYPE connection show") printf 'Friends:802-11-wireless\n' ;;
   "-g 802-11-wireless.ssid connection show Friends") printf 'Friends\n' ;;
-  "-g connection.autoconnect connection show Friends") printf 'yes\n' ;;
+  "-g connection.autoconnect connection show Friends")
+    cat "$WIFI_STATE/autoconnect" 2>/dev/null || printf 'yes\n' ;;
 esac
 exit 0
 NMCLI
@@ -1922,6 +1923,13 @@ wifi_resume_run
 grep -Fq 'no pre-suspend record' "$wifi_resume/log"
 grep -Fq 'resume: wlan0 reconnected' "$wifi_resume/log"
 test -e "$wifi_resume/state/connected"
+# A profile that is not allowed to come up on its own stays down.
+printf 'no\n' > "$wifi_resume/state/autoconnect"
+rm -f "$wifi_resume/state/connected" "$wifi_resume/run/wifi-was-connected"
+: > "$wifi_resume/log"
+wifi_resume_run
+grep -Fq 'no pre-suspend record' "$wifi_resume/log"
+test ! -e "$wifi_resume/state/connected"
 rm -rf "$wifi_resume"
 
 # Duplicate pruning: an empty record that shares a paired device's name is
@@ -2002,6 +2010,7 @@ def run(objects, state=None, output=False, connect_ok=True):
         btctl = os.path.join(directory, "bluetoothctl")
         with open(btctl, "w", encoding="utf-8") as handle:
             handle.write("#!/bin/sh\nprintf '%%s\\n' \"$*\" >> %s\n" % calls)
+            handle.write("[ \"$1\" = info ] && printf '  Connected: yes\\n'\n")
             if not connect_ok:
                 handle.write("[ \"$1\" = connect ] && exit 1\n")
             handle.write("exit 0\n")
@@ -2088,6 +2097,7 @@ bt_setup() {  # bt_setup <dir> [broken]  ("broken" makes bind unusable)
     local dir="$1"
     mkdir -p "$dir/bin" "$dir/run" \
              "$dir/sys/bus/usb/drivers/usb" "$dir/sys/bus/usb/drivers/btusb" \
+             "$dir/sys/bus/usb/devices/1-14" \
              "$dir/sys/devices/pci0000:00/0000:00:14.0/usb1/1-14/1-14:1.0"
     : > "$dir/sys/bus/usb/drivers/usb/unbind"
     if [ "${2:-}" = broken ]; then
@@ -2147,7 +2157,18 @@ rmdir "$bt_broken/sys/bus/usb/drivers/usb/bind"
 bt_run "$bt_broken"
 grep -Fq 'finished re-binding the Bluetooth USB device 1-14' "$bt_broken/log"
 grep -Fq 'recovered at L4' "$bt_broken/log"
-rm -rf "$bt_fake" "$bt_broken"
+# A record for a device that is no longer there is dropped instead of retried
+# forever.
+bt_stale="$(mktemp -d)"
+bt_setup "$bt_stale" broken
+bt_run "$bt_stale"
+rm -rf "$bt_stale/sys/bus/usb/devices/1-14"
+rm -f "$bt_stale/sys/bus/usb/drivers/btusb/1-14:1.0"
+: > "$bt_stale/log"
+bt_run "$bt_stale"
+grep -Fq 'dropping the record for the missing USB device 1-14' "$bt_stale/log"
+test ! -e "$bt_stale/run/bt-usb-rebind"
+rm -rf "$bt_fake" "$bt_broken" "$bt_stale"
 
 rm -f "$wifi_tmp" "$bt_recover_tmp" "$bt_prune_tmp" "$audio_tmp"
 echo "Wi-Fi weak-link, Bluetooth duplicate and headset audio contracts passed."
