@@ -8,11 +8,12 @@ set -euo pipefail
 # /usr/lib/raptor/. It adds no desktop applications or menu entries.
 #
 #   /usr/lib/systemd/system-sleep/raptor-resume   runs on every suspend/resume:
-#        pre : remember whether Bluetooth was on
+#        pre : remember whether Bluetooth and Wi-Fi were in use
 #        post: re-bind the touchpad driver, bind mute LEDs, and (detached, so
 #              resume is never delayed) recover Wi-Fi and Bluetooth
 #   raptor-hardware.timer                         every minute: Wi-Fi watchdog,
-#                                                 and bind mute LEDs after boot
+#                                                 mute LEDs, adapter name and
+#                                                 duplicate Bluetooth records
 #   btusb enable_autosuspend=0                    USB Bluetooth never autosuspends
 #
 # Recovery never overrides the user (Wi-Fi/Bluetooth turned off on purpose stays
@@ -89,7 +90,7 @@ cat << 'WIFI' > /usr/lib/raptor/wifi-recover
 #!/bin/bash
 # usage: wifi-recover pre|resume|watch|force
 MODE="${1:-watch}"
-STATE_DIR=/run/raptor
+STATE_DIR="${RAPTOR_STATE_DIR:-/run/raptor}"
 COUNT_FILE="$STATE_DIR/wifi-fail-count"
 mkdir -p "$STATE_DIR"
 log() { logger -t raptor-wifi "$*" 2>/dev/null || echo "raptor-wifi: $*" >&2; }
@@ -161,10 +162,17 @@ tune_power_save() {  # dev
     dbm="$(link_dbm "$d")" || return 0
     [[ "$dbm" =~ ^-[0-9]+$ ]] || return 0
     if power_save_on "$d"; then
-        weak_n=$(( $(cat "$STATE_DIR/wifi-weak-$d" 2>/dev/null || echo 0) + 1 ))
+        # Count consecutive minutes, not a total: one weak minute between good
+        # ones is not a weak link, and a running total would switch power save
+        # off for a link that recovered in between.
+        if (( dbm <= -72 )); then
+            weak_n=$(( $(cat "$STATE_DIR/wifi-weak-$d" 2>/dev/null || echo 0) + 1 ))
+        else
+            weak_n=0
+        fi
         echo "$weak_n" > "$STATE_DIR/wifi-weak-$d"
         echo 0 > "$STATE_DIR/wifi-strong-$d"
-        if (( weak_n >= 3 && dbm <= -72 )); then
+        if (( weak_n >= 3 )); then
             if set_power_save "$d" off; then
                 touch "$STATE_DIR/wifi-powersave-off-$d"
                 log "Wi-Fi power save off on $d: the link has been weak (${dbm} dBm)"
@@ -173,9 +181,13 @@ tune_power_save() {  # dev
         return 0
     fi
     [[ -e "$STATE_DIR/wifi-powersave-off-$d" ]] || return 0
-    strong_n=$(( $(cat "$STATE_DIR/wifi-strong-$d" 2>/dev/null || echo 0) + 1 ))
+    if (( dbm >= -65 )); then
+        strong_n=$(( $(cat "$STATE_DIR/wifi-strong-$d" 2>/dev/null || echo 0) + 1 ))
+    else
+        strong_n=0
+    fi
     echo "$strong_n" > "$STATE_DIR/wifi-strong-$d"
-    if (( strong_n >= 5 && dbm >= -65 )); then
+    if (( strong_n >= 5 )); then
         if set_power_save "$d" on; then
             rm -f "$STATE_DIR/wifi-powersave-off-$d"
             log "Wi-Fi power save back on for $d: the link recovered (${dbm} dBm)"
@@ -241,12 +253,30 @@ recover() {  # recover <mode> <dev> [stalled]
     fi
 }
 
-# pre: remember whether Wi-Fi was connected before suspend. Recovery after resume
-# only ever happens for a link that existed; if the user was on Ethernet or Wi-Fi was
-# off, resume must not touch the radio or the driver.
+# pre: remember whether Wi-Fi was in use before suspend. Recovery after resume
+# only ever happens for a link that existed; if the user was on Ethernet or Wi-Fi
+# was off, resume must not touch the radio or the driver.
+#
+# systemd-sleep runs this hook after logind has already told NetworkManager to
+# go to sleep, and NetworkManager drops the link at that point, so "connected
+# right now" is often false on the way in even though the user was browsing a
+# moment ago. A timestamp the watchdog keeps while the link is up closes that
+# race: a link that was connected within the last fifteen minutes still counts
+# as expected afterwards.
 if [[ "$MODE" == pre ]]; then
     st=no
-    for d in $(wifi_devs); do connected "$d" && st=yes; done
+    for d in $(wifi_devs); do
+        if connected "$d"; then
+            st=yes
+            date +%s > "$STATE_DIR/wifi-last-connected"
+        fi
+    done
+    if [[ "$st" != yes ]]; then
+        last="$(cat "$STATE_DIR/wifi-last-connected" 2>/dev/null || true)"
+        if [[ "$last" =~ ^[0-9]+$ ]] && (( $(date +%s) - last <= 900 )); then
+            st=yes
+        fi
+    fi
     echo "$st" > "$STATE_DIR/wifi-was-connected"
     exit 0
 fi
@@ -261,8 +291,24 @@ for dev in $(wifi_devs); do
         resume)
             have_profiles || continue
             [[ "$(nmcli_status radio wifi)" == enabled ]] || continue   # user turned Wi-Fi off
-            [[ "$(cat "$STATE_DIR/wifi-was-connected" 2>/dev/null)" == yes ]] || {
-                log "resume: Wi-Fi was not connected before suspend, not touching it"; continue; }
+            was="$(cat "$STATE_DIR/wifi-was-connected" 2>/dev/null || true)"
+            if [[ "$was" != yes ]]; then
+                if [[ -n "$was" ]]; then
+                    log "resume: Wi-Fi was not connected before suspend, not touching it"; continue
+                fi
+                # No record at all: the pre hook did not run (or /run was cleared).
+                # Nothing is guessed from that — only a saved network that is in
+                # range is activated, and a user with the radio off was caught above.
+                sleep 8
+                connected "$dev" && continue
+                log "resume: no pre-suspend record; trying a saved network in range"
+                if connect_known; then
+                    log "resume: $dev reconnected"
+                else
+                    log "resume: no saved network in range"
+                fi
+                continue
+            fi
             sleep 8                                  # give NetworkManager its normal chance
             n=0; while busy "$dev" && (( n++ < 20 )); do sleep 1; done
             connected "$dev" && continue
@@ -278,6 +324,7 @@ for dev in $(wifi_devs); do
             [[ "$(nmcli_status radio wifi)" == enabled ]] || { echo 0 > "$COUNT_FILE"; continue; }
             if connected "$dev"; then
                 touch "$STATE_DIR/wifi-ever-connected"
+                date +%s > "$STATE_DIR/wifi-last-connected"
                 echo 0 > "$COUNT_FILE"
                 echo 0 > "$STATE_DIR/wifi-busy-count-$dev"
                 tune_power_save "$dev"
@@ -328,10 +375,16 @@ cat << 'BT' > /usr/lib/raptor/bt-recover
 #!/bin/bash
 # usage: bt-recover pre|resume|force
 MODE="${1:-resume}"
-STATE=/run/raptor/bt-was-powered
-mkdir -p /run/raptor
+SYSFS="${RAPTOR_SYSFS:-/sys}"
+STATE_DIR="${RAPTOR_STATE_DIR:-/run/raptor}"
+STATE="$STATE_DIR/bt-was-powered"
+mkdir -p "$STATE_DIR"
 log() { logger -t raptor-bt "$*" 2>/dev/null || echo "raptor-bt: $*" >&2; }
 command -v bluetoothctl >/dev/null 2>&1 || exit 0
+
+# Tests set this to 0 so the recovery steps run without real waits.
+NAP="${RAPTOR_BT_SLEEP:-1}"
+nap() { if (( NAP > 0 )); then sleep "$NAP"; fi; return 0; }
 
 powered() { timeout 5 bluetoothctl show 2>/dev/null | awk '/Powered:/{print $2; exit}'; }
 # Querying controller state is passive; never start a discovery scan from a watchdog.
@@ -339,21 +392,62 @@ healthy() {
     local info
     info="$(timeout 5 bluetoothctl show 2>/dev/null)" || return 1
     grep -Eq '^Controller [[:xdigit:]:]{17} ' <<<"$info" || return 1
-    grep -q '^Powered: yes$' <<<"$info"
+    # bluetoothctl indents this line with a tab; anchoring it at the start of
+    # the line made every controller look dead, so every resume ran all three
+    # recovery steps and reloaded btusb even though Bluetooth was fine.
+    grep -Eq '^[[:space:]]*Powered: yes$' <<<"$info"
 }
-power_on() { rfkill unblock bluetooth 2>/dev/null; timeout 8 bluetoothctl power on >/dev/null 2>&1; sleep 2; }
+power_on() { rfkill unblock bluetooth 2>/dev/null; timeout 8 bluetoothctl power on >/dev/null 2>&1; nap 2; }
+# A controller whose firmware is being reloaded does not answer within three
+# seconds, and asking too early makes a healthy controller look dead: every step
+# gets a bounded wait before the next, heavier one runs. Failing that fast is what
+# used to force a btusb reload on nearly every resume, and the fresh adapter
+# instance that came back then lost the alias and showed up as hci0 again.
+wait_healthy() {  # wait_healthy <seconds>
+    local t="${1:-10}"
+    while (( t > 0 )); do
+        healthy && return 0
+        nap 2; t=$((t-2))
+    done
+    healthy
+}
 # Re-apply the friendly adapter alias ("Raptor OS Bluetooth") whenever the
 # adapter is confirmed working. bt-name only runs at boot otherwise, so after
 # a resume the adapter comes back showing its kernel name (hci0) until the
 # next reboot. Safe to run repeatedly; it only sets the alias.
 set_name() { [[ -x /usr/lib/raptor/bt-name ]] && /usr/lib/raptor/bt-name >/dev/null 2>&1 || true; }
 
+# Last resort: re-enumerate the USB device the controller sits on. A driver
+# reload cannot revive a controller whose USB endpoint stayed wedged across a
+# suspend; unbinding and rebinding the device makes the kernel probe it from
+# scratch, the same as unplugging and replugging a dongle. Only the exact device
+# that owns a btusb interface is touched, never the hub above it.
+usb_rebind() {
+    local base iface dev found=no
+    local -A seen=()
+    base="$SYSFS/bus/usb/drivers"
+    [ -w "$base/usb/unbind" ] && [ -w "$base/usb/bind" ] || return 1
+    for iface in "$base"/btusb/*:*; do
+        [ -e "$iface" ] || continue
+        dev="$(basename "$(dirname "$(readlink -f "$iface")")")"
+        [[ "$dev" =~ ^[0-9]+- ]] || continue      # a root hub has nothing above it
+        [ -n "${seen[$dev]:-}" ] && continue
+        seen[$dev]=1
+        found=yes
+        log "$MODE: L4 re-enumerating the Bluetooth USB device $dev"
+        echo "$dev" > "$base/usb/unbind" 2>/dev/null || continue
+        nap 3
+        echo "$dev" > "$base/usb/bind" 2>/dev/null || continue
+    done
+    [[ "$found" == yes ]]
+}
+
 case "$MODE" in
     pre)
         p="$(powered)"; echo "${p:-no}" > "$STATE"; exit 0 ;;
     resume)
         [[ "$(cat "$STATE" 2>/dev/null)" == yes ]] || exit 0     # was off on purpose
-        sleep 2 ;;
+        nap 2 ;;
     force) ;;
     *) exit 2 ;;
 esac
@@ -361,17 +455,24 @@ esac
 healthy && { set_name; log "$MODE: Bluetooth healthy"; exit 0; }
 
 log "$MODE: L1 unblock + power on"
-power_on; healthy && { set_name; log "$MODE: recovered at L1"; exit 0; }
+power_on; wait_healthy 10 && { set_name; log "$MODE: recovered at L1"; exit 0; }
 
 log "$MODE: L2 restart bluetooth.service"
-systemctl restart bluetooth.service 2>/dev/null; sleep 3; power_on
-healthy && { set_name; log "$MODE: recovered at L2"; exit 0; }
+systemctl restart bluetooth.service 2>/dev/null; nap 2; power_on
+wait_healthy 15 && { set_name; log "$MODE: recovered at L2"; exit 0; }
 
 log "$MODE: L3 reload btusb driver"
 systemctl stop bluetooth.service 2>/dev/null
-modprobe -r btusb 2>/dev/null; sleep 2; modprobe btusb 2>/dev/null; sleep 3
-systemctl start bluetooth.service 2>/dev/null; sleep 3; power_on
-healthy && { set_name; log "$MODE: recovered at L3"; exit 0; }
+modprobe -r btusb 2>/dev/null; nap 2; modprobe btusb 2>/dev/null
+systemctl start bluetooth.service 2>/dev/null; nap 2; power_on
+wait_healthy 20 && { set_name; log "$MODE: recovered at L3"; exit 0; }
+
+if usb_rebind; then
+    systemctl restart bluetooth.service 2>/dev/null; nap 3; power_on
+    wait_healthy 20 && { set_name; log "$MODE: recovered at L4"; exit 0; }
+else
+    log "$MODE: L4 found no Bluetooth USB device to re-enumerate"
+fi
 
 log "$MODE: Bluetooth still not working after all recovery steps"
 exit 1
@@ -520,16 +621,23 @@ chmod +x /usr/lib/raptor/leds-sync
 # using the headset mic. Otherwise the profile is left exactly as chosen.
 cat << 'BTAUDIO' > /usr/lib/raptor/bt-audio-profile
 #!/usr/bin/env python3
-"""Return a Bluetooth card to A2DP while media plays, never during capture."""
+"""Return a Bluetooth card to A2DP while media plays, and repair a dead transport."""
 
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
+import time
 
 PW_DUMP = os.environ.get("RAPTOR_PW_DUMP", "pw-dump")
 WPCTL = os.environ.get("RAPTOR_WPCTL", "wpctl")
+BLUETOOTHCTL = os.environ.get("RAPTOR_BLUETOOTHCTL", "bluetoothctl")
+STATE_DIR = os.environ.get("RAPTOR_STATE_DIR") or os.path.join(
+    os.environ.get("XDG_RUNTIME_DIR") or "/tmp", "raptor")
+RECONNECT_COOLDOWN = 600          # seconds between two automatic reconnects
+MAC_RE = re.compile(r"^([0-9A-Fa-f]{2}:){5}[0-9A-Fa-f]{2}$")
 
 
 def dump_objects():
@@ -553,12 +661,22 @@ def props(obj):
     return values if isinstance(values, dict) else {}
 
 
-def is_running_stream(obj, media_class):
+def is_stream(obj, media_class, states):
     if obj.get("type") != "PipeWire:Interface:Node":
         return False
     info = obj.get("info") or {}
     return (props(obj).get("media.class") == media_class
-            and info.get("state") == "running")
+            and info.get("state") in states)
+
+
+def errored_bluez_sink(obj):
+    """A sink node whose A2DP transport failed: PipeWire keeps it in error state."""
+    if obj.get("type") != "PipeWire:Interface:Node":
+        return False
+    values = props(obj)
+    return (values.get("media.class") == "Audio/Sink"
+            and str(values.get("node.name") or "").startswith("bluez_output.")
+            and (obj.get("info") or {}).get("state") == "error")
 
 
 def a2dp_index(obj):
@@ -576,16 +694,78 @@ def a2dp_index(obj):
     return fallback
 
 
+def mac_of(value):
+    """bluez_card.09_3B_... or bluez_output.09_3B_....1 -> 09:3B:..."""
+    text = str(value or "")
+    if text.startswith("bluez_card.") or text.startswith("bluez_output."):
+        text = text.split(".", 1)[1]
+    mac = text.split(".")[0].replace("_", ":")
+    return mac if MAC_RE.match(mac) else None
+
+
+def state_path(name):
+    try:
+        os.makedirs(STATE_DIR, exist_ok=True)
+    except OSError:
+        return None
+    return os.path.join(STATE_DIR, name)
+
+
+def read_int(path):
+    if not path:
+        return 0
+    try:
+        with open(path, encoding="utf-8") as handle:
+            return int(handle.read().strip() or 0)
+    except (OSError, ValueError):
+        return 0
+
+
+def write_int(path, value):
+    if not path:
+        return
+    try:
+        with open(path, "w", encoding="utf-8") as handle:
+            handle.write(str(value))
+    except OSError:
+        pass
+
+
+def reconnect(mac, reason):
+    """Do once by hand what makes the headset work again, at most every ten minutes."""
+    if not shutil.which(BLUETOOTHCTL):
+        return False
+    stamp = state_path("bt-audio-reconnect-" + mac)
+    now = int(time.time())
+    if now - read_int(stamp) < RECONNECT_COOLDOWN:
+        return False
+    try:
+        subprocess.run([BLUETOOTHCTL, "disconnect", mac], check=False,
+                       capture_output=True, text=True, timeout=20)
+        time.sleep(1)
+        subprocess.run([BLUETOOTHCTL, "connect", mac], check=False,
+                       capture_output=True, text=True, timeout=30)
+    except Exception:
+        return False
+    write_int(stamp, now)
+    print(f"Bluetooth device {mac}: reconnected after {reason}", flush=True)
+    return True
+
+
 def main():
     if not shutil.which(PW_DUMP) or not shutil.which(WPCTL):
         return 0
     objects = dump_objects()
     if not objects:
         return 0
-    if any(is_running_stream(obj, "Stream/Input/Audio") for obj in objects):
+    if any(is_stream(obj, "Stream/Input/Audio", ("running",)) for obj in objects):
         return 0                      # a call or an app is using the mic
-    if not any(is_running_stream(obj, "Stream/Output/Audio") for obj in objects):
+    playing = any(is_stream(obj, "Stream/Output/Audio", ("running", "error"))
+                  for obj in objects)
+    if not playing:
         return 0                      # nothing is playing; leave the choice alone
+    problems = {}                     # mac -> what is wrong with it
+    healthy = set()
     for obj in objects:
         if obj.get("type") != "PipeWire:Interface:Device":
             continue
@@ -595,8 +775,13 @@ def main():
         if (values.get("device.api") != "bluez5"
                 and not str(values.get("device.name") or "").startswith("bluez_card.")):
             continue
+        card = values.get("device.name") or obj.get("id")
+        mac = (mac_of(values.get("api.bluez5.address"))
+               or mac_of(values.get("device.name")))
         active = str(values.get("device.profile.name") or "")
         if not active.startswith("headset-head-unit"):
+            if mac:
+                healthy.add(mac)
             continue
         index = a2dp_index(obj)
         if index is None:
@@ -606,9 +791,26 @@ def main():
                            check=False, capture_output=True, text=True, timeout=10)
         except Exception:
             continue
-        card = values.get("device.name") or obj.get("id")
         print(f"Bluetooth card {card}: {active} -> a2dp-sink while media plays",
               flush=True)
+        if mac:
+            problems[mac] = "the phone profile kept coming back"
+    for obj in objects:
+        if not errored_bluez_sink(obj):
+            continue
+        mac = (mac_of(props(obj).get("api.bluez5.address"))
+               or mac_of(props(obj).get("node.name")))
+        if mac:
+            problems[mac] = "the A2DP transport failed"
+    for mac in healthy:
+        if mac not in problems:
+            write_int(state_path("bt-audio-tries-" + mac), 0)
+    for mac, reason in problems.items():
+        tries = read_int(state_path("bt-audio-tries-" + mac)) + 1
+        write_int(state_path("bt-audio-tries-" + mac), tries)
+        if tries >= 2:
+            write_int(state_path("bt-audio-tries-" + mac), 0)
+            reconnect(mac, reason)
     return 0
 
 
@@ -775,8 +977,8 @@ case "${1:-}" in
     post) rebind_touchpads
           rebind_keyboards_mice
           "$LIB/leds-sync"
-          systemd-run --no-block --quiet --unit="raptor-wifi-resume-$$" "$LIB/wifi-recover" resume
-          systemd-run --no-block --quiet --unit="raptor-bt-resume-$$"   "$LIB/bt-recover" resume ;;
+          systemd-run --no-block --quiet --property=TimeoutStartSec=180 --unit="raptor-wifi-resume-$$" "$LIB/wifi-recover" resume
+          systemd-run --no-block --quiet --property=TimeoutStartSec=180 --unit="raptor-bt-resume-$$"   "$LIB/bt-recover" resume ;;
 esac
 exit 0
 EOF
