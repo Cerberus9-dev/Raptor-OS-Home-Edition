@@ -2,12 +2,13 @@
 name: raptor-os-xfce
 description: Raptor OS (Xfce) — the old-PC image. Xfce on X11 for 4 GB machines, dated CPUs/GPUs, and Kepler cards that need the NVIDIA 470 driver. Same Raptor apps and gaming setup as the Plasma image, without the Plasma desktop.
 base-image: ghcr.io/ublue-os/bazzite
-# Pinned to Fedora 44. Bazzite moved its moving `stable` tag from Fedora 44 to Fedora 45 on
-# 2026-11-04, and on a Fedora 45 base `rpm-ostree` commands fail inside the image build
-# ("This system was not booted via libostree"), which broke every build. `stable-44` is the
-# last Fedora 44 build Bazzite published (2026-10-26). Moving to 45 is a separate, deliberate
-# change: the package modules need porting first.
-image-version: stable-44
+# Pinned to Fedora 45. Bazzite 45 moved to a Fedora 45 base built as a plain bootc image
+# (no /sysroot/ostree), so `rpm-ostree install` and `rpm-ostree override remove` abort in
+# the build container with "This system was not booted via libostree". The package steps
+# below use BlueBuild's dnf module, which is the supported package manager for bootc
+# images. Pinning stable-45 keeps a future Fedora 46 move from silently changing the base;
+# moving to 46 should be its own deliberate change.
+image-version: stable-45
 
 modules:
   # ── Static files ─────────────────────────────────────────────────────────
@@ -105,6 +106,17 @@ modules:
         destination: /etc/systemd/system.conf.d/10-raptor-nofile.conf
       - source: ../files/system_files/raptor-nofile.conf
         destination: /etc/systemd/user.conf.d/10-raptor-nofile.conf
+      # ── Low-memory and slow-disk defaults (shared with the Plasma image) ─
+      # Kernel reclaim settings for ZRAM swap, a capped journal, and service
+      # timeouts that do not declare a slow boot failed.
+      - source: ../files/system_files/99-raptor-memory.conf
+        destination: /etc/sysctl.d/99-raptor-memory.conf
+      - source: ../files/system_files/10-raptor-journal-size.conf
+        destination: /etc/systemd/journald.conf.d/10-raptor-journal-size.conf
+      - source: ../files/system_files/10-raptor-timeouts.conf
+        destination: /etc/systemd/system.conf.d/10-raptor-timeouts.conf
+      - source: ../files/system_files/10-raptor-timeouts.conf
+        destination: /etc/systemd/user.conf.d/10-raptor-timeouts.conf
       # ── Build-staged Raptor application payloads ─────────────────────
       # The image build compiles and stages Raptor Music and custom Raptor Shroudly for every image.
       # Local builds without those generated payloads safely skip their installers.
@@ -112,165 +124,174 @@ modules:
         destination: /tmp/raptor-staging
 
   # ── RPM packages ─────────────────────────────────────────────────────────
-  # Must run BEFORE the rpm-ostree module below. The base image ships tuned-ppd,
+  # Must run BEFORE the dnf modules below. The base image ships tuned-ppd,
   # which conflicts with power-profiles-daemon (both provide ppd-service), so it
   # has to be removed before the install resolves. Tolerant of packages that the
-  # base image no longer ships. The Plasma removal runs here too, so the Plasma
-  # desktop is gone before Xfce and the 470 driver are installed.
+  # base image no longer ships. The script keeps podman (bootc needs it, and
+  # rpm-ostree needs bootc) and gcc/make (kernel-devel and akmods need them),
+  # and fails the build if a removal takes the update path or the akmods
+  # packages with it. The Plasma removal runs here too, so the Plasma desktop
+  # is gone before Xfce and the 470 driver are installed.
   - type: script
     scripts:
       - raptor-remove-packages/install.sh
       - raptor-xfce-plasma-removal/install.sh
 
-  - type: rpm-ostree
-    # RPM Fusion is NOT enabled in the Bazzite container build (only Fedora's
-    # fedora/updates/updates-archive repos are), so the NVIDIA 470 packages
-    # below would fail as "Packages not found". The repo files live in
-    # files/rpm-ostree/ and pin the official Fedora 44 (nonfree + free)
-    # mirrors and signing keys.
+  - type: dnf
+    # The dnf module adds RPM Fusion (free + nonfree, including the
+    # -updates-released repos) and its signing keys inside the build, so the
+    # NVIDIA 470 packages resolve on Fedora 45 without hand-maintained repo
+    # files. Bazzite's build container does not inherit host repos.
     repos:
-      - rpmfusion-free.repo
-      - rpmfusion-nonfree.repo
-    keys:
-      - https://rpmfusion.org/keys?action=AttachFile&do=get&target=RPM-GPG-KEY-rpmfusion-free-fedora-2020
-      - https://rpmfusion.org/keys?action=AttachFile&do=get&target=RPM-GPG-KEY-rpmfusion-nonfree-fedora-2020
+      nonfree: rpmfusion
     install:
-      # System utilities
-      - fastfetch
-      - htop
-      - 7zip
-      - unzip
-      - curl
-      - wget
-      - jq
-      - zenity
-      - liberation-fonts
-      - power-profiles-daemon
-      # akmods is installed before the build-only root-guard patch; the
-      # NVIDIA driver packages are installed in a separate module afterwards.
-      - akmods
-      # lm_sensors: `sensors` CLI, the last-resort fan/temperature source for
-      # Raptor Cortex when hwmon exposes no fan (2026-12-01). The app never
-      # runs sensors-detect; the package only provides the reader.
-      - lm_sensors
+      packages:
+        # System utilities
+        - fastfetch
+        - htop
+        - 7zip
+        - unzip
+        - curl
+        - wget
+        - jq
+        - zenity
+        - liberation-fonts-all
+        - power-profiles-daemon
+        # akmods is installed before the build-only root-guard patch; the
+        # NVIDIA driver packages are installed in a separate module afterwards.
+        - akmods
+        # lm_sensors: `sensors` CLI, the last-resort fan/temperature source for
+        # Raptor Cortex when hwmon exposes no fan (2026-12-01). The app never
+        # runs sensors-detect; the package only provides the reader.
+        - lm_sensors
 
-      # ── Xfce desktop (X11-native) ──────────────────────────────────────────
-      # The core Xfce session: session manager, window manager, panel,
-      # desktop, file manager, settings, power manager, terminal,
-      # notifications, and the Whisker Menu (the Windows-style start menu).
-      # Listed explicitly (not the @xfce-desktop group) so the set is exact
-      # and a missing package fails loudly instead of silently changing
-      # the desktop. SDDM stays as the display manager — it works with any
-      # desktop, and the Plasma session files are removed so Xfce is the
-      # only login option (see raptor-xfce-setup).
-      - xfce4-session
-      - xfwm4
-      - xfce4-panel
-      - xfdesktop
-      - thunar
-      - thunar-volman
-      - xfce4-settings
-      - xfce4-power-manager
-      - xfce4-terminal
-      - xfce4-notifyd
-      - xfce4-appfinder
-      - xfce4-screensaver
-      - xfce4-whiskermenu-plugin
-      - xfce4-pulseaudio-plugin
-      - tumbler
-      - mousepad
-      - ristretto
-      # Xfce's own lightweight helpers: the panel's application finder and
-      # the Thunar archive plugin (so right-click Extract works in Thunar).
-      - thunar-archive-plugin
-      # file-roller is the archive manager the Thunar plugin drives — the
-      # plugin has no backend without it, so Extract would silently do
-      # nothing. Small GTK app, consistent with the image's GTK replacements.
-      - file-roller
-      # xfconf: xfconf-query is what Raptor Wallpaper uses to set the
-      # backdrop on Xfce (it ships with the Xfce stack, but it is named
-      # here so the dependency is explicit, not assumed).
-      - xfconf
-      # GTK equivalents of the KDE apps the Plasma removal takes out:
-      # gnome-calculator replaces kcalc, and network-manager-applet provides
-      # nm-applet, the systray network icon plasma-nm used to supply. The
-      # package name is lowercase; NetworkManager-applet does not exist.
-      - gnome-calculator
-      - network-manager-applet
+        # ── Xfce desktop (X11-native) ──────────────────────────────────────────
+        # The core Xfce session: session manager, window manager, panel,
+        # desktop, file manager, settings, power manager, terminal,
+        # notifications, and the Whisker Menu (the Windows-style start menu).
+        # Listed explicitly (not the @xfce-desktop group) so the set is exact
+        # and a missing package fails loudly instead of silently changing
+        # the desktop. SDDM stays as the display manager — it works with any
+        # desktop, and the Plasma session files are removed so Xfce is the
+        # only login option (see raptor-xfce-setup).
+        - xfce4-session
+        - xfwm4
+        - xfce4-panel
+        - xfdesktop
+        - Thunar
+        - thunar-volman
+        - xfce4-settings
+        - xfce4-power-manager
+        - xfce4-terminal
+        - xfce4-notifyd
+        - xfce4-appfinder
+        # Lightweight GTK task manager: the Xfce image has no KDE System
+        # Monitor, and this is the smallest way to see and kill a runaway
+        # process on a 4 GB machine.
+        - xfce4-taskmanager
+        # Print Screen has no screenshot tool on a bare Xfce install.
+        - xfce4-screenshooter
+        - xfce4-screensaver
+        - xfce4-whiskermenu-plugin
+        - xfce4-pulseaudio-plugin
+        - tumbler
+        - mousepad
+        - ristretto
+        # Xfce's own lightweight helpers: the panel's application finder and
+        # the Thunar archive plugin (so right-click Extract works in Thunar).
+        - thunar-archive-plugin
+        # file-roller is the archive manager the Thunar plugin drives — the
+        # plugin has no backend without it, so Extract would silently do
+        # nothing. Small GTK app, consistent with the image's GTK replacements.
+        - file-roller
+        # xfconf: xfconf-query is what Raptor Wallpaper uses to set the
+        # backdrop on Xfce (it ships with the Xfce stack, but it is named
+        # here so the dependency is explicit, not assumed).
+        - xfconf
+        # GTK equivalents of the KDE apps the Plasma removal takes out:
+        # gnome-calculator replaces kcalc, and network-manager-applet provides
+        # nm-applet, the systray network icon plasma-nm used to supply. The
+        # package name is lowercase; NetworkManager-applet does not exist.
+        - gnome-calculator
+        - network-manager-applet
 
-      # ── NVIDIA 470 legacy driver (Kepler / GTX 780) ────────────────────────
-      # The 470 driver is the only path to full 3D on Kepler: it can reclock
-      # the GPU, while Nouveau/NVK is stuck at boot clocks. It needs a native
-      # X11 session (no Wayland support) — Xfce provides that. Vendor EOL:
-      # no new features, security fixes only, and the akmod rebuilds on every
-      # kernel update (slow updates). Secure Boot needs the akmods key
-      # enrolled. Vulkan 1.2 only, so modern Proton/DXVK still won't run —
-      # Raptor Proton falls back to OpenGL-based Wine on these cards.
-      # The NVIDIA 470 packages are installed in their own rpm-ostree
-      # module after raptor-build-akmods patches Fedora 44's akmodsbuild
-      # root guard. Installing them in this transaction would run the akmod
-      # %post before the patch and abort the build.
+        # ── NVIDIA 470 legacy driver (Kepler / GTX 780) ────────────────────────
+        # The 470 driver is the only path to full 3D on Kepler: it can reclock
+        # the GPU, while Nouveau/NVK is stuck at boot clocks. It needs a native
+        # X11 session (no Wayland support) — Xfce provides that. Vendor EOL:
+        # no new features, security fixes only, and the akmod rebuilds on every
+        # kernel update (slow updates). Secure Boot needs the akmods key
+        # enrolled. Vulkan 1.2 only, so modern Proton/DXVK still won't run —
+        # Raptor Proton falls back to OpenGL-based Wine on these cards.
+        # The NVIDIA 470 packages are installed in their own dnf module
+        # after raptor-build-akmods patches the akmodsbuild root guard.
+        # Installing them in this transaction would run the akmod %post
+        # before the patch and abort the build.
 
-      # Desktop runtime libraries used by the Raptor application suite.
-      - gtk3
-      - webkit2gtk4.1
-      - libnotify
-      - nss
-      - libXtst
-      - at-spi2-core
-      - libsecret
-      - xdg-utils
-      - libdrm
-      - mesa-libgbm
-      - alsa-lib
+        # Desktop runtime libraries used by the Raptor application suite.
+        - gtk3
+        - webkit2gtk4.1
+        - libnotify
+        - nss
+        - libXtst
+        - at-spi2-core
+        - libsecret
+        - xdg-utils
+        - libdrm
+        - mesa-libgbm
+        - alsa-lib
 
-      # Media
-      - mpv
-      # yt-dlp + ffmpeg: Raptor Music's keyless playback engine (2026-12-01).
-      # YouTube audio is fetched via yt-dlp (no API key), and ffmpeg remuxes
-      # HLS streams (SoundCloud) into playable files.
-      - yt-dlp
-      - ffmpeg
+        # Media
+        - mpv
+        # yt-dlp + ffmpeg: Raptor Music's keyless playback engine (2026-12-01).
+        # YouTube audio is fetched via yt-dlp (no API key), and ffmpeg remuxes
+        # HLS streams (SoundCloud) into playable files.
+        - yt-dlp
+        # yt-dlp's YouTube support requires a JavaScript runtime and the
+        # separately packaged EJS solver (2026). Node is the packaged runtime;
+        # Raptor Music enables it with --js-runtimes node.
+        - nodejs
+        - ffmpeg
 
-      # Gaming
-      - irqbalance
-      - gamemode
-      # vulkan-tools: provides `vulkaninfo`, which Raptor Proton uses to
-      # detect the GPU's Vulkan version and pick a compatible renderer
-      # (wined3d on Vulkan 1.2-only hardware, DXVK on 1.3+). Without it
-      # the detection falls back to reading ICD files, which can claim a
-      # higher version than the hardware actually supports.
-      - vulkan-tools
-      # Note: mangohud/goverlay are intentionally omitted from the RPM list.
-      # Bazzite's stable base now ships its own packaging of MangoHud
-      # (terra-mangohud), and installing Fedora's mangohud here conflicts with
-      # it on /usr/bin/mangoapp. The overlay therefore comes from the base
-      # image, and the GOverlay config GUI is installed as a Flatpak instead.
-      # Wine is NOT installed in the base image (2026-12-01, low-end round):
-      # the Wine stack (wine, wine-mono, the Gecko runtimes, winetricks,
-      # protontricks, umu-launcher) is offered in the first-run App Picker
-      # instead, so machines that never run Windows software don't carry it.
-      # Steam and Proton still work without it — they ship their own runtime.
+        # Gaming
+        - irqbalance
+        - gamemode
+        # vulkan-tools: provides `vulkaninfo`, which Raptor Proton uses to
+        # detect the GPU's Vulkan version and pick a compatible renderer
+        # (wined3d on Vulkan 1.2-only hardware, DXVK on 1.3+). Without it
+        # the detection falls back to reading ICD files, which can claim a
+        # higher version than the hardware actually supports.
+        - vulkan-tools
+        # Note: mangohud/goverlay are intentionally omitted from the RPM list.
+        # Bazzite's stable base now ships its own packaging of MangoHud
+        # (terra-mangohud), and installing Fedora's mangohud here conflicts with
+        # it on /usr/bin/mangoapp. The overlay therefore comes from the base
+        # image, and the GOverlay config GUI is installed as a Flatpak instead.
+        # Wine is NOT installed in the base image (2026-12-01, low-end round):
+        # the Wine stack (wine, wine-mono, the Gecko runtimes, winetricks,
+        # protontricks, umu-launcher) is offered in the first-run App Picker
+        # instead, so machines that never run Windows software don't carry it.
+        # Steam and Proton still work without it — they ship their own runtime.
 
-      # Python + GObject — required by Raptor GTK4/Adwaita apps
-      - python3
-      - python3-gobject
-      - gtk4
-      - libadwaita
-      # librsvg2: SVG gdk-pixbuf loader the Raptor Wallpaper gallery needs
-      # for its thumbnails (bundled wallpapers are SVG, 2026-12-01).
-      - librsvg2
+        # Python + GObject — required by Raptor GTK4/Adwaita apps
+        - python3
+        - python3-gobject
+        - gtk4
+        - libadwaita
+        # librsvg2: SVG gdk-pixbuf loader the Raptor Wallpaper gallery needs
+        # for its thumbnails (bundled wallpapers are SVG, 2026-12-01).
+        - librsvg2
 
-      # Theming — Qt6 only (for the Qt Raptor apps: Cortex, Music).
-      # kvantum styles Qt apps; kde-partitionmanager is a KDE app and is
-      # NOT installed on the Xfce image (GNOME Disks and GParted are
-      # offered in the first-run App Picker instead). kvantum-qt5/qt5-qtbase
-      # are not installed anywhere: no Raptor app or base app uses Qt5.
-      - kvantum
-      - jetbrains-mono-fonts
+        # Theming — Qt6 only (for the Qt Raptor apps: Cortex, Music).
+        # kvantum styles Qt apps; kde-partitionmanager is a KDE app and is
+        # NOT installed on the Xfce image (GNOME Disks and GParted are
+        # offered in the first-run App Picker instead). kvantum-qt5/qt5-qtbase
+        # are not installed anywhere: no Raptor app or base app uses Qt5.
+        - kvantum
+        - jetbrains-mono-fonts
 
   # ── akmods build fix ─────────────────────────────────────────────────────
-  # Fedora 44's akmodsbuild refuses to run as root when /var is writable, and
+  # akmodsbuild refuses to run as root when /var is writable, and
   # a container build always has a writable /var. Patch the guard out before
   # any akmod package is installed, otherwise akmod-nvidia-470xx's %post
   # aborts the transaction ("Not to be used as root").
@@ -279,20 +300,17 @@ modules:
       - raptor-build-akmods/install.sh
 
   # ── NVIDIA 470 legacy driver (Kepler / GTX 780) ──────────────────────────
-  # RPM Fusion repo files from the module above persist; naming them here
-  # keeps the dependency explicit. The akmod %post compiles and extracts the
-  # kernel module after the build-only guard has been patched.
-  - type: rpm-ostree
+  # The dnf module above added RPM Fusion for this build; naming it here keeps
+  # the dependency explicit. The akmod %post compiles and extracts the kernel
+  # module after the build-only guard has been patched.
+  - type: dnf
     repos:
-      - rpmfusion-free.repo
-      - rpmfusion-nonfree.repo
-    keys:
-      - https://rpmfusion.org/keys?action=AttachFile&do=get&target=RPM-GPG-KEY-rpmfusion-free-fedora-2020
-      - https://rpmfusion.org/keys?action=AttachFile&do=get&target=RPM-GPG-KEY-rpmfusion-nonfree-fedora-2020
+      nonfree: rpmfusion
     install:
-      - akmod-nvidia-470xx
-      - xorg-x11-drv-nvidia-470xx
-      - xorg-x11-drv-nvidia-470xx-cuda
+      packages:
+        - akmod-nvidia-470xx
+        - xorg-x11-drv-nvidia-470xx
+        - xorg-x11-drv-nvidia-470xx-cuda
 
   # Restore the original akmodsbuild helper after the NVIDIA akmod %post
   # has completed. The root-guard patch is build-only and must not ship.
