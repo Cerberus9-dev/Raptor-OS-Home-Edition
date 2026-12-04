@@ -123,7 +123,10 @@ modules:
   # Must run BEFORE the dnf module below. The base image ships tuned-ppd,
   # which conflicts with power-profiles-daemon (both provide ppd-service), so it
   # has to be removed before the install resolves. Tolerant of packages that the
-  # base image no longer ships.
+  # base image no longer ships. The script keeps podman (bootc needs it, and
+  # rpm-ostree needs bootc) and gcc/make (kernel-devel and akmods need them),
+  # and fails the build if a removal takes the update path or the akmods
+  # packages with it.
   - type: script
     scripts:
       - raptor-remove-packages/install.sh
