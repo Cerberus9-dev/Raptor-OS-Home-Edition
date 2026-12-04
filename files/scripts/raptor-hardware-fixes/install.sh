@@ -115,6 +115,75 @@ known_in_range() {
 }
 scan_empty() { [[ -z "$(timeout 12 nmcli -t -f SSID device wifi list 2>/dev/null | tr -d '[:space:]')" ]]; }
 
+# Activate a saved profile whose network is actually in range. `device connect`
+# asks NetworkManager to pick a network; this asks for a specific known profile,
+# which is what a user does by hand when Wi-Fi does not come back on its own.
+# Read-only with respect to the profiles: nothing is edited, nothing is turned
+# off, and a profile the user disabled is never selected — `nmcli connection up`
+# only activates a profile that is allowed to autoconnect or was picked here.
+connect_known() {  # connect_known
+    local name profile_ssid ssid d
+    ssid="$(timeout 12 nmcli -t -f SSID device wifi list 2>/dev/null | sed 's/\\:/:/g' | awk 'NF' | sort -u)"
+    [[ -n "$ssid" ]] || return 1
+    while IFS= read -r name; do
+        [[ -n "$name" ]] || continue
+        profile_ssid="$(timeout 3 nmcli -g 802-11-wireless.ssid connection show "$name" 2>/dev/null)"
+        [[ -n "$profile_ssid" ]] || continue
+        grep -Fxq "$profile_ssid" <<<"$ssid" || continue
+        log "L1b: activating the saved profile '$name' (its network is in range)"
+        timeout 30 nmcli -w 25 connection up "$name" >/dev/null 2>&1 || true
+        for d in $(wifi_devs); do wait_for "$d" 5 && return 0; done
+    done < <(timeout 5 nmcli -t -f NAME,TYPE connection show 2>/dev/null |
+             awk -F: '$2=="802-11-wireless" && count++ < 8 {print $1}')
+    return 1
+}
+
+# ── Weak-link handling: back off 802.11 power save only when the link needs it ─
+# 802.11 power save parks the radio between beacon intervals. On some adapters
+# that shows up as a link that looks connected but behaves weakly (low
+# throughput, high latency, frequent drops) even though other devices on the
+# same network are fine. It is worth battery life, so it is not disabled for
+# everyone: this switches it off only for a link that has stayed weak for three
+# consecutive minutes, and puts it back once the link has been strong for five.
+link_dbm() {  # dev -> negative dBm, empty when unavailable
+    command -v iw >/dev/null 2>&1 || return 1
+    timeout 5 iw dev "$1" link 2>/dev/null | awk '/signal:/{print $2; exit}'
+}
+power_save_on() {
+    command -v iw >/dev/null 2>&1 || return 1
+    timeout 5 iw dev "$1" get power_save 2>/dev/null | grep -q 'Power save: on'
+}
+set_power_save() {  # dev on|off
+    timeout 5 iw dev "$1" set power_save "$2" >/dev/null 2>&1
+}
+tune_power_save() {  # dev
+    local d="$1" dbm weak_n strong_n
+    dbm="$(link_dbm "$d")" || return 0
+    [[ "$dbm" =~ ^-[0-9]+$ ]] || return 0
+    if power_save_on "$d"; then
+        weak_n=$(( $(cat "$STATE_DIR/wifi-weak-$d" 2>/dev/null || echo 0) + 1 ))
+        echo "$weak_n" > "$STATE_DIR/wifi-weak-$d"
+        echo 0 > "$STATE_DIR/wifi-strong-$d"
+        if (( weak_n >= 3 && dbm <= -72 )); then
+            if set_power_save "$d" off; then
+                touch "$STATE_DIR/wifi-powersave-off-$d"
+                log "Wi-Fi power save off on $d: the link has been weak (${dbm} dBm)"
+            fi
+        fi
+        return 0
+    fi
+    [[ -e "$STATE_DIR/wifi-powersave-off-$d" ]] || return 0
+    strong_n=$(( $(cat "$STATE_DIR/wifi-strong-$d" 2>/dev/null || echo 0) + 1 ))
+    echo "$strong_n" > "$STATE_DIR/wifi-strong-$d"
+    if (( strong_n >= 5 && dbm >= -65 )); then
+        if set_power_save "$d" on; then
+            rm -f "$STATE_DIR/wifi-powersave-off-$d"
+            log "Wi-Fi power save back on for $d: the link recovered (${dbm} dBm)"
+        fi
+    fi
+    return 0
+}
+
 level1() {  # make sure autoconnect is allowed, then ask NM to connect
     local d="$1"; log "L1: re-enable autoconnect and connect $d"
     nmcli_status device set "$d" autoconnect yes || true
@@ -152,6 +221,7 @@ recover() {  # recover <mode> <dev> [stalled]
     local mode="$1" d="$2" stalled="${3:-no}"
     if [[ "$stalled" != yes ]]; then
         level1 "$d" && return 0
+        connect_known && return 0
     else
         log "$mode: activation remained stuck; skipping another concurrent connect request"
     fi
@@ -210,6 +280,7 @@ for dev in $(wifi_devs); do
                 touch "$STATE_DIR/wifi-ever-connected"
                 echo 0 > "$COUNT_FILE"
                 echo 0 > "$STATE_DIR/wifi-busy-count-$dev"
+                tune_power_save "$dev"
                 continue
             fi
             # A connecting/configuring state is not proof of health. Give
@@ -239,7 +310,7 @@ for dev in $(wifi_devs); do
             fi
             n=$(( $(cat "$COUNT_FILE" 2>/dev/null || echo 0) + 1 ))
             echo "$n" > "$COUNT_FILE"
-            if   (( n == 2 )); then level1 "$dev"
+            if   (( n == 2 )); then level1 "$dev" || connect_known
             elif (( n == 4 )) && { known_in_range || scan_empty; }; then level2 "$dev"
             elif (( n >= 8 )); then
                 echo 0 > "$COUNT_FILE"
@@ -340,6 +411,68 @@ done
 BTNAME
 chmod 0755 /usr/lib/raptor/bt-name
 
+# ── Bluetooth: remove duplicate device records ──────────────────────────────
+# A cancelled or retried pairing can leave a second record for one device: the
+# real one with key material, plus an empty one that still carries the name, so
+# the desktop lists the headset twice. Deleting the wrong record would unpair a
+# working device, so this only ever removes a record that
+#   * holds no key material of any kind (it cannot connect by itself),
+#   * shares its name with another record on the same adapter that does hold
+#     keys (that is what makes it the duplicate), and
+#   * has not been written for ten minutes (no pairing is in progress).
+# The connected device is never touched, and nothing else is deleted.
+cat << 'BTPRUNE' > /usr/lib/raptor/bt-prune
+#!/bin/bash
+set -u
+STORE="${RAPTOR_BT_STORE:-/var/lib/bluetooth}"
+log() { logger -t raptor-bt "$*" 2>/dev/null || echo "raptor-bt: $*" >&2; }
+[ -d "$STORE" ] || exit 0
+
+has_keys() { grep -qE '^\[(LinkKey|LongTermKey|PeripheralLongTermKey|SlaveLongTermKey|IdentityResolvingKey)\]' "$1" 2>/dev/null; }
+name_of()  { awk -F= '/^(Name|Alias)=/{print $2; exit}' "$1" 2>/dev/null | sed 's/^[[:space:]]*//; s/[[:space:]]*$//'; }
+connected_macs() {
+    command -v bluetoothctl >/dev/null 2>&1 || return 0
+    timeout 5 bluetoothctl devices Connected 2>/dev/null | awk '/^Device /{print $2}'
+}
+
+removed=0
+connected="$(connected_macs)"
+for adapter_dir in "$STORE"/*/; do
+    [ -d "$adapter_dir" ] || continue
+    adapter="$(basename "$adapter_dir")"
+    [[ "$adapter" =~ ^([[:xdigit:]]{2}:){5}[[:xdigit:]]{2}$ ]] || continue
+    declare -A paired=()
+    for dev_dir in "$adapter_dir"*/; do
+        [ -f "$dev_dir/info" ] || continue
+        has_keys "$dev_dir/info" || continue
+        name="$(name_of "$dev_dir/info")"
+        [ -n "$name" ] && paired["$name"]=1
+    done
+    (( ${#paired[@]} )) || { unset paired; continue; }
+    for dev_dir in "$adapter_dir"*/; do
+        info="$dev_dir/info"
+        [ -f "$info" ] || continue
+        mac="$(basename "$dev_dir")"
+        [[ "$mac" =~ ^([[:xdigit:]]{2}:){5}[[:xdigit:]]{2}$ ]] || continue
+        has_keys "$info" && continue
+        name="$(name_of "$info")"
+        [ -n "$name" ] && [ -n "${paired[$name]:-}" ] || continue
+        grep -Fqx "$mac" <<<"$connected" && continue
+        find "$info" -mmin -10 2>/dev/null | grep -q . && continue
+        if command -v bluetoothctl >/dev/null 2>&1; then
+            printf 'select %s\nremove %s\n' "$adapter" "$mac" | timeout 10 bluetoothctl >/dev/null 2>&1 || true
+        fi
+        [ -d "$dev_dir" ] && rm -rf "$dev_dir"
+        log "removed the duplicate record $name ($mac) on $adapter"
+        removed=$((removed + 1))
+    done
+    unset paired
+done
+(( removed )) && log "removed $removed duplicate Bluetooth record(s)"
+exit 0
+BTPRUNE
+chmod 0755 /usr/lib/raptor/bt-prune
+
 cat << 'BTUNIT' > /usr/lib/systemd/system/raptor-bt-name.service
 [Unit]
 Description=Set a friendly Raptor OS Bluetooth adapter name
@@ -376,6 +509,135 @@ for led in "$SYSFS"/class/leds/*::micmute; do [ -d "$led" ] && bind_led "$led" a
 exit 0
 LEDS
 chmod +x /usr/lib/raptor/leds-sync
+
+# ── Bluetooth audio: keep a headset on A2DP while media plays ───────────────
+# WirePlumber is told never to switch a headset to the phone (HSP/HFP) profile
+# on its own, because that switch used to stick and leave music sounding like a
+# phone call until the headset was reconnected. The other half of that failure
+# is the trip back: once something has moved the card to the phone profile,
+# nothing moves it back. This does only that, and only while it is safe — media
+# is playing through the card and nothing is recording, so no call or app is
+# using the headset mic. Otherwise the profile is left exactly as chosen.
+cat << 'BTAUDIO' > /usr/lib/raptor/bt-audio-profile
+#!/usr/bin/env python3
+"""Return a Bluetooth card to A2DP while media plays, never during capture."""
+
+import json
+import os
+import shutil
+import subprocess
+import sys
+
+PW_DUMP = os.environ.get("RAPTOR_PW_DUMP", "pw-dump")
+WPCTL = os.environ.get("RAPTOR_WPCTL", "wpctl")
+
+
+def dump_objects():
+    try:
+        result = subprocess.run([PW_DUMP], check=False,
+                                capture_output=True, text=True, timeout=20)
+    except Exception:
+        return []
+    if result.returncode != 0:
+        return []
+    try:
+        document = json.loads(result.stdout or "[]")
+    except ValueError:
+        return []
+    return document if isinstance(document, list) else []
+
+
+def props(obj):
+    info = obj.get("info") or {}
+    values = info.get("props") or {}
+    return values if isinstance(values, dict) else {}
+
+
+def is_running_stream(obj, media_class):
+    if obj.get("type") != "PipeWire:Interface:Node":
+        return False
+    info = obj.get("info") or {}
+    return (props(obj).get("media.class") == media_class
+            and info.get("state") == "running")
+
+
+def a2dp_index(obj):
+    params = (obj.get("info") or {}).get("params") or {}
+    profiles = params.get("EnumProfile") or params.get("Profile") or []
+    fallback = None
+    for profile in profiles:
+        if not isinstance(profile, dict):
+            continue
+        name = str(profile.get("name") or "")
+        if name == "a2dp-sink":
+            return profile.get("index")
+        if name.startswith("a2dp-sink") and fallback is None:
+            fallback = profile.get("index")
+    return fallback
+
+
+def main():
+    if not shutil.which(PW_DUMP) or not shutil.which(WPCTL):
+        return 0
+    objects = dump_objects()
+    if not objects:
+        return 0
+    if any(is_running_stream(obj, "Stream/Input/Audio") for obj in objects):
+        return 0                      # a call or an app is using the mic
+    if not any(is_running_stream(obj, "Stream/Output/Audio") for obj in objects):
+        return 0                      # nothing is playing; leave the choice alone
+    for obj in objects:
+        if obj.get("type") != "PipeWire:Interface:Device":
+            continue
+        values = props(obj)
+        if values.get("media.class") != "Audio/Device":
+            continue
+        if (values.get("device.api") != "bluez5"
+                and not str(values.get("device.name") or "").startswith("bluez_card.")):
+            continue
+        active = str(values.get("device.profile.name") or "")
+        if not active.startswith("headset-head-unit"):
+            continue
+        index = a2dp_index(obj)
+        if index is None:
+            continue
+        try:
+            subprocess.run([WPCTL, "set-profile", str(obj.get("id")), str(index)],
+                           check=False, capture_output=True, text=True, timeout=10)
+        except Exception:
+            continue
+        card = values.get("device.name") or obj.get("id")
+        print(f"Bluetooth card {card}: {active} -> a2dp-sink while media plays",
+              flush=True)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
+BTAUDIO
+chmod 0755 /usr/lib/raptor/bt-audio-profile
+
+cat << 'BTAUDIOUNIT' > /usr/lib/systemd/user/raptor-bt-audio-profile.service
+[Unit]
+Description=Raptor OS -- keep Bluetooth audio on A2DP while media plays
+
+[Service]
+Type=oneshot
+ExecStart=/usr/lib/raptor/bt-audio-profile
+BTAUDIOUNIT
+cat << 'BTAUDIOTIMER' > /usr/lib/systemd/user/raptor-bt-audio-profile.timer
+[Unit]
+Description=Raptor OS -- check the Bluetooth audio profile every 30 seconds
+
+[Timer]
+OnStartupSec=45s
+OnUnitActiveSec=30s
+AccuracySec=5s
+
+[Install]
+WantedBy=timers.target
+BTAUDIOTIMER
+systemctl --global enable raptor-bt-audio-profile.timer 2>/dev/null || true
 
 # ── Single suspend/resume hook ───────────────────────────────────────────────
 # Touchpad: many laptops (HP EliteBook 8xx among them) have an I2C-HID touchpad
@@ -530,6 +792,11 @@ After=NetworkManager.service sound.target
 Type=oneshot
 ExecStart=-/usr/lib/raptor/leds-sync
 ExecStart=-/usr/lib/raptor/wifi-recover watch
+# Re-apply the friendly adapter alias and drop duplicate records every minute:
+# a controller that appears after boot, or after a resume, would otherwise keep
+# showing its kernel name (hci0) until the next reboot.
+ExecStart=-/usr/lib/raptor/bt-name
+ExecStart=-/usr/lib/raptor/bt-prune
 EOF
 cat << 'EOF' > /usr/lib/systemd/system/raptor-hardware.timer
 [Unit]

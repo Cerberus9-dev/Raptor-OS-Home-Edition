@@ -737,6 +737,15 @@ assert_contains files/scripts/raptor-update/install.sh 'Install Update and Reboo
 assert_contains files/scripts/raptor-update/install.sh 'self._countdown(REBOOT_COUNTDOWN_SECS)'
 assert_not_contains files/scripts/raptor-update/install.sh 'rpm-ostree upgrade --download-only --unchanged-exit-77'
 assert_not_contains files/scripts/raptor-update/install.sh 'CHECK_TIMEOUT'
+# A quiet check-only answer on a container image is confirmed against the
+# published tag: rpm-ostree --check can say "no update" while an ordinary
+# upgrade finds the newer image (the terminal updated, the app did not).
+assert_contains files/scripts/raptor-update/install.sh 'def _registry_has_newer_image'
+assert_contains files/scripts/raptor-update/install.sh 'def _registry_tag_digests'
+assert_contains files/scripts/raptor-update/install.sh 'def _quiet_update_verdict'
+assert_contains files/scripts/raptor-update/install.sh 'Docker-Content-Digest'
+assert_contains files/scripts/raptor-update/install.sh 'return _quiet_update_verdict(status, emit)'
+assert_contains files/scripts/raptor-update/install.sh 'live_has, live_msg = _live_ostree_check(status, emit)'
 
 # The check-helper was deleted 2026-12-01 (dead code — the GUI reads the cached
 # rpm-ostree status directly). There is no helper to test here anymore.
@@ -842,6 +851,91 @@ assert check()[0] == "__repo_error__", check()
 
 FakeSubprocess.fail_output = "error: some unrelated failure"
 assert check()[0] is None, check()
+PY
+# Registry digest cross-check: its whole job is to catch the container-image
+# case where rpm-ostree reports "no update" and an upgrade finds one. The
+# registry itself is faked, so this runs offline and deterministically.
+python3 - "$update_tmp" <<'PY'
+import ast
+import re
+import sys
+import time
+from types import SimpleNamespace
+
+wanted = ("_container_image_ref", "_booted_image_digests",
+          "_registry_has_newer_image", "_quiet_update_verdict",
+          "_live_ostree_check")
+tree = ast.parse(open(sys.argv[1], encoding="utf-8").read())
+nodes = [node for node in tree.body
+         if isinstance(node, ast.FunctionDef) and node.name in wanted]
+assert len(nodes) == len(wanted), sorted(node.name for node in nodes)
+
+namespace = {"re": re, "time": time, "LIVE_CHECK_SECS": 5}
+exec(compile(ast.Module(body=nodes, type_ignores=[]),
+             "<update-manager-registry>", "exec"), namespace)
+
+ref = namespace["_container_image_ref"]
+assert ref("ostree-image-signed:docker://ghcr.io/cerberus9-dev/raptor-os:latest") == (
+    "ghcr.io", "cerberus9-dev/raptor-os", "latest"), ref(
+        "ostree-image-signed:docker://ghcr.io/cerberus9-dev/raptor-os:latest")
+assert ref("ostree-unverified-registry:ghcr.io/owner/image") == (
+    "ghcr.io", "owner/image", "latest")
+assert ref("ostree-image-signed:docker://ghcr.io/owner/image") == (
+    "ghcr.io", "owner/image", "latest")
+assert ref("fedora:fedora/42/x86_64/kinoite") is None
+assert ref("ostree-image-signed:docker://ghcr.io/owner/image@sha256:" + "0" * 64) is None
+assert ref("") is None
+
+digests = namespace["_booted_image_digests"]
+assert digests({"container-image-reference-digest": "sha256:" + "a" * 64}) == {
+    "sha256:" + "a" * 64}
+assert digests({"base-commit-meta": {"ostree.manifest-digest": "sha256:" + "b" * 64}}) == {
+    "sha256:" + "b" * 64}
+assert digests({}) == set()
+
+status = {"deployments": [{
+    "booted": True,
+    "origin": "ostree-image-signed:docker://ghcr.io/cerberus9-dev/raptor-os:latest",
+    "container-image-reference-digest": "sha256:" + "a" * 64,
+}]}
+newer = namespace["_registry_has_newer_image"]
+namespace["_registry_tag_digests"] = lambda *args: ({"sha256:" + "c" * 64}, "")
+assert newer(status) == (True, ""), newer(status)
+namespace["_registry_tag_digests"] = lambda *args: ({"sha256:" + "a" * 64}, "")
+assert newer(status) == (False, ""), newer(status)
+namespace["_registry_tag_digests"] = lambda *args: (set(), "the registry answered HTTP 401")
+assert newer(status) == (None, "the registry answered HTTP 401"), newer(status)
+assert newer(None)[0] is None
+assert newer({"deployments": [
+    {"booted": True, "origin": "fedora:fedora/42/x86_64/kinoite"}]})[0] is None
+assert newer({"deployments": [
+    {"booted": True, "origin": "ostree-image-signed:docker://ghcr.io/o/i:latest"}]})[0] is None
+
+verdict = namespace["_quiet_update_verdict"]
+namespace["_registry_tag_digests"] = lambda *args: ({"sha256:" + "c" * 64}, "")
+assert verdict(status) == (True, (
+    "A system update is available — the published image is newer than this one.")), verdict(status)
+namespace["_registry_tag_digests"] = lambda *args: ({"sha256:" + "a" * 64}, "")
+assert verdict(status, None)[0] is False, verdict(status, None)
+namespace["_registry_tag_digests"] = lambda *args: (set(), "offline")
+assert verdict(status)[0] is False, verdict(status)
+
+
+class FakeSubprocess:
+    class TimeoutExpired(Exception):
+        pass
+
+    @staticmethod
+    def run(*_args, **_kwargs):
+        return SimpleNamespace(returncode=0, stdout="No upgrade available.", stderr="")
+
+
+namespace["subprocess"] = FakeSubprocess
+namespace["_registry_tag_digests"] = lambda *args: ({"sha256:" + "c" * 64}, "")
+assert namespace["_live_ostree_check"](status)[0] is True
+namespace["_registry_tag_digests"] = lambda *args: ({"sha256:" + "a" * 64}, "")
+assert namespace["_live_ostree_check"](status)[0] is False
+print("Registry digest cross-check tests passed.")
 PY
 grep -Fq 'ROLLBACK_HELPER       = "/usr/lib/raptor/rollback-helper"' "$update_tmp"
 grep -Fq 'def on_rollback_clicked(self, _btn):' "$update_tmp"
@@ -1624,3 +1718,141 @@ assert_contains files/scripts/raptor-music/crates/raptor-desktop/ui/main.slint '
 assert_contains files/scripts/raptor-music/crates/raptor-desktop/ui/main.slint 'Connect YouTube Music'
 assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'on_reset_discord_presence_clicked'
 assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'discord_presence_preview'
+
+echo "=== Checking Wi-Fi weak links, Bluetooth duplicates and headset audio ==="
+hardware_sh=files/scripts/raptor-hardware-fixes/install.sh
+# Wi-Fi: a known profile is activated by name when the device reconnect does not
+# happen by itself, and 802.11 power save is only dropped while a link is weak.
+assert_contains "$hardware_sh" 'connect_known()'
+assert_contains "$hardware_sh" 'activating the saved profile'
+assert_contains "$hardware_sh" 'connect_known && return 0'
+assert_contains "$hardware_sh" 'level1 "$dev" || connect_known'
+assert_contains "$hardware_sh" 'tune_power_save()'
+assert_contains "$hardware_sh" 'the link has been weak'
+assert_contains "$hardware_sh" 'Wi-Fi power save back on'
+assert_contains "$hardware_sh" 'tune_power_save "$dev"'
+# Bluetooth: duplicate records are pruned, and the friendly adapter alias is
+# re-applied from the minute timer so a controller never keeps showing hci0.
+assert_contains "$hardware_sh" "cat << 'BTPRUNE' > /usr/lib/raptor/bt-prune"
+assert_contains "$hardware_sh" 'removed the duplicate record'
+assert_contains "$hardware_sh" 'has_keys '
+assert_contains "$hardware_sh" 'ExecStart=-/usr/lib/raptor/bt-name'
+assert_contains "$hardware_sh" 'ExecStart=-/usr/lib/raptor/bt-prune'
+assert_contains "$hardware_sh" "cat << 'BTAUDIO' > /usr/lib/raptor/bt-audio-profile"
+assert_contains "$hardware_sh" 'systemctl --global enable raptor-bt-audio-profile.timer'
+assert_contains files/system_files/99-raptor-wireplumber-alsa.conf 'monitor.bluez.properties'
+assert_contains files/system_files/99-raptor-wireplumber-alsa.conf 'bluez5.codecs             = [ ldac aac sbc_xq sbc ]'
+assert_contains files/system_files/99-raptor-wireplumber-alsa.conf 'bluez5.enable-hw-volume   = true'
+# The power-save default stays user-controlled: the weak-link handling above is
+# runtime-only and must never turn into a global NetworkManager setting.
+assert_not_contains files/system_files/91-raptor-network.conf 'wifi.powersave=2'
+
+wifi_tmp="$(mktemp --suffix=.sh)"
+bt_prune_tmp="$(mktemp --suffix=.sh)"
+audio_tmp="$(mktemp --suffix=.py)"
+awk "/^cat << 'WIFI' > \/usr\/lib\/raptor\/wifi-recover$/ { inside=1; next } /^WIFI$/ && inside { exit } inside { print }" "$hardware_sh" > "$wifi_tmp"
+awk "/^cat << 'BTPRUNE' > \/usr\/lib\/raptor\/bt-prune$/ { inside=1; next } /^BTPRUNE$/ && inside { exit } inside { print }" "$hardware_sh" > "$bt_prune_tmp"
+awk "/^cat << 'BTAUDIO' > \/usr\/lib\/raptor\/bt-audio-profile$/ { inside=1; next } /^BTAUDIO$/ && inside { exit } inside { print }" "$hardware_sh" > "$audio_tmp"
+test -s "$wifi_tmp"; test -s "$bt_prune_tmp"; test -s "$audio_tmp"
+bash -n "$wifi_tmp"
+bash -n "$bt_prune_tmp"
+python3 -c 'import ast, sys; ast.parse(open(sys.argv[1], encoding="utf-8").read())' "$audio_tmp"
+
+# Duplicate pruning: an empty record that shares a paired device's name is
+# removed; the record with key material, and an unpaired record with its own
+# name, are kept.
+bt_store="$(mktemp -d)"
+mkdir -p "$bt_store/bin" "$bt_store/AA:BB:CC:DD:EE:FF/11:22:33:44:55:66" \
+         "$bt_store/AA:BB:CC:DD:EE:FF/11:22:33:44:55:77" \
+         "$bt_store/AA:BB:CC:DD:EE:FF/11:22:33:44:55:88"
+printf '[LinkKey]\nKey=abc\nName=Headset\n' > "$bt_store/AA:BB:CC:DD:EE:FF/11:22:33:44:55:66/info"
+printf 'Name=Headset\n' > "$bt_store/AA:BB:CC:DD:EE:FF/11:22:33:44:55:77/info"
+printf '\\nName=Keyboard\n' > "$bt_store/AA:BB:CC:DD:EE:FF/11:22:33:44:55:88/info"
+touch -d '2 hours ago' "$bt_store/AA:BB:CC:DD:EE:FF/11:22:33:44:55:77/info" \
+      "$bt_store/AA:BB:CC:DD:EE:FF/11:22:33:44:55:88/info"
+cat > "$bt_store/bin/bluetoothctl" <<'BTCTL'
+#!/bin/sh
+exit 0
+BTCTL
+chmod +x "$bt_store/bin/bluetoothctl"
+PATH="$bt_store/bin:$PATH" RAPTOR_BT_STORE="$bt_store" bash "$bt_prune_tmp"
+test ! -e "$bt_store/AA:BB:CC:DD:EE:FF/11:22:33:44:55:77"
+test -e "$bt_store/AA:BB:CC:DD:EE:FF/11:22:33:44:55:66/info"
+test -e "$bt_store/AA:BB:CC:DD:EE:FF/11:22:33:44:55:88"
+rm -rf "$bt_store"
+
+# Headset audio: a card stuck on the phone profile is returned to A2DP while
+# media plays, and never while something is capturing from the mic.
+python3 - "$audio_tmp" <<'PY'
+import json
+import os
+import subprocess
+import sys
+import tempfile
+
+script = sys.argv[1]
+
+
+def card(profile="headset-head-unit", api="bluez5",
+         name="bluez_card.AA_BB_CC"):
+    return {
+        "id": 52,
+        "type": "PipeWire:Interface:Device",
+        "info": {
+            "props": {
+                "media.class": "Audio/Device",
+                "device.api": api,
+                "device.name": name,
+                "device.profile.name": profile,
+            },
+            "params": {"EnumProfile": [
+                {"index": 0, "name": "off"},
+                {"index": 1, "name": "a2dp-sink"},
+                {"index": 2, "name": "headset-head-unit"},
+            ]},
+        },
+    }
+
+
+playback = {"id": 40, "type": "PipeWire:Interface:Node",
+            "info": {"state": "running",
+                     "props": {"media.class": "Stream/Output/Audio"}}}
+capture = {"id": 41, "type": "PipeWire:Interface:Node",
+           "info": {"state": "running",
+                    "props": {"media.class": "Stream/Input/Audio"}}}
+
+
+def run(objects):
+    with tempfile.TemporaryDirectory() as directory:
+        dump = os.path.join(directory, "pw-dump")
+        calls = os.path.join(directory, "wpctl-calls")
+        with open(dump, "w", encoding="utf-8") as handle:
+            handle.write("#!/bin/sh\ncat <<'JSON'\n%s\nJSON\n" % json.dumps(objects))
+        os.chmod(dump, 0o755)
+        wpctl = os.path.join(directory, "wpctl")
+        with open(wpctl, "w", encoding="utf-8") as handle:
+            handle.write("#!/bin/sh\nprintf '%%s\\n' \"$*\" >> %s\n" % calls)
+        os.chmod(wpctl, 0o755)
+        environment = dict(os.environ, RAPTOR_PW_DUMP=dump, RAPTOR_WPCTL=wpctl)
+        result = subprocess.run([sys.executable, script], env=environment,
+                                capture_output=True, text=True, timeout=30)
+        assert result.returncode == 0, result.stderr
+        if not os.path.exists(calls):
+            return ""
+        with open(calls, encoding="utf-8") as handle:
+            return handle.read()
+
+
+assert run([playback, card()]) == "set-profile 52 1\n", run([playback, card()])
+assert run([playback, capture, card()]) == ""
+assert run([card()]) == ""
+assert run([playback, card(profile="a2dp-sink")]) == ""
+assert run([playback, card(api="alsa",
+                          name="alsa_card.pci-0000_00_1f.3")]) == ""
+# A bluez card that reports no device.api at all is still handled by name.
+assert run([playback, card(api="")]) == "set-profile 52 1\n"
+print("Bluetooth audio profile recovery tests passed.")
+PY
+
+rm -f "$wifi_tmp" "$bt_prune_tmp" "$audio_tmp"
+echo "Wi-Fi weak-link, Bluetooth duplicate and headset audio contracts passed."
