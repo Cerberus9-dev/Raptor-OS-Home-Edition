@@ -7,3 +7,6 @@ files/scripts/shroudly-raptor/**/target/
 # Binaries staged before the image build
 /files/staging/*
 !/files/staging/.gitkeep
+
+# Rust build output from repository-root checks
+/target/
