@@ -14,14 +14,37 @@ use url::Url;
 pub fn is_public_ip(ip: IpAddr) -> bool {
     match ip {
         IpAddr::V4(ip) => {
-            !(ip.is_loopback() || ip.is_private() || ip.is_link_local() || ip.is_unspecified())
+            if ip.is_loopback()
+                || ip.is_private()
+                || ip.is_link_local()
+                || ip.is_unspecified()
+                || ip.is_multicast()
+            {
+                return false;
+            }
+            let octets = ip.octets();
+            let cgnat = octets[0] == 100 && (64..=127).contains(&octets[1]);
+            let benchmark = octets[0] == 198 && (18..=19).contains(&octets[1]);
+            let ietf = octets[0] == 192 && octets[1] == 0 && octets[2] == 0;
+            let documentation = (octets[0] == 192 && octets[1] == 0 && octets[2] == 2)
+                || (octets[0] == 198 && octets[1] == 51 && octets[2] == 100)
+                || (octets[0] == 203 && octets[1] == 0 && octets[2] == 113);
+            !(cgnat || benchmark || ietf || documentation || octets[0] >= 240)
         }
         IpAddr::V6(ip) => {
-            !(ip.is_loopback()
+            if ip.is_loopback()
                 || ip.is_unspecified()
                 || ip.is_unique_local()
-                || ip.is_unicast_link_local())
-                && ip.to_ipv4_mapped().map_or(true, |ip| is_public_ip(IpAddr::V4(ip)))
+                || ip.is_unicast_link_local()
+                || ip.is_multicast()
+            {
+                return false;
+            }
+            if let Some(ip) = ip.to_ipv4_mapped() {
+                return is_public_ip(IpAddr::V4(ip));
+            }
+            let segments = ip.segments();
+            !(segments[0] == 0x2001 && segments[1] == 0x0db8)
         }
     }
 }
@@ -111,10 +134,21 @@ mod tests {
             "192.168.1.1",
             "169.254.1.1",
             "0.0.0.0",
+            "100.64.0.1",
+            "100.127.255.255",
+            "198.18.0.1",
+            "198.19.255.255",
+            "192.0.2.1",
+            "198.51.100.1",
+            "203.0.113.1",
+            "224.0.0.1",
+            "240.0.0.1",
             "::1",
             "::",
             "fd00::1",
             "fe80::1",
+            "2001:db8::1",
+            "ff02::1",
             "::ffff:127.0.0.1",
             "::ffff:10.0.0.1",
         ] {

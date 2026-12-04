@@ -472,7 +472,10 @@ fn download_podcast_audio(enclosure_url: &str) -> Result<tempfile::NamedTempFile
         .map(|value| value.to_ascii_lowercase())
         .unwrap_or_else(|| "mp3".into());
     if extension == "m3u8" {
-        return download_via_ytdlp_to_temp(enclosure_url, "podcast-audio-", ".m4a");
+        // yt-dlp performs its own DNS lookup, so it cannot use the shared
+        // public-address resolver. Feed input must not reach an external
+        // downloader that could resolve a public name to a private address.
+        return Err("Podcast HLS enclosures are not supported by the native player".into());
     }
     let suffix = format!(".{}", match extension.as_str() {
         "mp3" | "m4a" | "aac" | "ogg" | "opus" | "wav" | "flac" => extension,
@@ -2088,5 +2091,19 @@ mod tests {
                 "band {band} should lift {frequency} Hz"
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod podcast_hls_tests {
+    use super::*;
+
+    #[test]
+    fn podcast_hls_enclosures_are_not_sent_to_ytdlp() {
+        let message = match download_podcast_audio("https://cdn.example.com/episode.m3u8") {
+            Err(message) => message,
+            Ok(_) => panic!("an HLS podcast enclosure must be refused"),
+        };
+        assert!(message.contains("HLS"), "unexpected error: {message}");
     }
 }
