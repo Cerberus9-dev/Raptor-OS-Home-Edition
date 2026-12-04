@@ -39,6 +39,9 @@ pub struct Playlist {
     pub id: Uuid,
     pub name: String,
     pub description: Option<String>,
+    /// Optional user-supplied cover, stored as an absolute path to a copy in
+    /// Raptor Music's own data directory. `None` keeps the generated card.
+    pub artwork_path: Option<String>,
 }
 
 fn provider_source_kind(provider_id: &str) -> AudioSourceKind {
@@ -349,6 +352,22 @@ impl LibraryDatabase {
             tx.execute("INSERT INTO schema_migrations (version) VALUES (5)", [])?;
         }
 
+        if current_version < 6 {
+            // Playlist covers are optional and additive: a library created by
+            // an older release keeps its playlists and rows, and only gains
+            // the column. The image itself is copied into Raptor Music's data
+            // directory, never referenced from the user's original folder.
+            let has_artwork: i32 = tx.query_row(
+                "SELECT COUNT(*) FROM pragma_table_info('playlists') WHERE name='artwork_path'",
+                [],
+                |row| row.get(0),
+            )?;
+            if has_artwork == 0 {
+                tx.execute("ALTER TABLE playlists ADD COLUMN artwork_path TEXT", [])?;
+            }
+            tx.execute("INSERT INTO schema_migrations (version) VALUES (6)", [])?;
+        }
+
         tx.commit()?;
         Ok(())
     }
@@ -630,17 +649,46 @@ impl LibraryDatabase {
 
     pub fn get_playlists(&self) -> Result<Vec<Playlist>, LibraryError> {
         let mut stmt = self.conn.prepare(
-            "SELECT id, name, description FROM playlists ORDER BY created_at ASC, name COLLATE NOCASE ASC"
+            "SELECT id, name, description, artwork_path FROM playlists \
+             ORDER BY created_at ASC, name COLLATE NOCASE ASC"
         )?;
         let rows = stmt.query_map([], |row| {
-            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?, row.get::<_, Option<String>>(2)?))
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, Option<String>>(2)?,
+                row.get::<_, Option<String>>(3)?,
+            ))
         })?;
         let mut playlists = Vec::new();
         for row in rows {
-            let (id, name, description) = row?;
-            playlists.push(Playlist { id: Uuid::parse_str(&id)?, name, description });
+            let (id, name, description, artwork_path) = row?;
+            playlists.push(Playlist {
+                id: Uuid::parse_str(&id)?,
+                name,
+                description,
+                artwork_path,
+            });
         }
         Ok(playlists)
+    }
+
+    /// Store or clear a playlist's custom cover. Pass `None` to return to the
+    /// generated card without touching the playlist name, description or the
+    /// order and contents of its tracks.
+    pub fn set_playlist_artwork(
+        &self,
+        playlist_id: Uuid,
+        artwork_path: Option<&str>,
+    ) -> Result<(), LibraryError> {
+        let updated = self.conn.execute(
+            "UPDATE playlists SET artwork_path = ?1 WHERE id = ?2",
+            params![artwork_path, playlist_id.to_string()],
+        )?;
+        if updated == 0 {
+            return Err(LibraryError::Validation("Playlist not found".into()));
+        }
+        Ok(())
     }
 
     pub fn rename_playlist(&self, playlist_id: Uuid, name: &str) -> Result<(), LibraryError> {
@@ -898,6 +946,32 @@ mod migration_tests {
     }
 
     #[test]
+    fn playlist_covers_round_trip_without_touching_playlist_contents() {
+        let db = LibraryDatabase::new(":memory:").unwrap();
+        let playlist_id = db.create_playlist("Night drive", None).unwrap();
+
+        db.set_playlist_artwork(playlist_id, Some("/tmp/cover.png")).unwrap();
+        let playlists = db.get_playlists().unwrap();
+        assert_eq!(playlists.len(), 1);
+        assert_eq!(playlists[0].name, "Night drive");
+        assert_eq!(playlists[0].artwork_path.as_deref(), Some("/tmp/cover.png"));
+
+        // Clearing the cover keeps the playlist and its ordering untouched.
+        db.set_playlist_artwork(playlist_id, None).unwrap();
+        let playlists = db.get_playlists().unwrap();
+        assert_eq!(playlists[0].artwork_path, None);
+        assert_eq!(playlists[0].name, "Night drive");
+        assert_eq!(db.get_playlist_tracks(playlist_id).unwrap().len(), 0);
+    }
+
+    #[test]
+    fn playlist_cover_update_rejects_unknown_playlists() {
+        let db = LibraryDatabase::new(":memory:").unwrap();
+        let error = db.set_playlist_artwork(Uuid::new_v4(), Some("/tmp/cover.png")).unwrap_err();
+        assert!(error.to_string().contains("Playlist not found"));
+    }
+
+    #[test]
     fn fresh_database_applies_all_migrations_and_creates_track_indexes() {
         let db = LibraryDatabase::new(":memory:")
             .expect("a fresh in-memory library database should initialize");
@@ -907,7 +981,7 @@ mod migration_tests {
             [],
             |row| row.get(0),
         ).expect("migration version should be readable");
-        assert_eq!(version, 5, "fresh database should reach schema version 5");
+        assert_eq!(version, 6, "fresh database should reach schema version 6");
 
         let index_count: i64 = db.conn.query_row(
             "SELECT COUNT(*) FROM sqlite_master

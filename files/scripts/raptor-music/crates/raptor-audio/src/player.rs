@@ -9,7 +9,9 @@ use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering}
 use std::thread;
 use std::io::{Read, Write};
 use std::time::Duration;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+use std::collections::{HashMap, HashSet};
+use std::hash::{Hash, Hasher};
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use uuid::Uuid;
 
@@ -288,20 +290,23 @@ fn stream_temp_file(prefix: &str, suffix: &str) -> Result<tempfile::NamedTempFil
 }
 
 /// Downloads a direct media URL into the per-user stream cache. The URL
-/// must already have passed a host allowlist check in the caller; this
-/// only enforces the size cap and the temporary-file handling shared by
-/// every online source.
+/// must already have passed a host allowlist check in the caller; the
+/// public-HTTPS check and redirect policy below close the remaining
+/// private-address paths.
 fn download_direct_audio_url(
     url: &str,
     prefix: &str,
     suffix: &str,
 ) -> Result<tempfile::NamedTempFile, String> {
+    if !raptor_core::net::is_public_https_url(url, &[]) {
+        return Err("The audio stream URL is not a public HTTPS URL".into());
+    }
     const MAX_STREAM_BYTES: u64 = 256 * 1024 * 1024;
     let client = reqwest::blocking::Client::builder()
         .user_agent("RaptorMusic/0.2.17")
         .connect_timeout(Duration::from_secs(10))
         .timeout(Duration::from_secs(90))
-        .redirect(reqwest::redirect::Policy::limited(5))
+        .redirect(public_https_redirect_policy())
         .build()
         .map_err(|e| format!("Could not initialize online audio: {e}"))?;
     let response = client.get(url).send()
@@ -309,6 +314,15 @@ fn download_direct_audio_url(
         .map_err(|e| format!("The audio host could not provide this stream: {e}"))?;
     if response.content_length().is_some_and(|length| length > MAX_STREAM_BYTES) {
         return Err("This track is larger than Raptor Music's 256 MiB stream limit".into());
+    }
+    if let Some(content_type) = response.headers()
+        .get(reqwest::header::CONTENT_TYPE)
+        .and_then(|value| value.to_str().ok())
+    {
+        let content_type = content_type.to_ascii_lowercase();
+        if content_type.starts_with("text/html") || content_type.starts_with("application/xhtml") {
+            return Err("The audio host returned a web page instead of audio".into());
+        }
     }
     let mut temp = stream_temp_file(prefix, suffix)?;
     let mut limited = response.take(MAX_STREAM_BYTES + 1);
@@ -385,6 +399,309 @@ fn download_soundcloud_audio(permalink_url: &str) -> Result<tempfile::NamedTempF
     }
 }
 
+
+/// A Bandcamp page the local player is allowed to resolve. Public track
+/// pages are what search returns; the legacy embedded URL is accepted only
+/// so an already-saved row can still be retried through yt-dlp.
+fn is_bandcamp_track_url(value: &str) -> bool {
+    let Ok(url) = reqwest::Url::parse(value) else { return false; };
+    let Some(host) = url.host_str().map(str::to_ascii_lowercase) else { return false; };
+    url.scheme() == "https"
+        && url.username().is_empty()
+        && url.password().is_none()
+        && (host == "bandcamp.com" || host.ends_with(".bandcamp.com"))
+        && (url.path().starts_with("/track/")
+            || url.path().starts_with("/EmbeddedPlayer/track="))
+}
+
+/// Resolves a public Bandcamp track page through yt-dlp and buffers the
+/// audio in the local cache. Playback never opens a provider window.
+fn download_bandcamp_audio(page_url: &str) -> Result<tempfile::NamedTempFile, String> {
+    if !is_bandcamp_track_url(page_url) {
+        return Err("Bandcamp playback must start from a public bandcamp.com track page".into());
+    }
+    let direct = crate::adapters::ytdlp::best_audio_url(page_url)
+        .map_err(|error| format!("Bandcamp audio is unavailable: {error}"))?;
+    if !direct.contains(".m3u8") {
+        if crate::adapters::ytdlp::check_direct_audio_host(
+            &direct,
+            &["bcbits.com", "bandcamp.com"],
+        ).is_ok() {
+            if let Ok(file) = download_direct_audio_url(&direct, "bandcamp-audio-", ".mp3") {
+                return Ok(file);
+            }
+        }
+    }
+    // HLS or a rejected direct request: let yt-dlp fetch and remux the
+    // audio itself. The result stays in the local player either way.
+    download_via_ytdlp_to_temp(page_url, "bandcamp-audio-", ".m4a")
+}
+
+fn is_podcast_enclosure_url(value: &str) -> bool {
+    // A feed is untrusted input. The shared guard refuses loopback, private
+    // and link-local addresses, including bracketed IPv6 and mapped IPv4.
+    raptor_core::net::is_public_https_url(value, &[])
+}
+
+/// A redirect can point at loopback or a private service even when the first
+/// URL is safe, so every hop is checked before reqwest follows it.
+fn public_https_redirect_policy() -> reqwest::redirect::Policy {
+    reqwest::redirect::Policy::custom(|attempt| {
+        if attempt.previous().len() >= 5 {
+            return attempt.error("too many audio redirects");
+        }
+        if raptor_core::net::is_public_https_url(attempt.url().as_str(), &[]) {
+            attempt.follow()
+        } else {
+            attempt.error("the audio host redirected to an unsafe address")
+        }
+    })
+}
+
+/// Podcast episodes are ordinary podcast RSS enclosures. They are buffered
+/// through the same size-capped local path as the rest of the app; no podcast
+/// app or browser opens.
+fn download_podcast_audio(enclosure_url: &str) -> Result<tempfile::NamedTempFile, String> {
+    if !is_podcast_enclosure_url(enclosure_url) {
+        return Err("The podcast episode does not have a safe HTTPS audio enclosure".into());
+    }
+    let parsed = reqwest::Url::parse(enclosure_url)
+        .map_err(|_| "The podcast episode URL is invalid".to_string())?;
+    let extension = Path::new(parsed.path()).extension()
+        .and_then(|value| value.to_str())
+        .map(|value| value.to_ascii_lowercase())
+        .unwrap_or_else(|| "mp3".into());
+    if extension == "m3u8" {
+        return download_via_ytdlp_to_temp(enclosure_url, "podcast-audio-", ".m4a");
+    }
+    let suffix = format!(".{}", match extension.as_str() {
+        "mp3" | "m4a" | "aac" | "ogg" | "opus" | "wav" | "flac" => extension,
+        _ => "mp3".into(),
+    });
+    download_direct_audio_url(enclosure_url, "podcast-audio-", &suffix)
+}
+
+/// Download one remote track through the provider-specific resolver. Kept in
+/// one place so playback and prefetch cannot drift apart.
+fn download_remote_audio(source: &PlaybackSource) -> Result<tempfile::NamedTempFile, String> {
+    let PlaybackSource::RemoteStream { provider_id, provider_track_id } = source else {
+        return Err("This source is not an online stream".into());
+    };
+    match provider_id.as_str() {
+        "audius" => download_audius_track(provider_track_id),
+        "jamendo" => download_jamendo_track(provider_track_id),
+        "apple_music_preview" => download_apple_music_preview(provider_track_id),
+        "youtube" => download_youtube_audio(provider_track_id),
+        "soundcloud" => download_soundcloud_audio(provider_track_id),
+        "bandcamp" => download_bandcamp_audio(provider_track_id),
+        "podcast" => download_podcast_audio(provider_track_id),
+        _ => Err(format!("Unsupported online music provider: {provider_id}")),
+    }
+}
+
+/// One direct media URL that can be opened as a progressive HTTP stream.
+struct ProgressiveAudio {
+    url: String,
+    extension: &'static str,
+    allowed_hosts: &'static [&'static str],
+}
+
+fn progressive_audio_for(source: &PlaybackSource) -> Option<ProgressiveAudio> {
+    let PlaybackSource::RemoteStream { provider_id, provider_track_id } = source else {
+        return None;
+    };
+    let audio = match provider_id.as_str() {
+        "youtube" => {
+            let url = crate::adapters::YouTubeAdapter::direct_audio_url(provider_track_id).ok()?;
+            ProgressiveAudio {
+                url,
+                extension: "m4a",
+                allowed_hosts: &["googlevideo.com"],
+            }
+        }
+        "soundcloud" => {
+            let url = crate::adapters::SoundCloudAdapter::direct_audio_url(provider_track_id).ok()?;
+            if is_hls_url(&url) {
+                return None;
+            }
+            ProgressiveAudio {
+                url,
+                extension: "mp3",
+                allowed_hosts: &["sndcdn.com"],
+            }
+        }
+        "bandcamp" => {
+            if !is_bandcamp_track_url(provider_track_id) {
+                return None;
+            }
+            let url = crate::adapters::ytdlp::best_audio_url(provider_track_id).ok()?;
+            if is_hls_url(&url)
+                || crate::adapters::ytdlp::check_direct_audio_host(
+                    &url,
+                    &["bcbits.com", "bandcamp.com"],
+                )
+                .is_err()
+            {
+                return None;
+            }
+            ProgressiveAudio {
+                url,
+                extension: "m4a",
+                allowed_hosts: &["bcbits.com", "bandcamp.com"],
+            }
+        }
+        "audius" => {
+            if provider_track_id.is_empty()
+                || !provider_track_id
+                    .chars()
+                    .all(|ch| ch.is_ascii_alphanumeric() || ch == '-' || ch == '_')
+            {
+                return None;
+            }
+            ProgressiveAudio {
+                url: format!(
+                    "https://api.audius.co/v1/tracks/{provider_track_id}/stream?app_name=RaptorMusic"
+                ),
+                extension: "mp3",
+                allowed_hosts: &[],
+            }
+        }
+        "apple_music_preview" => {
+            if !is_apple_preview_url(provider_track_id) {
+                return None;
+            }
+            ProgressiveAudio {
+                url: provider_track_id.to_string(),
+                extension: "m4a",
+                allowed_hosts: &["audio-ssl.itunes.apple.com", "audio.itunes.apple.com"],
+            }
+        }
+        "podcast" => {
+            if !is_podcast_enclosure_url(provider_track_id) {
+                return None;
+            }
+            let parsed = reqwest::Url::parse(provider_track_id).ok()?;
+            let extension = Path::new(parsed.path())
+                .extension()
+                .and_then(|value| value.to_str())
+                .map(|value| value.to_ascii_lowercase());
+            if extension.as_deref() == Some("m3u8") {
+                return None;
+            }
+            let extension = match extension.as_deref() {
+                Some("m4a") => "m4a",
+                Some("aac") => "aac",
+                Some("ogg") => "ogg",
+                Some("opus") => "opus",
+                Some("wav") => "wav",
+                Some("flac") => "flac",
+                _ => "mp3",
+            };
+            ProgressiveAudio {
+                url: provider_track_id.to_string(),
+                extension,
+                allowed_hosts: &[],
+            }
+        }
+        _ => return None,
+    };
+    Some(audio)
+}
+
+fn is_hls_url(url: &str) -> bool {
+    url.to_ascii_lowercase().contains(".m3u8")
+}
+
+/// Stable identity for the on-disk prefetch cache. The public track id is
+/// enough to identify the audio even when a queue row is recreated.
+fn remote_source_key(source: &PlaybackSource) -> Option<String> {
+    match source {
+        PlaybackSource::RemoteStream { provider_id, provider_track_id } => {
+            Some(format!("{provider_id}\u{1f}{provider_track_id}"))
+        }
+        _ => None,
+    }
+}
+
+fn prefetch_cache_dir() -> PathBuf {
+    let cache_root = std::env::var_os("XDG_CACHE_HOME")
+        .map(PathBuf::from)
+        .or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".cache")))
+        .unwrap_or_else(std::env::temp_dir);
+    cache_root.join("raptor-music").join("prefetched")
+}
+
+const PREFETCH_SUFFIXES: [&str; 7] = [".mp3", ".m4a", ".aac", ".ogg", ".opus", ".wav", ".flac"];
+const MAX_PREFETCH_FILES: usize = 80;
+const MAX_PREFETCH_BYTES: u64 = 512 * 1024 * 1024;
+
+fn prefetch_hash(key: &str) -> String {
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    key.hash(&mut hasher);
+    format!("{:016x}", hasher.finish())
+}
+
+/// Find a completed download from this run or an earlier one. The cache is
+/// deterministic, so a song played yesterday skips the network today.
+fn cached_prefetch_path(key: &str) -> Option<PathBuf> {
+    let dir = prefetch_cache_dir();
+    let hash = prefetch_hash(key);
+    for suffix in PREFETCH_SUFFIXES {
+        let path = dir.join(format!("{hash}{suffix}"));
+        if path.is_file()
+            && std::fs::metadata(&path).map(|info| info.len() > 0).unwrap_or(false)
+        {
+            return Some(path);
+        }
+    }
+    None
+}
+
+/// Persist a completed background download. The maps key is the provider and
+/// track id; the filename is a short stable hash, so a repeated play is a
+/// local file open instead of another network round trip.
+fn persist_prefetched(
+    file: tempfile::NamedTempFile,
+    key: &str,
+    suffix: &str,
+) -> Option<PathBuf> {
+    let dir = prefetch_cache_dir();
+    std::fs::create_dir_all(&dir).ok()?;
+    let path = dir.join(format!("{}{suffix}", prefetch_hash(key)));
+    if path.is_file() && std::fs::metadata(&path).map(|info| info.len() > 0).unwrap_or(false) {
+        return Some(path);
+    }
+    file.persist(&path).ok()?;
+    // Keep the cache bounded by both count and bytes. A few dozen tracks
+    // cover the next queue transitions; the size limit stops long radio
+    // sessions or long DJ sets from filling the disk.
+    if let Ok(entries) = std::fs::read_dir(&dir) {
+        let mut files = entries.filter_map(|entry| entry.ok())
+            .map(|entry| entry.path())
+            .filter(|path| path.is_file())
+            .filter_map(|path| {
+                let size = std::fs::metadata(&path).ok()?.len();
+                let modified = std::fs::metadata(&path).and_then(|info| info.modified()).ok();
+                Some((path, size, modified))
+            })
+            .collect::<Vec<_>>();
+        files.sort_by_key(|(_, _, modified)| *modified);
+        let mut total = files.iter().map(|(_, size, _)| *size).sum::<u64>();
+        let mut count = files.len();
+        for (old, size, _) in &files {
+            if count <= MAX_PREFETCH_FILES && total <= MAX_PREFETCH_BYTES {
+                break;
+            }
+            if old == &path {
+                continue;
+            }
+            let _ = std::fs::remove_file(old);
+            total = total.saturating_sub(*size);
+            count = count.saturating_sub(1);
+        }
+    }
+    Some(path)
+}
 
 fn is_jamendo_stream_url(value: &str) -> bool {
     let Ok(url) = reqwest::Url::parse(value) else { return false; };
@@ -530,6 +847,8 @@ pub struct AudioPlayer {
     tone_bass: Arc<AtomicU32>,
     tone_mid: Arc<AtomicU32>,
     tone_treble: Arc<AtomicU32>,
+    prefetch_cache: Arc<Mutex<HashMap<String, PathBuf>>>,
+    prefetch_inflight: Arc<Mutex<HashSet<String>>>,
 }
 
 /// Apply gain and stereo balance to interleaved samples. A negative balance
@@ -566,6 +885,8 @@ impl AudioPlayer {
         let tone_bass = Arc::new(AtomicU32::new(0.0f32.to_bits()));
         let tone_mid = Arc::new(AtomicU32::new(0.0f32.to_bits()));
         let tone_treble = Arc::new(AtomicU32::new(0.0f32.to_bits()));
+        let prefetch_cache: Arc<Mutex<HashMap<String, PathBuf>>> = Arc::new(Mutex::new(HashMap::new()));
+        let prefetch_inflight: Arc<Mutex<HashSet<String>>> = Arc::new(Mutex::new(HashSet::new()));
 
         let state_clone = Arc::clone(&state);
         let pos_clone = Arc::clone(&position_secs);
@@ -575,17 +896,19 @@ impl AudioPlayer {
         let bass_clone = Arc::clone(&tone_bass);
         let mid_clone = Arc::clone(&tone_mid);
         let treble_clone = Arc::clone(&tone_treble);
+        let prefetch_cache_clone = Arc::clone(&prefetch_cache);
 
         thread::spawn(move || {
             Self::audio_worker_loop(
                 command_rx, event_tx, state_clone, pos_clone, duration_clone,
                 volume_clone, balance_clone, bass_clone, mid_clone, treble_clone,
+                prefetch_cache_clone,
             );
         });
 
         Self {
             command_tx, event_rx, state, position_secs, duration_secs, volume, balance,
-            tone_bass, tone_mid, tone_treble,
+            tone_bass, tone_mid, tone_treble, prefetch_cache, prefetch_inflight,
         }
     }
 
@@ -619,6 +942,45 @@ impl AudioPlayer {
             _ => return,
         };
         target.store(gain_db.to_bits(), Ordering::Relaxed);
+    }
+
+    /// Warm the next queue track while the current one is still playing.
+    /// Completed music downloads live in a small on-disk cache, so the next
+    /// transition is a local file open instead of a network download. Podcast
+    /// episodes are deliberately left out: they are often far larger than a
+    /// song, and a background download could compete with the current episode.
+    pub fn prefetch(&self, source: PlaybackSource) {
+        let Some(key) = remote_source_key(&source) else { return };
+        if key.starts_with("podcast\u{1f}") {
+            return;
+        }
+        if self.prefetch_cache.lock().unwrap().contains_key(&key) {
+            return;
+        }
+        if let Some(path) = cached_prefetch_path(&key) {
+            self.prefetch_cache.lock().unwrap().insert(key, path);
+            return;
+        }
+        {
+            let mut inflight = self.prefetch_inflight.lock().unwrap();
+            if !inflight.insert(key.clone()) {
+                return;
+            }
+        }
+        let cache = Arc::clone(&self.prefetch_cache);
+        let inflight = Arc::clone(&self.prefetch_inflight);
+        thread::spawn(move || {
+            if let Ok(file) = download_remote_audio(&source) {
+                let suffix = file.path().extension()
+                    .and_then(|value| value.to_str())
+                    .map(|value| format!(".{value}"))
+                    .unwrap_or_else(|| ".mp3".into());
+                if let Some(path) = persist_prefetched(file, &key, &suffix) {
+                    cache.lock().unwrap().insert(key.clone(), path);
+                }
+            }
+            inflight.lock().unwrap().remove(&key);
+        });
     }
 
     pub fn play(&self, source: PlaybackSource, track_id: Uuid, queue_entry_id: Uuid, session_token: Uuid) -> Result<(), String> {
@@ -677,17 +1039,20 @@ impl AudioPlayer {
         tone_bass: Arc<AtomicU32>,
         tone_mid: Arc<AtomicU32>,
         tone_treble: Arc<AtomicU32>,
+        prefetch_cache: Arc<Mutex<HashMap<String, PathBuf>>>,
     ) {
         let host = cpal::default_host();
         let is_paused_shared = Arc::new(AtomicBool::new(false));
         let mut active_session_token: Option<Uuid> = None;
         let mut preserve_paused = false;
         let mut remote_audio_file: Option<tempfile::NamedTempFile> = None;
+        let mut force_full_buffer = false;
 
         while let Ok(cmd) = rx.recv() {
             let (mut active_source, mut active_track_id, mut active_queue_entry_id, mut session_token, mut start_offset_secs) = match cmd {
                 PlayerCommand::Play { source, track_id, queue_entry_id, session_token } => {
                     remote_audio_file = None;
+                    force_full_buffer = false;
                     active_session_token = Some(session_token);
                     is_paused_shared.store(false, Ordering::Release);
                     preserve_paused = false;
@@ -745,17 +1110,38 @@ impl AudioPlayer {
                     }
                 };
 
-                let path_result: Result<PathBuf, String> = match &active_source {
-                    PlaybackSource::LocalFile { path } => {
-                        remote_audio_file = None;
-                        Ok(path.clone())
+                // A queue transition usually starts from a file warmed by
+                // `prefetch`, so it opens immediately instead of downloading
+                // the same audio a second time.
+                let prefetched_path = remote_source_key(&active_source)
+                    .and_then(|key| {
+                        prefetch_cache.lock().unwrap().get(&key).cloned()
+                            .or_else(|| cached_prefetch_path(&key))
+                    })
+                    .filter(|path| path.is_file()
+                        && std::fs::metadata(path).map(|info| info.len() > 0).unwrap_or(false));
+                let mut using_stream = false;
+                let mut decoder: Option<AudioDecoder> = None;
+
+                // A warmed file is always the fastest path. If the cache entry
+                // is stale or corrupt, remove it and fetch the track again
+                // rather than failing playback on a bad local file.
+                if let Some(path) = prefetched_path {
+                    remote_audio_file = None;
+                    match AudioDecoder::new(&path) {
+                        Ok(dec) => decoder = Some(dec),
+                        Err(_) => {
+                            let _ = std::fs::remove_file(&path);
+                        }
                     }
-                    PlaybackSource::RemoteStream { provider_id, provider_track_id }
-                        if provider_id == "audius" =>
-                    {
-                        if remote_audio_file.is_none() {
-                            match download_audius_track(provider_track_id) {
-                                Ok(file) => remote_audio_file = Some(file),
+                }
+
+                if decoder.is_none() {
+                    match &active_source {
+                        PlaybackSource::LocalFile { path } => {
+                            remote_audio_file = None;
+                            match AudioDecoder::new(path) {
+                                Ok(dec) => decoder = Some(dec),
                                 Err(error) => {
                                     *state.lock().unwrap() = PlayerState::Error;
                                     let _ = event_tx.send(PlayerEvent::PlaybackFailed {
@@ -769,121 +1155,96 @@ impl AudioPlayer {
                                 }
                             }
                         }
-                        remote_audio_file
-                            .as_ref()
-                            .map(|file| file.path().to_path_buf())
-                            .ok_or_else(|| "Online audio buffer was not created".to_string())
-                    }
-                    PlaybackSource::RemoteStream { provider_id, provider_track_id }
-                        if provider_id == "jamendo" =>
-                    {
-                        if remote_audio_file.is_none() {
-                            match download_jamendo_track(provider_track_id) {
-                                Ok(file) => remote_audio_file = Some(file),
-                                Err(error) => {
+                        PlaybackSource::RemoteStream { .. } => {
+                            // First try a range stream so the decoder can start
+                            // after a one-byte probe instead of a complete
+                            // download. Any probe or read failure falls back
+                            // to the complete file below.
+                            if !force_full_buffer {
+                                if let Some(audio) = progressive_audio_for(&active_source) {
+                                    match AudioDecoder::new_http_stream(
+                                        &audio.url,
+                                        audio.extension,
+                                        audio.allowed_hosts,
+                                    ) {
+                                        Ok(dec) => {
+                                            using_stream = true;
+                                            decoder = Some(dec);
+                                        }
+                                        Err(_) => {
+                                            // The full download path has its own
+                                            // yt-dlp retry and security checks.
+                                        }
+                                    }
+                                }
+                            }
+
+                            if decoder.is_none() {
+                                if remote_audio_file.is_none() {
+                                    match download_remote_audio(&active_source) {
+                                        Ok(file) => remote_audio_file = Some(file),
+                                        Err(error) => {
+                                            *state.lock().unwrap() = PlayerState::Error;
+                                            let _ = event_tx.send(PlayerEvent::PlaybackFailed {
+                                                session_token,
+                                                error_message: error,
+                                            });
+                                            let _ = event_tx.send(PlayerEvent::SessionTerminated { session_token });
+                                            active_session_token = None;
+                                            remote_audio_file = None;
+                                            break 'play_session;
+                                        }
+                                    }
+                                }
+                                let Some(file) = remote_audio_file.as_ref() else {
                                     *state.lock().unwrap() = PlayerState::Error;
                                     let _ = event_tx.send(PlayerEvent::PlaybackFailed {
                                         session_token,
-                                        error_message: error,
+                                        error_message: "Online audio buffer was not created".into(),
                                     });
                                     let _ = event_tx.send(PlayerEvent::SessionTerminated { session_token });
                                     active_session_token = None;
                                     remote_audio_file = None;
                                     break 'play_session;
+                                };
+                                let path = file.path().to_path_buf();
+                                match AudioDecoder::new(&path) {
+                                    Ok(dec) => decoder = Some(dec),
+                                    Err(error) => {
+                                        *state.lock().unwrap() = PlayerState::Error;
+                                        let _ = event_tx.send(PlayerEvent::PlaybackFailed {
+                                            session_token,
+                                            error_message: error,
+                                        });
+                                        let _ = event_tx.send(PlayerEvent::SessionTerminated { session_token });
+                                        active_session_token = None;
+                                        remote_audio_file = None;
+                                        break 'play_session;
+                                    }
                                 }
                             }
                         }
-                        remote_audio_file
-                            .as_ref()
-                            .map(|file| file.path().to_path_buf())
-                            .ok_or_else(|| "Jamendo stream buffer was not created".to_string())
-                    }
-                    PlaybackSource::RemoteStream { provider_id, provider_track_id }
-                        if provider_id == "apple_music_preview" =>
-                    {
-                        if remote_audio_file.is_none() {
-                            match download_apple_music_preview(provider_track_id) {
-                                Ok(file) => remote_audio_file = Some(file),
-                                Err(error) => {
-                                    *state.lock().unwrap() = PlayerState::Error;
-                                    let _ = event_tx.send(PlayerEvent::PlaybackFailed {
-                                        session_token,
-                                        error_message: error,
-                                    });
-                                    let _ = event_tx.send(PlayerEvent::SessionTerminated { session_token });
-                                    active_session_token = None;
-                                    remote_audio_file = None;
-                                    break 'play_session;
-                                }
-                            }
+                        PlaybackSource::Unknown { raw_type } => {
+                            *state.lock().unwrap() = PlayerState::Error;
+                            let _ = event_tx.send(PlayerEvent::PlaybackFailed {
+                                session_token,
+                                error_message: format!("Unsupported playback source: {raw_type}"),
+                            });
+                            let _ = event_tx.send(PlayerEvent::SessionTerminated { session_token });
+                            active_session_token = None;
+                            remote_audio_file = None;
+                            break 'play_session;
                         }
-                        remote_audio_file
-                            .as_ref()
-                            .map(|file| file.path().to_path_buf())
-                            .ok_or_else(|| "Apple Music preview buffer was not created".to_string())
                     }
-                    PlaybackSource::RemoteStream { provider_id, provider_track_id }
-                        if provider_id == "youtube" =>
-                    {
-                        if remote_audio_file.is_none() {
-                            match download_youtube_audio(provider_track_id) {
-                                Ok(file) => remote_audio_file = Some(file),
-                                Err(error) => {
-                                    *state.lock().unwrap() = PlayerState::Error;
-                                    let _ = event_tx.send(PlayerEvent::PlaybackFailed {
-                                        session_token,
-                                        error_message: error,
-                                    });
-                                    let _ = event_tx.send(PlayerEvent::SessionTerminated { session_token });
-                                    active_session_token = None;
-                                    remote_audio_file = None;
-                                    break 'play_session;
-                                }
-                            }
-                        }
-                        remote_audio_file
-                            .as_ref()
-                            .map(|file| file.path().to_path_buf())
-                            .ok_or_else(|| "YouTube audio buffer was not created".to_string())
-                    }
-                    PlaybackSource::RemoteStream { provider_id, provider_track_id }
-                        if provider_id == "soundcloud" =>
-                    {
-                        if remote_audio_file.is_none() {
-                            match download_soundcloud_audio(provider_track_id) {
-                                Ok(file) => remote_audio_file = Some(file),
-                                Err(error) => {
-                                    *state.lock().unwrap() = PlayerState::Error;
-                                    let _ = event_tx.send(PlayerEvent::PlaybackFailed {
-                                        session_token,
-                                        error_message: error,
-                                    });
-                                    let _ = event_tx.send(PlayerEvent::SessionTerminated { session_token });
-                                    active_session_token = None;
-                                    remote_audio_file = None;
-                                    break 'play_session;
-                                }
-                            }
-                        }
-                        remote_audio_file
-                            .as_ref()
-                            .map(|file| file.path().to_path_buf())
-                            .ok_or_else(|| "SoundCloud audio buffer was not created".to_string())
-                    }
-                    PlaybackSource::RemoteStream { provider_id, .. } => {
-                        Err(format!("Unsupported online music provider: {provider_id}"))
-                    }
-                    PlaybackSource::Unknown { raw_type } => {
-                        Err(format!("Unsupported playback source: {raw_type}"))
-                    }
-                };
-                let path = match path_result {
-                    Ok(path) => path,
-                    Err(error) => {
+                }
+
+                let mut decoder = match decoder {
+                    Some(decoder) => decoder,
+                    None => {
                         *state.lock().unwrap() = PlayerState::Error;
                         let _ = event_tx.send(PlayerEvent::PlaybackFailed {
                             session_token,
-                            error_message: error,
+                            error_message: "No playable audio was prepared".into(),
                         });
                         let _ = event_tx.send(PlayerEvent::SessionTerminated { session_token });
                         active_session_token = None;
@@ -892,19 +1253,50 @@ impl AudioPlayer {
                     }
                 };
 
-                let mut decoder = match AudioDecoder::new(&path) {
-                    Ok(dec) => dec,
-                    Err(e) => {
-                        *state.lock().unwrap() = PlayerState::Error;
-                        let _ = event_tx.send(PlayerEvent::PlaybackFailed { session_token, error_message: e });
-                        let _ = event_tx.send(PlayerEvent::SessionTerminated { session_token });
-                        active_session_token = None;
-                        remote_audio_file = None;
-                        break 'play_session;
-                    }
-                };
-
                 *duration_secs.lock().unwrap() = decoder.duration_secs();
+
+                // Seek every decoder, not only the progressive stream. A
+                // local file or a completed remote download still has to
+                // open at the requested position; otherwise the player
+                // reports the target but decodes from byte zero. Without
+                // this, seeking into a long podcast would also decode the
+                // whole prefix before resuming audio.
+                let mut effective_start = 0.0;
+                if start_offset_secs > 0.5 {
+                    match decoder.seek_to_secs(start_offset_secs) {
+                        Ok(actual) => effective_start = actual,
+                        Err(error) if error.contains("no seek index") => {
+                            // The demuxer has no index and never moved from
+                            // the start; decode and discard the prefix.
+                            effective_start = 0.0;
+                        }
+                        Err(_) => {
+                            // A failed seek can leave the demuxer at an
+                            // unknown position. Rewind to the start and skip
+                            // decoded frames; a stream that cannot rewind is
+                            // retried through the complete-download path.
+                            match decoder.seek_to_secs(0.0) {
+                                Ok(actual) => effective_start = actual,
+                                Err(_) if using_stream => {
+                                    force_full_buffer = true;
+                                    *state.lock().unwrap() = PlayerState::Loading;
+                                    continue 'play_session;
+                                }
+                                Err(error) => {
+                                    *state.lock().unwrap() = PlayerState::Error;
+                                    let _ = event_tx.send(PlayerEvent::PlaybackFailed {
+                                        session_token,
+                                        error_message: format!("Could not seek in this audio: {error}"),
+                                    });
+                                    let _ = event_tx.send(PlayerEvent::SessionTerminated { session_token });
+                                    active_session_token = None;
+                                    remote_audio_file = None;
+                                    break 'play_session;
+                                }
+                            }
+                        }
+                    }
+                }
 
                 let config = match device.default_output_config() {
                     Ok(c) => c,
@@ -923,7 +1315,8 @@ impl AudioPlayer {
                 let decoder_sample_rate = decoder.sample_rate();
                 let decoder_channels = decoder.channels();
                 let mut frames_to_skip =
-                    (start_offset_secs.max(0.0) * decoder_sample_rate as f64).round() as u64;
+                    ((start_offset_secs - effective_start).max(0.0) * decoder_sample_rate as f64)
+                        .round() as u64;
 
                 let mut resampler = match LinearResampler::new(decoder_channels, decoder_sample_rate, target_sample_rate) {
                     Ok(r) => r,
@@ -1080,14 +1473,11 @@ impl AudioPlayer {
                     }
                 };
 
-                if stream.play().is_err() {
-                    *state.lock().unwrap() = PlayerState::Error;
-                    let _ = event_tx.send(PlayerEvent::PlaybackFailed { session_token, error_message: "Failed to start audio stream".into() });
-                    let _ = event_tx.send(PlayerEvent::SessionTerminated { session_token });
-                    active_session_token = None;
-                    remote_audio_file = None;
-                    break 'play_session;
-                }
+                // The output device stays stopped until the first decoded
+                // chunk is in the ring. This avoids the initial underrun that
+                // otherwise plays silence while the first range response
+                // arrives, without adding a hard-coded startup delay.
+                let mut output_started = false;
 
                 if preserve_paused {
                     *state.lock().unwrap() = PlayerState::Paused;
@@ -1146,6 +1536,7 @@ impl AudioPlayer {
                             drop(stream);
                             let _ = event_tx.send(PlayerEvent::SessionTerminated { session_token });
                             remote_audio_file = None;
+                            force_full_buffer = false;
                             active_source = source;
                             active_track_id = track_id;
                             active_queue_entry_id = queue_entry_id;
@@ -1270,6 +1661,7 @@ impl AudioPlayer {
                                                 drop(stream);
                                                 let _ = event_tx.send(PlayerEvent::SessionTerminated { session_token });
                                                 remote_audio_file = None;
+                                                force_full_buffer = false;
                                                 active_source = source;
                                                 active_track_id = track_id;
                                                 active_queue_entry_id = queue_entry_id;
@@ -1298,6 +1690,20 @@ impl AudioPlayer {
                                     } else {
                                         thread::sleep(std::time::Duration::from_millis(2));
                                     }
+                                }
+                                if !output_started {
+                                    if let Err(error) = stream.play() {
+                                        *state.lock().unwrap() = PlayerState::Error;
+                                        let _ = event_tx.send(PlayerEvent::PlaybackFailed {
+                                            session_token,
+                                            error_message: error.to_string(),
+                                        });
+                                        let _ = event_tx.send(PlayerEvent::SessionTerminated { session_token });
+                                        active_session_token = None;
+                                        remote_audio_file = None;
+                                        break 'play_session;
+                                    }
+                                    output_started = true;
                                 }
                             }
                             Ok(None) => {
@@ -1346,6 +1752,7 @@ impl AudioPlayer {
                                                         drop(stream);
                                                         let _ = event_tx.send(PlayerEvent::SessionTerminated { session_token });
                                                         remote_audio_file = None;
+                                                        force_full_buffer = false;
                                                         active_source = source;
                                                         active_track_id = track_id;
                                                         active_queue_entry_id = queue_entry_id;
@@ -1364,8 +1771,26 @@ impl AudioPlayer {
                                                             continue 'play_session;
                                                         }
                                                     }
+                                                    PlayerCommand::Pause { session_token: cmd_token } => {
+                                                        if cmd_token == session_token {
+                                                            is_paused_shared.store(true, Ordering::Release);
+                                                            *state.lock().unwrap() = PlayerState::Paused;
+                                                            let _ = event_tx.send(PlayerEvent::Paused { session_token });
+                                                        }
+                                                    }
+                                                    PlayerCommand::Resume { session_token: cmd_token } => {
+                                                        if cmd_token == session_token {
+                                                            is_paused_shared.store(false, Ordering::Release);
+                                                            *state.lock().unwrap() = PlayerState::Playing;
+                                                            let _ = event_tx.send(PlayerEvent::Resumed { session_token });
+                                                        }
+                                                    }
                                                     _ => {}
                                                 }
+                                            }
+                                            if is_paused_shared.load(Ordering::Acquire) {
+                                                thread::sleep(Duration::from_millis(50));
+                                                continue;
                                             }
                                             let n = push_frames(&mut producer, &final_flush_chunk[pushed..], target_channels);
                                             if n > 0 {
@@ -1374,6 +1799,20 @@ impl AudioPlayer {
                                             } else {
                                                 thread::sleep(std::time::Duration::from_millis(2));
                                             }
+                                        }
+                                        if !output_started {
+                                            if let Err(error) = stream.play() {
+                                                *state.lock().unwrap() = PlayerState::Error;
+                                                let _ = event_tx.send(PlayerEvent::PlaybackFailed {
+                                                    session_token,
+                                                    error_message: error.to_string(),
+                                                });
+                                                let _ = event_tx.send(PlayerEvent::SessionTerminated { session_token });
+                                                active_session_token = None;
+                                                remote_audio_file = None;
+                                                break 'play_session;
+                                            }
+                                            output_started = true;
                                         }
                                     }
                                     Err(e) => {
@@ -1388,10 +1827,22 @@ impl AudioPlayer {
                                 }
                                 eof_reached = true;
                             }
-                            Err(e) => {
+                            Err(error) => {
                                 drop(stream);
+                                if using_stream {
+                                    // A progressive read failed mid-track:
+                                    // remember where the listener was, then
+                                    // retry from the complete file. The flag
+                                    // prevents another stream attempt and a
+                                    // second failure uses the normal error path.
+                                    force_full_buffer = true;
+                                    start_offset_secs =
+                                        *position_secs.lock().unwrap() as f64;
+                                    *state.lock().unwrap() = PlayerState::Loading;
+                                    continue 'play_session;
+                                }
                                 *state.lock().unwrap() = PlayerState::Error;
-                                let _ = event_tx.send(PlayerEvent::PlaybackFailed { session_token, error_message: e });
+                                let _ = event_tx.send(PlayerEvent::PlaybackFailed { session_token, error_message: error });
                                 let _ = event_tx.send(PlayerEvent::SessionTerminated { session_token });
                                 active_session_token = None;
                                 remote_audio_file = None;
@@ -1425,6 +1876,7 @@ impl AudioPlayer {
                                     drop(stream);
                                     let _ = event_tx.send(PlayerEvent::SessionTerminated { session_token });
                                     remote_audio_file = None;
+                                    force_full_buffer = false;
                                     active_source = source;
                                     active_track_id = track_id;
                                     active_queue_entry_id = queue_entry_id;
