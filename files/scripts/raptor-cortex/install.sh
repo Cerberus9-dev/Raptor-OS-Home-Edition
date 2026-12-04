@@ -263,6 +263,23 @@ _reclaim_user_slice() {
 # rewrite a user's power-management configuration or disable their sleep policy.
 
 case "$ACTION" in
+    load-fan-modules)
+        # Read-only sensor drivers. They bind to the Super I/O chip or the
+        # embedded controller and expose fan tachometers/PWM inputs; this
+        # never writes a fan speed or a curve.
+        loaded=0
+        for module in nct6775 nct6683 it87 asus_ec_sensors dell_smm_hwmon; do
+            if /usr/sbin/modprobe "$module" >/dev/null 2>&1 || \
+               /sbin/modprobe "$module" >/dev/null 2>&1; then
+                loaded=1
+            fi
+        done
+        # Report failure instead of claiming success when none of the drivers
+        # can bind. The boot-only acpi_enforce_resources=lax argument still
+        # requires a reboot on boards that need it.
+        [ "$loaded" -eq 1 ] || exit 3
+        exit 0
+        ;;
     # ── RAM optimization flags ─────────────────────────────────────────────
     0|1|2|3|4|5|6|7|8)
         DO_CACHE="${1:-0}";  DO_COMPACT="${2:-0}"; DO_ZRAM="${3:-0}"
@@ -570,7 +587,7 @@ case "$ACTION" in
         ;;
 
     *)
-        echo "Usage: cortex-helper [CACHE COMPACT ZRAM OOM DEEP SWAP THP CPU] | set-mode <power_saving|balanced|performance> | trim-background | restore-background"
+        echo "Usage: cortex-helper [CACHE COMPACT ZRAM OOM DEEP SWAP THP CPU] | set-mode <power_saving|balanced|performance> | trim-background | restore-background | load-fan-modules"
         exit 1
         ;;
 esac
@@ -2290,6 +2307,8 @@ class RaptorCortexWindow(Adw.ApplicationWindow):
         self.set_title("Raptor Cortex")
         self.set_default_size(1040, 760)
         self._running = False
+        self._destroyed = False
+        self.connect("close-request", self._on_close_request)
         self._suspended_now = []
         self._cortex_patterns = load_cortex_config()
         # Read the persisted mode and persistent settings
@@ -2311,6 +2330,12 @@ class RaptorCortexWindow(Adw.ApplicationWindow):
         GLib.timeout_add_seconds(15, self._refresh_stats)
         # First reading happens after the window is on screen (on a worker thread).
         GLib.idle_add(lambda: (self._refresh_stats(), False)[1])
+
+    def _on_close_request(self, *_args):
+        # Workers finish after the window is gone; their idle callbacks must
+        # not touch destroyed GTK widgets.
+        self._destroyed = True
+        return False
 
     def _build_ui(self):
         root = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
@@ -2510,6 +2535,17 @@ class RaptorCortexWindow(Adw.ApplicationWindow):
         fan_refresh_btn.connect("clicked", lambda _b: self._refresh_fans())
         self.fan_refresh_row.add_suffix(fan_refresh_btn)
         self.fan_group.add(self.fan_refresh_row)
+
+        self.fan_load_row = Adw.ActionRow(title="Fan sensors are not visible")
+        self.fan_load_row.set_subtitle(
+            "Try loading the motherboard sensor drivers now; no fan setting is changed")
+        fan_load_btn = Gtk.Button(label="Load sensors")
+        fan_load_btn.add_css_class("flat")
+        fan_load_btn.set_valign(Gtk.Align.CENTER)
+        fan_load_btn.connect("clicked", lambda _b: self._load_fan_modules())
+        self.fan_load_row.add_suffix(fan_load_btn)
+        self.fan_group.add(self.fan_load_row)
+        self.fan_load_row.set_visible(False)
         content.append(self.fan_group)
 
         self.gpu_temp_row = Adw.ActionRow(title="GPU Temperature")
@@ -3584,6 +3620,28 @@ class RaptorCortexWindow(Adw.ApplicationWindow):
         self._refresh_stats()
         return False
 
+    def _load_fan_modules(self):
+        """Ask the privileged helper to bind the read-only sensor drivers."""
+        self.fan_load_row.set_subtitle("Loading sensor drivers…")
+
+        def work():
+            result = run_cortex_helper("load-fan-modules", timeout=20)
+            GLib.idle_add(self._on_fan_modules_loaded, result.returncode)
+
+        threading.Thread(target=work, daemon=True).start()
+
+    def _on_fan_modules_loaded(self, returncode):
+        if self._destroyed:
+            return
+        if returncode == 0:
+            self.fan_load_row.set_subtitle(
+                "Sensor drivers loaded. Reading fans again; a second Refresh may be needed.")
+        else:
+            self.fan_load_row.set_subtitle(
+                "No sensor driver could be loaded. Some boards only expose fans after a reboot with acpi_enforce_resources=lax.")
+        self._refresh_fans()
+        return False
+
     def _render_fan_rows(self, fans, diag):
         """Show one row per fan reading, with its source and unit.
 
@@ -3637,6 +3695,8 @@ class RaptorCortexWindow(Adw.ApplicationWindow):
         else:
             self.fan_summary_label.set_text("No readable fan sensor")
             self.fan_detail_label.set_text(describe_fan_absence(diag))
+        if hasattr(self, "fan_load_row"):
+            self.fan_load_row.set_visible(not fans)
 
     def _refresh_glance_labels(self):
         """Compose the compact overview rows from the latest worker results."""
