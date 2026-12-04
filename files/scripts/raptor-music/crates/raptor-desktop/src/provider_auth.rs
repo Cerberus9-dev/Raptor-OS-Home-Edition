@@ -165,8 +165,7 @@ fn client_id_for(provider: OAuthProvider, client_env: &'static str) -> Result<St
 
 /// Resolves the OAuth redirect URI for a provider. An explicit override or
 /// a configured URI wins; Spotify otherwise uses a loopback address on a
-/// free local port, which the local callback listener binds before the
-/// browser opens.
+/// free local port.
 fn redirect_uri_for(
     provider: OAuthProvider,
     redirect_env: &'static str,

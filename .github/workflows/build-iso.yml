@@ -16,7 +16,7 @@ jobs:
   build-iso:
     name: Build Raptor OS ISO (${{ matrix.label }})
     runs-on: ubuntu-latest
-    timeout-minutes: 240
+    timeout-minutes: 60
     strategy:
       fail-fast: false
       matrix:
@@ -48,16 +48,6 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v7
 
-      - name: Free runner disk space
-        run: |
-          echo "Disk space before cleanup:"
-          df -h
-          sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/lib/android /opt/pipx
-          docker system prune -af --volumes
-          mkdir -p output
-          echo "Disk space after cleanup:"
-          df -h
-
       - name: Install Cosign
         uses: sigstore/cosign-installer@v3
 
@@ -74,6 +64,7 @@ jobs:
           IMAGE_REF: ghcr.io/cerberus9-dev/${{ matrix.image }}:latest
         run: |
           set -euo pipefail
+          mkdir -p output
           # cosign v2 prints JSON by default; cosign v3 prints text. Ask for
           # JSON explicitly, then accept either the array cosign v2 returns or
           # the single object some versions emit, so an upgrade cannot silently
@@ -89,6 +80,19 @@ jobs:
             cat "verified-signatures-$VARIANT.json"
             exit 1
           fi
+
+          # Anaconda pulls this image without a registry login. Prove that an
+          # anonymous pull works before spending time on an ISO nobody can use.
+          TOKEN="$(curl -fsS "https://ghcr.io/token?service=ghcr.io&scope=repository:cerberus9-dev/${IMAGE}:pull" | jq -er .token)"
+          STATUS="$(curl -s -o /dev/null -w '%{http_code}' \
+            -H "Authorization: Bearer $TOKEN" \
+            -H 'Accept: application/vnd.oci.image.index.v1+json, application/vnd.docker.distribution.manifest.list.v2+json, application/vnd.oci.image.manifest.v1+json' \
+            "https://ghcr.io/v2/cerberus9-dev/${IMAGE}/manifests/latest")"
+          if [[ "$STATUS" != "200" ]]; then
+            echo "::error::The installer needs an anonymous pull, but ghcr.io returned HTTP $STATUS for ${IMAGE}:latest."
+            exit 1
+          fi
+
           echo "Verified image: $IMAGE_REF@$DIGEST"
           echo "digest=$DIGEST" >> "$GITHUB_OUTPUT"
 
@@ -166,37 +170,21 @@ jobs:
         run: |
           set -euo pipefail
           cat > "$KS_FILE" <<EOF
-          # Raptor OS Home Edition ($VARIANT) — interactive network installation.
+          # Raptor OS Home Edition ($VARIANT), interactive network installation.
           # The ISO carries no payload of its own: Anaconda pulls the image
           # below from GHCR. No clearpart or autopart directive is supplied,
           # so Anaconda leaves target disk selection and partitioning to the
-          # user; everything else is unattended.
+          # user. Anaconda's bootc payload supports a single disk; multi-disk
+          # layouts and custom mount points are not supported yet.
           graphical
           lang en_US.UTF-8
           keyboard us
-          ostreecontainer --url=ghcr.io/cerberus9-dev/${IMAGE}@${IMAGE_DIGEST} --transport=registry --no-signature-verification
-
-          %post --interpreter=/bin/bash --erroronfail --log=/tmp/raptor-origin.log
-          set -euo pipefail
-          # The install pinned the digest verified above. Point the installed
-          # deployment at the mutable tag so rpm-ostree upgrades and Raptor
-          # Update Manager follow the published image instead of freezing on
-          # this ISO's build. Retry so a transient registry error does not
-          # discard an otherwise complete install.
-          switched=0
-          for attempt in 1 2 3; do
-            if bootc switch --mutate-in-place --transport registry ghcr.io/cerberus9-dev/${IMAGE}:latest; then
-              switched=1
-              break
-            fi
-            echo "bootc switch failed (attempt \$attempt/3); retrying in 15s." >&2
-            sleep 15
-          done
-          if [[ "\$switched" -ne 1 ]]; then
-            echo "Could not repoint the installed system at ghcr.io/cerberus9-dev/${IMAGE}:latest." >&2
-            exit 1
-          fi
-          %end
+          network --bootproto=dhcp --device=link --activate
+          # Anaconda's Fedora 44 bootc command installs the verified image by
+          # digest and records the mutable :latest tag as the update target,
+          # so the installed system keeps updating without a post-install
+          # switch.
+          bootc --source-imgref=registry:ghcr.io/cerberus9-dev/${IMAGE}@${IMAGE_DIGEST} --target-imgref=ghcr.io/cerberus9-dev/${IMAGE}:latest
 
           %post --interpreter=/bin/bash --erroronfail --log=/tmp/raptor-selinux.log
           set -euo pipefail
@@ -227,13 +215,38 @@ jobs:
             quay.io/fedora/fedora:44 \
             bash -lc '
               set -euo pipefail
-              # The Fedora 44 lorax package still ships /usr/bin/mkksiso
-              # (the lorax-mkksiso split is newer); ksvalidator comes from
-              # pykickstart.
+              # Fedora 44 ships mkksiso through lorax. Install the split
+              # package only if a newer point release moved it out.
               dnf install -y lorax xorriso isomd5sum pykickstart
+              if ! command -v mkksiso >/dev/null 2>&1; then
+                dnf install -y lorax-mkksiso
+              fi
+              command -v mkksiso
+              command -v xorriso
               ksvalidator -v F44 "$KS_FILE"
               mkksiso --ks "$KS_FILE" "$BASE_ISO" "$OUT_PATH"
               xorriso -indev "$OUT_PATH" -toc >/dev/null
+
+              # Prove the kickstart is inside the finished ISO and that a boot
+              # entry points at it. mkksiso adds the file at the ISO root and
+              # appends inst.ks=hd:LABEL=<volid>:/<filename>.
+              KS_BASENAME="$(basename "$KS_FILE")"
+              mkdir -p /tmp/raptor-isocheck
+              xorriso -osirrox on -indev "$OUT_PATH" -extract "/$KS_BASENAME" "/tmp/raptor-isocheck/$KS_BASENAME"
+              cmp "$KS_FILE" "/tmp/raptor-isocheck/$KS_BASENAME"
+              found=0
+              for cfg in isolinux/isolinux.cfg EFI/BOOT/grub.cfg EFI/BOOT/BOOT.conf boot/grub2/grub.cfg boot/grub/grub.cfg; do
+                cfg_name="$(printf "%s" "$cfg" | tr "/" "_")"
+                if xorriso -osirrox on -indev "$OUT_PATH" -extract "/$cfg" "/tmp/raptor-isocheck/$cfg_name" >/dev/null 2>&1; then
+                  if grep -q "inst.ks=hd:LABEL=" "/tmp/raptor-isocheck/$cfg_name"; then
+                    found=1
+                  fi
+                fi
+              done
+              if [[ "$found" -ne 1 ]]; then
+                echo "The remastered ISO does not reference its kickstart in a boot entry." >&2
+                exit 1
+              fi
             '
 
       - name: Verify ISO output and create checksum
@@ -245,10 +258,12 @@ jobs:
           set -euo pipefail
           test -s "$ISO"
           SIZE="$(stat -c '%s' "$ISO")"
-          # mkksiso only adds the kickstart and boot metadata, so the result
-          # must never be smaller than the verified Fedora ISO it came from.
-          if (( SIZE < BASE_SIZE )); then
-            echo "::error::ISO is $SIZE bytes, smaller than the $BASE_SIZE-byte Fedora installer."
+          # mkksiso adds the kickstart and boot metadata, but it can also
+          # recompress the image. Require at least 90% of the verified Fedora
+          # ISO so a truncated output still fails.
+          MIN_SIZE=$(( BASE_SIZE * 9 / 10 ))
+          if (( SIZE < MIN_SIZE )); then
+            echo "::error::ISO is $SIZE bytes, less than 90% of the $BASE_SIZE-byte Fedora installer."
             exit 1
           fi
           # The checksum line must hold the bare file name, otherwise
@@ -269,5 +284,5 @@ jobs:
             output/${{ matrix.iso }}.sha256
             output/raptor-os-${{ matrix.variant }}-image-digest.txt
           if-no-files-found: error
-          retention-days: 7
+          retention-days: 14
           compression-level: 0

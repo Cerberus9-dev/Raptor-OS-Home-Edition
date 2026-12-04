@@ -950,7 +950,174 @@ def _local_update_signal(status=None):
     return False, "No update signal in the saved system state."
 
 
-def _live_ostree_check():
+def _container_image_ref(origin):
+    """Split a container-image origin into (registry, repository, tag).
+
+    Returns None for classic OSTree refs, where rpm-ostree's own check is
+    reliable, and for digest pins, where the moving tag says nothing about
+    what an upgrade would actually do.
+    """
+    origin = (origin or "").strip()
+    for prefix in ("ostree-image-signed:docker://",
+                   "ostree-unverified-image:docker://",
+                   "ostree-image-signed:registry:",
+                   "ostree-unverified-image:registry:",
+                   "ostree-unverified-registry:"):
+        if origin.startswith(prefix):
+            reference = origin[len(prefix):]
+            break
+    else:
+        return None
+    if "@sha256:" in reference:
+        return None
+    registry, separator, repository = reference.partition("/")
+    if not separator or not registry or not repository:
+        return None
+    if ":" in repository.rsplit("/", 1)[-1]:
+        repository, tag = repository.rsplit(":", 1)
+    else:
+        tag = "latest"
+    if not repository or not tag:
+        return None
+    return registry, repository, tag
+
+
+def _booted_image_digests(deployment):
+    """Image digests rpm-ostree recorded for the booted deployment."""
+    meta = deployment.get("base-commit-meta") or {}
+    candidates = [deployment.get("container-image-reference-digest")]
+    if isinstance(meta, dict):
+        candidates.append(meta.get("ostree.manifest-digest"))
+    return {value for value in candidates
+            if isinstance(value, str) and value.startswith("sha256:")}
+
+
+def _registry_tag_digests(registry, repository, tag):
+    """Resolve a registry tag with plain HTTPS — no skopeo or jq needed.
+
+    Returns (digests, error). The digest set holds the image index digest and
+    the manifest digest for this machine's architecture, so whichever of the
+    two rpm-ostree recorded locally still matches when the tag has not moved.
+    """
+    import hashlib
+    import json as jsonlib
+    import platform
+    import re as regex
+    import urllib.error
+    import urllib.parse
+    import urllib.request
+
+    accept = ", ".join((
+        "application/vnd.oci.image.index.v1+json",
+        "application/vnd.docker.distribution.manifest.list.v2+json",
+        "application/vnd.oci.image.manifest.v1+json",
+        "application/vnd.docker.distribution.manifest.v2+json",
+    ))
+    host = {"docker.io": "registry-1.docker.io"}.get(registry, registry)
+    url = f"https://{host}/v2/{repository}/manifests/{tag}"
+
+    def fetch(target, accept_header, token=None):
+        headers = {"User-Agent": "raptor-update", "Accept": accept_header}
+        if token:
+            headers["Authorization"] = f"Bearer {token}"
+        return urllib.request.urlopen(
+            urllib.request.Request(target, headers=headers), timeout=20)
+
+    try:
+        try:
+            response = fetch(url, accept)
+        except urllib.error.HTTPError as exc:
+            if exc.code != 401:
+                raise
+            # Public registries hand out an anonymous pull token on demand.
+            challenge = dict(regex.findall(
+                r'(\w+)="([^"]*)"', exc.headers.get("WWW-Authenticate", "")))
+            realm = challenge.get("realm")
+            if not realm:
+                return set(), "the registry did not say how to authenticate"
+            query = urllib.parse.urlencode({
+                key: challenge[key] for key in ("service", "scope")
+                if challenge.get(key)})
+            with fetch(realm + "?" + query, "application/json") as token_response:
+                token = jsonlib.load(token_response).get("token") or ""
+            if not token:
+                return set(), "the registry refused an anonymous pull token"
+            response = fetch(url, accept, token)
+        with response:
+            body = response.read()
+            header_digest = response.headers.get("Docker-Content-Digest") or ""
+        digests = {header_digest or "sha256:" + hashlib.sha256(body).hexdigest()}
+        document = jsonlib.loads(body) if body else {}
+        if isinstance(document, dict) and isinstance(document.get("manifests"), list):
+            machine = platform.machine()
+            wanted = {"x86_64": "amd64", "aarch64": "arm64",
+                      "armv7hl": "arm"}.get(machine, machine)
+            for entry in document["manifests"]:
+                info = entry.get("platform") or {}
+                media = entry.get("mediaType") or ""
+                if (info.get("os") != "linux" or info.get("architecture") != wanted
+                        or not media.startswith((
+                            "application/vnd.oci.image.manifest",
+                            "application/vnd.docker.distribution.manifest.v2"))):
+                    continue
+                if isinstance(entry.get("digest"), str):
+                    digests.add(entry["digest"])
+                break
+        return digests, ""
+    except urllib.error.HTTPError as exc:
+        return set(), f"the registry answered HTTP {exc.code}"
+    except Exception as exc:
+        return set(), f"could not reach the registry: {exc}"
+
+
+def _registry_has_newer_image(status):
+    """True when the published tag points at an image this system does not run.
+
+    rpm-ostree's check-only path can report "no update" on container-native
+    images while an ordinary upgrade finds the newer published image
+    (coreos/rpm-ostree #1579, #4891). The registry tag is the same ground
+    truth an upgrade resolves, so a digest mismatch means a real update.
+
+    Returns (True/False/None, reason). None means the comparison could not be
+    made, and the caller keeps rpm-ostree's own answer instead of guessing.
+    """
+    if not isinstance(status, dict):
+        return None, "no local deployment state to compare against"
+    deployments = status.get("deployments") or []
+    booted = next(
+        (item for item in deployments if item.get("booted") is True), None)
+    if not booted:
+        return None, "no booted deployment to compare against"
+    reference = _container_image_ref(booted.get("origin") or "")
+    if reference is None:
+        return None, ""          # classic ref or digest pin: nothing to compare
+    registry, repository, tag = reference
+    local = _booted_image_digests(booted)
+    if not local:
+        return None, "the booted deployment records no container image digest"
+    remote, error = _registry_tag_digests(registry, repository, tag)
+    if not remote:
+        return None, error
+    if local & remote:
+        return False, ""
+    return True, ""
+
+
+def _quiet_update_verdict(status, emit=None):
+    """Confirm a quiet check-only answer against the registry tag itself."""
+    newer, reason = _registry_has_newer_image(status)
+    if newer:
+        if emit is not None:
+            emit("The published image is newer than the booted one; "
+                 "rpm-ostree's check-only answer missed it.\n")
+        return True, ("A system update is available — the published image is "
+                      "newer than this one.")
+    if reason and emit is not None:
+        emit(f"Registry cross-check skipped: {reason}\n")
+    return False, "No system update is available — checked just now."
+
+
+def _live_ostree_check(status=None, emit=None):
     """Ask rpm-ostree directly whether a newer commit exists.
 
     This is the same check the user would run by hand, and it only fetches
@@ -965,6 +1132,11 @@ def _live_ostree_check():
     unreliable in rare layered-package cases; the real upgrade re-verifies
     before it stages anything, so a false positive here only ever offers
     an update that then turns out to be nothing.
+
+    On container images it is worse than unreliable: it can answer "no
+    update" while an ordinary upgrade finds the newer published image — the
+    terminal updates and this window says there is nothing to install. A
+    quiet answer is therefore cross-checked against the registry tag.
     """
     for attempt in (1, 2):
         try:
@@ -985,13 +1157,13 @@ def _live_ostree_check():
             version = f" (version {match.group(1)})" if match else ""
             return True, f"A system update is available{version}."
         if "No updates available." in output or "No upgrade available." in output:
-            return False, "No system update is available — checked just now."
+            return _quiet_update_verdict(status, emit)
         if result.returncode == 0:
             # No marker text, but rpm-ostree's own exit code says an
             # update is available.
             return True, "A system update is available."
         if result.returncode == 77:
-            return False, "No system update is available — checked just now."
+            return _quiet_update_verdict(status, emit)
         # A check that lands while the daemon is busy (the background
         # timer's own check, for example) fails with a transaction error.
         # That clears in seconds, so try once more before giving up.
@@ -1055,18 +1227,28 @@ def check_for_updates(emit=None):
     seconds, and runs in the check worker thread, so the window stays
     responsive. If the live check itself cannot run (offline, daemon
     busy), say so rather than quietly reporting "up to date" on stale data.
+
+    A check-only answer is not the last word on container images: rpm-ostree
+    can report no update while an ordinary upgrade finds the newer published
+    image. So a quiet answer is confirmed against the registry tag digest,
+    the same ground truth the terminal command resolves.
     """
     status, error = _read_ostree_status()
     if status is None:
-        return False, error
-    has_update, message = _local_update_signal(status)
-    if has_update:
+        # A cold or busy daemon can fail this short local read while the live
+        # check still answers, so fall through to it rather than giving up on
+        # the whole check with an error the user cannot act on.
         if emit is not None:
-            emit("Saved system state already shows an update; no live check needed.\n")
-        return True, message
+            emit(f"Could not read the saved system state: {error}\n")
+    else:
+        has_update, message = _local_update_signal(status)
+        if has_update:
+            if emit is not None:
+                emit("Saved system state already shows an update; no live check needed.\n")
+            return True, message
     if emit is not None:
         emit("No saved update signal — checking live (metadata only, nothing will be installed).\n")
-    live_has, live_msg = _live_ostree_check()
+    live_has, live_msg = _live_ostree_check(status, emit)
     if live_has == "__repo_error__":
         if emit is not None:
             label = f" '{live_msg}'" if live_msg else ""
@@ -1087,7 +1269,9 @@ def check_for_updates(emit=None):
         msg = live_msg.rstrip()
         if not msg.endswith("."):
             msg += "."
-        return False, msg + " The last saved state showed no update — try checking again."
+        if status is not None:
+            return False, msg + " The last saved state showed no update — try checking again."
+        return False, msg + " Try checking again."
     if emit is not None:
         emit(f"Live check finished: {live_msg}\n")
     return live_has, live_msg
