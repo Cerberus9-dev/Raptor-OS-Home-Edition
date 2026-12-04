@@ -4,13 +4,11 @@ about: Report a bug or unexpected behavior
 ---
 
 **Describe the bug**
-A clear description of what went wrong.
+What happened, and what you expected instead.
 
 **Steps to reproduce**
 1. 
 2. 
-
-**Expected behavior**
 
 **System info**
 - GPU vendor (AMD / NVIDIA / Intel):
@@ -19,4 +17,4 @@ A clear description of what went wrong.
 - Output of `rpm-ostree status`:
 
 **Logs (if relevant)**
-Paste output of `journalctl -b -p err` or relevant service logs.
+Paste `journalctl -b -p err`, or the log of the service that broke.
