@@ -12,6 +12,11 @@ on:
 permissions:
   contents: read
 
+# A newer push to the same PR or branch replaces the older validation run.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
 jobs:
   quality:
     name: Static quality and application contracts
