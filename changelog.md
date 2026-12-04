@@ -700,80 +700,82 @@ v3.0.0 is the release where the Raptor apps got a full fix round. Music search w
 
 ### Changed
 
-- **GPU profiling is now part of Raptor Cortex** — the separate "Raptor GPU
-  Profiler" app is gone. Profile selection moved into a **Graphics** group in
-  Cortex, next to the CPU boost mode it pairs with, and the `raptor-gpu-profile`
-  package now ships only the detection and apply machinery that Cortex drives.
-  The profile itself is unchanged: the same five profiles, the same
-  `/etc/raptor-force-<name>` marker, the same immediate apply with no reboot.
-  What changed is that one decision about one machine no longer has its own
-  window. Worth noting how this had drifted: GPU profiles were reachable
-  through **three** entry points — a GTK app from `raptor-gpu-profile`, a
-  terminal UI from `hud-install`, and neither sharing a word with Cortex. The
-  terminal UI in particular had no way to know about the other two.
+- GPU profiling lives in Raptor Cortex now, and the separate "Raptor GPU Profiler"
+  app is gone. Profile selection sits in a Graphics group next to the CPU boost
+  mode it pairs with, and the `raptor-gpu-profile` package ships only the
+  detection and apply machinery Cortex drives. The profile itself is unchanged:
+  the same five profiles, the same `/etc/raptor-force-<name>` marker, the same
+  immediate apply with no reboot. What changed is that one decision about one
+  machine no longer needs its own window. This had drifted badly. GPU profiles
+  were reachable through three entry points: a GTK app from
+  `raptor-gpu-profile`, a terminal UI from `hud-install`, and neither of them
+  sharing a word with Cortex. The terminal UI in particular had no way to know
+  about the other two.
 
-- **Raptor Cortex is now the central control app** — one window for CPU
-  boost modes, GPU performance profiles, memory optimization, game mode
-  service trimming, background service management, temperature monitoring,
-  Quick Actions (Pre-Game Boost, Restore Desktop, Clear Shader Cache),
-  Persistent Settings (auto-apply mode on boot, auto-restore after game,
-  scheduled cleanup), and Scheduled Memory Cleanup.
+- Raptor Cortex is the central control app now. One window covers CPU boost
+  modes, GPU performance profiles, memory optimization, game mode service
+  trimming, background service management, temperature monitoring, Quick
+  Actions (Pre-Game Boost, Restore Desktop, Clear Shader Cache), Persistent
+  Settings (auto-apply mode on boot, auto-restore after game, scheduled
+  cleanup), and Scheduled Memory Cleanup.
 
-- **One-click Quick Optimize** — new "Quick Optimize" button auto-tunes
-  optimization options to the current performance profile (Performance =
-  all aggressive, Balanced = caches+compaction+zram+oom, Power Saving =
-  same without swap). Advanced options remain available in a collapsible
-  expander for fine control.
+- Quick Optimize is one click now. The new "Quick Optimize" button tunes the
+  optimization options to the current performance profile: Performance turns
+  everything aggressive, Balanced turns on caches, compaction, zram and oom,
+  and Power Saving does the same without swap. The advanced options are still
+  there in a collapsible expander when you want fine control.
 
-- **Barebones base install** — default RPMs reduced to essentials only
-  (removed: plasma-systemmonitor, neovim, tmux, ripgrep, fzf, ninja-build,
-  meson, podman, podman-compose, thunderbird, variety, btop, gcc, make,
-  cmake, krita, vlc). System flatpaks reduced to ProtonUp-Qt only. All
-  other apps moved to firstboot app picker.
+- The base install is barebones. Default RPMs are down to essentials:
+  plasma-systemmonitor, neovim, tmux, ripgrep, fzf, ninja-build, meson, podman,
+  podman-compose, thunderbird, variety, btop, gcc, make, cmake, krita and vlc
+  are out. System flatpaks are down to ProtonUp-Qt only, and every other app
+  moved to the firstboot app picker.
 
 ### Added
 
-- **Raptor Tasks** (`raptor-tasks.sh`) — GTK4/Adwaita task manager with
-  categories (Personal, Work, Gaming, Shopping, Ideas, Other), persistence
-  (`~/.config/raptor-tasks.json`), keyboard shortcuts (Ctrl+N for new task),
-  popover menu (edit/delete), and CoyoteTM-inspired UI.
+- Raptor Tasks (`raptor-tasks.sh`) is a GTK4/Adwaita task manager with
+  categories (Personal, Work, Gaming, Shopping, Ideas, Other), persistence in
+  `~/.config/raptor-tasks.json`, Ctrl+N for a new task, a popover menu for edit
+  and delete, and a CoyoteTM-inspired UI.
 
-- **Raptor Cheatsheet** (`raptor-cheatsheet.sh`) — terminal (fzf) and GUI
-  versions with 9 categories: rpm-ostree, Flatpak, Podman, Toolbox,
+- Raptor Cheatsheet (`raptor-cheatsheet.sh`) comes as a terminal (fzf) version
+  and a GUI version, with 9 categories: rpm-ostree, Flatpak, Podman, Toolbox,
   Systemd User, Raptor OS Specific, Troubleshooting, File System (Atomic).
-  Click any command to copy to clipboard.
+  Click a command to copy it to the clipboard.
 
-- **Gaming Device Support** (`raptor-gaming-devices.sh`) — udev rules for
-  Logitech (G Hub, Lightspeed), Razer, SteelSeries, Corsair, HyperX,
-  Glorious, Roccat, Turtle Beach + generic HID/joystick. Flatpak overrides
-  for G Hub, OpenRazer, Piper. Documentation at
+- Gaming Device Support (`raptor-gaming-devices.sh`) ships udev rules for
+  Logitech (G Hub, Lightspeed), Razer, SteelSeries, Corsair, HyperX, Glorious,
+  Roccat, Turtle Beach, plus generic HID/joystick. It also writes Flatpak
+  overrides for G Hub, OpenRazer and Piper. The docs are at
   `/usr/share/doc/raptor-gaming-devices/README.md`.
 
-- **Steam Game Auto-Detection** — "Scan for Steam Games" button in Cortex
-  parses `appmanifest_*.acf` files across common library paths and adds
-  detected games to the library with Steam launch method.
+- Steam games can be found for you. The "Scan for Steam Games" button in Cortex
+  parses `appmanifest_*.acf` files across the common library paths and adds
+  what it finds to the library with the Steam launch method.
 
-- **Battery Optimizations** (Power Saving mode) — WiFi power save (`iw set
-  power_save on`), Bluetooth controller suspend (`hciconfig lp`),
-  display backlight reduction to 50%, HDA audio controller power save,
-  NVMe `min_power`, SATA `min_power`, USB autosuspend (excludes btusb,
-  usbhid, snd-usb-audio), runtime PM for network devices.
+- Power Saving mode got a battery pass. It turns on WiFi power save
+  (`iw set power_save on`) and suspends the Bluetooth controller
+  (`hciconfig lp`), drops the backlight to 50%, enables HDA audio controller
+  power save, sets NVMe `min_power` and SATA `min_power`, turns on USB autosuspend
+  (skipping btusb, usbhid and snd-usb-audio), and enables runtime PM for
+  network devices.
 
-- **Enhanced Background Process Optimization** — `trim-background` now
-  pauses Steam, Discord, browsers (Firefox, Chrome, Brave, Edge, Vivaldi,
-  Opera), Spotify, Slack, Thunderbird, Element, Signal, Telegram, VS Code,
-  Vesktop, plus indexers (tracker, baloo, akonadi) and package managers.
-  `restore-background` resumes all with IO priority/niceness reset.
+- Background trimming knows more processes now. `trim-background` pauses Steam,
+  Discord, browsers (Firefox, Chrome, Brave, Edge, Vivaldi, Opera), Spotify,
+  Slack, Thunderbird, Element, Signal, Telegram, VS Code, Vesktop, plus the
+  indexers (tracker, baloo, akonadi) and package managers. `restore-background`
+  resumes all of them and resets IO priority and niceness.
 
-- **Wine/Proton Enhancements** — added `d3dcompiler_47` and `dxvk` to
-  default runtimes, Wine Mono/Gecko auto-bootstrap, ProtonUp-Qt integration
-  (detects latest GE-Proton), esync/fsync enabled, winemenubuilder
-  suppressed, VA-API for hardware decode, DXVK DLL overrides verified.
+- Wine and Proton handle more out of the box. `d3dcompiler_47` and `dxvk` are
+  in the default runtimes, Wine Mono and Gecko bootstrap themselves, ProtonUp-Qt
+  integration finds the latest GE-Proton, esync and fsync are on,
+  winemenubuilder is suppressed, VA-API does hardware decode, and the DXVK DLL
+  overrides are verified.
 
-- **Browser Choice Expanded** — added Zen Browser and Helium alongside
-  Firefox, Brave, Chromium, Chrome, Edge.
+- The browser choice grew: Zen Browser and Helium joined Firefox, Brave,
+  Chromium, Chrome and Edge.
 
-- **App Picker: 150+ New Apps** across categories:
+- The app picker has 150+ new apps across the categories:
   - *Communication*: ProtonMail, Proton Auth, Aegis, Authenticator,
     Telegram, Signal, Slack, Zoom, Element
   - *Gaming*: Heroic, Prism Launcher, Sober (Roblox), Sleepy (ZZZ),
@@ -802,221 +804,206 @@ v3.0.0 is the release where the Raptor apps got a full fix round. Music search w
     Klipper, kfind, file-roller, btop, ncdu, Restic, Syncthing, Tailscale
   - *Fun/Reading*: Nook, Foliate
 
-- **Task Managers** — GNOME System Monitor (Windows-like) and KSysGuard
-  added to app picker.
+- Task managers: GNOME System Monitor (Windows-like) and KSysGuard are in the
+  app picker.
 
-- **Update Manager Hardening** — statically checks NOPASSWD grant in
-  `/etc/sudoers.d/raptor-update`, streams check-helper output live into
-  visible Console, time-bounds metadata refresh (3 × 150 s attempts,
-  500 s wall-clock ceiling), falls back to local rpm-ostree state on
-  refresh failure.
+- The Update Manager is harder to break. It checks the NOPASSWD grant in
+  `/etc/sudoers.d/raptor-update` statically, streams the check-helper output
+  live into a visible Console, time-bounds the metadata refresh (3 × 150 s
+  attempts, 500 s wall-clock ceiling), and falls back to local rpm-ostree state
+  when the refresh fails.
 
 ### Removed
 
-- **Manual fan control and fan profiles in Raptor Cortex** — removed
-  rather than shipped. The feature was guarded by a chip allowlist, an
-  RPM readback requirement, a thermal interlock and a duty cap, but it
-  could only ever be verified against a synthetic sysfs tree: no machine
-  available for testing had a fan controller on the supported list, so
-  every write path would have gone out unexercised on real silicon. It
-  also did not appear on the machines it was built for, so it was
-  carrying risk for no visible gain. Fan control is left entirely to the
-  kernel and the board firmware, which is where it belongs. CPU
-  temperature, which Cortex displayed alongside it, is unaffected.
+- Manual fan control and fan profiles are out of Raptor Cortex. I removed them
+  instead of shipping them. The feature was guarded by a chip allowlist, an RPM
+  readback requirement, a thermal interlock and a duty cap, but it could only
+  ever be verified against a synthetic sysfs tree. No machine available for
+  testing had a fan controller on the supported list, so every write path would
+  have gone out unexercised on real silicon. It also did not appear on the
+  machines it was built for, so it carried risk for no visible gain. Fan
+  control belongs to the kernel and the board firmware, and that is where it
+  stays. CPU temperature, which Cortex showed next to it, is unaffected.
 
-- **Two duplicate GPU profiler entry points** — `raptor-gpu-profile`
+- The two duplicate GPU profiler entry points are gone. `raptor-gpu-profile`
   installed a GTK4 app at `/usr/bin/raptor-gpu-profiler`, and `hud-install`
-  installed a separate terminal UI at `/usr/bin/raptor-gpu-profile-ui.sh`
-  behind a launcher. Both put an entry named "Raptor GPU Profiler" in the
-  app menu, so the menu showed two identically-named entries that were
-  different programs. Both are folded into Cortex. `hud-install` no longer
-  has any GPU profile responsibility, and its polkit/sudoers surface
-  narrowed to match.
+  installed its own terminal UI at `/usr/bin/raptor-gpu-profile-ui.sh` behind a
+  launcher. Both put an entry named "Raptor GPU Profiler" in the app menu, so
+  the menu showed two entries with the same name that were different programs.
+  Both are folded into Cortex. `hud-install` has no GPU profile responsibility
+  left, and its polkit and sudoers surface narrowed to match.
 
-- **An orphaned icon and a polkit rule for deleted binaries** — the
-  polkit rule in `49-raptor-gpu.rules` matched on `raptor-gpu-profile`
-  and `raptor-gpu-profiler`, both of which no longer exist; it now matches
-  only `gpu-detect.sh`, which is what actually gets invoked. The
-  unreferenced `raptor-gpu-profiler.svg` is removed.
+- An orphaned icon and a polkit rule for deleted binaries went too. The rule in
+  `49-raptor-gpu.rules` matched on `raptor-gpu-profile` and
+  `raptor-gpu-profiler`, and neither binary exists now, so it matches only
+  `gpu-detect.sh`, which is what actually gets invoked. The unreferenced
+  `raptor-gpu-profiler.svg` is removed.
 
-- **Heavy default packages** — plasma-systemmonitor, neovim, tmux, ripgrep,
-  fzf, ninja-build, meson, podman, podman-compose, thunderbird, variety,
-  btop, gcc, make, cmake, krita, vlc removed from base image.
+- Heavy default packages are out. plasma-systemmonitor, neovim, tmux, ripgrep,
+  fzf, ninja-build, meson, podman, podman-compose, thunderbird, variety, btop,
+  gcc, make, cmake, krita and vlc no longer ship in the base image.
 
-- **Heroic Games Launcher** moved from default flatpaks to app picker.
+- Heroic Games Launcher moved from the default flatpaks to the app picker.
 
 ### Fixed
 
-- **Update manager could hang on "Checking" and never finish** — the
-  GUI's metadata refresh ran the check-helper and then sat in a blocking
-  `communicate()`, showing nothing on screen while the network stalled
-  on flaky school WiFi. Three fixes: (1) the check-helper now time-bounds
-  every attempt (max 3 × 150 s, no unbounded final attempt), probes
-  connectivity to ghcr.io up front with a clear message, and treats
-  rpm-ostree `--check` exit 77 ("nothing new") as the clean success it
-  is; (2) the GUI streams the helper's output *live* into a built-in
-  Console that is visible from launch (not hidden until an update
-  starts), reading through a queue-backed reader with a `CHECK_TIMEOUT=660`
-  wall-clock ceiling and process-group cleanup so a stalled pipe cannot freeze the check;
-  (3) if the refresh *does* fail, the manager falls back to local
-  rpm-ostree state first — a staged-but-not-booted deployment or a
-  populated `cached-update` is still reported as an available update
-  ("reboot to apply it") instead of the refresh error hiding an update
-  that is already on disk.
+- The update manager could hang on "Checking" and never finish. The GUI ran the
+  check-helper and then sat in a blocking `communicate()`, showing nothing on
+  screen while the network stalled on flaky school WiFi. Three things changed.
+  The check-helper time-bounds every attempt (max 3 × 150 s, no unbounded final
+  attempt), probes connectivity to ghcr.io up front with a clear message, and
+  treats rpm-ostree `--check` exit 77 ("nothing new") as the clean success it
+  is. The GUI streams the helper's output live into a built-in Console that is
+  visible from launch, not hidden until an update starts, reading through a
+  queue-backed reader with a `CHECK_TIMEOUT=660` wall-clock ceiling and
+  process-group cleanup so a stalled pipe cannot freeze the check. And if the
+  refresh does fail, the manager falls back to local rpm-ostree state first: a
+  staged-but-not-booted deployment or a populated `cached-update` is still
+  reported as an available update ("reboot to apply it"), instead of the
+  refresh error hiding an update that is already on disk.
 
-- **Update manager said "up to date" even when a new image was pushed** —
-  the `cached-update` field in `rpm-ostree status --json` only becomes
-  populated after a check has actually run. The check-helper now runs
-  `rpm-ostree upgrade --check` to refresh the field, and on container-
-  native images (Bazzite) a registry digest cross-check (skopeo + jq)
-  compares the booted image's digest against the remote tag's digest.
-  If they differ, "AvailableUpdate:" is printed and the update is
-  reported. This matches the ground truth ublue-update uses.
+- The update manager said "up to date" even when a new image had been pushed.
+  The `cached-update` field in `rpm-ostree status --json` only becomes populated
+  after a check has actually run. The check-helper now runs
+  `rpm-ostree upgrade --check` to refresh the field, and on container-native
+  images (Bazzite) a registry digest cross-check (skopeo + jq) compares the
+  booted image's digest against the remote tag's digest. If they differ,
+  "AvailableUpdate:" is printed and the update is reported. That matches the
+  ground truth ublue-update uses.
 
-- **"VSCodium — Native (Full Permissions)" could never install** — it
-  added VSCodium's repository with `dnf config-manager` and then ran
-  `rpm-ostree install codium`, but `rpm-ostree` does not read dnf's
-  repository configuration, so a repo added at runtime is invisible to
-  it. The layering step always failed. Replaced with the Flatpak plus
-  host-level permission overrides, which give the same practical access,
-  work immediately, and need no reboot.
+- "VSCodium — Native (Full Permissions)" could never install. It added
+  VSCodium's repository with `dnf config-manager` and then ran
+  `rpm-ostree install codium`, but `rpm-ostree` does not read dnf's repository
+  configuration, so a repo added at runtime is invisible to it and the layering
+  step always failed. The entry uses the Flatpak plus host-level permission
+  overrides now, which give the same practical access, work immediately, and
+  need no reboot.
 
-- **Update Manager was permanently bricked when `sudo -n` was not
-  permitted** — `run_privileged()` looped over `["sudo", "-n"]` then
-  `["pkexec"]` and caught only `FileNotFoundError`. That covers a missing
-  binary and nothing else: when `sudo` exists but refuses (missing/stale
-  sudoers, user not covered, sudo wanting a TTY), `subprocess.Popen`
-  already returned successfully, the `pkexec` fallback was never reached,
-  and the caller was handed an already-dead process whose stderr got
-  parsed as helper output. It now reads the NOPASSWD grant from
-  `/etc/sudoers.d/raptor-update` statically and only falls through to
-  `pkexec` when `sudo` genuinely cannot do the job, with an error that
-  names the file to check.
+- The Update Manager was bricked for good when `sudo -n` was not permitted.
+  `run_privileged()` looped over `["sudo", "-n"]` and then `["pkexec"]`, but
+  caught only `FileNotFoundError`. That covers a missing binary and nothing
+  else. When `sudo` exists and refuses (missing or stale sudoers, user not
+  covered, sudo wanting a TTY), `subprocess.Popen` had already returned
+  successfully, the `pkexec` fallback was never reached, and the caller got an
+  already-dead process whose stderr was parsed as helper output. It now reads
+  the NOPASSWD grant from `/etc/sudoers.d/raptor-update` statically and falls
+  through to `pkexec` only when `sudo` genuinely cannot do the job, with an
+  error that names the file to check.
 
-- **A malformed sudoers drop-in was installed silently** — the installer
-  ran `visudo -cf … || true`, so a syntax error shipped a rule set that
-  sudo silently ignores in its entirety, leaving `sudo -n` refusing and
-  the update manager dead on a freshly booted image with nothing in the
-  build log to explain it. Validation now fails the image build (and
-  warns, rather than pretending to pass, if `visudo` itself is
-  unavailable).
+- A malformed sudoers drop-in could ship silently. The installer ran
+  `visudo -cf … || true`, so a syntax error shipped a rule set that sudo
+  silently ignores in its entirety, leaving `sudo -n` refusing and the update
+  manager dead on a freshly booted image with nothing in the build log to
+  explain it. Validation fails the image build now, and it warns rather than
+  pretending to pass if `visudo` itself is unavailable.
 
-- **Seven processes were left frozen for the rest of the session** —
-  `trim-background` and `restore-background` each declared their own
-  `BACKGROUND_PROCS` array and the two had drifted. 20 processes were
-  `SIGSTOP`ped but only 13 were ever `SIGCONT`ed, so `apt-get`, `dpkg`,
-  `updatedb`, `mlocate`, `snapd`, `unattended-upgrade` and
-  `gnome-software` stayed frozen. The dangerous pair is `dpkg`/`apt-get`:
-  a `SIGSTOP`ped dpkg holds the dpkg lock, so every later apt invocation
-  blocks until reboot. Both actions now share a single array declared at
-  helper scope, so the two can never drift again. `dpkg`/`apt-get`/
-  `unattended-upgrade` were also removed from the set entirely — stopping
-  a live package transaction is unsafe regardless of symmetry; PackageKit
-  is now stopped via `systemctl`, which releases its transaction lock
-  cleanly on `SIGTERM`.
+- Seven processes stayed frozen for the rest of the session. `trim-background`
+  and `restore-background` each declared their own `BACKGROUND_PROCS` array and
+  the two had drifted: 20 processes were `SIGSTOP`ped and only 13 were ever
+  `SIGCONT`ed, so `apt-get`, `dpkg`, `updatedb`, `mlocate`, `snapd`,
+  `unattended-upgrade` and `gnome-software` were left stopped. The dangerous
+  pair is `dpkg`/`apt-get`, because a `SIGSTOP`ped dpkg holds the dpkg lock and
+  every later apt invocation blocks until reboot. Both actions share a single
+  array declared at helper scope now, so the two cannot drift again.
+  `dpkg`, `apt-get` and `unattended-upgrade` were also dropped from the set
+  entirely, since stopping a live package transaction is unsafe regardless of
+  symmetry, and PackageKit is stopped through `systemctl`, which releases its
+  transaction lock cleanly on `SIGTERM`.
 
-- **"Restore Desktop" did nothing while reporting success** — the handler
-  called `cortex-helper resume-background`, which is not a real action.
-  It fell through to the usage arm and exited 1, so every suspended
-  process stayed frozen while the UI toasted "Desktop restored — Balanced
-  mode, all services resumed". Now calls the real `restore-background`,
-  and both this and "Resume All Services" funnel through one helper that
-  checks the exit status and surfaces failures instead of swallowing them.
+- "Restore Desktop" did nothing while reporting success. The handler called
+  `cortex-helper resume-background`, which is not a real action. It fell
+  through to the usage arm and exited 1, so every suspended process stayed
+  frozen while the UI toasted "Desktop restored — Balanced mode, all services
+  resumed". It calls the real `restore-background` now, and both this and
+  "Resume All Services" go through one helper that checks the exit status and
+  surfaces failures instead of swallowing them.
 
-- **Two more unvalidated sudoers drop-ins** — `raptor-gpu-profile.sh`
-  wrote `/etc/sudoers.d/raptor-gpu` with no `visudo` check at all, and
-  `raptor-hud.sh` chained its check with `&&` so a failure could not
-  stop the build. `raptor-gaming.sh` *appends* to that same file, so its
-  rules were never validated either — a malformed line there would have
-  silently broken GPU profile switching as well. All three now fail the
-  build on an invalid file.
+- Two more sudoers drop-ins went in unvalidated. `raptor-gpu-profile.sh` wrote
+  `/etc/sudoers.d/raptor-gpu` with no `visudo` check at all, and `raptor-hud.sh`
+  chained its check with `&&` so a failure could not stop the build.
+  `raptor-gaming.sh` appends to that same file, so its rules were never
+  validated either, and a malformed line there would have silently broken GPU
+  profile switching as well. All three fail the build now.
 
-- **Dolphin still froze/crashed on selecting a .zip despite the earlier
-  fix** — the old `ShowPreview=false` key doesn't exist in Dolphin's
-  schema and is silently ignored, so the F4 Information Panel kept
-  parsing selected archives with KFileMetaData in the main process and
-  wedged the UI on big/remote zips. Replaced with the real keys —
-  `[InformationPanel]` is now written as `previewsShown=false`,
-  `previewsAutoPlay=false`, `showHovered=false` (no preview thumbnail
-  generation, no hover refresh; F4 still opens the panel on demand) — in
-  `/etc/xdg/dolphinrc` and the once-per-user login migration (stamp
-  bumped to `raptor-dolphin-defaults-v2` so existing accounts get the
-  corrected keys applied). The `[PreviewSettings] Plugins` value was also
-  malformed (`imagethumbnail:directorythumbnail` — a colon-joined token
-  that matches no plugin id); it is now a proper comma list,
-  `imagethumbnail, directorythumbnail`, so image + folder thumbnails
-  actually stay enabled while the heavy video/audio/document previewers
-  stay off. Finally, Ark's *Compress / Extract / drag-and-drop extract*
-  KFileItemAction plugins are removed at build time
-  (`raptor-dolphin-stability.sh`): they advertise `application/octet-
-  stream`, so Dolphin queries them for *any* selection and they force a
-  per-file MIME scan that freezes the UI (KDE bug 499551) and can segfault
-  Dolphin via kerfuffle (KDE bugs 482016/420429). Double-clicking an
-  archive to open it in Ark (via `raptor-mimeapps.list`) is unaffected —
-  only the right-click compress/extract entries are dropped.
+- Dolphin still froze or crashed when you selected a .zip, despite the earlier
+  fix. The old `ShowPreview=false` key does not exist in Dolphin's schema and is
+  silently ignored, so the F4 Information Panel kept parsing selected archives
+  with KFileMetaData in the main process and wedged the UI on big or remote
+  zips. The real keys are written now: `[InformationPanel]` gets
+  `previewsShown=false`, `previewsAutoPlay=false` and `showHovered=false`, so no
+  preview thumbnails are generated and there is no hover refresh, while F4
+  still opens the panel on demand. They go into `/etc/xdg/dolphinrc` and into
+  the once-per-user login migration, with the stamp bumped to
+  `raptor-dolphin-defaults-v2` so existing accounts get the corrected keys. The
+  `[PreviewSettings] Plugins` value was malformed too
+  (`imagethumbnail:directorythumbnail`, a colon-joined token that matches no
+  plugin id). It is a proper comma list now,
+  `imagethumbnail, directorythumbnail`, so image and folder thumbnails stay
+  enabled while the heavy video, audio and document previewers stay off.
+  Finally, Ark's Compress, Extract and drag-and-drop extract KFileItemAction
+  plugins are removed at build time (`raptor-dolphin-stability.sh`): they
+  advertise `application/octet-stream`, so Dolphin queries them for any
+  selection and they force a per-file MIME scan that freezes the UI (KDE bug
+  499551) and can segfault Dolphin through kerfuffle (KDE bugs
+  482016/420429). Double-clicking an archive to open it in Ark, through
+  `raptor-mimeapps.list`, is unaffected. Only the right-click compress and
+  extract entries are dropped.
 
-- **Dolphin still froze on selecting a .zip *after the laptop had been on
-  a while*** — the Baloo half of the earlier fix never landed: Plasma 6
-  reads `~/.config/baloofilerc`, but the image shipped `/etc/xdg/baloorc`
-  and the login migration wrote `~/.config/baloorc` (wrong filename), and
-  the keys used (`IndexFileContent`, `IndexFileSizeLimit`…) don't exist
-  in Baloo's schema. The content-indexing switch was therefore silently
-  ignored and Baloo kept indexing file contents. After hours of uptime
-  `baloo_file_extractor` + `baloo_filemetadata_temp_extractor` saturate
-  disk I/O, and selecting a zip makes KFileMetaData wait on those same
-  files → Dolphin freezes (KDE bug 495145's mechanism). Now: the real
-  config is shipped as `/etc/xdg/baloofilerc` (and `skel`) with
-  `[Basic Settings] Indexing-Enabled=false` plus `[General]
-  only_basic_indexing=true` and archive globs in the genuine `exclude
-  filters` key; the login migration (stamp bumped to
-  `raptor-dolphin-defaults-v3`) writes those keys to `baloofilerc`,
-  deletes the stale `baloorc` artifact, and runs `balooctl disable` to
-  stop the running indexer immediately. On top of that,
-  `raptor-dolphin-stability.sh` now also removes kfilemetadata's in-
-  process **archive + AppImage extractors**
-  (`kfilemetadata_archiveextractor.so`, matched by substring across
-  distros), so selecting an archive can no longer read its contents for
-  metadata at all; Ark's own kerfuffle engine is untouched, so opening
+- Dolphin also froze on selecting a .zip after the laptop had been on for a
+  while. The Baloo half of the earlier fix never landed. Plasma 6 reads
+  `~/.config/baloofilerc`, but the image shipped `/etc/xdg/baloorc` and the
+  login migration wrote `~/.config/baloorc`, the wrong filename, and the keys
+  used (`IndexFileContent`, `IndexFileSizeLimit`…) do not exist in Baloo's
+  schema. The content-indexing switch was therefore ignored and Baloo kept
+  indexing file contents. After hours of uptime `baloo_file_extractor` and
+  `baloo_filemetadata_temp_extractor` saturate disk I/O, and selecting a zip
+  makes KFileMetaData wait on those same files, which is the mechanism behind
+  KDE bug 495145. The real config ships as `/etc/xdg/baloofilerc` (and `skel`)
+  with `[Basic Settings] Indexing-Enabled=false`, `[General]
+  only_basic_indexing=true` and the archive globs in the genuine `exclude
+  filters` key. The login migration (stamp `raptor-dolphin-defaults-v3`) writes
+  those keys to `baloofilerc`, deletes the stale `baloorc` artifact and runs
+  `balooctl disable` to stop the running indexer immediately.
+  `raptor-dolphin-stability.sh` also removes kfilemetadata's in-process archive
+  and AppImage extractors (`kfilemetadata_archiveextractor.so`, matched by
+  substring across distros), so selecting an archive cannot read its contents
+  for metadata at all. Ark's own kerfuffle engine is untouched, so opening
   archives still works.
 
-- **Browser firstboot dialog re-appeared every session** — the "Decide
-  Later" button did not write the stamp file, causing the dialog to
-  re-appear on every login until an explicit choice was made. Renamed to
-  "Keep Firefox" and now writes the stamp on dismiss, treating closure as
-  "I want Firefox". Connectivity is now checked *before* showing the
-  dialog; offline boots leave the stamp unwritten so the choice is
-  offered again on the next login.
+- The browser firstboot dialog came back every session. "Decide Later" did not
+  write the stamp file, so the dialog reappeared on every login until an
+  explicit choice was made. The button is "Keep Firefox" now and writes the
+  stamp on dismiss, which treats closing the dialog as wanting Firefox.
+  Connectivity is checked before the dialog is shown, and offline boots leave
+  the stamp unwritten so the choice is offered again at the next login.
 
-- **A single failed download cost you the chat client permanently** —
-  the chat dialog stamped the file after `install_with_retry` returned
-  failure too, so one flaky Flathub fetch was final. It now stamps only
-  on a real install.
+- One failed download lost you the chat client for good. The chat dialog stamped
+  the file even when `install_with_retry` returned failure, so a single flaky
+  Flathub fetch was final. It stamps only on a real install now.
 
-- **The chosen browser was reported as the default even when it was not**
-  — the desktop id was hardcoded, and Flathub has since renamed
-  `firefox.desktop` to `org.mozilla.firefox.desktop`, so Firefox
-  installed correctly, `xdg-settings` failed quietly, and you were
-  still shown a green tick confirming your new default. The id is now
-  read back from the installed Flatpak, and the success message only
-  appears when the default was genuinely applied.
+- The chosen browser was reported as the default even when it was not. The
+  desktop id was hardcoded, and Flathub has since renamed `firefox.desktop` to
+  `org.mozilla.firefox.desktop`, so Firefox installed fine, `xdg-settings`
+  failed quietly, and you still got a green tick confirming your new default.
+  The id is read back from the installed Flatpak now, and the success message
+  only appears when the default was genuinely applied.
 
-- **Crash handler (`drkonqi`) now suspended by default in Game Mode** —
-  the default Cortex config now includes `drkonqi`, `baloo_file`,
-  `akonadiserver`, `kdeconnectd`, `packagekitd`, `gvfsd-metadata`,
-  `kactivitymanagerd`. On first run these are written to
-  `/etc/raptor/cortex-suspend.conf` and persist across reboots.
+- The crash handler (`drkonqi`) is suspended by default in Game Mode now. The
+  default Cortex config includes `drkonqi`, `baloo_file`, `akonadiserver`,
+  `kdeconnectd`, `packagekitd`, `gvfsd-metadata` and `kactivitymanagerd`. On
+  first run they are written to `/etc/raptor/cortex-suspend.conf` and persist
+  across reboots.
 
 ### Security
 
-- **All sudoers drop-ins validated with `visudo -cf` at build time** —
-  a syntax error now fails the image build instead of shipping a rule set
-  that sudo silently ignores, which would leave the feature dead with no
-  error in the build log. Applies to `raptor-cortex`, `raptor-gpu-profile`,
-  `raptor-gaming`, `raptor-update`, `raptor-hud`.
+- Every sudoers drop-in is validated with `visudo -cf` at build time. A syntax
+  error fails the image build instead of shipping a rule set that sudo silently
+  ignores and that leaves the feature dead with no error in the build log. This
+  covers `raptor-cortex`, `raptor-gpu-profile`, `raptor-gaming`,
+  `raptor-update` and `raptor-hud`.
 
-- **Polkit rules narrowed** — `49-raptor-gpu.rules` now matches only
-  `gpu-detect.sh` (the two deleted GUI binaries removed from the match
-  list).
+- The polkit rules are narrower: `49-raptor-gpu.rules` matches only
+  `gpu-detect.sh`, with the two deleted GUI binaries gone from the match list.
 
 ---
 
@@ -1026,1229 +1013,885 @@ v3.0.0 is the release where the Raptor apps got a full fix round. Music search w
 
 ### Removed
 
-- **Custom panel/taskbar theme reverted to stock KDE Breeze Dark** — the
-  entire `desktoptheme/RaptorOS` package (`panel-background.svg` and its
-  metadata) and the `/etc/xdg/plasmarc` override that forced it system-wide
-  have been removed. This ends the multi-version effort (v1 through v9 of
-  the panel appletsrc/theme logic) to build a custom nine-slice panel
-  background — the underlying rendering issues proved persistent enough
-  across different systems that reverting to KDE's own maintained default
-  is the more reliable choice. Still applied and unaffected by this change:
-  the green colour scheme (button/selection accents), Aurorae window
-  decoration (green titlebar accent, Windows-style min/max/close buttons),
-  and GTK/Kvantum/Konsole theming — none of that is panel-specific
-- **Radar Arc plasmoid removed entirely** — `files/usr/share/plasma/plasmoids/org.raptoros.radararc/`
-  (`main.qml`, `main.xml`, `metadata.json`) deleted from the repo. It was
-  purpose-built for the now-abandoned custom panel aesthetic, was never
-  auto-added to the default layout, and was pure unused maintenance surface
-  (QML can break across Plasma major versions) with a non-existent user base
-  once opted out
-- **Duplicate GPU Profiler removed** — `raptor-hud.sh` contained a complete,
-  independent, older bash-TUI GPU profiler (`raptor-gpu-profile-ui.sh` +
-  launcher wrapper) that predated the GTK4 rewrite in `raptor-gpu-profile.sh`
-  and was never cleaned up. Both wrote a `.desktop` entry named "Raptor GPU
-  Profiler" (the visible duplicate in the app menu), and — more seriously —
-  both wrote to the *same* destination paths: `/usr/lib/systemd/system/raptor-gpu-profile.service`
-  and `/etc/environment.d/raptor-gpu.conf`, with completely different
-  content. Whichever script ran last in the build silently won with no
-  warning. The old version still had `WINE_FULLSCREEN_FSR=1` set globally —
-  the exact setting previously diagnosed and removed for causing Project
-  Zomboid flickering — meaning that bug was one `recipe.yml` script reorder
-  away from silently returning. Removed all 453 lines of the old
-  implementation from `raptor-hud.sh`; the GTK4 version is now the only one
+- I reverted the custom panel and taskbar theme to stock KDE Breeze Dark. The
+  whole `desktoptheme/RaptorOS` package is gone (`panel-background.svg` and its
+  metadata), and so is the `/etc/xdg/plasmarc` override that forced it
+  system-wide. That ends a long attempt, v1 through v9 of the panel
+  appletsrc/theme logic, to build a custom nine-slice panel background. The
+  rendering problems kept coming back on different systems, so KDE's own
+  maintained default is the more reliable choice now. Three things are still
+  applied and unaffected by this change: the green colour scheme (button and
+  selection accents), the Aurorae window decoration (green titlebar accent,
+  Windows-style min/max/close buttons), and the GTK/Kvantum/Konsole theming.
+  None of that is panel-specific
+
+- The Radar Arc plasmoid is gone entirely.
+  `files/usr/share/plasma/plasmoids/org.raptoros.radararc/` (`main.qml`,
+  `main.xml`, `metadata.json`) is deleted from the repo. It was built for the
+  custom panel look I gave up on, it was never auto-added to the default
+  layout, and it was pure unused maintenance surface once you opted out. QML
+  can break across Plasma major versions, and nothing used it
+
+- The duplicate GPU Profiler is removed. `raptor-hud.sh` still carried a
+  complete, independent, older bash-TUI GPU profiler (`raptor-gpu-profile-ui.sh`
+  plus its launcher wrapper) that predated the GTK4 rewrite in
+  `raptor-gpu-profile.sh` and was never cleaned up. Both wrote a `.desktop`
+  entry named "Raptor GPU Profiler", which is the duplicate you saw in the app
+  menu. Worse, both wrote to the same destination paths,
+  `/usr/lib/systemd/system/raptor-gpu-profile.service` and
+  `/etc/environment.d/raptor-gpu.conf`, with completely different content.
+  Whichever script ran last in the build silently won, and nothing warned
+  about it. The old version still had `WINE_FULLSCREEN_FSR=1` set globally,
+  the exact setting I had already diagnosed and removed for causing Project
+  Zomboid flickering, so that bug was one `recipe.yml` script reorder away
+  from coming back without a sound. I removed all 453 lines of the old
+  implementation from `raptor-hud.sh`. The GTK4 version is the only one now
 
 ### Fixed
 
-- **`build-iso.yml` failing instantly** — `jasonn3/build-container-installer@v1`
-  does not exist; that action has never published a plain `v1` tag, only
-  full semver releases. Pinned to `@v1.4.0`, matching what Bazzite itself
-  currently uses for the same purpose. Also added `arch: x86_64` explicitly
-  to match the action's documented usage
-- **Audio static specifically in Spotify and Discord/Vesktop** — both are
-  Electron/Chromium-based and route audio through `pipewire-pulse`, a
-  separate PulseAudio-compatibility daemon with its own independent config
-  and latency properties (`pulse.*` namespaced, not `default.clock.quantum`).
-  The existing `99-raptor-pipewire-lowlatency.conf` only tuned the native
-  PipeWire graph — `pipewire-pulse` had never been configured at all and was
-  running on stock defaults with no RT scheduling, explaining static that
-  was specific to Electron/Chromium apps while native clients (games, mpv)
-  were already fixed. Added `99-raptor-pipewire-pulse-lowlatency.conf`
-  matching request/quantum sizes to the native config and loading the same
-  real-time scheduling module. Also gave `pipewire-pulse.service` the same
-  crash-loop restart limiting already applied to `pipewire.service` and
-  `wireplumber.service`
-- **Bluetooth mice/keyboards losing connection after a mode switch or reboot** —
-  `_apply_usb_autosuspend()` in Cortex swept every USB device into
-  autosuspend with zero exclusions whenever Balanced or Power Saving mode
-  applied. An existing udev rule protected `usbhid`-driver devices (wired
-  keyboards/mice), but a Bluetooth *adapter* binds to `btusb`, a completely
-  different driver — that rule never touched it, and applying autosuspend to
-  a Bluetooth adapter is a known way to leave it unresponsive until a manual
-  USB reset or reboot. Affects laptops with internal Bluetooth chips too,
-  since most enumerate as USB devices despite being built in. Fixed by
-  excluding both `btusb` and `usbhid`-bound devices from the sweep in either
-  direction (verified against a synthetic sysfs tree before shipping). Added
-  a matching persistent udev rule for `btusb` devices, giving Bluetooth
-  adapters the same always-on boot-time baseline USB HID devices already had
-- **Mangled heredoc delimiter in `raptor-gpu-profile.sh`** — found during a
-  full-codebase audit for the same corruption class as the fix below. The
-  `/etc/drirc.d/99-raptor-mesa.conf` heredoc delimiter had stray
-  quote-escaping artifacts (`<< '"'"'DRIRC'"'"'` instead of `<< 'DRIRC'`)
-  left over from an earlier edit, meaning bash was looking for a delimiter
-  that could never match the correctly-formed closing line — the Mesa
-  GL-threading config write, and everything after it in the script, would
-  never have executed
-- **`raptor-hud.sh` contained a fully duplicated, truncated copy of itself** —
-  found via full-codebase audit: the entire file had been concatenated with
-  a second, incomplete copy of itself with no newline separator at the seam.
-  `bash -n` caught it as an unterminated heredoc. Truncated back to the
-  single complete copy; every other script was checked for the same
-  signature and confirmed clean
-- **`raptor-cpugovernor.service` and `raptor-ensure-services.service` regressed** —
-  both had reverted to pre-fix content (the `PartOf=` coupling bug and
-  redundant `gpu-detect.sh` call in cpugovernor; the missing powerprofile
-  check in ensure-services) because the corrected versions from earlier in
-  development had never actually been uploaded to the repo. Restored both
-  fixes as part of this pass
-- **Raptor OS never had its own application menu category** — every Raptor
-  app's `.desktop` file was tagged `Categories=X-RaptorOS;...`, but that tag
-  alone does nothing; KDE only creates a visible menu section for a category
-  once it's explicitly registered via a `.directory` file plus a menu XML
-  fragment. That registration was never built, so every app was falling
-  back into generic System/Settings categories. Added
+- `build-iso.yml` failed instantly because `jasonn3/build-container-installer@v1`
+  does not exist. That action has never published a plain `v1` tag, only full
+  semver releases. It is pinned to `@v1.4.0` now, which is what Bazzite itself
+  uses for the same job. I also added `arch: x86_64` explicitly to match the
+  action's documented usage
+
+- Spotify and Discord/Vesktop had audio static while everything else sounded
+  fine. Both are Electron/Chromium-based and route audio through
+  `pipewire-pulse`, a separate PulseAudio-compatibility daemon with its own
+  config and its own latency properties (`pulse.*` namespaced, not
+  `default.clock.quantum`). The existing `99-raptor-pipewire-lowlatency.conf`
+  only tuned the native PipeWire graph. `pipewire-pulse` had never been
+  configured at all and was running on stock defaults with no RT scheduling,
+  which explains static that only showed up in Electron/Chromium apps while
+  native clients (games, mpv) were already fixed. I added
+  `99-raptor-pipewire-pulse-lowlatency.conf` with request and quantum sizes
+  matching the native config and the same real-time scheduling module.
+  `pipewire-pulse.service` also got the same crash-loop restart limiting that
+  `pipewire.service` and `wireplumber.service` already had
+
+- Bluetooth mice and keyboards dropped their connection after a mode switch or
+  a reboot. `_apply_usb_autosuspend()` in Cortex swept every USB device into
+  autosuspend with no exclusions at all whenever Balanced or Power Saving mode
+  applied. An existing udev rule protected `usbhid`-driver devices, which
+  covers wired keyboards and mice, but a Bluetooth adapter binds to `btusb`,
+  a completely different driver. That rule never touched it, and applying
+  autosuspend to a Bluetooth adapter is a known way to leave it unresponsive
+  until a manual USB reset or a reboot. Laptops with an internal Bluetooth
+  chip are affected too, since most of them enumerate as USB devices even
+  though they are built in. Both `btusb` and `usbhid`-bound devices are now
+  excluded from the sweep in either direction, verified against a synthetic
+  sysfs tree before shipping. A matching persistent udev rule for `btusb`
+  devices gives Bluetooth adapters the same always-on boot-time baseline USB
+  HID devices already had
+
+- `raptor-gpu-profile.sh` had a mangled heredoc delimiter. I found it during a
+  full-codebase audit for the same corruption class as the next fix. The
+  delimiter for the `/etc/drirc.d/99-raptor-mesa.conf` heredoc had leftover
+  quote-escaping from an earlier edit (`<< '"'"'DRIRC'"'"'` instead of
+  `<< 'DRIRC'`), so bash was looking for a delimiter that could never match
+  the correctly formed closing line. The Mesa GL-threading config write, and
+  everything after it in the script, would never have executed
+
+- `raptor-hud.sh` contained a fully duplicated, truncated copy of itself. The
+  whole file had been concatenated with a second, incomplete copy of itself
+  with no newline at the seam. `bash -n` caught it as an unterminated heredoc.
+  I cut it back to the single complete copy and checked every other script for
+  the same signature. They are clean
+
+- `raptor-cpugovernor.service` and `raptor-ensure-services.service` had
+  regressed. Both were back to pre-fix content, the `PartOf=` coupling bug and
+  the redundant `gpu-detect.sh` call in cpugovernor, and the missing
+  powerprofile check in ensure-services, because the corrected versions from
+  earlier in development had never actually been uploaded to the repo. Both
+  fixes are restored in this pass
+
+- Raptor OS never had its own application menu category. Every Raptor app's
+  `.desktop` file was tagged `Categories=X-RaptorOS;...`, but the tag on its
+  own does nothing. KDE only creates a visible menu section for a category
+  once it is registered with a `.directory` file plus a menu XML fragment,
+  and that registration was never built, so every app fell back into generic
+  System/Settings categories. I added
   `/usr/share/desktop-directories/raptor-os.directory` and
-  `/etc/xdg/menus/applications-merged/raptor-os.menu` (the standard
-  freedesktop.org mechanism for vendor menu additions), plus a dedicated
-  category icon matching the Cortex/GPU Profiler/Wallpaper visual family
+  `/etc/xdg/menus/applications-merged/raptor-os.menu`, the standard
+  freedesktop.org way to add a vendor menu, plus a category icon matching the
+  Cortex, GPU Profiler and Wallpaper visual family
 
 ### Added
 
-- **Raptor Wallpaper v2.0 — full rewrite, now actually shipping** — the
-  previous version was never wired into `recipe.yml`'s build scripts, so it
-  had never actually shipped in any build regardless of its own bugs (a
-  missing `GdkPixbuf` import, an icon still on the pre-green-conversion blue
-  palette, a `.desktop` file pointing at a generic system icon instead of
-  its own). Full rewrite: gallery grid (click a thumbnail to apply, replacing
-  the old single browse-one-file flow), fit mode control (Fill/Fit/Stretch/Center/Tile
-  — the old version had no way to set this at all), four bundled
-  Raptor-branded SVG wallpapers (Grid, Radar, Circuit, Horizon, all in the
-  HUD green palette), a right-click "Set as Raptor Wallpaper" entry in
-  Dolphin for any image file (applies directly, no window opens — mirrors
-  behaviour Windows Explorer has had for years), and an icon/`.desktop` pair
-  matching the rest of the Raptor app family. Wired into `recipe.yml` for
-  the first time
-- **Raptor Cortex: Last Optimization timestamp** — new row in the System
-  Memory stats panel showing relative time ("Just now", "5 minutes ago", "2
+- Raptor Wallpaper v2.0 is a full rewrite, and it actually ships this time.
+  The previous version was never wired into `recipe.yml`'s build scripts, so
+  it had never shipped in any build, whatever its own bugs were: a missing
+  `GdkPixbuf` import, an icon still on the pre-green-conversion blue palette,
+  and a `.desktop` file pointing at a generic system icon instead of its own.
+  The rewrite has a gallery grid you click a thumbnail in to apply, replacing
+  the old browse-one-file flow, and fit mode control (Fill/Fit/Stretch/Center/Tile),
+  which the old version could not set at all. It bundles four Raptor-branded
+  SVG wallpapers (Grid, Radar, Circuit, Horizon) in the HUD green palette, and
+  there is a right-click "Set as Raptor Wallpaper" entry in Dolphin for any
+  image file that applies it directly with no window opening, the way Windows
+  Explorer has done for years. It has an icon and `.desktop` pair matching the
+  rest of the Raptor app family, and it is wired into `recipe.yml` for the
+  first time
+
+- Cortex shows when it last optimized memory. There is a new row in the System
+  Memory stats panel with a relative time ("Just now", "5 minutes ago", "2
   hours ago", falling back to an absolute date after a week) since the last
-  completed optimization run. Tracks all three trigger paths — manual
-  "Optimize Memory Now", Pre-Game Boost, and Scheduled Cleanup — since all
-  three converge on the same completion handler. Persists across restarts,
-  updates live on the existing 2-second refresh timer. The relative-time
-  formatter was tested against 16 boundary cases (singular/plural at exact
-  1 min/hour/day transitions, the 7-day cutoff to absolute dates, and
-  clock-skew handling) before shipping
-- **One-time legacy theme migration** — a narrowly-scoped autostart script
-  that runs once per user, checks for a stale `name=RaptorOS` line in the
-  user's personal `~/.config/plasmarc` (left over from a build prior to the
-  panel theme removal above — a system rebuild alone can never reach into an
-  already-deployed user's home directory), removes it if found, and
-  restarts the panel using the proven safe detached-subshell method (never
+  completed optimization run. It tracks all three trigger paths, manual
+  "Optimize Memory Now", Pre-Game Boost and Scheduled Cleanup, because all
+  three end in the same completion handler. It persists across restarts and
+  updates live on the existing 2-second refresh timer. I tested the
+  relative-time formatter against 16 boundary cases before shipping: singular
+  and plural at the exact 1 min/hour/day transitions, the 7-day cutoff to
+  absolute dates, and clock skew
+
+- There is a one-time legacy theme migration. A narrowly scoped autostart
+  script runs once per user, checks for a stale `name=RaptorOS` line in the
+  user's personal `~/.config/plasmarc` and removes it if it is there. That
+  line is left over from a build before the panel theme removal, and a system
+  rebuild alone can never reach into an already-deployed user's home
+  directory. It then restarts the panel with the detached-subshell method that
+  is known to be safe. It never runs
   `systemctl restart plasma-plasmashell.service`, which caused a reboot hang
-  in a much earlier version)
-- **Systemd sandboxing hardening across five `.service` files** — calibrated
-  per-service rather than blindly applied: `raptor-ensure-services.service`
-  and `raptor-powerprofile.service` are fully hardened (`ProtectSystem=strict`,
-  `NoNewPrivileges`, `ProtectKernelTunables`, and more — neither touches the
-  filesystem or needs privilege escalation). `raptor-cpugovernor.service` is
-  fully hardened except `ProtectKernelTunables`, deliberately omitted since
-  the service's entire job is writing to `/sys/devices/system/cpu/*/cpufreq/`.
-  `raptor-gpu-profile.service` only gets the hardening that doesn't conflict
-  with its real requirements (it calls `sudo -u` internally and writes to
-  arbitrary users' home directories, ruling out `NoNewPrivileges` and
-  `ProtectHome`). `raptor-firstboot.service` is deliberately left unhardened,
-  with the reasoning documented in the file itself — it needs `sudo`, and its
-  `/tmp` install logs are meant to stay readable for troubleshooting
+  in a much earlier version
+
+- Five `.service` files are sandboxed now, calibrated per service instead of
+  blindly applied. `raptor-ensure-services.service` and
+  `raptor-powerprofile.service` are fully hardened
+  (`ProtectSystem=strict`, `NoNewPrivileges`, `ProtectKernelTunables`, and
+  more), since neither touches the filesystem or needs privilege escalation.
+  `raptor-cpugovernor.service` is fully hardened except
+  `ProtectKernelTunables`, which is left out on purpose because the service's
+  whole job is writing to `/sys/devices/system/cpu/*/cpufreq/`.
+  `raptor-gpu-profile.service` only gets the hardening that does not conflict
+  with what it really does: it calls `sudo -u` internally and writes to
+  arbitrary users' home directories, which rules out `NoNewPrivileges` and
+  `ProtectHome`. `raptor-firstboot.service` is deliberately left unhardened,
+  with the reasoning written in the file itself, because it needs `sudo` and
+  its `/tmp` install logs are meant to stay readable for troubleshooting
 
 ## [v2.6.7] - 2026-07-12 (Power Profiles, Memory Use, and Cortex Updates)
 
 ### Fixed
 
-- **App launcher blank categories / scrolls to Favourites after updates** —
-  the sycoca rebuild autostart was running `kbuildsycoca6 --noincremental`
-  unconditionally on every login, which doesn't delete the stale cache files.
-  After an OSTree update the cache was built against the old deployment's file
-  paths and inode numbers; Plasma read the stale cache before the rebuild
-  finished, producing blank category pages. Fixed with a deployment-aware
-  script at `/usr/lib/raptor/sycoca-rebuild.sh`: reads the current OSTree
-  deployment checksum via `rpm-ostree status --json` and compares it against
-  `~/.cache/raptor-deploy-hash`. If the deployment changed (i.e. an update
-  was applied), all `ksycoca6_*` files are deleted before the rebuild so it
-  starts completely clean. Normal logins (same deployment) do a fast
-  incremental check only. The Raptor Update Manager also wipes the cache
-  and the hash file before triggering a reboot, so the post-update login
+- App launcher categories went blank and the launcher scrolled to Favourites
+  after an update. The sycoca rebuild autostart ran
+  `kbuildsycoca6 --noincremental` unconditionally on every login, and that
+  does not delete the stale cache files. After an OSTree update the cache had
+  been built against the old deployment's file paths and inode numbers, and
+  Plasma read the stale cache before the rebuild finished, so the category
+  pages came up empty. The fix is a deployment-aware script at
+  `/usr/lib/raptor/sycoca-rebuild.sh`. It reads the current OSTree deployment
+  checksum with `rpm-ostree status --json` and compares it against
+  `~/.cache/raptor-deploy-hash`. If the deployment changed, meaning an update
+  was applied, it deletes all `ksycoca6_*` files before the rebuild so the
+  rebuild starts completely clean. A normal login on the same deployment only
+  does a fast incremental check. Raptor Update Manager also wipes the cache
+  and the hash file before it triggers a reboot, so the login after an update
   always gets a clean rebuild
 
-- **`build.yml` failing on every push** — `actions/checkout@v7` does not
-  exist (latest major version is v4). Every push to main was failing at the
-  checkout step before a single build step ran. Fixed to `@v4`
+- `build.yml` failed on every push. `actions/checkout@v7` does not exist, and
+  the latest major version is v4. Every push to main died at the checkout step
+  before a single build step ran. It is `@v4` now
 
-- **`raptor-audio-rt.conf` security issue** — `*  -  rtprio  10` granted
-  real-time scheduling to every user account on the system. Changed to scope
-  only to the `@audio` group (`@audio  -  rtprio  95  /  memlock unlimited`)
-  which is what PipeWire and JACK actually need
+- `raptor-audio-rt.conf` granted real-time scheduling to every user account on
+  the system with `*  -  rtprio  10`. It is scoped to the `@audio` group now
+  (`@audio  -  rtprio  95  /  memlock unlimited`), which is what PipeWire and
+  JACK actually need
 
-- **`raptor-cpugovernor.service` calling gpu-detect.sh redundantly** —
-  `ExecStart=/usr/lib/raptor/gpu-detect.sh` was called from the CPU governor
-  service, running the entire GPU detection + env propagation + sysctl reload
-  pipeline a second time at every boot. Also had `PartOf=raptor-gpu-profile.service`
-  which incorrectly coupled the two service lifecycles. Replaced with a minimal
-  inline script that only writes the CPU governor
+- `raptor-cpugovernor.service` called `gpu-detect.sh` for no reason.
+  `ExecStart=/usr/lib/raptor/gpu-detect.sh` ran the whole GPU detection, env
+  propagation and sysctl reload pipeline a second time at every boot. It also
+  had `PartOf=raptor-gpu-profile.service`, which coupled the two service
+  lifecycles when they should not be. It is a minimal inline script that only
+  writes the CPU governor now
 
-- **`raptor-ensure-services.service` not checking power profile** — only
-  checked `raptor-gpu-profile.service`; if `raptor-powerprofile.service` failed
-  at boot nothing noticed. Added to the health-check loop
+- `raptor-ensure-services.service` only checked `raptor-gpu-profile.service`,
+  so if `raptor-powerprofile.service` failed at boot nothing noticed. It is in
+  the health-check loop now
 
-- **`cosign.yml` losing `cosign.pub`** — the previous build uploaded the
-  public key as a 90-day GitHub artifact which expired and deleted it. The
-  public key needs to be permanently in the repository root for image
-  verification. Rewritten to auto-commit `cosign.pub` to the repo via
-  `git push` after generation; the private key is uploaded as a 1-day artifact
-  with explicit instructions to add it as `SIGNING_SECRET` then delete it
+- `cosign.yml` kept losing `cosign.pub`. The build uploaded the public key as
+  a 90-day GitHub artifact, and when it expired the key was gone. The public
+  key has to be permanently in the repository root for image verification. The
+  workflow auto-commits `cosign.pub` to the repo with `git push` after
+  generation now, and uploads the private key as a 1-day artifact with
+  instructions to add it as `SIGNING_SECRET` and then delete it
 
-- **PipeWire/WirePlumber crash loops** — `Restart=on-failure` with no rate
-  limiting caused infinite restart loops if a bad plugin caused immediate
-  re-crash on every start. Added `RestartLimitBurst=5 / RestartLimitIntervalSec=60`
+- PipeWire and WirePlumber were crash-looping. `Restart=on-failure` with no
+  rate limiting meant a bad plugin that crashed again immediately on every
+  start produced an infinite restart loop. Added
+  `RestartLimitBurst=5 / RestartLimitIntervalSec=60`
 
-- **Outdated Brave `--enable-features` flags** — `CanvasOopRasterization`
-  (removed ~Chromium v112), `OverlayScrollbar` (removed ~v108), and
-  `LightweightNoStatePrefetch` (deprecated ~v116) were generating silent
-  warnings. Removed all three
+- Brave still had `--enable-features` flags that no longer exist.
+  `CanvasOopRasterization` (removed around Chromium v112), `OverlayScrollbar`
+  (removed around v108) and `LightweightNoStatePrefetch` (deprecated around
+  v116) were only producing silent warnings. All three are removed
 
 ### Added
 
 #### Power profiles and background-process handling
 
-- **Energy Performance Preference (EPP)** — new `_apply_epp()` helper writes
-  to `/sys/devices/system/cpu/cpufreq/policy*/energy_performance_preference`
-  and the legacy `energy_perf_bias` register. Setting `EPP=power` in Power
+- Energy Performance Preference (EPP) is wired up. A new `_apply_epp()` helper
+  writes to
+  `/sys/devices/system/cpu/cpufreq/policy*/energy_performance_preference` and
+  to the legacy `energy_perf_bias` register. Setting `EPP=power` in Power
   Saving mode tells the CPU hardware P-state controller (Intel HWP, AMD
-  P-state) to strongly favour efficiency; this is the single biggest battery
-  saver on modern CPUs, cutting CPU package power by 20–40% vs using the
-  `powersave` governor alone without EPP. EPP is restored to `balance_power`
-  (Balanced) and `performance` (Performance) when switching modes
+  P-state) to strongly favour efficiency. That is the single biggest battery
+  saver on modern CPUs, cutting CPU package power by 20–40% compared with the
+  `powersave` governor alone without EPP. EPP goes back to `balance_power` for
+  Balanced and `performance` for Performance when you switch modes
 
-- **CPU max frequency cap** — new `_apply_cpu_max_freq_pct()` helper caps
-  `scaling_max_freq` to 65% of `cpuinfo_max_freq` in Power Saving mode.
-  On a 5 GHz CPU this prevents any burst above ~3.25 GHz, eliminating the
-  power spikes from turbo frequency. Restored to 100% on mode change
+- A new `_apply_cpu_max_freq_pct()` helper caps `scaling_max_freq` to 65% of
+  `cpuinfo_max_freq` in Power Saving mode. On a 5 GHz CPU nothing can burst
+  above about 3.25 GHz, which removes the power spikes from turbo frequency.
+  It goes back to 100% when you change mode
 
-- **Platform profile** — new `_apply_platform_profile()` helper writes to
+- A new `_apply_platform_profile()` helper writes to
   `/sys/firmware/acpi/platform_profile` (`low-power` / `balanced` /
-  `performance`). On supported laptops (ThinkPad, ASUS, Dell, HP) this is a
-  firmware-level ACPI call that coordinates fan curves, VRM power limits, and
-  thermal targets at the EC level — often more effective than any Linux
-  software tuning. No-ops silently on unsupported hardware
+  `performance`). On laptops that support it (ThinkPad, ASUS, Dell, HP) that
+  is a firmware-level ACPI call that coordinates fan curves, VRM power limits
+  and thermal targets at the EC level, which is often more effective than any
+  Linux software tuning. On hardware that does not support it the helper does
+  nothing and says nothing
 
-- **Network device runtime PM** — new `_apply_net_runtime_pm()` enables
-  `auto` power management for all network hardware. The NIC hardware powers
-  down between packets without disconnecting WiFi or Bluetooth. Restored to
-  `on` in Balanced/Performance modes
+- A new `_apply_net_runtime_pm()` helper turns on `auto` power management for
+  all network hardware. The NIC powers down between packets without
+  disconnecting WiFi or Bluetooth. It goes back to `on` in Balanced and
+  Performance modes
 
-- **HDA audio powersave controller** — `power_save_controller=Y` written to
+- The HDA controller powers down now, not just the codec.
+  `power_save_controller=Y` is written to
   `/sys/module/snd_hda_intel/parameters/power_save_controller` in Power Saving
-  mode. This allows the HDA controller itself (the PCI device, not just the
-  codec) to power off when idle — saves an additional 0.5–1 W beyond the
-  existing `power_save=1` codec setting
+  mode, which lets the HDA controller itself, the PCI device and not just the
+  codec, power off when idle. That saves another 0.5–1 W beyond the existing
+  `power_save=1` codec setting
 
-- **More aggressive disk write-back** — `vm.dirty_writeback_centisecs=15000`
-  (150 s) in Power Saving mode (was 6000). Storage controllers go into deep
-  low-power states between access events; longer intervals mean more time in
-  deep sleep. `vm.laptop_mode=5` (was 1)
+- Disk write-back is more aggressive. `vm.dirty_writeback_centisecs=15000`
+  (150 s) in Power Saving mode, up from 6000. Storage controllers go into deep
+  low-power states between access events, so longer intervals mean more time
+  in deep sleep. `vm.laptop_mode=5`, up from 1
 
-- **GPU profiler powersave: 4 new controls** — AMD: `pp_power_profile_mode=1`
-  (video profile — lower, sequential clock pattern), GFXOFF enabled via
-  `/sys/kernel/debug/dri/*/amdgpu_gfxoff` (shader engine fully powers off at
-  idle, saves 0.5–2 W on RDNA2+). Intel: `i915.enable_psr=1` (Panel
-  Self-Refresh — display controller stops driving the eDP panel between frame
-  updates, saves 0.5–1.5 W). NVIDIA: power limit reduced to 80% of TDP via
-  `nvidia-smi -pl`
+- The GPU profiler powersave profile has four new controls. On AMD,
+  `pp_power_profile_mode=1` (the video profile, a lower sequential clock
+  pattern) and GFXOFF enabled through `/sys/kernel/debug/dri/*/amdgpu_gfxoff`,
+  which powers the shader engine off completely at idle and saves 0.5–2 W on
+  RDNA2+. On Intel, `i915.enable_psr=1` (Panel Self-Refresh) stops the display
+  controller driving the eDP panel between frame updates and saves 0.5–1.5 W.
+  On NVIDIA the power limit drops to 80% of TDP through `nvidia-smi -pl`
 
-- **PowerDevil battery profiles** — written to `/etc/skel/.config/powermanagementprofilesrc`
-  so every new account gets KDE screen dim and auto-suspend configured from first
-  login. Previously KDE's defaults were `turnOffDisplayWhenIdle=false` and
-  `idleTime=0` on all profiles (screen never dims, never suspends on battery).
-  Now: AC dims after 5 min / off after 10 min; Battery dims after 60 s /
-  off after 2 min at 70% brightness / suspends after 10 min; Low Battery
-  dims after 30 s / 30% brightness / suspends after 5 min with hibernate
+- PowerDevil battery profiles are written to
+  `/etc/skel/.config/powermanagementprofilesrc`, so every new account gets KDE
+  screen dim and auto-suspend set up from the first login. KDE's own defaults
+  were `turnOffDisplayWhenIdle=false` and `idleTime=0` on every profile, which
+  meant the screen never dimmed and never suspended on battery. Now AC dims
+  after 5 min and turns the screen off after 10 min. Battery dims after 60 s,
+  turns off after 2 min at 70% brightness and suspends after 10 min. Low
+  Battery dims after 30 s at 30% brightness and suspends after 5 min with
+  hibernate
 
 #### Raptor Cortex — controls and telemetry
 
-- **Temperature monitoring** — CPU temperature, GPU temperature, and CPU
-  frequency rows added to the System Memory stats panel. Temperature labels
-  are colour-coded: orange warning at 75°C CPU / 80°C GPU, red error at
-  90°C / 95°C. CPU temp reads `x86_pkg_temp` / `k10temp` from thermal zones;
-  GPU reads AMD hwmon or falls back to `nvidia-smi`; frequency reads
+- Cortex shows CPU temperature, GPU temperature and CPU frequency now, as rows
+  in the System Memory stats panel. Temperature labels are colour-coded:
+  orange warning at 75°C CPU / 80°C GPU, red error at 90°C / 95°C. CPU
+  temperature comes from `x86_pkg_temp` / `k10temp` in the thermal zones, GPU
+  temperature from AMD hwmon or `nvidia-smi` as a fallback, and frequency from
   `scaling_cur_freq`
 
-- **Quick Actions** — three one-click presets:
-  - *Pre-Game Boost*: switches to Performance + runs enabled optimize options
-  - *Restore Desktop*: switches to Balanced + resumes all suspended services
-  - *Clear Shader Cache*: deletes Mesa, RADV, AMDVLK, and Steam shader caches;
-    reports MB freed
+- There are three one-click Quick Actions:
+  - Pre-Game Boost switches to Performance and runs the optimize options you
+    have enabled
+  - Restore Desktop switches to Balanced and resumes every suspended service
+  - Clear Shader Cache deletes the Mesa, RADV, AMDVLK and Steam shader caches
+    and reports how many MB it freed
 
-- **Persistent Settings** — three toggles written to
-  `~/.config/raptor-cortex-settings.json` that survive reboots:
-  *Apply selected mode on boot*, *Auto-switch to Performance when game starts*,
-  *Restore Balanced mode after game exits*
+- Three Persistent Settings toggles are written to
+  `~/.config/raptor-cortex-settings.json` and survive a reboot: apply the
+  selected mode on boot, auto-switch to Performance when a game starts, and
+  restore Balanced mode when the game exits
 
-- **Scheduled memory cleanup** — configurable GLib timer (5–120 min, default
-  30 min) that automatically runs the enabled optimization options in the
-  background. Never auto-runs Swap Pressure Flush or Deep Clean. Shows next
-  scheduled time in the UI. Persists across launches
+- Scheduled memory cleanup is a configurable GLib timer (5–120 min, default
+  30 min) that runs the enabled optimization options in the background. It
+  never runs Swap Pressure Flush or Deep Clean on its own. The UI shows the
+  next scheduled time, and the setting persists across launches
 
 #### Raptor GPU Profiler — GTK4/Adwaita interface
 
-- Replaced the bash TUI with a proper GTK4/Adwaita graphical app installed at
-  `/usr/bin/raptor-gpu-profiler`. Matches Cortex's visual style exactly:
+- The bash TUI is replaced by a real GTK4/Adwaita app at
+  `/usr/bin/raptor-gpu-profiler` that matches Cortex's visual style exactly:
   `Adw.ApplicationWindow`, `Adw.PreferencesGroup`, `Adw.ActionRow`, toast
-  notifications, pill buttons. Features: GPU info banner (vendor, model, VRAM),
-  profile selector (Auto/Balanced/Performance/Extreme/Power Saving) with live
-  environment variable preview, Apply button that writes flag files and re-runs
-  `gpu-detect.sh` without requiring a reboot, per-game Steam launch option
-  reference panel
+  notifications and pill buttons. It has a GPU info banner with vendor, model
+  and VRAM, a profile selector (Auto/Balanced/Performance/Extreme/Power
+  Saving) with a live preview of the environment variables, an Apply button
+  that writes the flag files and re-runs `gpu-detect.sh` without a reboot, and
+  a per-game Steam launch option reference panel
 
 #### Memory — idle ~2.5–3 GB (was ~3.5 GB)
 
-- **Akonadi masked** — KDE PIM database server disabled by default via
-  `/dev/null` symlinks in `/etc/systemd/user/`. Saves 200–500 MB at idle
-  (re-enable: `systemctl --user unmask akonadiserver.service`)
-- **tracker-miner-fs-3 masked** — GNOME file indexer redundant alongside KDE
-  Baloo. Saves ~60–100 MB
-- **plasma-browser-integration masked** — browser tab sync service disabled
-  by default. Saves ~80 MB
-- **Baloo: filename-only indexing** — disabled full-text content indexing in
-  system-wide `/etc/xdg/baloofilerc`; 1-thread maximum. Sufficient for search,
-  fraction of the RAM and CPU cost
-- **`HiddenPreviews=4`** (was 5) — no longer keeps textures for minimised
-  windows in memory. Value 5 was holding up to 300 MB of window thumbnails
-  in RAM on sessions with many open windows
-- **`vm.page-cluster=0`** — single-page reads from ZRAM (avoids decompressing
-  8 pages when only 1 was requested)
-- **`vm.compaction_proactiveness=20`** — background memory defragmentation
-  to avoid stall-inducing compaction bursts
+- Akonadi is masked, so the KDE PIM database server is off by default through
+  `/dev/null` symlinks in `/etc/systemd/user/`. Saves 200–500 MB at idle. To
+  turn it back on: `systemctl --user unmask akonadiserver.service`
+- `tracker-miner-fs-3` is masked. The GNOME file indexer was redundant next to
+  KDE Baloo. Saves about 60–100 MB
+- `plasma-browser-integration` is masked, which turns browser tab sync off by
+  default. Saves about 80 MB
+- Baloo only indexes file names now. Full-text content indexing is off in the
+  system-wide `/etc/xdg/baloofilerc`, with 1 thread maximum. That is enough
+  for search at a fraction of the RAM and CPU cost
+- `HiddenPreviews=4`, down from 5, so textures for minimised windows are no
+  longer kept in memory. Value 5 was holding up to 300 MB of window thumbnails
+  in RAM on sessions with a lot of windows open
+- `vm.page-cluster=0` makes ZRAM reads single-page, so a one-page request no
+  longer decompresses 8 pages
+- `vm.compaction_proactiveness=20` runs background memory defragmentation so
+  compaction does not arrive as one stall-inducing burst
 
 #### MangoHud and Gamemode
 
-- MangoHud: added `gpu_junction_temp`, `cpu_power`, `io_read/write`,
-  `histogram`, `vulkan_driver`, `kernel`, `os`, `arch`; added logging via
-  `toggle_logging=Shift_R+F2` writing to `~/mangohud_logs/`; GPU colour
-  updated to `#33FF33` to match new green HUD palette; `fps_limit_method=early`
-- gamemode.ini: added `nv_powermizer_mode=1` for NVIDIA persistence, added
-  `gamescope` to supervisor whitelist, added `[script]` section
+- MangoHud has `gpu_junction_temp`, `cpu_power`, `io_read/write`, `histogram`,
+  `vulkan_driver`, `kernel`, `os` and `arch` now, plus logging on
+  `toggle_logging=Shift_R+F2` writing to `~/mangohud_logs/`. The GPU colour is
+  `#33FF33` to match the new green HUD palette, and `fps_limit_method=early`
+- gamemode.ini has `nv_powermizer_mode=1` for NVIDIA persistence, `gamescope`
+  is on the supervisor whitelist, and there is a `[script]` section
 
 #### HUD theme — green palette update (stamp v9)
 
-- All accent colours changed from dodger blue (`#1e90ff` / `30,144,255`) to
-  neon green (`#33FF33` / `51,255,51`) across 54 locations: colour scheme,
-  GTK CSS, Konsole profile, Aurorae window decoration, radar arc plasmoid
-- `panel-background.svg` rewritten with correct nine-slice element IDs
+- Every accent colour moved from dodger blue (`#1e90ff` / `30,144,255`) to
+  neon green (`#33FF33` / `51,255,51`) across 54 locations: colour scheme, GTK
+  CSS, Konsole profile, Aurorae window decoration and the radar arc plasmoid
+- `panel-background.svg` is rewritten with the correct nine-slice element IDs
   (`topleft`, `top`, `topright`, `left`, `center`, `right`, `bottomleft`,
-  `bottom`, `bottomright`) and proper neon green glow gradient. Previous version
-  was missing the nine-slice IDs entirely, causing Plasma to stretch the SVG
-  rather than slicing it correctly
-- `/etc/xdg/kwinrc` written at build time with `LatencyPolicy=0` and
-  `HiddenPreviews=4`; `FocusPolicy=ClickToFocus` for Windows-like focus
+  `bottom`, `bottomright`) and a proper neon green glow gradient. The previous
+  version had no nine-slice IDs at all, so Plasma stretched the SVG instead of
+  slicing it correctly
+- `/etc/xdg/kwinrc` is written at build time with `LatencyPolicy=0` and
+  `HiddenPreviews=4`, and `FocusPolicy=ClickToFocus` for Windows-like focus
 
 ### Changed
 
-- `zram-generator.conf`: added `options = discard` (freed compressed pages
-  returned to ZRAM pool immediately rather than holding dead slots)
-- Browser firstboot dialog: added Google Chrome as a third option
-  (`com.google.Chrome`) with network check, download progress bar, and retry
-  prompt on failure
-- Recipe: Krita added as default RPM; VSCodium and VLC added to default
-  Flatpaks; gcc/make/cmake moved to optional picker; Akonadi/tracker/
-  plasma-browser-integration masked at build time
-- `raptor-gpu-profile.sh`: added `RADV_PERFTEST=gpl` globally (cuts
-  in-game shader compile stalls 30–60% on RDNA2+); added
+- `zram-generator.conf` has `options = discard`, so freed compressed pages go
+  back to the ZRAM pool immediately instead of holding dead slots
+- The browser firstboot dialog has Google Chrome as a third option
+  (`com.google.Chrome`), with a network check, a download progress bar and a
+  retry prompt if the download fails
+- Krita is a default RPM now. VSCodium and VLC are in the default Flatpaks.
+  gcc, make and cmake moved to the optional picker. Akonadi, tracker and
+  plasma-browser-integration are masked at build time
+- `raptor-gpu-profile.sh` sets `RADV_PERFTEST=gpl` globally, which cuts
+  in-game shader compile stalls 30–60% on RDNA2+. It also writes
   `/etc/drirc.d/99-raptor-mesa.conf` enabling `mesa_glthread=true`
-  system-wide; fixed `ExecStart` path in `raptor-gpu-profile.service`
-  (was `/usr/bin/raptor-gpu-profile.sh`, should be `/usr/lib/raptor/gpu-detect.sh`)
+  system-wide, and the `ExecStart` path in `raptor-gpu-profile.service` is
+  fixed. It was `/usr/bin/raptor-gpu-profile.sh` and should be
+  `/usr/lib/raptor/gpu-detect.sh`
 
 ## [v2.6.6] - 2026-06-23 (Launcher, Window Buttons, and First-Run Setup)
 
 ### Fixed
 
-- **Application launcher blank category tabs** — `raptor-gaming.sh` was calling
-  `kbuildsycoca6 --invalidate` at container build time. `--invalidate` deletes
-  the sycoca service cache entirely, so the final image shipped with no cache.
-  On first login Plasma tried to rebuild it but the app launcher rendered before
-  the build completed, showing empty category pages. Removed the `--invalidate`
-  call and added an XDG autostart `.desktop` entry that runs
-  `kbuildsycoca6 --noincremental` with `X-KDE-autostart-phase=1` (before the
-  shell finishes loading) so the cache is always valid by the time the launcher
-  is first opened
+- The app launcher showed empty category tabs on first login. `raptor-gaming.sh` called `kbuildsycoca6 --invalidate` at container build time, and `--invalidate` deletes the sycoca service cache outright, so the image shipped with no cache. Plasma tried to rebuild it on login, but the launcher drew before the rebuild finished. I removed the `--invalidate` call and added an XDG autostart `.desktop` entry that runs `kbuildsycoca6 --noincremental` with `X-KDE-autostart-phase=1`, before the shell finishes loading, so the cache is valid by the time the launcher first opens.
 
-- **Window minimize/maximize/close buttons not applying** — `ButtonsOnLeft=M` /
-  `ButtonsOnRight=IAX` were written by the user service which fires after KWin
-  has already read its config. Added `/etc/xdg/kwinrc` written at build time
-  with the same button layout, matching the `/etc/xdg/plasmarc` fix from v2.6.4.
-  Window buttons (Minimize, Maximize, Close on the right; App Menu on the left)
-  are now applied from the very first login
+- The minimize, maximize and close buttons never applied. `ButtonsOnLeft=M` and `ButtonsOnRight=IAX` were written by the user service, which fires after KWin has already read its config. I added `/etc/xdg/kwinrc`, written at build time with the same button layout, matching the `/etc/xdg/plasmarc` fix from v2.6.4. Minimize, Maximize and Close now sit on the right and the App Menu on the left from the very first login.
 
-- **Browser firstboot dialog re-appears every session** — "Decide Later" button
-  did not write the stamp file, causing the dialog to re-appear on every login
-  until an explicit choice was made. Renamed to "Keep Firefox" and now writes the
-  stamp on dismiss, treating closure as "I want Firefox"
+- The browser firstboot dialog came back every session. The "Decide Later" button never wrote the stamp file, so the dialog reappeared on every login until you made an explicit choice. I renamed it to "Keep Firefox", and it now writes the stamp on dismiss, treating a closed window as "I want Firefox".
 
-- **Internet Archive ISO upload failing** — `ia configure --username="" --password=""`
-  was passing empty strings to the IA configurator, which created a corrupt
-  config file and caused authentication failures. IA S3-style uploads only need
-  the access key and secret key. Rewrote the config step to write
-  `~/.config/internetarchive/ia.ini` directly. Added `--checksum` (skip re-upload
-  of identical files, enabling safe re-runs), `--retries 10` (automatic retry for
-  large file chunks over flaky connections), `--no-derive` (skip IA's derivative
-  generation which is unnecessary for binary ISOs), and explicit `--remote-name`
-  to control the filename on IA regardless of the local build path. SHA256
-  checksum is now uploaded alongside the ISO automatically
+- ISO upload to the Internet Archive failed. `ia configure --username="" --password=""` passed empty strings to the IA configurator, which wrote a corrupt config file and then failed authentication. IA's S3-style uploads only need the access key and the secret key. I rewrote the config step to write `~/.config/internetarchive/ia.ini` directly, and added `--checksum` (skip re-upload of identical files, so re-runs are safe), `--retries 10` (retry large file chunks over flaky connections), `--no-derive` (skip IA's derivative generation, which is pointless for binary ISOs) and an explicit `--remote-name` so the filename on IA no longer depends on the local build path. The SHA256 checksum now uploads alongside the ISO automatically.
 
 ### Added
 
-- **More optional apps in firstboot picker**:
-  - *Privacy*: ProtonVPN, KeePassXC (offline password manager)
-  - *Entertainment*: FreeTube (ad-free YouTube client), Obsidian (linked markdown notes)
-  - *Gaming*: Cartridges (unified game library), Ryujinx (Switch emulator), RPCS3 (PS3 emulator)
-  - *Audio production*: Helvum (PipeWire patchbay), LMMS (music production), Ardour (DAW)
+- More optional apps in the firstboot picker:
+  - Privacy: ProtonVPN, KeePassXC (offline password manager)
+  - Entertainment: FreeTube (ad-free YouTube client), Obsidian (linked markdown notes)
+  - Gaming: Cartridges (unified game library), Ryujinx (Switch emulator), RPCS3 (PS3 emulator)
+  - Audio production: Helvum (PipeWire patchbay), LMMS (music production), Ardour (DAW)
 
 ## [v2.6.5] - 2026-06-19 (Theme Fix, Mode Profile Corrections, Network Tuning)
 
 ### Fixed
 
-- **HUD theme still not applying — root cause found** — Plasma 6 uses KPackage
-  format and discovers themes via `metadata.json`. The RaptorOS theme only had
-  `metadata.desktop` (Plasma 5 format). Without `metadata.json`, Plasma 6 cannot
-  locate the theme by its ID string in its package index — `kwriteconfig6` writes
-  `RaptorOS` to `plasmarc` but Plasma sees no theme with that ID and silently
-  falls back to Breeze Dark. This is almost certainly the primary reason the HUD
-  theme never applied in v1–v6 on Plasma 6 builds. Added `metadata.json` with
-  `"Id": "RaptorOS"` and `"X-Plasma-API-Minimum-Version": "6.0"`. Stamp bumped
-  to v7 so the theme service re-runs on all existing installs
+- The HUD theme still didn't apply, and this time I found the root cause. Plasma 6 uses the KPackage format and discovers themes through `metadata.json`. The RaptorOS theme only had `metadata.desktop`, the Plasma 5 format, so Plasma 6 couldn't find the theme by its ID string in its package index. `kwriteconfig6` wrote `RaptorOS` to `plasmarc`, Plasma saw no theme with that ID, and it fell back to Breeze Dark without a word. This is almost certainly the main reason the HUD theme never applied in v1–v6 on Plasma 6 builds. I added `metadata.json` with `"Id": "RaptorOS"` and `"X-Plasma-API-Minimum-Version": "6.0"`, and bumped the stamp to v7 so the theme service re-runs on existing installs.
 
-- **Performance mode `vm.swappiness = 60`** — was set to the same value as
-  power saving mode, actively working against gaming. The system-level baseline
-  is `swappiness=10`; performance mode was raising it to 60, telling the kernel
-  to eagerly swap game data out to ZRAM. Fixed to `swappiness=5` (strongly prefer
-  keeping all anonymous memory in RAM)
+- Performance mode set `vm.swappiness = 60`, the same value as power saving mode, which worked against gaming. The system baseline is `swappiness=10`, and performance mode was raising it to 60, telling the kernel to swap game data out to ZRAM. It's now `swappiness=5`, which strongly prefers keeping all anonymous memory in RAM.
 
-- **Balanced mode `vm.swappiness = 100`** — at 100 the kernel treats file cache
-  and anonymous memory (game/app heap) equally for eviction, swapping out
-  application data as aggressively as stale file buffers. Fixed to `30` (lean
-  toward RAM retention while still allowing relief under pressure)
+- Balanced mode set `vm.swappiness = 100`. At 100 the kernel treats file cache and anonymous memory (game and app heap) equally for eviction, so it swapped application data out as aggressively as stale file buffers. It's now `30`, which leans toward RAM retention and still allows relief under pressure.
 
-- **Performance mode dirty ratios** — `dirty_ratio=10` caused write stalls at
-  only 10% of RAM dirty (1.6 GB on 16 GB). Games write saves and logs rarely
-  but in bursts; a stall at 1.6 GB interrupts gameplay. Raised to `25/10`
-  (background flush at 10%, stall threshold at 25%)
+- Performance mode's dirty ratios caused write stalls. `dirty_ratio=10` stalls writes at only 10% of RAM dirty, which is 1.6 GB on 16 GB. Games write saves and logs rarely, but in bursts, and a stall at 1.6 GB interrupts play. Raised to `25/10`: background flush at 10%, stall threshold at 25%.
 
-- **`kbuildsycoca6 --invalidate` in game mode entry** — `--invalidate` forces a
-  full sycoca rebuild from scratch, taking 2–5 seconds right when you're
-  launching a game. Removed from `trim-background`
+- Game mode entry ran `kbuildsycoca6 --invalidate`, which forces a full sycoca rebuild from scratch and takes 2–5 seconds right when you launch a game. I removed it from `trim-background`.
 
 ### Added
 
-- `net.core.busy_read = 50` and `net.core.busy_poll = 50` to the network sysctl
-  — socket busy-polling spins for up to 50 µs before sleeping when waiting for
-  incoming data, eliminating the syscall/wakeup round-trip for low-latency UDP
-  game traffic (position updates, voice chat). Only active on sockets that
-  explicitly opt in via `SO_BUSY_POLL`
+- `net.core.busy_read = 50` and `net.core.busy_poll = 50` joined the network sysctl. Socket busy-polling spins for up to 50 µs before sleeping while it waits for incoming data, which removes the syscall and wakeup round-trip for low-latency UDP game traffic such as position updates and voice chat. It only applies to sockets that opt in with `SO_BUSY_POLL`.
 
-- `fs.file-max = 2097152` — raises the system-wide open file descriptor limit
-  from the default 1 M. Open-world games and heavily modded titles (Skyrim,
-  Minecraft with large mod packs) can exhaust the default limit on startup
+- `fs.file-max = 2097152` raises the system-wide open file descriptor limit from the default 1 M. Open-world games and heavily modded titles (Skyrim, Minecraft with large mod packs) can exhaust the default on startup.
 
 ## [v2.6.4] - 2026-06-19 (Boot, HUD, and Install Size)
 
 ### Fixed
 
-- **Taskbar still broken (v6 HUD rewrite)** — All versions v1–v5 of
-  `apply-plasma-panel.sh` had variations of the same fundamental mistake:
-  writing to `plasma-org.kde.plasma.desktop-appletsrc`. This caused the
-  wallpaper, pinned apps, and panel widget positions to reset on every stamp
-  bump, and introduced complex "read-and-restore" logic that kept breaking in
-  new ways. The fix: v6 is theme-only. The F-22 HUD visual appearance (dark
-  panel, neon green glow) comes entirely from the `RaptorOS` Plasma theme SVGs
-  — the panel structure (appletsrc) is irrelevant. v6 applies only: colour
-  scheme, `plasmarc Theme name`, icons, window decoration, Kvantum, GTK
-  settings. Never touches the appletsrc. Never writes a wallpaper path. Never
-  clears launchers. The service also verifies the RaptorOS theme directory
-  exists before writing to plasmarc — previously, if the theme was missing for
-  any reason, plasmarc pointed at a non-existent theme and Plasma silently fell
-  back to Breeze Dark with no error
+- The taskbar was still broken, so this is the v6 HUD rewrite. Every version from v1 to v5 of `apply-plasma-panel.sh` made the same basic mistake: it wrote to `plasma-org.kde.plasma.desktop-appletsrc`. That reset the wallpaper, pinned apps and panel widget positions on every stamp bump, and it dragged in "read-and-restore" logic that kept breaking in new ways. v6 is theme-only. The F-22 HUD visual appearance (dark panel, neon green glow) comes entirely from the `RaptorOS` Plasma theme SVGs, so the panel structure in appletsrc doesn't matter. v6 applies the colour scheme, the `plasmarc Theme name`, icons, window decoration, Kvantum and GTK settings, and nothing else. It never touches the appletsrc, never writes a wallpaper path and never clears launchers. The service also checks that the RaptorOS theme directory exists before it writes to plasmarc; before this, a missing theme meant plasmarc pointed at a theme that wasn't there and Plasma fell back to Breeze Dark with no error.
 
-- **Wallpaper resets to Bazzite default** — caused by appletsrc writes in v1–v5
-  (see above). Fixed by v6: no appletsrc writes at all
+- The wallpaper reset to the Bazzite default. That was caused by the appletsrc writes in v1–v5, and v6 fixes it by not writing appletsrc at all.
 
-- **Pinned apps cleared / moved** — same root cause. Fixed by v6
+- Pinned apps were cleared or moved. Same root cause, fixed the same way by v6.
 
-- **Boot stuck / struggles to autoboot** — `raptor-powerprofile.service` had
-  `Requires=power-profiles-daemon.service` (hard dependency). If
-  `power-profiles-daemon` was slow to start or briefly failed at boot, systemd
-  waited up to 90 s before marking the dependency failed, stalling the entire
-  `multi-user.target`. Changed to `Wants=` (soft dependency): if
-  `power-profiles-daemon` isn't ready, the service still runs and the
-  `|| true` on its ExecStart handles the `powerprofilesctl` failure gracefully
+- Boot got stuck or struggled to autoboot. `raptor-powerprofile.service` had `Requires=power-profiles-daemon.service`, a hard dependency, so if `power-profiles-daemon` was slow to start or failed briefly at boot, systemd waited up to 90 s before marking the dependency failed and stalled all of `multi-user.target`. Changed to `Wants=`, a soft dependency, so the service still runs when `power-profiles-daemon` isn't ready, and the `|| true` on its ExecStart absorbs the `powerprofilesctl` failure.
 
 ### Changed
 
-- **Smaller default install** — removed from the mandatory RPM list:
-  `neovim` (terminal text editor), `tmux` (terminal multiplexer),
-  `ripgrep`/`fzf` (developer search tools), `ninja-build`/`meson`
-  (build systems), `podman`/`podman-compose` (container tools),
-  `thunderbird` (email — most people use a browser), `variety` (wallpaper
-  manager), `btop` (redundant with `htop` and Mission Center Flatpak).
-  `Thunderbird` is now in the firstboot optional picker as a Flatpak.
-  `gcc`, `make`, and `cmake` are retained (useful for game mod compilation)
+- The default install is smaller. I removed these from the mandatory RPM list: `neovim` (terminal text editor), `tmux` (terminal multiplexer), `ripgrep`/`fzf` (developer search tools), `ninja-build`/`meson` (build systems), `podman`/`podman-compose` (container tools), `thunderbird` (email, since most people use a browser), `variety` (wallpaper manager) and `btop` (redundant with `htop` and the Mission Center Flatpak). `Thunderbird` is now in the firstboot optional picker as a Flatpak. `gcc`, `make` and `cmake` stay, because they're useful for compiling game mods.
 
-- **Additional memory tuning** — `vm.watermark_boost_factor = 0` added to the
-  system sysctl: the default of 250% causes sudden large memory-reclaim bursts
-  that manifest as frametime spikes during gaming. Disabled in favour of
-  gradual reclaim. `kernel.sched_autogroup_enabled = 1` groups related
-  processes (game + its threads) as a scheduling unit, improving responsiveness
-  of the foreground game relative to background daemons
+- More memory tuning. `vm.watermark_boost_factor = 0` went into the system sysctl, because the default of 250% causes sudden big memory-reclaim bursts that show up as frametime spikes in games, and gradual reclaim is the better trade. `kernel.sched_autogroup_enabled = 1` groups related processes (a game and its threads) as one scheduling unit, so the foreground game stays responsive next to background daemons.
 
 ## [v2.6.3] - 2026-06-18 (Audio Static, Taskbar & Wallpaper Fixes)
 
 ### Fixed
 
-- **Audio static / crackling** — `api.alsa.headroom = 8192` for outputs was
-  the cause. Headroom is extra ALSA buffer samples beyond the quantum that the
-  driver keeps buffered; at 8192 samples that's 170 ms of additional buffer
-  which created a fundamental timing conflict with the 256-sample (5.3 ms)
-  quantum. PipeWire's graph thread tried to produce audio in 5.3 ms bursts
-  while ALSA's driver expected 170 ms fill cycles — the mismatch caused
-  mid-period starvation and the characteristic pop/click/static. Fixed:
-  `api.alsa.headroom = 0` for outputs (PipeWire manages its own timing),
-  quantum raised from 256 → 512 samples (10.7 ms, still excellent for gaming,
-  resilient to CPU spikes during heavy GPU frames), ALSA period size raised to
-  match. Mic inputs keep a small 512-sample headroom since capture timing is
-  less deterministic
+- Audio crackled and popped. `api.alsa.headroom = 8192` on outputs was the cause. Headroom is extra ALSA buffer samples beyond the quantum that the driver keeps buffered, and at 8192 samples that's 170 ms of extra buffer, which set up a timing conflict with the 256-sample (5.3 ms) quantum. PipeWire's graph thread tried to produce audio in 5.3 ms bursts while the ALSA driver expected 170 ms fill cycles, the mismatch starved the buffer mid-period, and that gave you the pop, click and static. `api.alsa.headroom = 0` on outputs now, since PipeWire manages its own timing, and the quantum went from 256 to 512 samples (10.7 ms, still excellent for gaming and more resilient to CPU spikes during heavy GPU frames), with the ALSA period size raised to match. Mic inputs keep a small 512-sample headroom because capture timing is less deterministic.
 
-- **Wallpaper reset to CachyOS/Bazzite default on boot** — the appletsrc
-  written by `apply-plasma-panel.sh` included `[Containments][1]` (the Desktop
-  containment) with `FillMode=2` but no `Image=` path, so Plasma substituted
-  the distro default wallpaper. Fixed: the script now reads the current
-  wallpaper path from the existing appletsrc before overwriting and appends it
-  back into the new file after the write
+- The wallpaper reset to the CachyOS/Bazzite default on boot. The appletsrc that `apply-plasma-panel.sh` wrote included `[Containments][1]`, the Desktop containment, with `FillMode=2` but no `Image=` path, so Plasma substituted the distro default wallpaper. The script now reads the current wallpaper path from the existing appletsrc before it overwrites, and appends it back into the new file after the write.
 
-- **Pinned taskbar apps cleared on each update** — every stamp bump re-ran the
-  service, deleted the appletsrc, and wrote a fresh one with `launchers=` empty,
-  clearing all pinned apps. Fixed with a two-phase approach: the panel layout
-  (appletsrc) now only writes once per install, guarded by a `[RaptorOS]`
-  section marker. The script reads and restores the existing `launchers=` value
-  before overwriting. Future stamp bumps (v6, v7…) only re-apply the theme —
-  the layout, pinned apps, wallpaper, and widget positions are never touched
-  again unless you delete the `[RaptorOS]` section
+- Pinned taskbar apps were cleared on every update. Each stamp bump re-ran the service, deleted the appletsrc and wrote a fresh one with `launchers=` empty. It's fixed with a two-phase approach: the panel layout in appletsrc now writes once per install, guarded by a `[RaptorOS]` section marker, and the script reads and restores the existing `launchers=` value before overwriting. Later stamp bumps (v6, v7…) only re-apply the theme, so the layout, pinned apps, wallpaper and widget positions are never touched again unless you delete the `[RaptorOS]` section.
 
-- **Machine stuck on reboot / required hard power-off** — `apply-plasma-panel.sh`
-  was calling `systemctl --user restart plasma-plasmashell.service` from inside
-  another user service (`raptor-hud-apply.service`). `plasma-plasmashell.service`
-  is `PartOf=graphical-session.target` — restarting it via systemd mid-session
-  signalled to systemd that the graphical session target was cycling, which
-  triggered a shutdown dependency cascade before the system was ready to reboot,
-  leaving the bootloader in a retry loop. Fixed: plasmashell restart now uses a
-  detached background subshell with a 5-second delay. The service exits cleanly
-  (stamp written), then 5 seconds later the subshell runs `killall plasmashell`
-  + `plasmashell --replace` with no systemd involvement at all
+- The machine got stuck on reboot and sometimes needed a hard power-off. `apply-plasma-panel.sh` was calling `systemctl --user restart plasma-plasmashell.service` from inside another user service, `raptor-hud-apply.service`. `plasma-plasmashell.service` is `PartOf=graphical-session.target`, so restarting it through systemd mid-session told systemd the graphical session target was cycling, which triggered a shutdown dependency cascade before the system was ready to reboot and left the bootloader in a retry loop. The plasmashell restart now runs in a detached background subshell after a 5-second delay: the service exits cleanly with the stamp written, then 5 seconds later the subshell runs `killall plasmashell` and `plasmashell --replace` with no systemd involvement at all.
 
-- **Taskbar theme still not applying** — the session environment variables
-  (`DBUS_SESSION_BUS_ADDRESS`, `WAYLAND_DISPLAY`, `XDG_RUNTIME_DIR`) were not
-  reliably inherited by the systemd user service. Now set explicitly at the
-  start of the script using the known standard paths as fallback values
+- The taskbar theme still didn't apply. The session environment variables (`DBUS_SESSION_BUS_ADDRESS`, `WAYLAND_DISPLAY`, `XDG_RUNTIME_DIR`) weren't reliably inherited by the systemd user service. They're now set explicitly at the start of the script, using the known standard paths as fallbacks.
 
 ## [v2.6.2] - 2026-06-13 (Taskbar Stability, Real Memory Reclaim & Smaller Install)
 
 ### Fixed
 
-- **"Optimize Memory Now" crashed the taskbar** — the optimize routine sent
-  `SIGUSR1` to `plasmashell` and `kded6` as part of a (non-functional) memory-trim
-  signal. Neither process installs a SIGUSR1 handler, so the kernel's default
-  action — terminate — applied. Killing `plasmashell` is killing the panel; systemd
-  restarted it immediately, which looked like the taskbar vanishing and reappearing.
-  The entire signal-based mechanism has been removed
+- "Optimize Memory Now" made the taskbar vanish. The optimize routine sent `SIGUSR1` to `plasmashell` and `kded6` as part of a memory-trim signal that never did anything. Neither process installs a SIGUSR1 handler, so the kernel's default action, terminate, applied. Killing `plasmashell` kills the panel, and systemd restarted it straight away, which looked like the taskbar disappearing and coming back. The whole signal-based mechanism is gone.
 
-- **Panel layout still broken after the v2 HUD rewrite** — the v2 `appletsrc`
-  defined only a Panel containment with no Desktop containment, and included two
-  `org.raptoros.radararc` applets (custom Canvas/QML). If that plasmoid hit any
-  QML error on load, Plasma 6 could abort loading the rest of the containment's
-  applets or fall back to a default layout — taking the whole panel with it.
-  Rewrote `appletsrc` (now v3) with a complete Desktop containment alongside the
-  Panel, and removed the radar arc applets from the auto-generated layout. The
-  panel now uses only stock, known-good KDE applets: launcher, task manager,
-  system tray, clock, show desktop
+- The panel layout was still broken after the v2 HUD rewrite. The v2 `appletsrc` defined only a Panel containment, with no Desktop containment, and included two `org.raptoros.radararc` applets (custom Canvas/QML). If that plasmoid hit a QML error on load, Plasma 6 could abort loading the rest of the containment's applets or fall back to a default layout, and the whole panel went with it. I rewrote `appletsrc` (now v3) with a complete Desktop containment alongside the Panel and took the radar arc applets out of the generated layout. The panel now uses stock, known-good KDE applets only: launcher, task manager, system tray, clock, show desktop.
 
-- **`partitionmanager` package not found** — Fedora's package providing the
-  `partitionmanager` binary is named `kde-partitionmanager`; corrected in
-  `recipe.yml`
+- The build failed looking for `partitionmanager`. The Fedora package that provides the `partitionmanager` binary is called `kde-partitionmanager`, and `recipe.yml` is corrected.
 
-- **Firefox memory policy silently ignored on existing profiles** — the
-  `policies.json` written in v2.6 used `"Status": "default"`, which only applies
-  if you have no existing value for that preference. Any profile that wasn't
-  brand new already had its own `browser.cache.memory.capacity` etc., so the
-  64 MB cap, process-count reduction, and tab-unloading were never actually
-  applied. Changed all ten memory-related policies to `"Status": "user"`, which
-  writes the value directly into the profile, overriding whatever was there
+- Firefox silently ignored the memory policy on existing profiles. The `policies.json` written in v2.6 used `"Status": "default"`, which only applies when the preference has no existing value. Any profile that wasn't brand new already had its own `browser.cache.memory.capacity` and the rest, so the 64 MB cap, the process-count reduction and the tab unloading never applied. All ten memory-related policies now use `"Status": "user"`, which writes the value straight into the profile and overrides whatever was there.
 
-- **Changelog structure** — a previous edit dropped the `## [v2.6]` version
-  header while inserting `v2.6.1` above it, leaving v2.6's entire feature list
-  (300+ lines) orphaned under the v2.6.1 heading with a duplicate `### Fixed`.
-  Header restored
+- The changelog structure was broken. A previous edit dropped the `## [v2.6]` version header while inserting `v2.6.1` above it, which left v2.6's entire feature list (300+ lines) orphaned under the v2.6.1 heading with a duplicate `### Fixed`. I restored the header.
 
 ### Added
 
-- **Real memory reclaim via cgroup v2** — `drop_caches` only affects kernel-internal
-  page/dentry/inode caches, which are often small on a normal desktop. The bulk of
-  "used" RAM is anonymous memory held by running apps (Firefox, Vesktop, Steam).
-  Added `_reclaim_user_slice()`, which writes to
-  `/sys/fs/cgroup/user.slice/memory.reclaim` (cgroup v2, kernel 5.10+) — this walks
-  the LRU of every process under `user.slice` and writes back/drops/swaps-to-zram
-  whatever's reclaimable, scoped to user processes only (never the root cgroup).
-  Wired into "Drop caches" (1 GiB request), "Deep Clean" (3 GiB), and game-mode
-  entry via `trim-background` (1.5 GiB) — the "Freed XXX MB" number in Cortex now
-  reflects real memory given back by background apps, not just kernel cache trivia
+- Real memory reclaim through cgroup v2. `drop_caches` only affects kernel page, dentry and inode caches, which are often small on a normal desktop, while most "used" RAM is anonymous memory held by running apps such as Firefox, Vesktop and Steam. I added `_reclaim_user_slice()`, which writes to `/sys/fs/cgroup/user.slice/memory.reclaim` (cgroup v2, kernel 5.10+). It walks the LRU of every process under `user.slice` and writes back, drops or swaps to zram whatever's reclaimable, scoped to user processes and never the root cgroup. It's wired into "Drop caches" (1 GiB request), "Deep Clean" (3 GiB) and game-mode entry through `trim-background` (1.5 GiB), so the "Freed XXX MB" number in Cortex is memory actually given back by background apps, not just kernel cache trivia.
 
-- **`vm.min_free_kbytes = 131072`** — added to the baseline sysctl. The kernel
-  default (often 4–16 MB on desktop) is thin for the large, bursty allocations
-  games make; a bigger free-page reserve avoids synchronous-reclaim stalls at
-  allocation time
+- `vm.min_free_kbytes = 131072` went into the baseline sysctl. The kernel default is often 4–16 MB on a desktop, which is thin for the large, bursty allocations games make, and a bigger free-page reserve avoids synchronous-reclaim stalls at allocation time.
 
-- **journald RAM caps** — `/etc/systemd/journald.conf.d/raptor-memory.conf` limits
-  the runtime journal (tmpfs-backed, i.e. RAM) to 64 MB and the persistent on-disk
-  journal to 200 MB; default limits scale with disk size and can otherwise reach
-  several hundred MB in the runtime journal alone
+- journald RAM caps. `/etc/systemd/journald.conf.d/raptor-memory.conf` limits the runtime journal, which is tmpfs-backed and therefore RAM, to 64 MB, and the persistent on-disk journal to 200 MB. The defaults scale with disk size and can otherwise reach several hundred MB in the runtime journal alone.
 
-- **`ModemManager.service` masked** — probes for cellular hardware on every boot
-  and stays resident afterward; essentially no gaming desktop or laptop has a WWAN
-  modem. Re-enable with `sudo systemctl unmask ModemManager.service` if needed
+- `ModemManager.service` is masked. It probes for cellular hardware on every boot and stays resident afterwards, and essentially no gaming desktop or laptop has a WWAN modem. Re-enable it with `sudo systemctl unmask ModemManager.service` if you need it.
 
-- **`kactivitymanagerd` memory cap** — `MemoryHigh=48M` / `MemoryMax=96M`; was
-  already in Cortex's gaming-mode suspend list but had no systemd memory cap like
-  the other background services. Its activity-tracking database grows over time
-  even if you never touch KDE Activities
+- `kactivitymanagerd` has a memory cap: `MemoryHigh=48M` / `MemoryMax=96M`. It was already in Cortex's gaming-mode suspend list but had no systemd memory cap like the other background services, and its activity-tracking database grows over time even if you never touch KDE Activities.
 
-- **Build pipeline overhaul** — `build.yml` now only triggers on changes
-  to `recipes/**` and `files/**` (README/changelog edits no longer trigger a
-  10–15 minute image build), runs on a weekly schedule to pick up upstream Bazzite
-  updates, and cancels in-progress runs when a new push arrives. ISO building moved
-  to a separate, manually-triggered `build-iso.yml` with Internet Archive upload
-  support — ISOs are now built on-demand for releases rather than on every commit
+- The build pipeline is overhauled. `build.yml` now triggers only on changes to `recipes/**` and `files/**`, so a README or changelog edit no longer starts a 10–15 minute image build. It also runs on a weekly schedule to pick up upstream Bazzite updates and cancels in-progress runs when a new push arrives. ISO building moved to a separate, manually triggered `build-iso.yml` with Internet Archive upload support, so ISOs are built on demand for releases instead of on every commit.
 
 ### Changed
 
-- **Smaller fresh install** — moved nine apps out of the default RPM install into
-  the firstboot optional picker: GIMP, Inkscape, Krita, Darktable, Kdenlive, OBS
-  Studio, Audacity, LibreOffice, and VLC. These pull in substantial dependency
-  trees (color management, spell-check dictionaries, codec packs, separate Qt/GTK
-  creative-app stacks) that previously added significant size to every install
-  regardless of use. `mpv` remains as the default lightweight media player.
-  `kamoso` (webcam booth app) removed entirely — rarely used, and Vesktop/OBS/
-  browser all cover the same need
+- The fresh install is smaller. I moved nine apps out of the default RPM install into the firstboot optional picker: GIMP, Inkscape, Krita, Darktable, Kdenlive, OBS Studio, Audacity, LibreOffice and VLC. They pull in substantial dependency trees (colour management, spell-check dictionaries, codec packs, separate Qt/GTK creative-app stacks) that added real size to every install whether or not you used them. `mpv` stays as the default lightweight media player. `kamoso` is gone entirely; the webcam booth app was rarely used, and Vesktop, OBS and a browser cover the same need.
 
-- **Radar arc HUD widget no longer auto-added to the panel** — removed from the
-  default layout for stability (see Fixed, above). The plasmoid is still installed
-  at `/usr/share/plasma/plasmoids/org.raptoros.radararc/` and can be added manually
-  via Plasma's "Add Widgets" panel
+- The radar arc HUD widget is no longer added to the panel automatically. I took it out of the default layout for stability, as covered under Fixed. The plasmoid is still installed at `/usr/share/plasma/plasmoids/org.raptoros.radararc/` and you can add it by hand through Plasma's "Add Widgets" panel.
 
 ## [v2.6.1] - 2026-06-11 (Build Hotfixes)
 
 ### Fixed
 
-- **Vesktop not installing** — Flatpak ID changed from `com.vesktop.Vesktop` to
-  `dev.vencord.Vesktop` when the project moved under the Vencord organisation on
-  Flathub; the old ID returns 404, causing the `default-flatpaks` module to abort
-  the build; corrected in `recipe.yml`, `raptor-app-choice.sh` (config path +
-  `flatpak info` check + user override call), and `raptor-gaming.sh` (system override)
+- Vesktop didn't install. The Flatpak ID changed from `com.vesktop.Vesktop` to `dev.vencord.Vesktop` when the project moved under the Vencord organisation on Flathub, so the old ID returned 404 and the `default-flatpaks` module aborted the build. Corrected in `recipe.yml`, `raptor-app-choice.sh` (config path, plus `flatpak info` check and user override call) and `raptor-gaming.sh` (system override).
 
-- **Kernel boot arguments not applying** — BlueBuild module type was `kernel-args`
-  which does not exist; the correct name is `kargs`. The argument-list
-  property was also wrong (`addArgs` instead of `kargs`). Both errors caused the module to fail
-  schema validation and the build to abort, meaning `split_lock_detect=off`,
-  `transparent_hugepage=madvise`, and the watchdog disables were never set on any
-  v2.6 install
+- The kernel boot arguments never applied. The BlueBuild module type was `kernel-args`, which doesn't exist; the correct name is `kargs`. The argument-list property was wrong too, `addArgs` instead of `kargs`. Both errors failed schema validation and aborted the build, so `split_lock_detect=off`, `transparent_hugepage=madvise` and the watchdog disables were never set on any v2.6 install.
 
-- **Network gaming configs not deploying** — `91-raptor-network.conf`,
-  `raptor-network-modules.conf`, and `raptor-dns.conf` were referenced as static
-  files in the `files` module but were not consistently landing in the repo;
-  moved inline to `raptor-gaming.sh` using heredocs (same approach as memory sysctl,
-  MangoHud, and gamemode configs); BBR congestion control, CAKE qdisc, TCP buffer
-  tuning, and Cloudflare DoT DNS now reliably deploy with every build
+- The network gaming configs didn't deploy. `91-raptor-network.conf`, `raptor-network-modules.conf` and `raptor-dns.conf` were referenced as static files in the `files` module but weren't landing in the repo consistently. I moved them inline into `raptor-gaming.sh` with heredocs, the same approach as the memory sysctl, MangoHud and gamemode configs. BBR congestion control, CAKE qdisc, TCP buffer tuning and Cloudflare DoT DNS now deploy with every build.
 
 ## [v2.6] - 2026-06-11 (Gaming, Audio, Network, and Fixes)
 
 ### Fixed
 
 #### Firstboot and services — Wayland startup fixes
-- **`raptor-firstboot.service` never ran on Wayland** — `ConditionEnvironment=DISPLAY`
-  evaluates false on every Bazzite Wayland boot since `DISPLAY` is never set; replaced
-  with `ConditionEnvironment=XDG_RUNTIME_DIR` which is present in both Wayland and X11
-  sessions
-- **`raptor-firstboot.service` was a system service trying to show a GUI** — installed
-  to `/usr/lib/systemd/system/` and enabled as a system unit; system services have no
-  display session, no D-Bus session bus, and no Plasma shell — dialogs cannot appear;
-  converted to a user service at `/usr/lib/systemd/user/` and moved to `user.enabled`
-  in recipe.yml
-- **`raptor-app-choice.sh` installed nothing** — `FLATPAK_INSTALLS` array declared without
-  `declare -A`; bash silently treated it as an indexed array, so every associative key
-  lookup returned empty and no Flatpak was ever installed regardless of what you selected
-- **`raptor-app-choice.sh` dialog looped every boot** — Skip path exited without writing
-  the stamp file; app selection dialog re-appeared on every login until an app was installed
-- **Stamp files required root** — both firstboot scripts wrote stamps to `/var/lib/raptor/`
-  which is not writable from a user service; moved to `~/.local/share/raptor/`
+- `raptor-firstboot.service` never ran on Wayland. `ConditionEnvironment=DISPLAY` evaluates false on every Bazzite Wayland boot because `DISPLAY` is never set there. I switched the condition to `ConditionEnvironment=XDG_RUNTIME_DIR`, which is present in both Wayland and X11 sessions.
+- `raptor-firstboot.service` was a system service trying to show a GUI. It was installed to `/usr/lib/systemd/system/` and enabled as a system unit, and a system service has no display session, no D-Bus session bus and no Plasma shell, so a dialog can never appear. I converted it to a user service at `/usr/lib/systemd/user/` and moved it to `user.enabled` in recipe.yml.
+- `raptor-app-choice.sh` installed nothing. `FLATPAK_INSTALLS` was declared without `declare -A`, so bash silently treated it as an indexed array, every associative key lookup came back empty, and no Flatpak was installed no matter what you picked.
+- The `raptor-app-choice.sh` dialog came back every boot. The Skip path exited without writing the stamp file, so the app selection dialog returned on every login until an app was actually installed.
+- Stamp files needed root. Both firstboot scripts wrote their stamps to `/var/lib/raptor/`, which a user service cannot write, so I moved them to `~/.local/share/raptor/`.
 
 #### Cortex profile switching
-- **Profile mode always showed "Balanced" active on launch** — `_current_mode` was
-  hardcoded to `"balanced"` at startup with no system detection; if the actual mode
-  differed, the wrong button was disabled and clicking the correct mode appeared to
-  do nothing; mode is now read from `~/.config/raptor-cortex-mode` on launch
-- **Mode selection did not persist** — switching to Performance and reopening Cortex
-  reverted to Balanced every time; selection now written to disk immediately on switch
-- **`set_use_markup(True)` on `Adw.ActionRow`** — unreliable in libadwaita; removed
-  in favour of sensitivity and opacity changes that are guaranteed to work
+- Cortex always showed "Balanced" as the active profile on launch. `_current_mode` was hardcoded to `"balanced"` at startup with no detection, so with any other mode the wrong button was disabled and clicking the correct mode looked like it did nothing. The mode is now read from `~/.config/raptor-cortex-mode` on launch.
+- The mode selection did not persist. Switching to Performance and reopening Cortex went back to Balanced every time; the selection is now written to disk as soon as you switch.
+- `set_use_markup(True)` on `Adw.ActionRow` is unreliable in libadwaita, so I removed it in favour of sensitivity and opacity changes that always take effect.
 
 #### Taskbar and HUD theme on Plasma 6
-- **All `kwriteconfig5` calls in `apply-plasma-panel.sh` do nothing on Plasma 6** —
-  KDE 6 ignores kwriteconfig5 writes entirely; replaced with a `kwc()` shim that
-  calls `kwriteconfig6` first with `kwriteconfig5` as a fallback
-- **`plasma-changeicons` does not exist in Plasma 6** — command was removed upstream;
-  replaced with `plasma-apply-icon-theme`
-- **`DISPLAY=:0 plasmashell --replace` crashes on Wayland** — explicitly forcing `:0`
-  tells plasmashell to start in X11 mode, which fails on a live Wayland session;
-  removed the `DISPLAY=:0` prefix so plasmashell inherits the correct session environment
+- Every `kwriteconfig5` call in `apply-plasma-panel.sh` did nothing on Plasma 6, because KDE 6 ignores kwriteconfig5 writes entirely. A new `kwc()` shim calls `kwriteconfig6` first and falls back to `kwriteconfig5`.
+- `plasma-changeicons` does not exist in Plasma 6. The command was removed upstream, so the replacement is `plasma-apply-icon-theme`.
+- `DISPLAY=:0 plasmashell --replace` crashes on Wayland, because forcing `:0` tells plasmashell to start in X11 mode and that fails on a live Wayland session. I dropped the `DISPLAY=:0` prefix so plasmashell inherits the session environment.
 
 #### Performance Regressions
-- **`RADV_DEBUG=nocompute` was in the Extreme GPU profile** — this flag disables the ACE
-  (Async Compute Engine) on AMD RDNA hardware, which DX12, Vulkan, and modern Proton titles
-  depend on for async reprojection, shadow rendering, and post-processing; removing it
-  recovers 10–25% performance in affected titles
-- **`echo 1 > /proc/sys/vm/drop_caches`** — value `1` only evicts page caches; corrected
-  to `3` to also drop dentries and inodes, maximising free RAM before gaming
-- **`raptor-zram.service` raced against `zram-generator.conf`** — both tried to claim
-  `/dev/zram0` at boot; removed the manual service and its setup script; ZRAM is now
-  managed exclusively by `systemd-zram-generator` via `zram-generator.conf`
-- **`brave-optimized` was written to `/usr/local/bin/`** — `/usr/local` is reset to
-  empty on every OSTree layer deployment; launcher disappeared after every system update;
-  moved to `/usr/bin/` alongside all other Raptor scripts
-- **`--use-gl=desktop` in Brave flags conflicts with Wayland** — this flag forces the
-  GLX/EGL desktop backend which is incompatible with `UseOzonePlatform`; on Wayland
-  sessions Brave either silently fell back to XWayland or failed to start the GPU
-  process; removed with an explanatory comment
+- `RADV_DEBUG=nocompute` was in the Extreme GPU profile. The flag disables the ACE (Async Compute Engine) on AMD RDNA hardware, which DX12, Vulkan and modern Proton titles rely on for async reprojection, shadow rendering and post-processing. Removing it recovers 10–25% performance in affected titles.
+- `echo 1 > /proc/sys/vm/drop_caches` only evicts page caches. The value is `3` now, which also drops dentries and inodes and frees as much RAM as it can before you game.
+- `raptor-zram.service` raced against `zram-generator.conf`. Both tried to claim `/dev/zram0` at boot, so I removed the manual service and its setup script. ZRAM is managed only by `systemd-zram-generator` through `zram-generator.conf` now.
+- `brave-optimized` was written to `/usr/local/bin/`, and `/usr/local` is reset to empty on every OSTree layer deployment, so the launcher disappeared after every system update. It lives in `/usr/bin/` with the rest of the Raptor scripts now.
+- `--use-gl=desktop` in the Brave flags conflicts with Wayland. It forces the GLX/EGL desktop backend, which does not work with `UseOzonePlatform`; on a Wayland session Brave either fell back to XWayland without saying so or failed to start its GPU process. I removed it and left a comment saying why.
 
 #### Update Manager
-- **`check_for_updates()` treated exit code 77 as "no updates"** — `77` is not a
-  documented rpm-ostree exit code; the check was misclassifying genuine errors as
-  "system is up to date"
-- **`fetch_changelog()` silently disabled TLS verification on first failure** — the
-  `ssl.CERT_NONE` fallback loop sent requests over an unverified connection without
-  any indication to you
-- **ANSI escape regex was incomplete** — missed ESC+single-character sequences
-  (`ESC M`, `ESC c`, etc.) and OSC sequences terminated by `\x1b\\` (string terminator)
-  rather than `\x07`; raw escape characters leaked into the update log
-- **`Adw.MessageDialog` deprecated in libadwaita 1.5+** — Bazzite ships 1.6; every
-  dialog open flooded the journal with GObject deprecation warnings; replaced with
-  `Adw.AlertDialog` with a fallback to `MessageDialog` for older versions
-- **`_countdown` lambda recreated a closure every second** — `lambda: (self._countdown
-  (secs-1), False)[1]` was opaque and allocated a new object each tick; replaced with
-  a named `_tick_countdown` method that returns `False` directly
-- **`_do_reboot` discarded the Popen object** — if `pkexec` was cancelled or the
-  helper failed, the error was swallowed silently; now waits for the process and
-  surfaces failures as a warning in the status row
-- **`raptor-update-launcher` set `DBUS_SESSION_BUS_ADDRESS` explicitly** — overriding
-  the session bus with a uid-formula string breaks portal D-Bus calls when the actual
-  socket path doesn't match; removed the override, relying on the session manager's
-  correct value
-- **`raptor-cpugovernor.service` failed to load** — unit file had `[[Unit]` (double
-  bracket) making it syntactically invalid; also called `/usr/bin/raptor-cpugovernor.sh`
-  which does not exist in the repo; service failed silently at every boot
-- **`raptor-powerprofile.service` did nothing** — `Type=oneshot` with no `ExecStart`
-  was a placeholder that completed immediately; now sets `balanced` as the boot default
-  power profile via `powerprofilesctl`
-- **`raptor-ensure-services.service` called `systemctl enable` at runtime** — on an
-  immutable OSTree image the symlink target is read-only; the call either silently
-  no-ops or fails; replaced with a health-check using `systemctl is-active` that
-  attempts `systemctl start --no-block` for any failed services
-- **`systemctl --user import-environment KEY=VALUE` was wrong** — `import-environment`
-  accepts variable names already in the calling process's environment, not `KEY=VALUE`
-  strings; GPU environment variables were silently never propagated to user sessions;
-  switched to `set-environment` which accepts `KEY=VALUE` pairs directly
-- **`raptor-powerprofile.service` not enabled** — was installed but never listed in
-  recipe.yml `system.enabled`; now enabled after getting a real `ExecStart`
-- **ZRAM swap-priority not set** — without an explicit priority ZRAM was ranked at
-  the kernel default of `-2`, below any disk-based swap partition; set to `100`
+- `check_for_updates()` treated exit code 77 as "no updates". `77` is not a documented rpm-ostree exit code, so the check was reporting real errors as "system is up to date".
+- `fetch_changelog()` turned TLS verification off after the first failure. The `ssl.CERT_NONE` fallback loop then sent requests over an unverified connection and told you nothing about it.
+- The ANSI escape regex was incomplete. It missed ESC+single-character sequences (`ESC M`, `ESC c`, etc.) and OSC sequences terminated by `\x1b\\` (string terminator) rather than `\x07`, so raw escape characters leaked into the update log.
+- `Adw.MessageDialog` is deprecated in libadwaita 1.5+ and Bazzite ships 1.6, so every dialog open flooded the journal with GObject deprecation warnings. It is `Adw.AlertDialog` now, with a fallback to `MessageDialog` on older versions.
+- `_countdown` rebuilt a closure every second. `lambda: (self._countdown(secs-1), False)[1]` was hard to read and allocated a new object on every tick; a named `_tick_countdown` method that returns `False` directly replaces it.
+- `_do_reboot` threw away the Popen object, so if `pkexec` was cancelled or the helper failed the error disappeared. It waits for the process now and shows failures as a warning in the status row.
+- `raptor-update-launcher` set `DBUS_SESSION_BUS_ADDRESS` itself. Overriding the session bus with a uid-formula string breaks portal D-Bus calls whenever the real socket path differs; I removed the override and let the session manager supply the correct value.
+- `raptor-cpugovernor.service` never loaded. The unit file had `[[Unit]` (double bracket), which is invalid syntax, and it called `/usr/bin/raptor-cpugovernor.sh`, which is not in the repo. The service failed silently at every boot.
+- `raptor-powerprofile.service` did nothing. It was `Type=oneshot` with no `ExecStart`, a placeholder that finished immediately. It now sets `balanced` as the boot default power profile through `powerprofilesctl`.
+- `raptor-ensure-services.service` ran `systemctl enable` at runtime, and on an immutable OSTree image the symlink target is read-only, so the call either silently did nothing or failed. It is a health check now: `systemctl is-active`, then `systemctl start --no-block` for anything that failed.
+- `systemctl --user import-environment KEY=VALUE` was wrong. `import-environment` takes variable names that are already in the calling process's environment, not `KEY=VALUE` strings, so GPU environment variables never reached user sessions. `set-environment` accepts `KEY=VALUE` pairs directly and replaces it.
+- `raptor-powerprofile.service` was installed but never listed in recipe.yml `system.enabled`. It is enabled now that it has a real `ExecStart`.
+- ZRAM had no swap priority. Without one it ranked at the kernel default of `-2`, below any disk-based swap partition; it is `100` now.
 
 ---
 
 ### Added
 
 #### Raptor Update Manager — Flatpak Support
-- Flatpak apps now checked and updated alongside the system image — previously only
-  `rpm-ostree` was handled; apps installed via the firstboot picker (Spotify, Godot, etc.)
-  were never updated through the GUI
-- Second status row in the UI shows Flatpak update state independently of the system row
-- Update button adapts its label: "Update & Reboot" when an OSTree update is pending,
-  "Update Flatpaks" when only Flatpak updates exist (no reboot triggered for apps-only updates)
-- New `flatpak-update-helper` script with polkit policy and sudoers entry
+- Flatpak apps are checked and updated alongside the system image. Before this only `rpm-ostree` was handled, so apps from the firstboot picker (Spotify, Godot, etc.) never got an update through the GUI.
+- A second status row shows Flatpak update state separately from the system row.
+- The update button changes its label: "Update & Reboot" when an OSTree update is pending, "Update Flatpaks" when only Flatpak updates exist, and an apps-only update does not trigger a reboot.
+- New `flatpak-update-helper` script with a polkit policy and a sudoers entry.
 
 #### Firstboot App Picker
-- **20 optional Flatpak apps** across five categories: Communication (Telegram, Signal,
-  Slack, Zoom), Productivity (VSCodium, ONLYOFFICE, Bitwarden, Joplin, MarkText, Calibre),
-  Creative (Blender, Shotcut, Boatswain), Development (Godot Engine, GitHub Desktop, Pods),
-  Gaming & Media (Lutris, Protontricks, Spotify, Plex)
-- **Per-user app configuration runs before the dialog** — Vesktop memory flags, Firefox
-  profile sync, and Flatpak user remote setup now apply unconditionally even when you
-  click Skip; previously these were in a separate `raptor-appconfig.sh` that
-  required its own service and stamp file; merged and eliminated the extra files
+- 20 optional Flatpak apps across five categories: Communication (Telegram, Signal, Slack, Zoom), Productivity (VSCodium, ONLYOFFICE, Bitwarden, Joplin, MarkText, Calibre), Creative (Blender, Shotcut, Boatswain), Development (Godot Engine, GitHub Desktop, Pods), Gaming & Media (Lutris, Protontricks, Spotify, Plex).
+- Per-user app configuration runs before the dialog now. Vesktop memory flags, Firefox profile sync and Flatpak user remote setup apply even when you click Skip. They used to live in a separate `raptor-appconfig.sh` with its own service and stamp file, and those extra files are gone.
 
 #### Vesktop Memory & Wayland Optimisation
-- System-level Flatpak override sets `OZONE_PLATFORM=wayland` — Vesktop previously
-  ran through XWayland on Wayland sessions, consuming ~30 MB of extra address space
-  per launch
-- Per-user `flags.txt` caps V8 old-generation heap at 256 MB (Chromium default is ~1.4 GB
-  on systems with free RAM and it never shrinks), limits renderer processes to 2
-  (~80–120 MB each), enables VA-API hardware video decode for video calls and streams
+- A system-level Flatpak override sets `OZONE_PLATFORM=wayland`. Vesktop used to run through XWayland on Wayland sessions, which cost about 30 MB of extra address space per launch.
+- Per-user `flags.txt` caps the V8 old-generation heap at 256 MB, limits renderer processes to 2 (about 80–120 MB each), and turns on VA-API hardware video decode for video calls and streams. The Chromium default heap is about 1.4 GB on a machine with free RAM and it never shrinks.
 
 #### Firefox memory settings
-- New `/etc/firefox/policies/policies.json` system-wide defaults: memory cache capped
-  at 64 MB (was 256 MB in user.js — 4× too large), content process count reduced from
-  8 to 4, `browser.tabs.unloadOnLowMemory` enabled, media cache capped at 32 MB,
-  session save interval raised from 15 s to 45 s
-- `user.js` cleaned up: dead HTTP pipelining prefs removed (pipelining was removed from
-  Firefox in version 83), GPU compositing and WebRender prefs retained and expanded
-  with `media.ffmpeg.vaapi.enabled` and `gfx.webrender.program-binary-disk`
+- New `/etc/firefox/policies/policies.json` system-wide defaults: memory cache capped at 64 MB (it was 256 MB in user.js, 4× too large), content process count down from 8 to 4, `browser.tabs.unloadOnLowMemory` enabled, media cache capped at 32 MB, and the session save interval up from 15 s to 45 s.
+- `user.js` is cleaned up: the dead HTTP pipelining prefs are gone, since Firefox dropped pipelining in version 83, and the GPU compositing and WebRender prefs stay, extended with `media.ffmpeg.vaapi.enabled` and `gfx.webrender.program-binary-disk`.
 
 #### PipeWire Low-Latency Gaming Audio
-- Default quantum lowered from 1024 to 256 samples — reduces round-trip audio latency
-  from ~21 ms to ~5 ms at 48 kHz; stable on all modern hardware
-- ALSA device auto-suspend disabled — prevents the ~120–300 ms audio glitch/pop that
-  occurs when a game plays the first sound after a 5-second idle (device wake latency)
-- PipeWire graph thread set to RT priority 88 via `libpipewire-module-rt`
-- PipeWire and WirePlumber configured to auto-restart on failure (common after
-  suspend/resume on AMD hardware); previously a crash left audio dead until logout
+- The default quantum dropped from 1024 to 256 samples, which cuts round-trip audio latency from about 21 ms to about 5 ms at 48 kHz. It is stable on all modern hardware.
+- ALSA device auto-suspend is off. That prevents the 120–300 ms glitch or pop you got when a game played its first sound after a 5-second idle, which is device wake latency.
+- The PipeWire graph thread runs at RT priority 88 through `libpipewire-module-rt`.
+- PipeWire and WirePlumber restart themselves on failure, which is common after suspend/resume on AMD hardware. A crash used to leave audio dead until you logged out.
 
 #### Network Gaming Optimisations
-- **BBR congestion control + CAKE qdisc** — replaces CUBIC; BBR models bandwidth
-  directly and maintains much lower queue depth, preventing ping spikes when a background
-  download is running during a game session
-- **128 MB TCP socket buffers** — the previous 256 KB default (a 1990s value) caused
-  packet drops on high-bandwidth game server connections
-- **TCP fast-open** — saves one RTT on reconnects to known game servers by sending
-  data in the SYN packet; noticeable on game server rejoin after disconnect
-- **No slow-start after idle** — prevents TCP from reverting to a tiny initial window
-  after a brief pause; games have bursty traffic patterns
-- **Cloudflare DoT as system resolver** — Cloudflare averages ~10 ms global DNS lookup
-  vs ~40–80 ms for ISP resolvers; affects every new game server connection and
-  matchmaking endpoint; systemd-resolved configured with Quad9 fallback and
-  DNSSEC allow-downgrade
+- BBR congestion control with the CAKE qdisc replaces CUBIC. BBR models bandwidth directly and keeps the queue much shallower, so a background download no longer turns into ping spikes mid-game.
+- TCP socket buffers are 128 MB. The old 256 KB default, a value from the 1990s, dropped packets on high-bandwidth game server connections.
+- TCP fast-open is on. It saves one RTT when you reconnect to a known game server by sending data in the SYN packet, which you notice when rejoining a server.
+- No slow-start after idle. TCP no longer falls back to a tiny initial window after a brief pause, which matters because game traffic is bursty.
+- Cloudflare DoT is the system resolver. Cloudflare averages about 10 ms for a global DNS lookup against 40–80 ms for ISP resolvers, and it applies to every new game server connection and matchmaking endpoint. systemd-resolved is set up with Quad9 as fallback and DNSSEC allow-downgrade.
 
 #### Kernel Boot Arguments
-- `split_lock_detect=off` — disables kernel serialisation of split-lock memory accesses;
-  some older Windows game ports under Proton trigger this frequently, causing measurable
-  frametime spikes
-- `transparent_hugepage=madvise` — lets games request 2 MB hugepages without forcing
-  them globally (avoiding fragmentation on mixed workloads)
-- `nowatchdog` + `nmi_watchdog=0` — removes periodic NMI watchdog timer interrupts
-  from the CPU; these fire even mid-frame and show up as latency outliers in frametime
-  graphs
+- `split_lock_detect=off` turns off kernel serialisation of split-lock memory accesses. Some older Windows game ports under Proton trigger it constantly and it shows up as frametime spikes.
+- `transparent_hugepage=madvise` lets games ask for 2 MB hugepages without forcing them globally, which avoids fragmentation on mixed workloads.
+- `nowatchdog` and `nmi_watchdog=0` remove the periodic NMI watchdog timer interrupts from the CPU. They fire mid-frame too and show up as latency outliers in frametime graphs.
 
 #### MangoHud Default Theme
-- Ships a default `/etc/mangohud/MangoHud.conf` matching the Raptor OS F-22 palette:
-  `#020F12` dark background, `#33FF33` CPU, `#00D4FF` GPU, `#F5A623` engine, JetBrains
-  Mono font; shows FPS, frametime graph, GPU/CPU stats + temps + clocks, VRAM, and
-  Proton/Wine version; FPS colour thresholds at 45 and 60 fps; toggle with Shift+F12
+- A default `/etc/mangohud/MangoHud.conf` matches the Raptor OS F-22 palette: `#020F12` dark background, `#33FF33` CPU, `#00D4FF` GPU, `#F5A623` engine, JetBrains Mono font. It shows FPS, the frametime graph, GPU/CPU stats with temps and clocks, VRAM and the Proton/Wine version, with FPS colour thresholds at 45 and 60 fps. Shift+F12 toggles it.
 
 #### GameMode configuration
-- New `/etc/gamemode.ini`: AMD GPU power level raised to `high` while gaming (unlocks
-  boost clocks and higher TDP budget); game processes reniced to -10; screensaver/DPMS
-  inhibited during gaming; Steam, Heroic, Lutris, and Bottles registered as valid
-  supervisors; previously gamemode was installed but ran with defaults, providing only
-  a CPU governor switch
-- `gamemoded.service` added to `user.enabled` — without this the daemon never started
-  at login and `ENABLE_GAMEMODE=1` launch options silently did nothing
+- New `/etc/gamemode.ini`: the AMD GPU power level goes to `high` while gaming, which unlocks boost clocks and a higher TDP budget; game processes are reniced to -10; the screensaver and DPMS are inhibited while you play; and Steam, Heroic, Lutris and Bottles are registered as valid supervisors. Before this gamemode was installed but ran on defaults, which gave you only a CPU governor switch.
+- `gamemoded.service` is in `user.enabled`. Without it the daemon never started at login and `ENABLE_GAMEMODE=1` launch options silently did nothing.
 
 #### Input Device Improvements
-- New udev rules disable USB autosuspend for all HID input devices — autosuspend saves
-  ~0.5 W but causes 16–500 ms input latency spikes when the device wakes; unacceptable
-  during gaming
-- Proper `uaccess` permissions for DualSense (054c), Steam Controller/Valve Index (28de),
-  and Xbox controllers via hidraw so tools like Chiaki and DS4Windows work without root
-- `uinput` device set to `group=input mode=0660` for user-space virtual device creation
-  (antimicro, xpadneo, sc-controller)
+- New udev rules turn USB autosuspend off for all HID input devices. Autosuspend saves about 0.5 W but adds 16–500 ms of input latency when the device wakes, which is not acceptable in a game.
+- Proper `uaccess` permissions for DualSense (054c), Steam Controller/Valve Index (28de) and Xbox controllers over hidraw, so tools like Chiaki and DS4Windows work without root.
+- The `uinput` device is set to `group=input mode=0660` for user-space virtual device creation (antimicro, xpadneo, sc-controller).
 
 #### Baseline Memory Configuration
-- New `/etc/sysctl.d/90-raptor-memory.conf`: `vm.swappiness=10`, `vm.vfs_cache_pressure=50`
-  (holds VFS caches 2× longer — benefits games reloading assets from the same directories),
-  proper dirty ratios, `vm.max_map_count=2147483642` — some 64-bit games (Elden Ring,
-  Star Citizen via Proton) exhaust the default 65530 memory map limit and crash silently
+- New `/etc/sysctl.d/90-raptor-memory.conf` sets `vm.swappiness=10` and `vm.vfs_cache_pressure=50`, which holds VFS caches 2× longer and helps games that reload assets from the same directories. It also sets the dirty ratios and `vm.max_map_count=2147483642`, because some 64-bit games (Elden Ring, Star Citizen via Proton) exhaust the default 65530 memory map limit and crash without a message.
 
 #### Background Service Memory Caps
-- systemd user drop-ins cap RAM on the five heaviest background services: Baloo file
-  indexer (128 MB max — can exceed 400 MB during initial index), Akonadi PIM server
-  (256 MB), KDE Connect (96 MB), Evolution Data Server (128 MB), GNOME file tracker
-  (96 MB); you can raise individual limits in `~/.config/systemd/user/`
+- systemd user drop-ins cap RAM on the five heaviest background services: Baloo file indexer (128 MB max, and it can pass 400 MB during the initial index), Akonadi PIM server (256 MB), KDE Connect (96 MB), Evolution Data Server (128 MB) and GNOME file tracker (96 MB). You can raise any of them in `~/.config/systemd/user/`.
 
 #### Fastfetch Themed Config
-- Ships a default `/etc/xdg/fastfetch/config.jsonc` with Raptor OS colouring (green keys,
-  cyan title, white values); shows OS, kernel, DE/WM/theme, CPU, GPU (via PCI), RAM,
-  disk, and local IP
+- A default `/etc/xdg/fastfetch/config.jsonc` with Raptor OS colouring: green keys, cyan title, white values. It shows OS, kernel, DE/WM/theme, CPU, GPU (via PCI), RAM, disk and local IP.
 
 #### New Packages
-- `mangohud` — explicit RPM (was implicitly provided by Bazzite base; now declared)
-- `protontricks` — RPM for non-Flatpak use; complements Protontricks Flatpak in the
-  optional app picker
-- `partitionmanager` — KDE Partition Manager; previously absent from the install list
+- `mangohud` is an explicit RPM now. Bazzite's base image used to provide it implicitly.
+- `protontricks` ships as an RPM for non-Flatpak use and complements the Protontricks Flatpak in the optional app picker.
+- `partitionmanager` (KDE Partition Manager) is in the install list. It was missing before.
 
 #### New Optional Apps in Firstboot Picker
-- **Protontricks** — configure Steam/Proton game prefixes; install DirectX, Visual C++
-  runtimes, .NET, and other Windows components for games that require them
-- **EasyEffects** — PipeWire-native audio processing: EQ, bass boost, noise suppression
-  for headset microphones
-- **Warehouse** — browse, manage, and clean up installed Flatpak apps and accumulated
-  runtimes (GNOME and KDE runtimes can accumulate 10+ GB over time)
-- **Impression** — USB image flasher
-- **CoreCtrl** — AMD GPU and CPU control: overclocking, undervolting, fan curves,
-  and power limits without manual sysfs writes
+- Protontricks configures Steam/Proton game prefixes, so you can install DirectX, Visual C++ runtimes, .NET and other Windows components for games that need them.
+- EasyEffects does PipeWire-native audio processing: EQ, bass boost and noise suppression for headset microphones.
+- Warehouse browses, manages and cleans up installed Flatpak apps and accumulated runtimes, which can reach 10+ GB over time between GNOME and KDE runtimes.
+- Impression is a USB image flasher.
+- CoreCtrl controls AMD GPUs and CPUs: overclocking, undervolting, fan curves and power limits, with no manual sysfs writes.
 
 ---
 
 ### Changed
-- Default Flatpak install list trimmed to core-only (Vesktop, Heroic, ProtonUp-Qt,
-  Bottles, Flatseal, MissionCenter) — all optional apps moved to the firstboot picker
-  so you choose what you actually want instead of getting everything pre-installed
-- `raptor-app-choice.sh` now also handles all per-user app configuration inline before
-  the dialog; the separate `raptor-appconfig.sh` script and `raptor-appconfig.service`
-  unit have been eliminated
-- Audio and network optimisations converted from build scripts (`raptor-audio.sh`,
-  `raptor-network.sh`) to individual static config files with explicit
-  `source → destination` mappings in recipe.yml — each file is now readable directly
-  in the repo without running anything
-- `raptor-cpugovernor.service` removed from `system.enabled` — CPU governor is handled
-  by `raptor-gpu-profile.service` → `gpu-detect.sh`; the service file is retained on
-  disk for compatibility but no longer starts at boot
+- The default Flatpak list is core-only now (Vesktop, Heroic, ProtonUp-Qt, Bottles, Flatseal, MissionCenter). Everything optional moved to the firstboot picker, so you choose what you want instead of getting all of it installed.
+- `raptor-app-choice.sh` handles all per-user app configuration inline before the dialog. The separate `raptor-appconfig.sh` script and `raptor-appconfig.service` unit are gone.
+- Audio and network tuning moved out of the build scripts (`raptor-audio.sh`, `raptor-network.sh`) into individual static config files with explicit `source → destination` mappings in recipe.yml. Each file is readable in the repo without running anything.
+- `raptor-cpugovernor.service` is out of `system.enabled`. The CPU governor is handled by `raptor-gpu-profile.service` → `gpu-detect.sh`. The service file stays on disk for compatibility but no longer starts at boot.
 
 ## [v2.5] - 2026-05-21 (Script Consolidation, Build Fix & Radar HUD)
 
 ### Fixed
-- **KDE Theme FINALLY fixed!**
+- The KDE theme applies now.
 
 ### Added
-- **Custom Radar HUD taskbar** — fully custom KDE Plasma panel replacing the default taskbar
-  with an F-22 cockpit-inspired radar theme; features phosphor-green sweep line with
-  persistence trail, randomised contact blips that light up as the sweep passes and decay
-  between rotations, 8-point crosshair grid with diagonal lines, bearing tick marks around
-  the rim, and a HUD status readout (clock, range label, IFF/MODE-S status); configurable
-  arc colour, sweep colour, speed, opacity, and grid ring count via widget settings;
-  panel corner radar arc decorations (`org.raptoros.radararc`) on both ends of the taskbar
-  with live sweep, blip persistence, and HDG/ALT readouts
+- The taskbar is a custom Radar HUD now. It's a fully custom KDE Plasma panel in place of the default taskbar, built around an F-22 cockpit radar theme. The sweep line is phosphor green and leaves a persistence trail, randomised contact blips light up as the sweep passes and decay between rotations, and there's an 8-point crosshair grid with diagonal lines, bearing tick marks around the rim and a HUD status readout showing the clock, range label and IFF/MODE-S status. Arc colour, sweep colour, speed, opacity and grid ring count are configurable in the widget settings. Panel corner radar arc decorations (`org.raptoros.radararc`) sit on both ends of the taskbar with a live sweep, blip persistence and HDG/ALT readouts.
 
 ### Changed
-- `raptor-performance.sh` and `raptor-ram-optimizer.sh` consolidated into unified `raptor-cortex.sh`
-  — single script now handles CPU throttling, thermal management, memory compression (zram),
-  gaming mode service suspension, and RAM optimization GUI; eliminates script duplication and
-  simplifies maintenance
-- `recipe.yml` script module updated to reflect consolidation — now lists only the six active
-  scripts: `raptor-hud.sh`, `raptor-cortex.sh`, `raptor-gpu-profile.sh`, `raptor-gaming.sh`,
-  and `raptor-update.sh`
-- Comments in `recipe.yml` updated to note that zram sizing is now handled by
-  `zram-generator.conf` at runtime rather than `raptor-performance.sh` at build time
+- `raptor-performance.sh` and `raptor-ram-optimizer.sh` are one script now, `raptor-cortex.sh`. It handles CPU throttling, thermal management, memory compression (zram), gaming mode service suspension and the RAM optimization GUI, which ends the duplication between the two and leaves one place to maintain.
+- The script module in `recipe.yml` lists only the six active scripts: `raptor-hud.sh`, `raptor-cortex.sh`, `raptor-gpu-profile.sh`, `raptor-gaming.sh`, and `raptor-update.sh`.
+- The comments in `recipe.yml` say zram sizing is handled at runtime by `zram-generator.conf` now, not at build time by `raptor-performance.sh`.
 
 ## [v2.4] - 2026-05-20 (First-Run Setup, Update Manager, and Service Fixes)
 
 ### Fixed
-- **Critical:** `raptor-firstboot.service` targeted `graphical.target` (system-level) instead
-  of `graphical-session.target` (per-user session) — GUI dialog would fail to display on
-  desktops where the session bus isn't available at the system target
-- **Critical:** `raptor-firstboot.service` `ExecStart` path pointed to `/usr/local/bin/` —
-  corrected to `/usr/bin/` to match the path `recipe.yml` installs the script to
-- **Critical:** `raptor-firstboot.service` had a redundant `ExecStartPost=touch` writing the
-  stamp file independently of the script — caused a race where the stamp could be written
-  even if the browser dialog was cancelled, permanently suppressing the dialog; stamp
-  management is now owned exclusively by `raptor-browser-choice.sh`
-- **Critical:** `raptor-ensure-services.service` only guarded `raptor-gpu-profile.service` —
-  `raptor-powerprofile.service` and `raptor-cpugovernor.service` were silently never
-  re-enabled if accidentally disabled
-- **Critical:** `raptor-browser-choice.sh` had no prerequisite check for `zenity` — on
-  minimal or headless boots the script would crash with an unhelpful "command not found"
-  rather than logging and exiting cleanly
-- **Critical:** `raptor-browser-choice.sh` "Decide Later" / dialog close wrote the stamp file,
-  permanently suppressing the browser choice dialog even though you never made a
-  selection — cancellation now exits without writing the stamp so the dialog re-appears
-  next session
-- **Critical:** `raptor-update.sh` Python GUI — `_run_update` always called `_on_update_success`
-  regardless of `rpm-ostree` exit code; a failed update would incorrectly trigger the
-  reboot countdown — now checks `returncode` and routes to `_on_update_error` on non-zero
-- `raptor-browser-choice.sh` stamp file location moved from `/var/lib/` root to
-  `/var/lib/raptor/` — consolidates all Raptor OS runtime state under one directory
-- `raptor-ensure-services.service` did not start newly-enabled units immediately — `--now`
-  added so units come up in the current boot rather than waiting for the next reboot
-- `raptor-update.sh` icon colour changed from `#33ff33` (harsh neon green) to `#4a9eff`
-  (blue) to align with standard GNOME/KDE accent colour conventions and reduce visual clash
+- `raptor-firstboot.service` targeted `graphical.target`, which is the system level, instead of `graphical-session.target`, which is the per-user session. The dialog could not display on desktops where the session bus isn't available at the system target.
+- `raptor-firstboot.service` ran `ExecStart` from `/usr/local/bin/`, where nothing puts the script. It's `/usr/bin/` now, which is the path `recipe.yml` installs to.
+- `raptor-firstboot.service` wrote the stamp file itself with a redundant `ExecStartPost=touch`, separately from the script. That raced: the stamp could land even if you cancelled the browser dialog, which suppressed the dialog permanently. `raptor-browser-choice.sh` owns stamp management now.
+- `raptor-ensure-services.service` only guarded `raptor-gpu-profile.service`. `raptor-powerprofile.service` and `raptor-cpugovernor.service` were never re-enabled if something disabled them.
+- `raptor-browser-choice.sh` never checked that `zenity` was there. On a minimal or headless boot it crashed with "command not found" instead of logging and exiting cleanly.
+- `raptor-browser-choice.sh` wrote the stamp file on "Decide Later" and on closing the dialog, so the browser choice never came back even though you never picked anything. Cancelling exits without writing the stamp now, and the dialog returns next session.
+- In the `raptor-update.sh` Python GUI, `_run_update` called `_on_update_success` whatever `rpm-ostree` returned, so a failed update started the reboot countdown anyway. It checks `returncode` now and routes to `_on_update_error` on non-zero.
+- `raptor-browser-choice.sh` kept its stamp at the root of `/var/lib/`. It's in `/var/lib/raptor/` now, so all Raptor OS runtime state sits under one directory.
+- Units that `raptor-ensure-services.service` enabled only came up on the next boot. `--now` starts them in the current boot.
+- The `raptor-update.sh` icon was `#33ff33`, a harsh neon green. It's `#4a9eff` now, which follows the standard GNOME/KDE accent colour and clashes less with the rest of the desktop.
 
 ### Added
-- `btop` added to RPM packages as a modern, full-featured alternative to `htop`
-- `raptor-ensure-services.service` now included in the `files` module of `recipe.yml`
-  and added to the `systemd` enabled list — it was referenced but never actually deployed
-- `raptor-firstboot.service` now sets `SuccessExitStatus=0 1` so a headless boot or
-  user cancellation does not mark the unit as failed in `journalctl`
-- `raptor-browser-choice.sh` shows a user-facing error dialog if the Brave Flatpak
-  installation fails, with Firefox kept as the fallback default
-- `raptor-browser-choice.sh` dialog enriched with a Notes column describing each browser
-  ("pre-installed" / "will be downloaded from Flathub") to inform you before choosing
-- Per-unit `logger` calls in `raptor-ensure-services.service` — each service enable/fail
-  is individually reported to the journal under the `raptor-ensure-services` identifier
-- `build.yml` now triggers on proposed changes to `main` so the build validates them before merge
-- `build.yml` weekly scheduled rebuild (Sundays 04:00 UTC) to automatically pick up
-  upstream Bazzite base image updates
-- `build.yml` `concurrency` block cancels stale in-progress runs on new pushes
-- `build.yml` ISO artifact upload now includes the `.sha256` checksum file alongside
-  the ISO for integrity verification
-- `Containerfile` now includes full OCI standard `LABEL` block (title, description,
-  URL, source, vendor, license)
-- `raptor-update.sh` icon symlinks now include `128x128` in addition to `48x48` and
-  `256x256` for better icon theme coverage
-- `raptor-update.sh` `.desktop` entry `Categories` field expanded with `System;Settings;`
-  for correct placement in KDE and GNOME app menus
+- `btop` is in the RPM packages as a full-featured alternative to `htop`.
+- `raptor-ensure-services.service` was referenced but never deployed. It's in the `files` module of `recipe.yml` and the `systemd` enabled list now.
+- `raptor-firstboot.service` sets `SuccessExitStatus=0 1`, so a headless boot or a user cancellation doesn't leave the unit marked failed in `journalctl`.
+- `raptor-browser-choice.sh` shows an error dialog when the Brave Flatpak installation fails, and Firefox stays the fallback default.
+- `raptor-browser-choice.sh` gives the dialog a Notes column describing each browser ("pre-installed" / "will be downloaded from Flathub"), so you know what you're choosing.
+- Each service enable or failure in `raptor-ensure-services.service` gets its own `logger` call, reported to the journal under the `raptor-ensure-services` identifier.
+- `build.yml` triggers on proposed changes to `main`, so the build validates them before the merge.
+- `build.yml` rebuilds weekly, Sundays 04:00 UTC, to pick up upstream Bazzite base image updates.
+- A `concurrency` block in `build.yml` cancels stale in-progress runs when a new push arrives.
+- The `build.yml` ISO artifact upload includes the `.sha256` checksum file next to the ISO, so you can verify it.
+- `Containerfile` has the full OCI standard `LABEL` block now: title, description, URL, source, vendor, license.
+- The `raptor-update.sh` icon symlinks include `128x128` as well as `48x48` and `256x256`, so more icon themes find the icon.
+- The `raptor-update.sh` `.desktop` entry adds `System;Settings;` to `Categories`, which puts it in the right place in KDE and GNOME app menus.
 
 ### Changed
-- All scripts overhauled with `set -euo pipefail` and structured `logger` logging —
-  errors now surface in `journalctl` with identifiable tags rather than silently swallowing failures
-- `recipe.yml` `image-version` changed from `latest` to `stable` for safer, reproducible builds
-- `recipe.yml` RPM package list reorganised into labelled sections (Browser, System Utilities,
-  KDE Extras, Power Management, Multimedia, Creative, Gaming, Development, etc.) for readability
-- `raptor-ensure-services.service` `ExecStart` rewritten from a single hardcoded `systemctl`
-  call to a loop over all three Raptor services with existence checks before enabling
-- `raptor-update.sh` Python GUI refactored — all methods renamed to `_private` convention,
-  `_strip_ansi()` extracted as a named top-level function, `check_for_updates()` and
-  `fetch_changelog()` separated as standalone testable functions
-- `build.yml` `registry_token` corrected from deprecated `${{ github.token }}` shorthand
-  to `${{ secrets.GITHUB_TOKEN }}`
-- `build.yml` ISO job now skips on proposed-change events — ISOs are only built on merges to main
-- `build.yml` artifact `retention-days` extended from 5 to 14 days
-- `build.yml` disk cleanup step added to the ISO job (was previously only in the build job)
+- Every script runs under `set -euo pipefail` with structured `logger` logging. Failures turn up in `journalctl` with a tag you can identify instead of being swallowed.
+- `recipe.yml` `image-version` is `stable` instead of `latest`, for safer, reproducible builds.
+- The `recipe.yml` RPM package list is split into labelled sections (Browser, System Utilities, KDE Extras, Power Management, Multimedia, Creative, Gaming, Development, etc.) so it can be read.
+- `raptor-ensure-services.service` `ExecStart` was one hardcoded `systemctl` call. It loops over all three Raptor services now, checking each one exists before enabling it.
+- The `raptor-update.sh` Python GUI was refactored. Methods follow the `_private` naming convention, `_strip_ansi()` is a named top-level function, and `check_for_updates()` and `fetch_changelog()` stand alone and can be tested.
+- `build.yml` `registry_token` uses `${{ secrets.GITHUB_TOKEN }}` instead of the deprecated `${{ github.token }}` shorthand.
+- The `build.yml` ISO job skips proposed-change events, so ISOs are only built on merges to main.
+- `build.yml` artifact `retention-days` is 14 instead of 5.
+- The ISO job has the disk cleanup step that until now only ran in the build job.
 
 ## [v2.3] - 2026-05-08 (Build System & App Fixes)
 
 ### Fixed
-- **Critical:** `recipe.yml` YAML parse failure — `- type: rpm-ostree` module entry was
-  at column 1 instead of indented under `modules:`, causing the entire build to fail
-  validation before any package installation
-- **Critical:** `raptor-performance.sh` line 153 crash — `cat` attempted to write
-  `/etc/raptor/thermal-idle.conf` before `mkdir -p /etc/raptor` was called; directory
-  creation moved above the write
-- **Critical:** `raptor-cpugovernor.service` systemd unit parse failure — multiline
-  bash inside `ExecStart=` was being interpreted as invalid section headers; collapsed
-  to a single-line command
-- **Critical:** Heredoc EOF error in `raptor-performance.sh` — `cat << 'CONF'` block
-  containing single quotes in `ExecStart=` caused the shell to never find the closing
-  delimiter; fixed by switching to unquoted `<< CONF` with `\$` escaping for the
-  affected block
-- **Critical:** `raptor-performance.sh` file truncation during copy — script was being
-  cut off mid-line at the Firefox prefs block, causing `unexpected EOF` errors at
-  build time
-- **Critical:** `raptor-ram-optimizer.sh` build failure — `chmod 440` on sudoers file
-  and missing `mkdir -p /etc/sudoers.d` caused silent non-zero exit under `set -e`;
-  fixed with `|| true` guards and `visudo -cf` validation
-- **Critical:** Steam (Flatpak) silently failing to launch — `memlock unlimited` in
-  `/etc/security/limits.d/raptor-gaming.conf` conflicted with Flatpak sandbox fd
-  limits; replaced with a bounded value of 8 GB (8388608 KB)
-- **zram Compression** status in Raptor RAM Optimizer incorrectly reported "zram not
-  active" despite zram being correctly configured and mounted — fixed detection to
-  read `/sys/block/zram0/disksize` for existence check and distinguish between idle
-  (nothing swapped yet) and truly inactive
-- **zram sizing** evaluated at image build time using the build container's RAM rather
-  than your hardware — noted as a known limitation pending a runtime
-  firstboot service fix
-- **Update Manager** output was severely buffered — rewritten to use `script -q -c`
-  to force a PTY, giving real-time line-by-line output matching terminal speed
-- **Update Manager** reboot countdown did not trigger `systemctl reboot` after update
-  completed — fixed with dedicated `_reboot_cancelled` flag initialized in `__init__`
-  and `getattr` guard in countdown to prevent silent `AttributeError` deaths
-- **Update Manager** ANSI escape codes were printed raw into the log view — now
-  stripped before display for clean readable output
-- **Update Manager** uses the canonical `rpm-ostree upgrade` operation instead of relying on `ujust update`, which is not available in all environments and can silently fail with "not found"
+- `recipe.yml` failed to parse as YAML. The `- type: rpm-ostree` module entry sat at column 1
+  instead of being indented under `modules:`, so the whole build failed validation
+  before a single package was installed
+- `raptor-performance.sh` crashed at line 153. `cat` tried to write
+  `/etc/raptor/thermal-idle.conf` before `mkdir -p /etc/raptor` had run, so the
+  directory is created first now
+- The `raptor-cpugovernor.service` unit would not parse. Multiline bash inside
+  `ExecStart=` was read as invalid section headers, so the command sits on one line now
+- `raptor-performance.sh` hit a heredoc EOF error. The `cat << 'CONF'` block had single
+  quotes in `ExecStart=`, so the shell never found the closing delimiter. The block uses
+  unquoted `<< CONF` with `\$` escaping now
+- `raptor-performance.sh` was cut off mid-line when it was copied, at the Firefox prefs block,
+  so the build failed with `unexpected EOF`
+- `raptor-ram-optimizer.sh` failed the build. `chmod 440` on the sudoers file and a
+  missing `mkdir -p /etc/sudoers.d` exited non-zero under `set -e` without saying why.
+  Both paths have `|| true` guards now, and the file goes through `visudo -cf`
+- Steam as a Flatpak failed to launch without saying anything. `memlock unlimited` in
+  `/etc/security/limits.d/raptor-gaming.conf` collided with the Flatpak sandbox's fd
+  limits, so it is a bounded 8 GB (8388608 KB) now
+- The zram Compression row said "zram not active" while zram was configured and
+  mounted. Detection reads `/sys/block/zram0/disksize` now, and it tells idle (nothing
+  swapped yet) apart from actually inactive
+- zram size was worked out at image build time from the build container's RAM instead
+  of your machine's. That is a known limitation, still waiting on a runtime firstboot
+  service
+- Update Manager output arrived in one lump at the end. It runs through `script -q -c`
+  to force a PTY, so lines appear as the terminal prints them
+- The reboot countdown finished without calling `systemctl reboot`. A `_reboot_cancelled`
+  flag set in `__init__` and a `getattr` guard in the countdown keep it from dying on an
+  `AttributeError`
+- ANSI escape codes were printed raw into the log view. They are stripped before display
+  now
+- It calls `rpm-ostree upgrade` now instead of `ujust update`. `ujust` is not there in
+  every environment and can fail with "not found" without saying anything useful
 
 ### Added
-- mpv media player
-- qBittorrent torrent client
-- Bitwarden password manager (Flatpak)
-- Thunderbird email client (re-added)
-- Raptor Cortex game mode — per-service toggle in RAM Optimizer GUI; selected services
-  auto-suspend on game launch via gamemode hooks and resume on game exit
-- No-auth RAM optimization — all privileged actions consolidated into a single
-  `NOPASSWD` sudoers helper, eliminating repeated password prompts
-- Raptor RAM Optimizer now writes `/etc/raptor/cortex-suspend.conf` to persist
-  per-user service suspension preferences across reboots
-- Update Manager now shows a Cancel Reboot button during the post-update countdown
-  so you can defer the reboot if needed
-- Update Manager log view now auto-scrolls to the latest output line
+- mpv is in the image
+- qBittorrent is in the image
+- Bitwarden comes in as a Flatpak
+- Thunderbird is back
+- Raptor Cortex has a game mode. There is a per-service toggle in the RAM Optimizer GUI,
+  and any service you tick suspends when a game launches through the gamemode hooks and
+  comes back when you exit the game
+- RAM optimization stopped asking for a password. Every privileged action goes through
+  one `NOPASSWD` sudoers helper, so there are no repeated prompts
+- The RAM Optimizer writes `/etc/raptor/cortex-suspend.conf`, so the services you chose
+  to suspend stay chosen across reboots
+- The post-update countdown has a Cancel Reboot button, so you can put the reboot off
+- The log view scrolls to the newest line by itself
 
 ### Changed
-- Raptor Update Manager fully rewritten — previous version silently crashed on launch
-  due to missing `DBUS_SESSION_BUS_ADDRESS` in the wrapper launcher; new version adds
-  automatic update check on launch, live changelog loaded from GitHub, live log output
-  during update, and automatic 15-second countdown reboot on success
-- Update Manager flow now mirrors Windows Update: check → confirm → update → reboot
-  with cancellable countdown
-- Raptor RAM Optimizer rewritten — all privileged operations consolidated into a single
-  sudo call, Razer Cortex-style per-service game mode toggles added, gamemode hooks
-  integrated for automatic suspend/resume on game launch and exit
+- Raptor Update Manager was rewritten. The old one crashed on launch because
+  `DBUS_SESSION_BUS_ADDRESS` was missing from the wrapper launcher. The new one checks
+  for updates when it opens, loads the changelog live from GitHub, streams the log while
+  it updates, and reboots on a 15-second countdown when it succeeds
+- The flow is Windows Update's: check, confirm, update, reboot, with a countdown you can
+  cancel
+- Raptor RAM Optimizer was rewritten too. All the privileged work is one sudo call, the
+  per-service game mode toggles work the way Razer Cortex's do, and the gamemode hooks
+  suspend and resume services on launch and exit
 
 ## [v2.2] - 2026-05-07 (Memory and sysctl Fixes)
 
 ### Fixed
-- **Critical:** `vm.overcommit_memory` corrected from mode 1 (always overcommit) to mode 0
-  (heuristic) — mode 1 allowed Unity/Unturned to silently allocate past physical RAM,
-  causing hard crashes at the RAM ceiling
-- **Critical:** Conflicting `vm.swappiness` values between `raptor-memory.conf` and
-  `raptor-gaming.conf` resolved — duplicate entries caused unpredictable boot-order
-  races; swappiness is now owned exclusively by `raptor-memory.conf`
-- `vm.swappiness` raised from 60 to 80 — zram is in-RAM compressed swap (~10× faster
-  than disk), so a higher swappiness aggressively compresses cold pages instead of
-  triggering the OOM killer on spikes
-- `vm.page-cluster` set to 0 — default value of 3 caused 8-page read-ahead on every
-  zram fault, wasting memory and adding latency on compressed swap
-- `vm.min_free_kbytes` raised from 64 MB to 128 MB to prevent page allocator stalls
-  under heavy RAM pressure
-- `vm.watermark_scale_factor` raised from 125 to 200 so the kernel begins reclaiming
-  pages earlier, before hitting the RAM ceiling
-- `vm.compaction_proactiveness` re-enabled (set to 20) — was incorrectly set to 0,
-  which disabled proactive memory compaction
-- `vm.oom_kill_allocating_task` enabled — kernel now kills the process that triggered
-  the OOM event (e.g. Unturned leaking memory) instead of hunting an unrelated victim
-- `raptor-browser-choice.sh` shebang corrected from `#!/usr/bin/bash` to `#!/bin/bash`
-  — would silently fail on systems without the symlink
-- `raptor-browser-choice.sh` cancel/close now exits with code 0 instead of 1 — closing
-  the dialog was incorrectly treated as an error
-- `raptor-gpu-profile.sh` performance override profile was missing `RADV_PERFTEST=gpl`
-- Dangerous PID loop removed from `raptor-ram-optimizer.sh` — it attempted to set
-  `oom_score_adj` on every running process, which had no practical effect (value of 4
-  is near-zero in the -1000 to 1000 range) and risked interfering with system processes;
-  kernel-level OOM behaviour is already handled by `vm.oom_kill_allocating_task=1`
+- `vm.overcommit_memory` went from mode 1 (always overcommit) back to mode 0
+  (heuristic). Mode 1 let Unity and Unturned allocate past physical RAM and crash hard
+  at the ceiling
+- `raptor-memory.conf` and `raptor-gaming.conf` both set `vm.swappiness`, and which one
+  won depended on boot order. `raptor-memory.conf` owns it now
+- `vm.swappiness` went up from 60 to 80. zram is in-RAM compressed swap and about 10×
+  faster than disk, so a higher value compresses cold pages instead of tripping the OOM
+  killer on a spike
+- `vm.page-cluster` is 0. The default of 3 read 8 pages ahead on every zram fault, which
+  wasted memory and added latency on compressed swap
+- `vm.min_free_kbytes` went from 64 MB to 128 MB, which keeps the page allocator from
+  stalling under heavy RAM pressure
+- `vm.watermark_scale_factor` went from 125 to 200, so the kernel starts reclaiming
+  pages before it runs into the ceiling
+- `vm.compaction_proactiveness` is back on at 20. It had been set to 0, which turned
+  proactive memory compaction off
+- `vm.oom_kill_allocating_task` is on, so the kernel kills the process that caused the
+  OOM (Unturned leaking memory, say) instead of hunting an unrelated victim
+- `raptor-browser-choice.sh` had `#!/usr/bin/bash` as its shebang and failed quietly on
+  systems without that symlink. It is `#!/bin/bash` now
+- Closing or cancelling the browser dialog exits 0 now instead of 1. It was being counted
+  as an error
+- The performance override profile in `raptor-gpu-profile.sh` was missing
+  `RADV_PERFTEST=gpl`
+- A PID loop that set `oom_score_adj` on every running process is gone from
+  `raptor-ram-optimizer.sh`. A value of 4 does almost nothing in a -1000 to 1000 range,
+  and walking every process risked interfering with system ones.
+  `vm.oom_kill_allocating_task=1` handles OOM at the kernel level
 
 ### Added
-- `WINE_LARGE_ADDRESS_AWARE=1` and `PROTON_FORCE_LARGE_ADDRESS_AWARE=1` added to all
-  GPU profiles — allows 32-bit Unity builds (including Unturned) to address more than
-  2 GB of RAM under Proton/Wine
-- `STAGING_SHARED_MEMORY=1` added to all GPU profiles for more efficient cross-process
-  memory sharing under Wine/Proton
-- System-wide `ulimits` raised for every account: `nofile` to 1,048,576 and `memlock` to
-  unlimited — Unity asset streaming silently fails at the default 1024 file descriptor
-  limit on large maps
-- Hint file written to `/etc/raptor/unturned-launch-options.txt` with recommended Steam
-  launch options including `-gc.maxreserved 128` to cap the mono GC heap reservation,
-  the single largest source of Unturned RAM bloat
-- Added custom app for updating instead of using cmds
+- Every GPU profile sets `WINE_LARGE_ADDRESS_AWARE=1` and
+  `PROTON_FORCE_LARGE_ADDRESS_AWARE=1`. 32-bit Unity builds, Unturned included, can
+  address more than 2 GB of RAM under Proton and Wine now
+- Every GPU profile also sets `STAGING_SHARED_MEMORY=1`, which shares memory between
+  processes under Wine and Proton more efficiently
+- The system-wide `ulimits` went up for every account: `nofile` to 1,048,576 and
+  `memlock` to unlimited. Unity asset streaming fails silently at the default 1024 file
+  descriptor limit on large maps
+- There is a hint file at `/etc/raptor/unturned-launch-options.txt` with the Steam launch
+  options I recommend, including `-gc.maxreserved 128`. The mono GC heap reservation is
+  the biggest single source of Unturned's RAM bloat
+- There is a custom app for updating now instead of terminal commands
 
 ## [v2.1] - 2026-05-04 (Mini Hotfix)
 
 ### Fixed
-- GPU detection now correctly identifies AMD/ATI cards including iGPUs like Cezanne
-- Reduced Firefox's default memory limits in defaults/pref to lower RAM use.
-- Firefox telemetry and background tasks disabled to reduce memory overhead
-- Hardware video decoding enabled in Firefox for lower CPU usage
+- GPU detection picks up AMD and ATI cards properly now, iGPUs like Cezanne included
+- Firefox's default memory limits in defaults/pref are lower, which cuts RAM use
+- Firefox telemetry and background tasks are off, which takes more weight off memory
+- Hardware video decoding is on in Firefox, so video costs less CPU
 
 ## [v2.0] - 2026-05-04 (GPU Profiles, Memory, and Wi-Fi Fixes)
 
 ### Added
-- Version numbering moved to v2.0 for this performance-focused release.
-- Automatic GPU vendor detection (AMD/NVIDIA/Intel/iGPU)
-- Per-vendor GPU optimization profiles
-- Performance Mode toggle with GUI — choose Auto or Max Performance
-- RAM spike protection for large game maps and memory intensive apps
-- WiFi stability fix — disables power saving to prevent random disconnections
-- Split build scripts into raptor-hud, raptor-performance, raptor-gaming and raptor-gpu-profile
-- Raptor Profile Switcher app — switch between Auto and Max Performance GPU profiles from the app menu
-- Shotcut video editor
-- Set ZRAM size based on available RAM.
+- The version numbering moved to v2.0 for this performance-focused release
+- GPU vendor detection is automatic: AMD, NVIDIA, Intel and iGPUs
+- Each vendor gets its own GPU optimization profile
+- There is a Performance Mode toggle in a GUI, where you pick Auto or Max Performance
+- RAM spike protection covers large game maps and memory intensive apps
+- Wi-Fi power saving is off, which stops the random disconnections
+- The build scripts split into raptor-hud, raptor-performance, raptor-gaming and
+  raptor-gpu-profile
+- Raptor Profile Switcher switches between the Auto and Max Performance GPU profiles
+  from the app menu
+- Shotcut is in the image for video editing
+- ZRAM size comes from the RAM in the machine
 
 ### Fixed
-- WiFi randomly disconnecting and not reconnecting
-- RAM ceiling hits during large map loading in games like Unturned
-- GPU settings now correctly differentiate between iGPU and dGPU
+- Wi-Fi stopped dropping out and then staying down
+- Big map loads in games like Unturned stopped hitting the RAM ceiling
+- GPU settings tell an iGPU and a dGPU apart properly now
 
 ## [v1.2] - 2026-05-04
 
 ### Added
-- Calibre ebook manager
-- Joplin note taking app
-- Pods GUI for Podman containers
-- MarkText Markdown editor
-- Mission Center task manager
-- ProtonUp-Qt for managing Proton versions
-- Blender 3D modeling
-- Flatseal Flatpak permission manager
-- Bottles Windows app compatibility layer (returned by popular demand)
-- KCalc calculator
-- Kamoso webcam app
-- BleachBit system cleaner
-- Darktable photo editor
-- Audacity audio editor
-- Boatswain stream deck controller
+- Calibre is in for ebooks
+- Joplin handles notes
+- Pods gives Podman containers a GUI
+- MarkText is the Markdown editor
+- Mission Center is the task manager
+- ProtonUp-Qt manages Proton versions
+- Blender covers 3D modeling
+- Flatseal manages Flatpak permissions
+- Bottles is back, by popular demand, as the Windows app compatibility layer
+- KCalc is the calculator
+- Kamoso is there for the webcam
+- BleachBit cleans the system
+- Darktable edits photos
+- Audacity edits audio
+- Boatswain drives the stream deck controller
 
 ### Fixed
-- KDE theme accent color now uses kwriteconfig6 for Plasma 6 compatibility
-- App menu refresh via kbuildsycoca6
-- Steam dev config path not existing during build
-- raptor-theme.sh not being created during build
+- The KDE theme accent color goes through kwriteconfig6 now, which Plasma 6 needs
+- The app menu refreshes through kbuildsycoca6
+- The Steam dev config path exists during the build now instead of missing
+- raptor-theme.sh gets created during the build now
 
 ## [v1.1] - 2026-05-02
 
 ### Added
-- Inkscape and Krita for graphics work
-- VLC media player
-- OBS Studio for streaming and recording
-- Variety wallpaper changer
-- Wine and Winetricks for Windows app compatibility
-- Development tools: Git, GitHub CLI, Node.js, Python 3, GCC, Make
-- Additional dev tools: CMake, Ninja, Meson, Neovim, htop, Podman, jq, ripgrep, fzf, tmux
-- Podman and Podman Compose for containerization
-- Gamemode and GOverlay for gaming performance
-- Filelight disk usage analyzer
-- Gwenview image viewer
-- Automatic Cloudflare DNS (1.1.1.1) for better internet performance
-- First boot browser choice dialog (Firefox or Brave)
-- Neon green KDE theme now applies system-wide
-- Steam and Lutris gaming optimizations (async shaders, shader caching, DXVK)
-- zram enabled by default for better memory management
-- KDE theme now force reloads on boot
+- Inkscape and Krita are in for graphics work
+- VLC plays media
+- OBS Studio handles streaming and recording
+- Variety changes the wallpaper
+- Wine and Winetricks cover Windows app compatibility
+- The development tools are Git, GitHub CLI, Node.js, Python 3, GCC and Make
+- More dev tools: CMake, Ninja, Meson, Neovim, htop, Podman, jq, ripgrep, fzf and tmux
+- Podman and Podman Compose handle containers
+- Gamemode and GOverlay are there for gaming performance
+- Filelight shows disk usage
+- Gwenview views images
+- DNS goes to Cloudflare (1.1.1.1) automatically for better internet performance
+- First boot asks which browser you want, Firefox or Brave
+- The neon green KDE theme applies system-wide now
+- Steam and Lutris get gaming optimizations: async shaders, shader caching and DXVK
+- zram is on by default for better memory management
+- The KDE theme force reloads on boot now
 
 ### Fixed
-- DNS sluggishness via systemd-resolved configuration
-- Firefox RAM usage via performance tweaks and memory hard limits
-- KDE theme not applying to existing accounts
-- Steam and Firefox high idle memory usage via zram and config tweaks
+- DNS is no longer sluggish, through the systemd-resolved configuration
+- Firefox uses less RAM, through performance tweaks and hard memory limits
+- The KDE theme applies to existing accounts now
+- Steam and Firefox sit lower at idle, through zram and config tweaks
 
 ## [v1.0] - 2026-05-01
 
 ### Added
-- Initial release based on Bazzite
-- Neon green KDE theme (Breeze Dark with green accents)
-- Firefox with performance tweaks
-- Fastfetch system info display
-- Brave Browser option via first boot browser choice dialog
-- Discord, VSCodium, Heroic Games Launcher as Flatpaks
-- LibreOffice, Thunderbird, Kdenlive, GIMP
-- First boot service that automatically rebases to Raptor OS from stock Bazzite
+- This is the first release, based on Bazzite
+- The KDE theme is neon green: Breeze Dark with green accents
+- Firefox comes with the performance tweaks
+- Fastfetch shows system info
+- First boot offers Brave Browser as the other choice in the browser dialog
+- Discord, VSCodium and Heroic Games Launcher are Flatpaks
+- LibreOffice, Thunderbird, Kdenlive and GIMP are in too
+- A first boot service rebases stock Bazzite to Raptor OS by itself
 
 ### Optional application catalogue
 
-- Added LocalSend for local-network file sharing, Gear Lever for managing AppImages, and Resources for system monitoring. These remain opt-in Flatpaks and add no idle background services.
+- LocalSend handles local-network file sharing, Gear Lever manages AppImages, and Resources monitors the system. All three are opt-in Flatpaks and add no idle background services.
 - First-boot chat-client installation uses per-user Flatpak operations consistently with the user-session service.
 
 ### Windows compatibility: Raptor Wine
 
-- Fixed the optional Proton launcher to capture the executable path and forward remaining arguments correctly; an empty invocation now prints usage instead of attempting to launch an unset target.
-- Updated the user-facing V3.0 README to match the standard-Wine-first setup and document the release-wide GUI-first, stability-first, hardware-reliability, and honest-compatibility principles.
+- The optional Proton launcher captures the executable path and forwards the remaining arguments correctly now. An empty invocation prints usage instead of trying to launch an unset target.
+- The user-facing V3.0 README matches the standard-Wine-first setup and spells out the principles the release is built on: GUI first, stability first, hardware reliability and honest compatibility.
 - Preserved the ordinary Wine setup: `wine`, `winecfg`, `wineboot`, `wineserver`, and `winetricks` remain directly available, using Wine's standard `~/.wine` prefix unless you choose otherwise.
-- Added simple executable handling: opening `.exe` files launches them with Wine, while `.msi` installers are passed to `wine msiexec /i`. KDE's right-click menu offers direct Wine launching without a setup wizard or profile manager.
-- Added an optional Proton game action powered by UMU. Proton supplies its game-focused compatibility patches and supported DXVK/VKD3D graphics translation inside the Steam Linux Runtime, without requiring the Steam client.
+- Executables are handled simply: opening a `.exe` launches it with Wine, and a `.msi` installer goes to `wine msiexec /i`. KDE's right-click menu launches them with Wine directly, with no setup wizard or profile manager.
+- There is an optional Proton game action powered by UMU. Proton brings its game-focused compatibility patches and its supported DXVK/VKD3D graphics translation, inside the Steam Linux Runtime, and you don't need the Steam client for it.
 - UMU manages its normal default Proton prefix automatically; no per-game profile setup, storefront selection, or game ID entry is required for ordinary use. You can still override the standard WINEPREFIX or optional UMU settings when needed.
 - Kept Wine Mono, Gecko, and Winetricks available for common Windows application dependencies. No global DLL overrides or forced synchronization settings are applied, avoiding needless regressions in desktop applications.
 - Windows compatibility varies by program; anti-cheat, DRM, kernel drivers, and unsupported Windows APIs may still prevent some titles from running.
@@ -2256,22 +1899,22 @@ v3.0.0 is the release where the Raptor apps got a full fix round. Music search w
 ### Desktop app resource and Wayland tuning
 
 - Extended safe Electron Wayland backend selection to official Discord, Vesktop, Equibop, and GoofCord.
-- Removed restrictive forced V8 heap and renderer-process caps from Vesktop rather than risk breaking large servers, screen sharing, or voice/video calls.
+- Vesktop no longer gets forced V8 heap and renderer-process caps. They were restrictive enough to break large servers, screen sharing and voice or video calls.
 
 ### Bluetooth adapter identity
 
-- Added a BlueZ startup helper that assigns detected controllers the friendly alias “Raptor OS Bluetooth”, avoiding raw interface names such as hci0 in the user-facing adapter identity.
+- A BlueZ startup helper gives each detected controller the alias “Raptor OS Bluetooth”, so raw interface names like hci0 stay out of the adapter identity you see.
 - Paired-device cache entries are deliberately preserved; automatic deletion could remove legitimate separate Bluetooth LE/classic identities.
 
 ### App picker additions
-- Added **Flameshot** as an optional screenshot capture and annotation tool.
-- Added **Save Desktop** as an optional desktop-configuration backup and restore tool.
+- Flameshot is an optional screenshot capture and annotation tool.
+- Save Desktop is an optional tool for backing up and restoring your desktop configuration.
 - Both remain opt-in Flatpaks; neither adds a default background service or increases the base image footprint.
 
 ### Raptor app visual consistency
 - Aligned the Raptor Cortex, Raptor Wallpaper, and Raptor Update Manager application icons with the Raptor green-on-graphite identity. App glyphs remain distinct while sharing a consistent accent palette.
 
-- Added a one-click Discord Developer Portal shortcut to Rich Presence settings so users can create or copy an Application ID without hunting for the setup page.
+- Rich Presence settings have a one-click shortcut to the Discord Developer Portal, so you can create or copy an Application ID without hunting for the setup page.
 
 - The song-options panel now shrinks to fit narrower and shorter windows instead of clipping off-screen. Play now also refreshes the visible queue immediately when it successfully adds the selected track.
 
