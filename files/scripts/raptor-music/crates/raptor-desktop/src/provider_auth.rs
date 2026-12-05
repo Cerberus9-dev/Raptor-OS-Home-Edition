@@ -16,7 +16,6 @@ pub const SPOTIFY_WEB_CLIENT_ID: &str = "d8a5ed958d274c2e8ee717e6a4b0971d";
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum OAuthProvider {
     Spotify,
-    Tidal,
     YoutubeData,
 }
 
@@ -120,13 +119,6 @@ impl OAuthProvider {
                 "https://accounts.spotify.com/api/token",
                 "user-read-private playlist-read-private playlist-read-collaborative user-library-read user-follow-read user-read-recently-played",
             ),
-            Self::Tidal => (
-                "RAPTOR_TIDAL_CLIENT_ID",
-                "RAPTOR_TIDAL_REDIRECT_URI",
-                "https://login.tidal.com/authorize",
-                "https://auth.tidal.com/v1/oauth2/token",
-                "user.read playlists.read",
-            ),
             Self::YoutubeData => (
                 "RAPTOR_GOOGLE_CLIENT_ID",
                 "RAPTOR_GOOGLE_REDIRECT_URI",
@@ -148,9 +140,9 @@ pub fn create_pkce_pair() -> (String, String) {
 }
 
 /// Resolves the OAuth client id for a provider. Spotify falls back to the
-/// public web-player client id; TIDAL and YouTube still need a developer
-/// app client id of their own, since neither publishes a reusable public
-/// client the way Spotify does.
+/// public web-player client id; YouTube still needs a developer app client
+/// id of its own, since it does not publish a reusable public client the way
+/// Spotify does.
 fn client_id_for(provider: OAuthProvider, client_env: &'static str) -> Result<String, AuthorizationError> {
     if let Some(id) = std::env::var(client_env).ok()
         .filter(|value| !value.trim().is_empty())
@@ -215,11 +207,7 @@ pub fn begin_authorization(
         return Err(AuthorizationError::InvalidRedirectUri);
     }
 
-    let scopes = if provider == OAuthProvider::Tidal {
-        std::env::var("RAPTOR_TIDAL_SCOPES").unwrap_or_else(|_| default_scopes.to_string())
-    } else {
-        default_scopes.to_string()
-    };
+    let scopes = default_scopes.to_string();
     let (code_verifier, code_challenge) = create_pkce_pair();
     let state = Uuid::new_v4().simple().to_string();
     let mut url = Url::parse(endpoint).expect("provider authorization endpoint is a valid URL");
@@ -504,112 +492,6 @@ fn parse_youtube_playlist_tracks(value: &serde_json::Value) -> Result<Vec<Provid
     }).collect())
 }
 
-fn tidal_user_id_from_access_token(access_token: &str) -> Result<String, String> {
-    let payload = access_token.split('.').nth(1)
-        .ok_or_else(|| "TIDAL returned a token without a readable user identity claim".to_string())?;
-    let bytes = URL_SAFE_NO_PAD.decode(payload)
-        .map_err(|_| "TIDAL access token did not contain a valid JWT payload".to_string())?;
-    let claims: serde_json::Value = serde_json::from_slice(&bytes)
-        .map_err(|_| "TIDAL access token payload was not valid JSON".to_string())?;
-    claims.get("sub").and_then(|value| value.as_str())
-        .filter(|value| !value.trim().is_empty())
-        .map(str::to_owned)
-        .ok_or_else(|| "TIDAL access token did not include a user subject".to_string())
-}
-
-fn get_tidal_json(url: &str, access_token: &str) -> Result<serde_json::Value, String> {
-    let parsed = Url::parse(url).map_err(|_| "TIDAL API returned an invalid URL".to_string())?;
-    if parsed.scheme() != "https" || parsed.host_str() != Some("openapi.tidal.com") {
-        return Err("TIDAL pagination returned an untrusted API host; import stopped.".into());
-    }
-    let response = reqwest::blocking::Client::builder()
-        .timeout(std::time::Duration::from_secs(20))
-        .build()
-        .map_err(|error| format!("Could not create TIDAL connection: {error}"))?
-        .get(parsed)
-        .header(reqwest::header::ACCEPT, "application/vnd.api+json")
-        .bearer_auth(access_token)
-        .send()
-        .map_err(|error| format!("TIDAL API request failed: {error}"))?;
-    let status = response.status();
-    if !status.is_success() {
-        return Err(format!("TIDAL API returned HTTP {status}; check the app's granted scopes and access tier"));
-    }
-    response.json::<serde_json::Value>()
-        .map_err(|error| format!("TIDAL returned unreadable account data: {error}"))
-}
-
-fn parse_tidal_profile(value: &serde_json::Value, user_id: &str) -> Result<ProviderProfile, String> {
-    let data = value.get("data").ok_or_else(|| "TIDAL user response did not include resource data".to_string())?;
-    let id = data.get("id").and_then(|value| value.as_str()).unwrap_or(user_id);
-    let attributes = data.get("attributes").cloned().unwrap_or_default();
-    let display_name = ["displayName", "username", "name"]
-        .iter()
-        .find_map(|key| attributes.get(*key).and_then(|value| value.as_str()))
-        .filter(|value| !value.trim().is_empty())
-        .unwrap_or(id);
-    Ok(ProviderProfile {
-        provider: "tidal".into(),
-        id: id.into(),
-        display_name: display_name.into(),
-        avatar_url: attributes.get("picture").and_then(|value| value.as_str()).map(str::to_owned),
-    })
-}
-
-fn parse_tidal_playlists(value: &serde_json::Value) -> Result<Vec<ProviderPlaylist>, String> {
-    let data = value.get("data").and_then(|value| value.as_array())
-        .ok_or_else(|| "TIDAL playlist response did not include a data list".to_string())?;
-    Ok(data.iter().filter_map(|item| {
-        let id = item.get("id")?.as_str()?;
-        let attributes = item.get("attributes")?;
-        let name = attributes.get("name").or_else(|| attributes.get("title"))?.as_str()?;
-        Some(ProviderPlaylist {
-            provider: "tidal".into(),
-            id: id.into(),
-            name: name.into(),
-            description: attributes.get("description").and_then(|value| value.as_str())
-                .filter(|value| !value.is_empty()).map(str::to_owned),
-            image_url: attributes.get("imageUrl").and_then(|value| value.as_str()).map(str::to_owned),
-            item_count: attributes.get("numberOfItems").and_then(|value| value.as_u64())
-                .or_else(|| item.pointer("/relationships/items/meta/total").and_then(|value| value.as_u64())),
-        })
-    }).collect())
-}
-
-fn fetch_tidal_profile(access_token: &str) -> Result<ProviderProfile, String> {
-    let user_id = tidal_user_id_from_access_token(access_token)?;
-    let mut url = Url::parse("https://openapi.tidal.com/v2/users")
-        .expect("TIDAL user endpoint is a valid URL");
-    url.path_segments_mut().map_err(|_| "Could not construct TIDAL user URL".to_string())?
-        .push(&user_id);
-    let value = get_tidal_json(url.as_str(), access_token)?;
-    parse_tidal_profile(&value, &user_id)
-}
-
-fn fetch_tidal_playlist_pages(access_token: &str) -> Result<Vec<ProviderPlaylist>, String> {
-    let user_id = tidal_user_id_from_access_token(access_token)?;
-    let mut url = Url::parse("https://openapi.tidal.com/v2/playlists")
-        .expect("TIDAL playlist endpoint is a valid URL");
-    url.query_pairs_mut()
-        .append_pair("filter[owners.id]", &user_id)
-        .append_pair("page[limit]", "50")
-        .append_pair("include", "coverArt,ownerProfiles");
-    let mut playlists = Vec::new();
-    let mut seen = std::collections::HashSet::new();
-    for _ in 0..100 {
-        let value = get_tidal_json(url.as_str(), access_token)?;
-        playlists.extend(parse_tidal_playlists(&value)?);
-        match value.pointer("/links/next").and_then(|value| value.as_str()).filter(|value| !value.is_empty()) {
-            Some(next) if seen.insert(next.to_owned()) => {
-                url = Url::parse(next).map_err(|_| "TIDAL returned an invalid playlist page link".to_string())?;
-            }
-            Some(_) => return Err("TIDAL returned a repeated playlist page link; import stopped safely.".into()),
-            None => return Ok(playlists),
-        }
-    }
-    Err("TIDAL playlist import reached the 5,000-item safety limit.".into())
-}
-
 fn get_provider_json(url: &str, access_token: &str) -> Result<serde_json::Value, String> {
     if access_token.trim().is_empty() {
         return Err("The provider access token is empty".into());
@@ -649,7 +531,6 @@ pub fn fetch_provider_profile(provider: OAuthProvider, access_token: &str) -> Re
                 avatar_url: snippet.pointer("/thumbnails/default/url").and_then(|v| v.as_str()).map(str::to_owned),
             })
         }
-        OAuthProvider::Tidal => fetch_tidal_profile(access_token),
     }
 }
 
@@ -708,7 +589,6 @@ pub fn fetch_provider_playlists(provider: OAuthProvider, access_token: &str) -> 
     match provider {
         OAuthProvider::Spotify => fetch_spotify_playlist_pages(access_token),
         OAuthProvider::YoutubeData => fetch_youtube_playlist_pages(access_token),
-        OAuthProvider::Tidal => fetch_tidal_playlist_pages(access_token),
     }
 }
 
@@ -907,7 +787,6 @@ pub fn fetch_provider_playlist_tracks(
             }
             Err("YouTube playlist import reached the 10,000-item safety limit.".into())
         }
-        OAuthProvider::Tidal => Err("TIDAL playlist item metadata import is not implemented yet; the linked account and playlist metadata remain available.".into()),
     }
 }
 
@@ -975,14 +854,12 @@ mod tests {
             client_id_for(OAuthProvider::Spotify, "RAPTOR_MUSIC_TEST_UNSET_VAR").unwrap(),
             SPOTIFY_WEB_CLIENT_ID
         );
-        assert!(client_id_for(OAuthProvider::Tidal, "RAPTOR_MUSIC_TEST_UNSET_VAR").is_err());
         assert!(client_id_for(OAuthProvider::YoutubeData, "RAPTOR_MUSIC_TEST_UNSET_VAR").is_err());
 
         let redirect = redirect_uri_for(OAuthProvider::Spotify, "RAPTOR_MUSIC_TEST_UNSET_VAR", None)
             .expect("Spotify sign-in must work with no developer setup");
         assert!(redirect.starts_with("http://127.0.0.1:"));
         assert!(redirect.ends_with("/callback"));
-        assert!(redirect_uri_for(OAuthProvider::Tidal, "RAPTOR_MUSIC_TEST_UNSET_VAR", None).is_err());
     }
 
     #[test]
@@ -1018,40 +895,6 @@ mod tests {
         assert_eq!(playlists.len(), 1);
         assert_eq!(playlists[0].item_count, Some(42));
         assert_eq!(playlists[0].name, "My Mix");
-    }
-
-    #[test]
-    fn tidal_jwt_subject_and_json_api_resources_are_normalized() {
-        let payload = URL_SAFE_NO_PAD.encode(br#"{"sub":"tidal-user-42"}"#);
-        let token = format!("header.{payload}.signature");
-        assert_eq!(tidal_user_id_from_access_token(&token).unwrap(), "tidal-user-42");
-
-        let profile = parse_tidal_profile(&serde_json::json!({
-            "data": {
-                "id": "tidal-user-42",
-                "type": "users",
-                "attributes": {"username": "independent_listener"}
-            }
-        }), "fallback-user").unwrap();
-        assert_eq!(profile.provider, "tidal");
-        assert_eq!(profile.id, "tidal-user-42");
-        assert_eq!(profile.display_name, "independent_listener");
-
-        let playlists = parse_tidal_playlists(&serde_json::json!({
-            "data": [{
-                "id": "playlist-1",
-                "type": "playlists",
-                "attributes": {
-                    "name": "Night Drive",
-                    "description": "Independent discoveries",
-                    "numberOfItems": 37
-                }
-            }]
-        })).unwrap();
-        assert_eq!(playlists.len(), 1);
-        assert_eq!(playlists[0].provider, "tidal");
-        assert_eq!(playlists[0].name, "Night Drive");
-        assert_eq!(playlists[0].item_count, Some(37));
     }
 
     #[test]

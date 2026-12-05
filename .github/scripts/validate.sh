@@ -185,9 +185,14 @@ assert_contains files/scripts/raptor-music/crates/raptor-audio/Cargo.toml 'rodio
 echo "=== Checking Raptor Music provider authorization contracts ==="
 assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/provider_auth.rs "fetch_spotify_playlist_pages"
 assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/provider_auth.rs "fetch_youtube_playlist_pages"
-assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs "search_jamendo_tracks"
-assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs "parse_jamendo_tracks"
-assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs "RAPTOR_JAMENDO_CLIENT_ID"
+# The four catalogues that could not play in the app are gone, not hidden.
+# Their source kinds stay in the model so old library rows still load, and
+# the app refuses those rows at play time.
+assert_not_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs "search_jamendo_tracks"
+assert_not_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs "parse_jamendo_tracks"
+assert_not_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs "RAPTOR_JAMENDO_CLIENT_ID"
+assert_not_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs "RAPTOR_APPLE_MUSIC_DEVELOPER_TOKEN"
+assert_not_contains files/scripts/raptor-music/crates/raptor-desktop/src/provider_auth.rs "Self::Tidal"
 assert_not_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs "provider_apple_catalog_enabled"
 assert_not_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs "provider_jamendo_catalog_enabled"
 assert_not_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs "if apple_catalog_enabled"
@@ -199,8 +204,10 @@ assert_not_contains files/scripts/raptor-music/crates/raptor-desktop/ui/main.sli
 assert_contains files/scripts/raptor-music/crates/raptor-desktop/ui/main.slint "Connect YouTube Music"
 assert_not_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs "start_apple_music_connection"
 assert_not_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs "start_apple_music_library_refresh"
-assert_contains files/scripts/raptor-music/crates/raptor-audio/src/player.rs "download_jamendo_track"
-assert_contains files/scripts/raptor-music/crates/raptor-audio/src/player.rs "is_jamendo_stream_url"
+assert_not_contains files/scripts/raptor-music/crates/raptor-audio/src/player.rs "download_jamendo_track"
+assert_not_contains files/scripts/raptor-music/crates/raptor-audio/src/player.rs "is_jamendo_stream_url"
+assert_contains files/scripts/raptor-music/crates/raptor-audio/src/player.rs 'fn apply_player_command'
+assert_contains files/scripts/raptor-music/crates/raptor-audio/src/player.rs 'mod command_tests'
 assert_contains files/scripts/raptor-music/crates/raptor-desktop/ui/main.slint 'if root.active_view == "home" : VerticalLayout {'
 assert_contains files/scripts/raptor-music/crates/raptor-desktop/ui/main.slint 'placeholder-text: "Search songs, artists, albums…";'
 assert_not_contains files/scripts/raptor-music/crates/raptor-desktop/ui/main.slint "visible: root.active_view == \"settings\""
@@ -213,26 +220,22 @@ assert_not_contains files/scripts/raptor-music/crates/raptor-desktop/ui/main.sli
 assert_not_contains files/scripts/raptor-music/crates/raptor-desktop/ui/main.slint "Open TIDAL"
 assert_not_contains files/scripts/raptor-music/crates/raptor-desktop/ui/main.slint "Open Jamendo"
 assert_not_contains files/scripts/raptor-music/crates/raptor-desktop/ui/main.slint "Open Audius"
-assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs "creativecommons.org"
 
 assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/provider_auth.rs "parse_authorization_callback"
-assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/apple_music_auth.rs 'TcpListener::bind(("127.0.0.1",0))'
-assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/apple_music_auth.rs 'bytes.len()>MAX_BODY+8192'
-assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/apple_music_auth.rs "MusicKit.getInstance()"
-assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/apple_music_auth.rs "wait_for_user_token"
-assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs "fetch_apple_music_library_import"
-assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs "apple_music_pagination_url"
-assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs "apple_music_pagination_only_accepts_https_api_paths_without_credentials_or_custom_ports"
-assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'Some("connected-account")'
-assert_contains files/scripts/raptor-music/crates/raptor-library/tests/database_regression_tests.rs "apple_music_library_refresh_updates_the_existing_connected_profile"
+# Apple's MusicKit bridge is deleted along with the rest of the provider.
+if [[ -f files/scripts/raptor-music/crates/raptor-desktop/src/apple_music_auth.rs ]]; then
+    echo "FAIL: expected the Apple Music sign-in bridge to be removed"
+    exit 1
+fi
+assert_not_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs "fetch_apple_music_library_import"
+assert_not_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs "apple_music_pagination_url"
+assert_not_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs "apple_music_pagination_only_accepts_https_api_paths_without_credentials_or_custom_ports"
+assert_contains files/scripts/raptor-music/crates/raptor-library/tests/database_regression_tests.rs "library_refresh_updates_the_existing_connected_profile"
 assert_contains files/scripts/raptor-music/crates/raptor-library/tests/database_regression_tests.rs "assert_eq!(version, 6)"
 assert_contains files/scripts/raptor-music/crates/raptor-library/src/lib.rs "idx_playlist_tracks_playlist"
 
-assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs "recent/played/tracks?limit=30&types=songs"
-assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs "parses_library_and_recent_played_track_resources_without_inventing_timestamps"
-
-assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs "Music-User-Token"
-assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/token_store.rs "save_music_user_token"
+assert_not_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs "Music-User-Token"
+assert_not_contains files/scripts/raptor-music/crates/raptor-desktop/src/token_store.rs "save_music_user_token"
 
 assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/token_store.rs "set_password"
 assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/token_store.rs "get_password"
@@ -1472,17 +1475,15 @@ assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'fn
 assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'audius_collection_search_tests'
 assert_contains files/scripts/raptor-music/crates/raptor-desktop/ui/main.slint 'Albums & playlists'
 assert_contains files/scripts/raptor-music/crates/raptor-desktop/ui/main.slint 'callback collection_selected(int);'
-assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'fn search_apple_music_tracks'
-assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'fn parse_apple_music_collections'
-assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'fn search_apple_music_collections'
-assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'apple_music_collection_search_tests'
-assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'apple_music_collection_links_reject_custom_ports_and_credentials'
+assert_not_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'fn search_apple_music_tracks'
+assert_not_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'fn parse_apple_music_collections'
+assert_not_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'fn search_apple_music_collections'
 assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'collection.provider == "search"'
 assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'collection_provider_label(&item.provider)'
 assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'fn collection_provider_label(provider: &str)'
 assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'collection_rows_name_the_actual_catalog_provider'
-assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'fn search_musicbrainz_artists'
-assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'fn search_musicbrainz_collections'
+assert_not_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'fn search_musicbrainz_artists'
+assert_not_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'fn search_musicbrainz_collections'
 assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'for page in 0..6'
 assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'seen_track_ids.insert(track.id.clone())'
 assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'fn parse_audius_artist_albums'
@@ -1491,40 +1492,26 @@ assert_contains files/scripts/raptor-music/crates/raptor-desktop/ui/main.slint '
 assert_contains files/scripts/raptor-music/crates/raptor-desktop/ui/main.slint 'root.collection_selected(index)'
 assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'sort", "date"'
 assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'seen_ids.insert(track.id.clone())'
-assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'fn parse_musicbrainz_release_groups'
-assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'fn musicbrainz_artist_discography'
-assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'fn musicbrainz_search_page'
-assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'fn merge_musicbrainz_release_group_pages'
-assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'musicbrainz_discography_pages_merge_and_deduplicate_release_groups'
-assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'musicbrainz_discography_is_sorted_newest_first'
-assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'fn apple_music_artist_discography'
-assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'fn apple_music_catalog_pagination_url'
-assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'apple_music_artist_catalog_pagination_stays_on_the_same_artist_endpoint'
+assert_not_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'fn parse_musicbrainz_release_groups'
+assert_not_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'fn musicbrainz_artist_discography'
+assert_not_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'fn musicbrainz_search_page'
+assert_not_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'fn apple_music_artist_discography'
+assert_not_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'fn apple_music_catalog_pagination_url'
 assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'for offset in [0_u32, 30, 60]'
-assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'fn apple_music_catalog_search_pages'
-assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'fn apple_music_search_pagination_url'
-assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'apple_music_search_pagination_accepts_only_catalog_search_urls'
+assert_not_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'fn apple_music_catalog_search_pages'
+assert_not_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'fn apple_music_search_pagination_url'
 assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'artist.provider == "search"'
 assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'Loading releases and tracks'
 assert_not_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'musicbrainz_web_url'
-assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'MusicBrainz asks clients to stay at or below one request per second'
-assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'musicbrainz_artist_results_have_no_external_destination'
 assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'TrackData contains slint::Image which is not Send'
-
-assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'musicbrainz_release_groups_are_metadata_only_collection_rows'
 assert_contains README.md 'MusicBrainz, Apple Music and Jamendo are not playable catalogues'
-assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'fn search_apple_music_artists'
-assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'apple_music_artist_links_reject_non_apple_hosts_and_insecure_schemes'
-
-assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'RAPTOR_APPLE_MUSIC_DEVELOPER_TOKEN'
-assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'fn fetch_apple_music_collection_tracks'
-assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'fn apple_music_collection_tracks_url'
-assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'apple_music_collection_pagination_is_limited_to_exact_album_or_playlist_endpoint'
-assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'fn parse_apple_music_tracks'
-assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'apple_music_preview'
-assert_contains files/scripts/raptor-music/crates/raptor-audio/src/player.rs 'fn download_apple_music_preview'
-assert_contains files/scripts/raptor-music/crates/raptor-audio/src/player.rs 'is_apple_preview_url'
-assert_contains files/scripts/raptor-music/crates/raptor-audio/src/player.rs 'accepts_only_https_apple_preview_hosts'
+assert_not_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'fn search_apple_music_artists'
+assert_not_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'apple_music_preview'
+assert_not_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'fn fetch_apple_music_collection_tracks'
+assert_not_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'fn apple_music_collection_tracks_url'
+assert_not_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'fn parse_apple_music_tracks'
+assert_not_contains files/scripts/raptor-music/crates/raptor-audio/src/player.rs 'fn download_apple_music_preview'
+assert_not_contains files/scripts/raptor-music/crates/raptor-audio/src/player.rs 'is_apple_preview_url'
 assert_not_contains files/scripts/raptor-music/crates/raptor-desktop/ui/main.slint 'Music providers'
 assert_not_contains README.md 'short previews when a developer token is configured'
 echo "Raptor Music provider checks passed."
@@ -1558,7 +1545,7 @@ assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'di
 echo "=== Checking Raptor Music provider authorization foundation ==="
 assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'mod provider_auth;'
 assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/provider_auth.rs 'pub fn create_pkce_pair'
-assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'provider_auth::OAuthProvider::Tidal => "TIDAL"'
+assert_not_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'OAuthProvider::Tidal'
 assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/provider_auth.rs 'pub fn begin_authorization'
 assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/provider_auth.rs 'pub fn exchange_authorization_code'
 assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/provider_auth.rs 'pub fn parse_authorization_callback'
@@ -1571,10 +1558,9 @@ assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/provider_au
 assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/provider_auth.rs 'parse_youtube_playlists'
 assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/provider_auth.rs 'CallbackError::InvalidState'
 assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/provider_auth.rs 'OAuthTokenResponse'
-assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/provider_auth.rs 'RAPTOR_TIDAL_SCOPES'
+assert_not_contains files/scripts/raptor-music/crates/raptor-desktop/src/provider_auth.rs 'RAPTOR_TIDAL_SCOPES'
 assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/provider_auth.rs 'pub fn validate_callback_state'
 assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/provider_auth.rs 'Self::Spotify'
-assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/provider_auth.rs 'Self::Tidal'
 assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/provider_auth.rs 'Self::YoutubeData'
 assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/provider_auth.rs 'code_challenge_method'
 assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/provider_auth.rs 'InvalidCallbackState'
@@ -1831,11 +1817,12 @@ assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'Pl
 assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'Playback failed: {}'
 
 echo "=== Checking removed catalogue hand-offs ==="
-# MusicBrainz, Apple Music and Jamendo were removed from playable search.
-# Results must stay in the app, and the remaining services must not hand
-# playback off to a browser. MusicBrainz discography metadata may still be
-# shown, but it must not offer an external destination or pretend to play.
-assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'musicbrainz_artist_results_have_no_external_destination'
+# MusicBrainz, Apple Music, Jamendo and TIDAL were deleted from playable
+# search and from the player. Old library rows that still name them are
+# refused in the app, and the remaining services must not hand playback off
+# to a browser.
+assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'fn is_removed_catalogue'
+assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'old_provider_rows_still_deserialize_and_are_refused'
 assert_not_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'musicbrainz_web_url'
 assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'This result has no audio that Raptor Music can play'
 assert_contains files/scripts/raptor-music/crates/raptor-desktop/ui/main.slint 'Start song radio'
