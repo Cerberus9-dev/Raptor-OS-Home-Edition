@@ -7,3 +7,5 @@ edition = "2021"
 uuid = { version = "1.6", features = ["v4", "v5", "serde"] }
 serde = { version = "1.0", features = ["derive"] }
 chrono = { version = "0.4", features = ["serde"] }
+serde_json = "1.0"
+url = "2"

@@ -155,8 +155,9 @@ fn version_one_queue_migrates_without_losing_track_relationship() {
         let version: i32 = db.conn.query_row(
             "SELECT MAX(version) FROM schema_migrations", [], |row| row.get(0)
         ).unwrap();
-        // Version 5 adds the playlist-count index after normalized tracks.
-        assert_eq!(version, 5);
+        // Version 6 adds the optional playlist cover column after the
+        // playlist-count index; older queues must migrate through it intact.
+        assert_eq!(version, 6);
     }
     cleanup(&path);
 }

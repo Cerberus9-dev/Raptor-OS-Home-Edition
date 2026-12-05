@@ -99,7 +99,7 @@ fn run_ytdlp_raw(args: &[&str], timeout: Duration) -> Result<(bool, String, Stri
     // format support. Node is packaged, so point yt-dlp at it and let it
     // fetch the EJS solver component when the local package lacks it.
     match run_ytdlp_once(args, timeout, true)? {
-        (false, stdout, stderr)
+        (false, _stdout, stderr)
             if stderr.contains("unrecognized arguments")
                 || stderr.contains("no such option")
                 || stderr.contains("unknown option") =>
@@ -257,10 +257,13 @@ pub fn search_video_ids(query: &str, limit: usize) -> Result<Vec<YtSearchHit>, S
             "--flat-playlist",
             "--no-warnings",
             "--socket-timeout",
-            "15",
+            "10",
             &target,
         ],
-        Duration::from_secs(60),
+        // Search is interactive: 20 seconds is already a long time to wait.
+        // The old 60-second cap could leave the whole Search view stuck on
+        // "Searching…" when YouTube was slow or unreachable.
+        Duration::from_secs(20),
     )?;
     let mut hits = Vec::new();
     for line in stdout.lines() {

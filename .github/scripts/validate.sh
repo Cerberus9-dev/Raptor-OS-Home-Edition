@@ -175,7 +175,7 @@ assert_contains files/scripts/raptor-music/crates/raptor-audio/src/adapters/spot
 assert_contains files/scripts/raptor-music/crates/raptor-audio/src/adapters/spotify.rs 'PlaybackAccess::ExternalHandoff'
 assert_contains files/scripts/raptor-music/crates/raptor-audio/src/adapters/youtube.rs 'ytdlp::search_video_ids'
 assert_contains files/scripts/raptor-music/crates/raptor-audio/src/adapters/youtube.rs 'PlaybackAccess::DirectStream'
-assert_contains files/scripts/raptor-music/crates/raptor-audio/src/adapters/bandcamp.rs 'Bandcamp playback must use its official HTTPS embedded player'
+assert_contains files/scripts/raptor-music/crates/raptor-audio/src/adapters/bandcamp.rs 'Bandcamp playback must use a public HTTPS bandcamp.com track page'
 assert_contains files/scripts/raptor-music/crates/raptor-audio/src/backend/rodio.rs 'raptor-rodio-output'
 assert_contains files/scripts/raptor-music/crates/raptor-audio/src/backend/rodio.rs 'MAX_STREAM_BYTES'
 assert_contains files/scripts/raptor-music/crates/raptor-audio/src/backend/rodio.rs '64 * 1024'
@@ -209,7 +209,6 @@ assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs "se
 assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs "search_soundcloud_tracks"
 assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs "search_bandcamp_tracks"
 assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs "merge_provider_tracks"
-assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs "on_open_external_service_clicked"
 assert_not_contains files/scripts/raptor-music/crates/raptor-desktop/ui/main.slint "Open YouTube Music"
 assert_not_contains files/scripts/raptor-music/crates/raptor-desktop/ui/main.slint "Open TIDAL"
 assert_not_contains files/scripts/raptor-music/crates/raptor-desktop/ui/main.slint "Open Jamendo"
@@ -217,8 +216,8 @@ assert_not_contains files/scripts/raptor-music/crates/raptor-desktop/ui/main.sli
 assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs "creativecommons.org"
 
 assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/provider_auth.rs "parse_authorization_callback"
-assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/callback_listener.rs "address.is_loopback()"
-assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/callback_listener.rs "request.len() < 8192"
+assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/apple_music_auth.rs 'TcpListener::bind(("127.0.0.1",0))'
+assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/apple_music_auth.rs 'bytes.len()>MAX_BODY+8192'
 assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/apple_music_auth.rs "MusicKit.getInstance()"
 assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/apple_music_auth.rs "wait_for_user_token"
 assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs "fetch_apple_music_library_import"
@@ -226,7 +225,7 @@ assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs "ap
 assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs "apple_music_pagination_only_accepts_https_api_paths_without_credentials_or_custom_ports"
 assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'Some("connected-account")'
 assert_contains files/scripts/raptor-music/crates/raptor-library/tests/database_regression_tests.rs "apple_music_library_refresh_updates_the_existing_connected_profile"
-assert_contains files/scripts/raptor-music/crates/raptor-library/tests/database_regression_tests.rs "assert_eq!(version, 5)"
+assert_contains files/scripts/raptor-music/crates/raptor-library/tests/database_regression_tests.rs "assert_eq!(version, 6)"
 assert_contains files/scripts/raptor-music/crates/raptor-library/src/lib.rs "idx_playlist_tracks_playlist"
 
 assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs "recent/played/tracks?limit=30&types=songs"
@@ -401,20 +400,26 @@ assert_contains .github/workflows/build-iso.yml "iso: raptor-os-home-edition.iso
 assert_contains .github/workflows/build-iso.yml "iso: raptor-os-xfce-edition.iso"
 assert_contains .github/workflows/build-iso.yml "image: raptor-os-xfce"
 # The ISO must keep its verified trust chain: Fedora's signed CHECKSUM is
-# pinned to the Fedora 44 key, the image is installed through Anaconda's
-# ostreecontainer payload, and the installed system tracks the mutable tag.
+# pinned to the Fedora 44 key, the image is installed by digest through
+# Anaconda's bootc command, and the installed system records the mutable
+# :latest tag as its update target.
 assert_contains .github/workflows/build-iso.yml "releases/\${FEDORA_RELEASE}/Everything/\${FEDORA_ARCH}/iso"
 assert_contains .github/workflows/build-iso.yml 'FEDORA_GPG_FINGERPRINT: "36F612DCF27F7D1A48A835E4DBFCF71C6D9F90A6"'
 assert_contains .github/workflows/build-iso.yml "gpgv --keyring ./fedora.gpg --status-fd 1"
-assert_contains .github/workflows/build-iso.yml 'ostreecontainer --url=ghcr.io/cerberus9-dev/${IMAGE}@${IMAGE_DIGEST}'
-assert_contains .github/workflows/build-iso.yml "bootc switch --mutate-in-place --transport registry"
-assert_contains .github/workflows/build-iso.yml 'ghcr.io/cerberus9-dev/${IMAGE}:latest'
+assert_contains .github/workflows/build-iso.yml 'bootc --source-imgref=registry:ghcr.io/cerberus9-dev/${IMAGE}@${IMAGE_DIGEST}'
+assert_contains .github/workflows/build-iso.yml '--target-imgref=ghcr.io/cerberus9-dev/${IMAGE}:latest'
+assert_not_contains .github/workflows/build-iso.yml 'ostreecontainer --url'
+assert_not_contains .github/workflows/build-iso.yml 'bootc switch --mutate-in-place'
 assert_contains .github/workflows/build-iso.yml "cosign verify --key cosign.pub --output json"
 assert_contains .github/workflows/build-iso.yml "dnf install -y lorax xorriso isomd5sum pykickstart"
+assert_contains .github/workflows/build-iso.yml 'xorriso -osirrox on -indev "$OUT_PATH"'
 assert_contains .github/workflows/build-iso.yml 'sha256sum "$BASE_NAME" > "$BASE_NAME.sha256"'
+assert_contains .github/workflows/build-iso.yml 'retention-days: 14'
 # The image build must restore the modes that upload-artifact drops.
 assert_contains .github/workflows/build-images.yml "chmod 0755 files/staging/raptor-music files/staging/raptor-shroudly"
 assert_contains README.md "raptor-os-xfce-edition.iso"
+assert_contains README.md "### Raptor OS (Plasma)"
+assert_contains README.md "### Raptor OS (Xfce)"
 assert_contains README.md "Intel Core i5-8250U"
 assert_contains README.md "Vulkan 1.3+"
 assert_contains README.md "optimization target under development"
@@ -444,6 +449,117 @@ wallpaper_tmp="$(mktemp --suffix=.py)"
 awk "/^cat << 'PYEOF' > \/usr\/bin\/raptor-wallpaper$/ { inside=1; next } /^PYEOF$/ && inside { exit } inside { print }" files/scripts/raptor-wallpaper-manager/install.sh > "$wallpaper_tmp"
 test -s "$wallpaper_tmp"
 python3 -c 'import ast, sys; ast.parse(open(sys.argv[1], encoding="utf-8").read())' "$wallpaper_tmp"
+python3 - "$wallpaper_tmp" <<'PY'
+import ast
+import json
+import math
+import os
+import pathlib
+import sys
+import tempfile
+
+tree = ast.parse(open(sys.argv[1], encoding="utf-8").read())
+wanted = {
+    node.name: node for node in ast.walk(tree)
+    if isinstance(node, ast.FunctionDef)
+    and node.name in {"_sanitize_crop", "_sanitize_crops", "_smart_layout", "load_config", "save_config", "remember_applied", "_migrate_saved_conversion", "_lockscreen_points_at_applied"}
+}
+base = {"FILL_MODE_VERSION": 2, "CONVERT_MODE_VERSION": 3,
+        "math": math, "CROP_MIN_ZOOM": 1.0, "CROP_MAX_ZOOM": 5.0,
+        "FILL_MODES": [("Fill", 2), ("Fit", 1), ("Stretch", 0), ("Center", 6), ("Tile", 3)],
+        "CONVERT_MODES": [("Smart", "smart"), ("Stretch", "stretch")],
+        "_LEGACY_FILL_MODES": {0: 2, 1: 0, 2: 1, 3: 6, 4: 3},
+        "json": json, "os": os, "sys": sys, "Path": pathlib.Path,
+        "is_xfce_session": lambda: False}
+with tempfile.TemporaryDirectory() as tmp:
+    scope = dict(base, CONFIG_FILE=pathlib.Path(tmp) / "settings.json")
+    for name in ("_sanitize_crop", "_sanitize_crops", "save_config", "load_config", "remember_applied", "_smart_layout", "_migrate_saved_conversion", "_lockscreen_points_at_applied"):
+        exec(compile(ast.Module(body=[wanted[name]], type_ignores=[]), "<wallpaper>", "exec"), scope)
+    layout = scope["_smart_layout"]
+    # The whole artwork is scaled up to fill a matching screen: no 100% cap and
+    # no dark border for the screenshots this was reported with.
+    assert layout(1600, 900, 1920, 1080) == (1920, 1080, 0, 0)
+    assert layout(1200, 1200, 1920, 1080) == (1080, 1080, 420, 0)
+    assert layout(4000, 3000, 1920, 1080) == (1440, 1080, 240, 0)
+    # A v2.0 config needs its FillMode numbers translated, and that save must
+    # carry convert_mode_version 1 forward so the applied PNG is rebuilt.
+    scope["CONFIG_FILE"].write_text(json.dumps({
+        "image": "/tmp/old-art.png", "fill_mode": 2, "fill_mode_version": 0,
+        "convert_mode": "smart", "convert_mode_version": 1}), encoding="utf-8")
+    loaded = scope["load_config"]()
+    written = json.loads(scope["CONFIG_FILE"].read_text(encoding="utf-8"))
+    assert loaded["convert_mode_version"] == 1, loaded
+    assert written["convert_mode_version"] == 1, written
+    # A normal save without that field means the current renderer.
+    scope["save_config"]({"image": "/tmp/old-art.png", "fill_mode": 2, "convert_mode": "smart"})
+    assert json.loads(scope["CONFIG_FILE"].read_text(encoding="utf-8"))["convert_mode_version"] == 3
+    # The lock screen is rebuilt only while it still points at Raptor's file.
+    scope["APPLIED_DIR"] = pathlib.Path(tmp) / "raptor-wallpaper"
+    scope["APPLIED_DIR"].mkdir()
+    (scope["APPLIED_DIR"] / "lockscreen.png").write_bytes(b"png")
+    config_home = pathlib.Path(tmp) / "config"
+    config_home.mkdir()
+    lock_config = config_home / "kscreenlockerrc"
+    old_config_home = os.environ.get("XDG_CONFIG_HOME")
+    os.environ["XDG_CONFIG_HOME"] = str(config_home)
+    try:
+        lock_config.write_text(f"Image=file://{scope['APPLIED_DIR']}/lockscreen.png", encoding="utf-8")
+        assert scope["_lockscreen_points_at_applied"]() is True
+        lock_config.write_text("Image=file:///home/me/Pictures/other.png", encoding="utf-8")
+        assert scope["_lockscreen_points_at_applied"]() is False
+    finally:
+        if old_config_home is None:
+            os.environ.pop("XDG_CONFIG_HOME", None)
+        else:
+            os.environ["XDG_CONFIG_HOME"] = old_config_home
+    # A lock-screen apply must not replace the desktop's saved source, and a
+    # desktop apply must not replace the lock screen's.
+    scope["CONFIG_FILE"].write_text(json.dumps({
+        "image": "/tmp/desktop-A.png", "fill_mode": 2, "fill_mode_version": 2,
+        "convert_mode": "smart", "convert_mode_version": 2,
+        "lock_image": "/tmp/lock-B.png", "lock_fill_mode": 2, "lock_convert_mode": "smart"}),
+        encoding="utf-8")
+    assert scope["remember_applied"]("/tmp/lock-C.png", 0, "stretch", "lock")
+    after_lock = json.loads(scope["CONFIG_FILE"].read_text(encoding="utf-8"))
+    assert after_lock["image"] == "/tmp/desktop-A.png", after_lock
+    assert after_lock["lock_image"] == "/tmp/lock-C.png", after_lock
+    assert after_lock["lock_fill_mode"] == 0 and after_lock["lock_convert_mode"] == "stretch", after_lock
+    assert scope["remember_applied"]("/tmp/desktop-D.png", 1, "smart")
+    after_desktop = json.loads(scope["CONFIG_FILE"].read_text(encoding="utf-8"))
+    assert after_desktop["image"] == "/tmp/desktop-D.png", after_desktop
+    assert after_desktop["lock_image"] == "/tmp/lock-C.png", after_desktop
+    # The migration rebuilds each target from its own source, never one
+    # artwork for both. The apply functions are recorded, not run.
+    desktop_a = pathlib.Path(tmp) / "desktop-A.png"
+    lock_b = pathlib.Path(tmp) / "lock-B.png"
+    desktop_a.write_bytes(b"a")
+    lock_b.write_bytes(b"b")
+    scope["CONFIG_FILE"].write_text(json.dumps({
+        "image": str(desktop_a), "fill_mode": 1, "fill_mode_version": 2,
+        "convert_mode": "smart", "convert_mode_version": 1,
+        "lock_image": str(lock_b), "lock_fill_mode": 0, "lock_convert_mode": "stretch"}),
+        encoding="utf-8")
+    calls = []
+    scope["apply_wallpaper"] = lambda image, fill, convert, screen: (calls.append(("desktop", image, fill, convert)), (True, ""))[1]
+    scope["apply_lockscreen_wallpaper"] = lambda image, fill, convert, screen: (calls.append(("lock", image, fill, convert)), (True, ""))[1]
+    scope["_desktop_points_at_applied"] = lambda: True
+    scope["_lockscreen_points_at_applied"] = lambda: True
+    paper = type("Paper", (), {})()
+    paper._cfg = json.loads(scope["CONFIG_FILE"].read_text(encoding="utf-8"))
+    paper._fill_mode = 1
+    paper._convert_mode = "smart"
+    paper._lock_fill_mode = 0
+    paper._lock_convert_mode = "stretch"
+    paper._screen_size = (1920, 1080)
+    scope["_migrate_saved_conversion"](paper)
+    assert calls == [
+        ("desktop", str(desktop_a), 1, "smart"),
+        ("lock", str(lock_b), 0, "stretch"),
+    ], calls
+    migrated = json.loads(scope["CONFIG_FILE"].read_text(encoding="utf-8"))
+    assert migrated["convert_mode_version"] == 3, migrated
+    assert migrated["image"] == str(desktop_a) and migrated["lock_image"] == str(lock_b), migrated
+PY
 grep -Fq 'os.fsync(stream.fileno())' "$wallpaper_tmp"
 grep -Fq 'CONFIG_FILE.replace(backup)' "$wallpaper_tmp"
 grep -Fq 'if not os.path.isfile(image_path)' "$wallpaper_tmp"
@@ -451,6 +567,18 @@ grep -Fq 'Search wallpapers' "$wallpaper_tmp"
 grep -Fq 'load_picture_async(self.preview,' "$wallpaper_tmp"
 grep -Fq 'selected_path = self._selected_path' "$wallpaper_tmp"
 grep -Fq 'Choose a supported image file' "$wallpaper_tmp"
+grep -Fq 'CONVERT_MODE_VERSION = 3' "$wallpaper_tmp"
+grep -Fq 'Whole artwork — keep every edge' "$wallpaper_tmp"
+grep -Fq '("FillMode", str(lock_fill))' "$wallpaper_tmp"
+grep -Fq 'def _smart_layout' "$wallpaper_tmp"
+grep -Fq 'def _migrate_saved_conversion' "$wallpaper_tmp"
+grep -Fq 'def _desktop_points_at_applied' "$wallpaper_tmp"
+grep -Fq 'def _lockscreen_points_at_applied' "$wallpaper_tmp"
+grep -Fq 'if lock:' "$wallpaper_tmp"
+grep -Fq 'and _desktop_points_at_applied()' "$wallpaper_tmp"
+grep -Fq 'self._migrate_saved_conversion()' "$wallpaper_tmp"
+grep -Fq 'convert_mode_version' "$wallpaper_tmp"
+assert_not_contains files/scripts/raptor-wallpaper-manager/install.sh 'scale = min(1.0,'
 grep -Fq 'stream.write("\n")' "$wallpaper_tmp"
 rm -f "$wallpaper_tmp"
 
@@ -532,9 +660,46 @@ assert_contains files/scripts/shroudly-raptor/raptor-shroudly.patch 'udp_only'
 assert_contains files/scripts/shroudly-raptor/raptor-shroudly.patch 'startUdpOnly'
 assert_contains files/scripts/shroudly-raptor/raptor-shroudly.patch 'startAppUdpEngine'
 assert_contains files/scripts/shroudly-raptor/raptor-shroudly.patch 'Advanced mode keeps the tested rules only'
-assert_contains files/scripts/shroudly-raptor/raptor-shroudly.patch 'only Games and apps mode queues the whole game-port range'
+assert_contains files/scripts/shroudly-raptor/raptor-shroudly.patch 'Games and apps mode queues the whole game-port range'
 assert_contains files/scripts/shroudly-raptor/raptor-shroudly.patch 'native game clients'
+# Raptor Shroudly game UDP through the proxy (2026-12-03): the packet engine is
+# given the same --upstream-file the ordinary engine uses and carries game UDP
+# through it with a SOCKS5 UDP association (core/src/udprelay.h), injecting the
+# replies as if the game server had sent them.
+assert_contains files/scripts/shroudly-raptor/raptor-shroudly.patch 'udprelay'
+assert_contains files/scripts/shroudly-raptor/raptor-shroudly.patch 'udprelay_send'
+assert_contains files/scripts/shroudly-raptor/raptor-shroudly.patch 'udp_build_reply'
+assert_contains files/scripts/shroudly-raptor/raptor-shroudly.patch 'udp_relayed'
+assert_contains files/scripts/shroudly-raptor/raptor-shroudly.patch 'udp_proxy'
+assert_contains files/scripts/shroudly-raptor/raptor-shroudly.patch 'upstreamFile'
+assert_contains files/scripts/shroudly-raptor/raptor-shroudly.patch 'Game UDP is going through your proxy'
+assert_contains files/scripts/shroudly-raptor/raptor-shroudly.patch 'the proxy does not speak SOCKS5'
 assert_contains files/scripts/shroudly-raptor/raptor-shroudly.patch 'udp_unavailable'
+# Raptor Shroudly proxy hint and UDP check (2026-12-03): when Advanced mode runs
+# on a network that already had a proxy, the window says to use Games and apps
+# for Roblox, and Settings can ask that proxy whether it carries game UDP at all
+# with --udp-check (a SOCKS5 UDP association and one test datagram).
+assert_contains files/scripts/shroudly-raptor/raptor-shroudly.patch '--udp-check'
+assert_contains files/scripts/shroudly-raptor/raptor-shroudly.patch 'udprelay_probe'
+assert_contains files/scripts/shroudly-raptor/raptor-shroudly.patch 'networkProxyRobloxTitle'
+assert_contains files/scripts/shroudly-raptor/raptor-shroudly.patch 'gameUdpCheck'
+assert_contains files/scripts/shroudly-raptor/raptor-shroudly.patch 'advanced:gameUdp'
+assert_contains files/scripts/shroudly-raptor/raptor-shroudly.patch 'gameUdpInfo'
+assert_contains files/scripts/shroudly-raptor/raptor-shroudly.patch 'gameUdpLiveOk'
+assert_contains files/scripts/shroudly-raptor/raptor-shroudly.patch 'relayCheckResult'
+# Raptor Shroudly local proxy (2026-12-04): a proxy on this computer (DCPS,
+# ByeDPI, Clash) is chained when it answers and is not Shroudly's own, so the
+# Roblox advice and the game-UDP check work there too; nothing loops into the
+# engine, the PAC server, the program proxy or the Discord relay.
+assert_contains files/scripts/shroudly-raptor/raptor-shroudly.patch 'onThisComputer'
+assert_contains files/scripts/shroudly-raptor/raptor-shroudly.patch 'The proxy on this computer'
+assert_contains files/scripts/shroudly-raptor/raptor-shroudly.patch 'network-local-down'
+assert_contains files/scripts/shroudly-raptor/raptor-shroudly.patch 'ownPorts'
+assert_contains files/scripts/shroudly-raptor/raptor-shroudly.patch '_isOurPac'
+assert_contains files/scripts/shroudly-raptor/raptor-shroudly.patch 'http://127.0.0.1:1084'
+assert_contains files/scripts/shroudly-raptor/raptor-shroudly.patch 'network-local-unknown'
+assert_contains files/scripts/shroudly-raptor/raptor-shroudly.patch '_isLegacySocks'
+assert_contains files/scripts/shroudly-raptor/raptor-shroudly.patch '10808'
 assert_contains files/scripts/raptor-cortex/install.sh 'gamemode-desktop-start'
 assert_contains files/scripts/raptor-cortex/install.sh 'gamemode-desktop-end'
 assert_contains files/scripts/raptor-hardware-fixes/install.sh 'Raptor Proton'
@@ -1043,7 +1208,7 @@ assert_contains files/scripts/raptor-update/install.sh 'rpm-ostree rollback'
 assert_contains files/scripts/raptor-update/install.sh 'ROLLBACK_ACTION'
 assert_contains files/scripts/raptor-update/install.sh 'io.github.cerberus9dev.raptorupdate.rollback'
 assert_contains files/scripts/raptor-update/install.sh '/usr/lib/raptor/rollback-helper'
-assert_contains files/scripts/raptor-wallpaper-manager/install.sh 'def apply_lockscreen_wallpaper(image_path, fill_mode=2, convert_mode="smart", target_size=None):'
+assert_contains files/scripts/raptor-wallpaper-manager/install.sh 'def apply_lockscreen_wallpaper(image_path, fill_mode=2, convert_mode="crop",'
 assert_contains files/scripts/raptor-wallpaper-manager/install.sh 'kwriteconfig6'
 assert_contains files/scripts/raptor-wallpaper-manager/install.sh 'WallpaperPlugin'
 assert_contains files/scripts/raptor-wallpaper-manager/install.sh 'PreviewImage'
@@ -1649,7 +1814,8 @@ test ! -e .github/workflows/build-xfce.yml
 test ! -e .github/workflows/cosign.yml
 # Changelog and README carry the Xfce image.
 assert_contains changelog.md "### Raptor OS (Xfce) — the old-PC image"
-assert_contains README.md "Raptor OS (Xfce) — the old-PC image"
+assert_contains README.md "### Raptor OS (Xfce)"
+assert_contains README.md "This is the old-PC image."
 assert_contains README.md "Build Raptor OS"
 assert_contains README.md "raptor-os-xfce"
 echo "Raptor OS (Xfce) checks passed."

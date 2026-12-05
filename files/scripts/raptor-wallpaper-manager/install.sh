@@ -12,10 +12,18 @@ set -euo pipefail
 # — it's built into the folder containment — so the widget is the supported
 # way to get wallpaper actions onto the desktop itself.
 #
-# Applying a square painting, a portrait photo or a 4:3 image no longer
-# stretches it. The app builds a lossless, screen-sized PNG locally: the
-# original artwork is centred at native resolution on a blurred copy of
-# itself. There is no image generation, no watermark and no network request.
+# Clicking the large preview opens an in-app crop editor: drag to reposition,
+# scroll or use the slider to zoom, switch to "Whole artwork" when the image
+# should not be cropped, then Apply. The crop is saved per image, so the same
+# framing comes back next time, and Reset returns to the centred default. The
+# original file is never modified.
+#
+# The default rendering fills the screen with a sharp crop instead of a small
+# picture on a heavily blurred backdrop. The whole-artwork mode is still there
+# and now uses a sharp, darkened continuation of the same image rather than a
+# 40x downscale blown back up. Everything is rendered locally as a lossless,
+# screen-sized PNG. There is no image generation, no watermark and no network
+# request.
 # Gallery folders and the settings file are monitored, so new images and
 # wallpapers applied from Dolphin/the widget appear without reopening.
 
@@ -202,6 +210,7 @@ gi.require_version("Adw", "1")
 gi.require_version("GdkPixbuf", "2.0")
 import hashlib
 import json
+import math
 import os
 import random
 import re
@@ -226,16 +235,23 @@ CONVERTED_DIR = Path(GLib.get_user_cache_dir()) / "raptor-wallpaper" / "converte
 # is currently in use.
 APPLIED_DIR = Path(GLib.get_user_data_dir()) / "raptor-wallpaper"
 
-# How a source image is made to fit the screen. "smart" keeps the whole
-# artwork at native resolution on a blurred copy of itself, so square/portrait
-# art is never stretched, cropped, or watermarked. "fill" is an explicit crop
-# for photos that should cover the screen. "original" leaves the file alone.
+# How a source image is made to fit the screen. "crop" is the default: the
+# saved (or centred) crop fills the screen at full sharpness, and the editor
+# lets the user decide exactly what stays visible. "smart" keeps the whole
+# artwork on a sharp, darkened continuation of the same image. "fill" is a
+# plain centred crop. "original" leaves the file alone.
 CONVERT_MODES = [
-    ("Smart frame — keep the whole image", "smart"),
-    ("Fill screen — crop the edges", "fill"),
+    ("Crop & position — fill the screen", "crop"),
+    ("Whole artwork — keep every edge", "smart"),
+    ("Fill screen — centre crop", "fill"),
     ("Original — no conversion", "original"),
 ]
-CONVERT_MODE_VERSION = 1
+CONVERT_MODE_VERSION = 3
+# Zoom is relative to the minimum crop that already covers the screen, so 1.0
+# is the widest possible crop and larger values tighten it.
+CROP_MIN_ZOOM = 1.0
+CROP_MAX_ZOOM = 5.0
+DEFAULT_CROP = {"zoom": 1.0, "cx": 0.5, "cy": 0.5}
 
 # KDE org.kde.image wallpaper plugin FillMode values. These are Qt's
 # QQuickImage::FillMode numbers (Stretch=0, PreserveAspectFit=1,
@@ -256,13 +272,71 @@ FILL_MODE_VERSION = 2
 _LEGACY_FILL_MODES = {0: 2, 1: 0, 2: 1, 3: 6, 4: 3}
 
 
+def _sanitize_crop(value):
+    """Validate one saved crop. Returns None for anything unusable."""
+    if not isinstance(value, dict):
+        return None
+    try:
+        zoom = float(value.get("zoom", CROP_MIN_ZOOM))
+        cx = float(value.get("cx", 0.5))
+        cy = float(value.get("cy", 0.5))
+    except (TypeError, ValueError):
+        return None
+    if not all(math.isfinite(number) for number in (zoom, cx, cy)):
+        return None
+    return {
+        "zoom": min(max(zoom, CROP_MIN_ZOOM), CROP_MAX_ZOOM),
+        "cx": min(max(cx, 0.0), 1.0),
+        "cy": min(max(cy, 0.0), 1.0),
+    }
+
+
+def _sanitize_crops(value):
+    """Validate the whole per-image crop map without dropping good entries."""
+    if not isinstance(value, dict):
+        return {}
+    crops = {}
+    for key, crop in value.items():
+        if not isinstance(key, str) or not key:
+            continue
+        clean = _sanitize_crop(crop)
+        if clean is not None:
+            crops[key] = clean
+    return crops
+
+
+def _clamp_crop(crop, source_width, source_height, screen_size):
+    """Keep the visible window inside the image after a drag or zoom."""
+    clean = _sanitize_crop(crop) or dict(DEFAULT_CROP)
+    source_width = max(1, source_width)
+    source_height = max(1, source_height)
+    base = max(screen_size[0] / source_width, screen_size[1] / source_height)
+    visible_width = min(source_width, screen_size[0] / (base * clean["zoom"]))
+    visible_height = min(source_height, screen_size[1] / (base * clean["zoom"]))
+    half_width = visible_width / (2 * source_width)
+    half_height = visible_height / (2 * source_height)
+    if half_width < 0.5:
+        clean["cx"] = min(max(clean["cx"], half_width), 1 - half_width)
+    else:
+        clean["cx"] = 0.5
+    if half_height < 0.5:
+        clean["cy"] = min(max(clean["cy"], half_height), 1 - half_height)
+    else:
+        clean["cy"] = 0.5
+    return clean
+
+
 def load_config() -> dict:
     defaults = {
         "image": None,
         "fill_mode": 2,
         "fill_mode_version": FILL_MODE_VERSION,
-        "convert_mode": "smart",
+        "convert_mode": "crop",
         "convert_mode_version": CONVERT_MODE_VERSION,
+        "lock_image": None,
+        "lock_fill_mode": 2,
+        "lock_convert_mode": "crop",
+        "crops": {},
     }
     if not CONFIG_FILE.exists():
         return defaults
@@ -274,11 +348,12 @@ def load_config() -> dict:
             raise TypeError("wallpaper settings must be a JSON object")
         image = stored.get("image")
         mode = stored.get("fill_mode", 2)
-        convert_mode = stored.get("convert_mode", "smart")
+        convert_mode = stored.get("convert_mode", "crop")
         if image is not None and not isinstance(image, str):
             raise ValueError("saved wallpaper path is invalid")
         if convert_mode not in {value for _, value in CONVERT_MODES}:
-            convert_mode = "smart"
+            convert_mode = "crop"
+        crops = _sanitize_crops(stored.get("crops"))
         if stored.get("fill_mode_version") != FILL_MODE_VERSION:
             # Settings written by v2.0 or earlier used the wrong FillMode
             # numbers — translate them once instead of applying the wrong fit.
@@ -287,7 +362,31 @@ def load_config() -> dict:
             migrated = True
         if not isinstance(mode, int) or mode not in {value for _, value in FILL_MODES}:
             raise ValueError("saved wallpaper fit mode is invalid")
-        defaults.update({"image": image, "fill_mode": mode, "convert_mode": convert_mode})
+        lock_image = stored.get("lock_image")
+        if lock_image is not None and not isinstance(lock_image, str):
+            lock_image = None
+        try:
+            lock_fill = int(stored.get("lock_fill_mode", mode))
+        except (TypeError, ValueError):
+            lock_fill = mode
+        if not isinstance(lock_fill, int) or lock_fill not in {value for _, value in FILL_MODES}:
+            lock_fill = mode
+        lock_convert = stored.get("lock_convert_mode", convert_mode)
+        if lock_convert not in {value for _, value in CONVERT_MODES}:
+            lock_convert = convert_mode
+        stored_version = stored.get("convert_mode_version", 0)
+        if not isinstance(stored_version, int):
+            stored_version = 0
+        defaults.update({
+            "image": image,
+            "fill_mode": mode,
+            "convert_mode": convert_mode,
+            "convert_mode_version": stored_version,
+            "lock_image": lock_image,
+            "lock_fill_mode": lock_fill,
+            "lock_convert_mode": lock_convert,
+            "crops": crops,
+        })
     except (OSError, ValueError, TypeError, json.JSONDecodeError) as exc:
         backup = CONFIG_FILE.with_suffix(".json.corrupt")
         suffix = 1
@@ -315,9 +414,27 @@ def save_config(cfg: dict) -> bool:
         fill_mode = 2
     if fill_mode not in {value for _, value in FILL_MODES}:
         fill_mode = 2
-    convert_mode = cfg.get("convert_mode", "smart")
+    convert_mode = cfg.get("convert_mode", "crop")
     if convert_mode not in {value for _, value in CONVERT_MODES}:
-        convert_mode = "smart"
+        convert_mode = "crop"
+    # An old value says which renderer made the applied PNG. Keep it until
+    # _migrate_saved_conversion has actually rebuilt that PNG; otherwise the
+    # FillMode migration below would mark the new renderer done without it.
+    convert_version = cfg.get("convert_mode_version", CONVERT_MODE_VERSION)
+    if not isinstance(convert_version, int):
+        convert_version = CONVERT_MODE_VERSION
+    lock_image = cfg.get("lock_image")
+    if lock_image is not None and not isinstance(lock_image, str):
+        lock_image = None
+    try:
+        lock_fill = int(cfg.get("lock_fill_mode", fill_mode))
+    except (TypeError, ValueError):
+        lock_fill = fill_mode
+    if lock_fill not in {value for _, value in FILL_MODES}:
+        lock_fill = fill_mode
+    lock_convert = cfg.get("lock_convert_mode", convert_mode)
+    if lock_convert not in {value for _, value in CONVERT_MODES}:
+        lock_convert = convert_mode
     image = cfg.get("image")
     if image is not None and not isinstance(image, str):
         image = None
@@ -326,7 +443,11 @@ def save_config(cfg: dict) -> bool:
         "fill_mode": fill_mode,
         "fill_mode_version": FILL_MODE_VERSION,
         "convert_mode": convert_mode,
-        "convert_mode_version": CONVERT_MODE_VERSION,
+        "convert_mode_version": convert_version,
+        "lock_image": lock_image,
+        "lock_fill_mode": lock_fill,
+        "lock_convert_mode": lock_convert,
+        "crops": _sanitize_crops(cfg.get("crops")),
     }
     temporary = CONFIG_FILE.with_suffix(".json.tmp")
     try:
@@ -346,12 +467,73 @@ def save_config(cfg: dict) -> bool:
         return False
 
 
-def remember_applied(image_path, fill_mode, convert_mode):
-    return save_config({
-        "image": os.fspath(image_path),
-        "fill_mode": fill_mode,
-        "convert_mode": convert_mode,
-    })
+def load_crop(image_path, cfg=None):
+    """The saved crop for one source image, or None when it has never been set."""
+    cfg = cfg or load_config()
+    try:
+        key = os.path.abspath(os.fspath(image_path))
+    except (TypeError, ValueError):
+        return None
+    return _sanitize_crop((cfg.get("crops") or {}).get(key))
+
+
+def save_crop(image_path, crop):
+    """Store the chosen framing without touching the image or other settings."""
+    clean = _sanitize_crop(crop)
+    if clean is None:
+        return False
+    try:
+        key = os.path.abspath(os.fspath(image_path))
+    except (TypeError, ValueError):
+        return False
+    current = load_config()
+    crops = _sanitize_crops(current.get("crops"))
+    crops[key] = clean
+    current["crops"] = crops
+    return save_config(current)
+
+
+def clear_crop(image_path):
+    """Forget one image's crop so the centred default applies again."""
+    try:
+        key = os.path.abspath(os.fspath(image_path))
+    except (TypeError, ValueError):
+        return False
+    current = load_config()
+    crops = _sanitize_crops(current.get("crops"))
+    if key not in crops:
+        return True
+    crops.pop(key, None)
+    current["crops"] = crops
+    return save_config(current)
+
+
+def remember_applied(image_path, fill_mode, convert_mode, target="desktop"):
+    current = load_config()
+    # Keep the per-image crops that load_config just read; only the renderer
+    # version and the applied image are updated here.
+    current["convert_mode_version"] = CONVERT_MODE_VERSION
+    if target == "lock":
+        current.update({
+            "lock_image": os.fspath(image_path),
+            "lock_fill_mode": fill_mode,
+            "lock_convert_mode": convert_mode,
+        })
+        if is_xfce_session():
+            # Xfce has no separate lock-screen image: applying the lock screen
+            # changes the desktop too, so its saved source must move with it.
+            current.update({
+                "image": os.fspath(image_path),
+                "fill_mode": fill_mode,
+                "convert_mode": convert_mode,
+            })
+    else:
+        current.update({
+            "image": os.fspath(image_path),
+            "fill_mode": fill_mode,
+            "convert_mode": convert_mode,
+        })
+    return save_config(current)
 
 
 def screen_size():
@@ -416,56 +598,212 @@ def _cover_pixbuf(pixbuf, width, height):
     )
 
 
-def _soften_pixbuf(pixbuf, width, height):
-    """Cheap, deterministic blur: shrink hard, then interpolate back up. It is
-    a backdrop, not an upscale of the artwork, and it adds no generated detail."""
-    tiny_width = max(1, width // 40)
-    tiny_height = max(1, height // 40)
-    tiny = pixbuf.scale_simple(
-        tiny_width, tiny_height, GdkPixbuf.InterpType.BILINEAR
-    )
-    if tiny is None:
+def _scale_pixbuf_high_quality(pixbuf, target_width, target_height):
+    """Scale with HYPER sampling, doubling first on large enlargements.
+
+    A single 8x jump is sampled from an already-small image and looks soft on
+    a 1080p or 4K panel. Doubling in steps keeps edges as crisp as the source
+    allows; it never invents detail that is not in the file.
+    """
+    target_width = max(1, int(target_width))
+    target_height = max(1, int(target_height))
+    width = max(1, pixbuf.get_width())
+    height = max(1, pixbuf.get_height())
+    if width == target_width and height == target_height:
         return pixbuf
-    softened = tiny.scale_simple(width, height, GdkPixbuf.InterpType.BILINEAR)
-    return softened or pixbuf
+    current = pixbuf
+    steps = 0
+    while (width * 2 < target_width and height * 2 < target_height
+           and steps < 4):
+        width *= 2
+        height *= 2
+        scaled = current.scale_simple(
+            width, height, GdkPixbuf.InterpType.HYPER
+        )
+        if scaled is None:
+            break
+        current = scaled
+        steps += 1
+    result = current.scale_simple(
+        target_width, target_height, GdkPixbuf.InterpType.HYPER
+    )
+    return result or current
 
 
-def _smart_frame(pixbuf, width, height):
-    """Keep every pixel of the artwork, at native resolution, on a blurred
-    copy of itself. This is what turns a square painting into a 16:9 frame
-    without cropping the text at its edges or stretching its faces."""
-    source_width = max(1, pixbuf.get_width())
-    source_height = max(1, pixbuf.get_height())
+def _crop_source_rect(source_width, source_height, width, height, crop):
+    """The source rectangle that fills a width x height frame at this crop.
 
-    background = _soften_pixbuf(_cover_pixbuf(pixbuf, width, height), width, height)
-    shade = GdkPixbuf.Pixbuf.new(GdkPixbuf.Colorspace.RGB, True, 8, width, height)
-    shade.fill(0x0b0f14a0)
+    Returns (x, y, rect_width, rect_height, clamped_crop). The rectangle is
+    worked out in the source image and scaled once, so a 4x zoom on a huge
+    photo never builds a giant intermediate bitmap. Working from the source
+    rectangle is also what keeps the crop sharp: the visible pixels are the
+    original pixels, not a crop of a downscaled screen-sized render.
+    """
+    source_width = max(1, source_width)
+    source_height = max(1, source_height)
+    clean = _sanitize_crop(crop) or dict(DEFAULT_CROP)
+    base = max(width / source_width, height / source_height)
+    visible_width = min(source_width, width / (base * clean["zoom"]))
+    visible_height = min(source_height, height / (base * clean["zoom"]))
+    half_width = visible_width / (2 * source_width)
+    half_height = visible_height / (2 * source_height)
+    cx = clean["cx"]
+    cy = clean["cy"]
+    if half_width < 0.5:
+        cx = min(max(cx, half_width), 1 - half_width)
+    else:
+        cx = 0.5
+    if half_height < 0.5:
+        cy = min(max(cy, half_height), 1 - half_height)
+    else:
+        cy = 0.5
+    rect_width = max(1, min(round(visible_width), source_width))
+    rect_height = max(1, min(round(visible_height), source_height))
+    x = min(max(round(cx * source_width - rect_width / 2), 0),
+            max(0, source_width - rect_width))
+    y = min(max(round(cy * source_height - rect_height / 2), 0),
+            max(0, source_height - rect_height))
+    return x, y, rect_width, rect_height, {
+        "zoom": clean["zoom"], "cx": cx, "cy": cy
+    }
+
+
+def _crop_frame(pixbuf, width, height, crop):
+    """Render the saved crop as a sharp, exactly screen-sized frame."""
+    x, y, rect_width, rect_height, _clamped = _crop_source_rect(
+        pixbuf.get_width(), pixbuf.get_height(), width, height, crop
+    )
+    view = pixbuf.new_subpixbuf(x, y, rect_width, rect_height)
+    return _scale_pixbuf_high_quality(view, width, height)
+
+
+def _backdrop_pixbuf(pixbuf, width, height):
+    """A sharp, darkened cover crop of the same artwork.
+
+    The old backdrop was a 40x downscale blown back up, which read as a smear
+    on a 1080p or 4K panel. A darkened cover crop continues the image without
+    the blur, and the scrim keeps desktop icons readable over it.
+    """
+    background = _cover_pixbuf(pixbuf, width, height)
+    shade = GdkPixbuf.Pixbuf.new(
+        GdkPixbuf.Colorspace.RGB, True, 8, width, height
+    )
+    shade.fill(0x0b0f14c0)
     background.composite(
         shade, 0, 0, width, height, 0, 0, 1, 1,
         GdkPixbuf.InterpType.BILINEAR, 255,
     )
+    return background
 
-    # Never enlarge the artwork past 100%: a 736 px painting stays 736 px and
-    # remains sharp, while the backdrop supplies the rest of the screen.
-    scale = min(1.0, width / source_width, height / source_height)
+
+def _smart_layout(source_width, source_height, width, height):
+    """Where the whole artwork goes inside a screen-sized frame.
+
+    The largest fit is used, and it may enlarge: a 1600x900 painting on a
+    1920x1080 screen fills it exactly. A different aspect ratio fills one
+    edge, and the rest is carried by the soft copy of the same artwork.
+    """
+    scale = min(width / max(1, source_width), height / max(1, source_height))
     foreground_width = max(1, round(source_width * scale))
     foreground_height = max(1, round(source_height * scale))
-    if scale < 0.999:
-        foreground = pixbuf.scale_simple(
-            foreground_width, foreground_height, GdkPixbuf.InterpType.HYPER
+    return (
+        foreground_width,
+        foreground_height,
+        (width - foreground_width) // 2,
+        (height - foreground_height) // 2,
+    )
+
+
+def _smart_frame(pixbuf, width, height):
+    """Keep every pixel of the artwork, scaled to the screen, on a sharp
+    darkened continuation of itself. A 16:9 painting fills the screen exactly;
+    a square or portrait one fills one edge and keeps the rest of its shape,
+    without cropping the text at its edges or stretching its faces."""
+    source_width = max(1, pixbuf.get_width())
+    source_height = max(1, pixbuf.get_height())
+
+    background = _backdrop_pixbuf(pixbuf, width, height)
+
+    # Scale the whole artwork to the largest size that still fits. This is
+    # deliberately allowed to enlarge: a 1600x900 painting on a 1920x1080
+    # screen becomes 1920x1080 and fills it exactly, instead of staying at
+    # 1600x900 in a dark frame. For a different aspect ratio one edge fills
+    # the screen and the soft same-image copy carries the rest.
+    foreground_width, foreground_height, x, y = _smart_layout(
+        source_width, source_height, width, height
+    )
+    if foreground_width != source_width or foreground_height != source_height:
+        foreground = _scale_pixbuf_high_quality(
+            pixbuf, foreground_width, foreground_height
         )
-        if foreground is None:
-            raise ValueError("the artwork could not be scaled")
     else:
         foreground = pixbuf
 
-    x = (width - foreground_width) // 2
-    y = (height - foreground_height) // 2
     background.composite(
         foreground, x, y, foreground_width, foreground_height,
         x, y, 1, 1, GdkPixbuf.InterpType.HYPER, 255,
     )
     return background
+
+
+def _desktop_points_at_applied():
+    """Whether the live desktop wallpaper is still Raptor's own converted file.
+
+    A user who changed the wallpaper from Plasma or Xfce's own settings should
+    not have an old Raptor image pushed back by the migration below.
+    """
+    applied = APPLIED_DIR.resolve()
+    if not any(APPLIED_DIR.glob("desktop.*")):
+        return False
+    xfconf = shutil.which("xfconf-query")
+    if xfconf and is_xfce_session():
+        try:
+            listing = subprocess.run(
+                [xfconf, "-c", "xfce4-desktop", "-l"],
+                check=False, capture_output=True, text=True, timeout=5,
+            )
+            if listing.returncode != 0:
+                return False
+            props = [line for line in listing.stdout.splitlines() if line.endswith("/last-image")]
+            for prop in props:
+                result = subprocess.run(
+                    [xfconf, "-c", "xfce4-desktop", "-p", prop],
+                    check=False, capture_output=True, text=True, timeout=5,
+                )
+                if result.returncode != 0:
+                    continue
+                current = Path(result.stdout.strip()).expanduser().resolve()
+                if current.parent == applied and current.name.startswith("desktop."):
+                    return True
+            return False
+        except (OSError, subprocess.SubprocessError):
+            return False
+    config_home = Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config")
+    for name in (
+        "plasma-org.kde.plasma.desktop-appletsrc",
+        "plasma-org.kde.plasma-appletsrc",
+    ):
+        try:
+            text = (config_home / name).read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            continue
+        if "raptor-wallpaper" in text and "desktop." in text:
+            return True
+    return False
+
+
+def _lockscreen_points_at_applied():
+    """Whether KDE's lock screen still uses Raptor's own converted image."""
+    if not any(APPLIED_DIR.glob("lockscreen.*")):
+        return False
+    config_home = Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config")
+    try:
+        text = (config_home / "kscreenlockerrc").read_text(
+            encoding="utf-8", errors="replace"
+        )
+    except OSError:
+        return False
+    return "raptor-wallpaper" in text and "lockscreen." in text
 
 
 def _persist_applied(image_path, name):
@@ -519,12 +857,12 @@ def _paths_equal(first, second):
         return os.fspath(first) == os.fspath(second)
 
 
-def prepare_wallpaper(image_path, mode="smart", target_size=None):
+def prepare_wallpaper(image_path, mode="crop", target_size=None, crop=None):
     """Return a lossless PNG sized for the screen, cached per source revision.
 
     No network call, no generated pixels and no watermark: the output is the
-    original artwork plus a blurred, darkened copy of the same artwork. The
-    source is never overwritten.
+    artwork cropped and scaled locally, or the whole artwork on a darkened
+    continuation of itself. The source is never overwritten.
     """
     source = Path(image_path).expanduser()
     if not source.is_file() or source.suffix.lower() not in IMAGE_EXTS:
@@ -539,13 +877,25 @@ def prepare_wallpaper(image_path, mode="smart", target_size=None):
     if width < 320 or height < 240:
         raise ValueError("the screen size is not usable")
 
+    effective_crop = None
+    if mode == "crop":
+        effective_crop = _sanitize_crop(crop) or load_crop(source)
+        if effective_crop is None:
+            effective_crop = dict(DEFAULT_CROP)
+
     try:
         stat = source.stat()
     except OSError as exc:
         raise ValueError(f"the image could not be read: {exc}") from exc
+    crop_key = ""
+    if effective_crop is not None:
+        crop_key = (
+            f"|{effective_crop['zoom']:.4f},{effective_crop['cx']:.6f},"
+            f"{effective_crop['cy']:.6f}"
+        )
     key = (
         f"{source.resolve()}|{stat.st_mtime_ns}|{stat.st_size}|"
-        f"{width}x{height}|{mode}|{CONVERT_MODE_VERSION}"
+        f"{width}x{height}|{mode}|{CONVERT_MODE_VERSION}{crop_key}"
     )
     digest = hashlib.sha256(key.encode("utf-8")).hexdigest()[:16]
     stem = re.sub(r"[^A-Za-z0-9._-]+", "-", source.stem).strip("-.")[:48] or "wallpaper"
@@ -558,7 +908,12 @@ def prepare_wallpaper(image_path, mode="smart", target_size=None):
         pass
 
     pixbuf = _load_source_pixbuf(source, width, height)
-    result = _cover_pixbuf(pixbuf, width, height) if mode == "fill" else _smart_frame(pixbuf, width, height)
+    if mode == "fill":
+        result = _cover_pixbuf(pixbuf, width, height)
+    elif mode == "crop":
+        result = _crop_frame(pixbuf, width, height, effective_crop)
+    else:
+        result = _smart_frame(pixbuf, width, height)
     temporary = output.with_name(
         f".{output.name}.{os.getpid()}.{threading.get_ident()}.tmp"
     )
@@ -617,7 +972,8 @@ def is_xfce_session():
     return "xfce" in desktop
 
 
-def apply_lockscreen_wallpaper(image_path, fill_mode=2, convert_mode="smart", target_size=None):
+def apply_lockscreen_wallpaper(image_path, fill_mode=2, convert_mode="crop",
+                               target_size=None, crop=None):
     """Set the lock-screen image without changing the desktop wallpaper.
 
     On Plasma this writes the KDE lock-screen config (kscreenlockerrc) and
@@ -631,7 +987,7 @@ def apply_lockscreen_wallpaper(image_path, fill_mode=2, convert_mode="smart", ta
         return False, "Choose an existing supported image file"
     try:
         path = _persist_applied(
-            prepare_wallpaper(path, convert_mode, target_size), "lockscreen"
+            prepare_wallpaper(path, convert_mode, target_size, crop), "lockscreen"
         )
     except (ValueError, OSError) as exc:
         return False, f"Could not prepare the lock-screen image: {exc}"
@@ -670,9 +1026,19 @@ def apply_lockscreen_wallpaper(image_path, fill_mode=2, convert_mode="smart", ta
             # KDE's own wallpaper portal stores a file:// URL here, not a bare
             # path; using the URI avoids failures with spaces and non-ASCII names.
             image_uri = path.resolve().as_uri()
-            for key in ("Image", "PreviewImage"):
+            try:
+                lock_fill = int(fill_mode)
+            except (TypeError, ValueError):
+                lock_fill = 2
+            if lock_fill not in {value for _, value in FILL_MODES}:
+                lock_fill = 2
+            for key, value in (
+                ("Image", image_uri),
+                ("PreviewImage", image_uri),
+                ("FillMode", str(lock_fill)),
+            ):
                 result = subprocess.run(
-                    base + ["--key", key, image_uri],
+                    base + ["--key", key, value],
                     check=False, capture_output=True, text=True, timeout=10,
                 )
                 if result.returncode != 0:
@@ -684,7 +1050,8 @@ def apply_lockscreen_wallpaper(image_path, fill_mode=2, convert_mode="smart", ta
     return False, "Lock-screen wallpapers are supported on KDE Plasma and Xfce"
 
 
-def apply_wallpaper(image_path, fill_mode, convert_mode="smart", target_size=None):
+def apply_wallpaper(image_path, fill_mode, convert_mode="crop",
+                    target_size=None, crop=None):
     """Apply the wallpaper. On Xfce set the desktop backdrop directly with
     xfconf-query; on Plasma use KDE's scripting bridge (sets both Image and
     FillMode together), falling back to plasma-apply-wallpaperimage.
@@ -697,7 +1064,7 @@ def apply_wallpaper(image_path, fill_mode, convert_mode="smart", target_size=Non
         return False, "Select an existing supported image file"
     try:
         image_path = os.fspath(_persist_applied(
-            prepare_wallpaper(image_path, convert_mode, target_size), "desktop"
+            prepare_wallpaper(image_path, convert_mode, target_size, crop), "desktop"
         ))
     except (ValueError, OSError) as exc:
         return False, f"Could not prepare the wallpaper: {exc}"
@@ -855,6 +1222,327 @@ class WallpaperCard(Gtk.Button):
             self.remove_css_class("wallpaper-selected")
 
 
+class WallpaperCropWindow(Adw.Window):
+    """Drag-and-zoom crop editor for one wallpaper.
+
+    The preview is rendered at the real screen aspect ratio with the same
+    functions that produce the applied PNG, so the frame is what the desktop
+    will show. Zoom is relative to the smallest crop that already covers the
+    screen; panning is clamped so the frame can never leave the image.
+    """
+
+    PREVIEW_WIDTH = 900
+
+    def __init__(self, parent, image_path, crop, screen_size, on_apply):
+        super().__init__()
+        self.set_transient_for(parent)
+        self.set_modal(True)
+        self.set_title("Crop and position")
+        self.set_default_size(960, 720)
+        self._path = Path(image_path)
+        self._screen_size = (max(320, int(screen_size[0])),
+                            max(240, int(screen_size[1])))
+        self._on_apply = on_apply
+        self._crop = _sanitize_crop(crop) or dict(DEFAULT_CROP)
+        self._whole = False
+        self._pixbuf = None
+        self._drag_origin = None
+        self._render_source = 0
+        self._syncing = False
+        self._preview_height = max(
+            1,
+            round(self.PREVIEW_WIDTH * self._screen_size[1]
+                  / self._screen_size[0]),
+        )
+        self._build_ui()
+        threading.Thread(target=self._load_source, daemon=True).start()
+
+    def _build_ui(self):
+        root = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
+        self.set_content(root)
+
+        header = Adw.HeaderBar()
+        root.append(header)
+        cancel = Gtk.Button(label="Cancel")
+        cancel.set_tooltip_text("Close without changing the wallpaper")
+        cancel.connect("clicked", lambda *_: self.close())
+        header.pack_start(cancel)
+        apply_button = Gtk.Button(label="Apply")
+        apply_button.add_css_class("suggested-action")
+        apply_button.set_tooltip_text("Save this framing and apply it to the desktop")
+        apply_button.set_sensitive(False)
+        apply_button.connect("clicked", self._on_apply_clicked)
+        header.pack_end(apply_button)
+        self.apply_button = apply_button
+
+        body = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)
+        body.set_margin_top(14)
+        body.set_margin_bottom(16)
+        body.set_margin_start(18)
+        body.set_margin_end(18)
+        root.append(body)
+
+        self.picture = Gtk.Picture()
+        self.picture.set_content_fit(Gtk.ContentFit.CONTAIN)
+        self.picture.set_size_request(-1, 360)
+        self.picture.set_halign(Gtk.Align.FILL)
+        self.picture.set_valign(Gtk.Align.FILL)
+        self.picture.add_css_class("card")
+        try:
+            self.picture.set_cursor(Gdk.Cursor.new_from_name("grab"))
+        except (TypeError, GLib.Error, RuntimeError):
+            pass
+        drag = Gtk.GestureDrag()
+        drag.set_button(1)
+        drag.connect("drag-begin", self._on_drag_begin)
+        drag.connect("drag-update", self._on_drag_update)
+        drag.connect("drag-end", self._on_drag_end)
+        self.picture.add_controller(drag)
+        scroll = Gtk.EventControllerScroll.new(
+            Gtk.EventControllerScrollFlags.VERTICAL
+        )
+        scroll.connect("scroll", self._on_scroll)
+        self.picture.add_controller(scroll)
+        body.append(self.picture)
+
+        self.status = Gtk.Label(label="Loading the image…", xalign=0, wrap=True)
+        self.status.add_css_class("dim-label")
+        body.append(self.status)
+
+        hint = Gtk.Label(
+            label="Drag the artwork to move it. Scroll or use the slider to zoom. "
+                  "The frame matches your screen, so this is the framing the "
+                  "desktop will get.",
+            xalign=0, wrap=True,
+        )
+        hint.add_css_class("dim-label")
+        body.append(hint)
+
+        options = Adw.PreferencesGroup()
+        body.append(options)
+        self.whole_row = Adw.ActionRow(
+            title="Whole artwork",
+            subtitle="Fit every edge on screen instead of filling it with a crop",
+        )
+        self.whole_switch = Gtk.Switch()
+        self.whole_switch.set_valign(Gtk.Align.CENTER)
+        self.whole_switch.connect("notify::active", self._on_whole_changed)
+        self.whole_row.add_suffix(self.whole_switch)
+        self.whole_row.set_activatable_widget(self.whole_switch)
+        options.add(self.whole_row)
+
+        zoom_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10)
+        zoom_box.append(Gtk.Label(label="Zoom"))
+        self.zoom = Gtk.Scale.new_with_range(
+            Gtk.Orientation.HORIZONTAL, CROP_MIN_ZOOM, CROP_MAX_ZOOM, 0.01
+        )
+        self.zoom.set_value(self._crop["zoom"])
+        self.zoom.set_draw_value(False)
+        self.zoom.set_hexpand(True)
+        self.zoom.connect("value-changed", self._on_zoom_changed)
+        zoom_box.append(self.zoom)
+        self.zoom_value = Gtk.Label(label=f"{self._crop['zoom']:.2f}×")
+        zoom_box.append(self.zoom_value)
+        body.append(zoom_box)
+
+        actions = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        reset = Gtk.Button(label="Reset framing")
+        reset.set_tooltip_text(
+            "Return to the centred crop that fills the screen; the saved crop "
+            "is forgotten when you apply"
+        )
+        reset.connect("clicked", self._on_reset)
+        actions.append(reset)
+        body.append(actions)
+
+        keys = Gtk.EventControllerKey()
+        keys.connect("key-pressed", self._on_key_pressed)
+        self.add_controller(keys)
+
+    def _load_source(self):
+        try:
+            pixbuf = _load_source_pixbuf(self._path, *self._screen_size)
+            width = max(1, pixbuf.get_width())
+            height = max(1, pixbuf.get_height())
+            longest = max(width, height)
+            if longest > 2400:
+                factor = 2400 / longest
+                pixbuf = _scale_pixbuf_high_quality(
+                    pixbuf, max(1, round(width * factor)),
+                    max(1, round(height * factor)),
+                )
+        except (GLib.Error, OSError, ValueError) as exc:
+            GLib.idle_add(self._load_failed, str(exc))
+            return
+        GLib.idle_add(self._source_ready, pixbuf)
+
+    def _load_failed(self, message):
+        self.status.set_text(f"This image could not be opened: {message}")
+        return False
+
+    def _source_ready(self, pixbuf):
+        self._pixbuf = pixbuf
+        self.apply_button.set_sensitive(True)
+        self.status.set_text(
+            "Move and zoom until the part you want is inside the frame."
+        )
+        self._schedule_render()
+        return False
+
+    def _schedule_render(self):
+        if self._render_source:
+            return
+        self._render_source = GLib.timeout_add(20, self._render_preview)
+
+    def _render_preview(self):
+        self._render_source = 0
+        if self._pixbuf is None:
+            return False
+        try:
+            if self._whole:
+                frame = _smart_frame(
+                    self._pixbuf, self.PREVIEW_WIDTH, self._preview_height
+                )
+            else:
+                frame = _crop_frame(
+                    self._pixbuf, self.PREVIEW_WIDTH, self._preview_height,
+                    self._crop,
+                )
+            self.picture.set_pixbuf(frame)
+        except (GLib.Error, ValueError) as exc:
+            self.status.set_text(f"This image could not be rendered: {exc}")
+        self.zoom_value.set_text(f"{self._crop['zoom']:.2f}×")
+        return False
+
+    def _on_drag_begin(self, _gesture, _start_x, _start_y):
+        if self._pixbuf is None or self._whole:
+            return
+        self._drag_origin = (self._crop["cx"], self._crop["cy"])
+        try:
+            self.picture.set_cursor(Gdk.Cursor.new_from_name("grabbing"))
+        except (TypeError, GLib.Error, RuntimeError):
+            pass
+
+    def _on_drag_update(self, gesture, _offset_x, _offset_y):
+        if (
+            self._pixbuf is None
+            or self._whole
+            or self._drag_origin is None
+        ):
+            return
+        success, dx, dy = gesture.get_offset()
+        if not success:
+            return
+        widget_width = self.picture.get_width()
+        widget_height = self.picture.get_height()
+        if widget_width <= 0 or widget_height <= 0:
+            return
+        display_scale = min(
+            widget_width / self.PREVIEW_WIDTH,
+            widget_height / self._preview_height,
+        )
+        if display_scale <= 0:
+            return
+        source_width = max(1, self._pixbuf.get_width())
+        source_height = max(1, self._pixbuf.get_height())
+        _x, _y, rect_width, rect_height, _clamped = _crop_source_rect(
+            source_width, source_height,
+            self._screen_size[0], self._screen_size[1], self._crop,
+        )
+        start_cx, start_cy = self._drag_origin
+        self._crop["cx"] = (
+            start_cx
+            - (dx / display_scale) * (rect_width / source_width)
+            / self.PREVIEW_WIDTH
+        )
+        self._crop["cy"] = (
+            start_cy
+            - (dy / display_scale) * (rect_height / source_height)
+            / self._preview_height
+        )
+        self._crop = _clamp_crop(
+            self._crop, source_width, source_height, self._screen_size
+        )
+        self._schedule_render()
+
+    def _on_drag_end(self, _gesture, _offset_x, _offset_y):
+        self._drag_origin = None
+        try:
+            self.picture.set_cursor(Gdk.Cursor.new_from_name("grab"))
+        except (TypeError, GLib.Error, RuntimeError):
+            pass
+
+    def _on_scroll(self, _controller, _dx, dy):
+        if self._whole or self._pixbuf is None:
+            return True
+        self._set_zoom(self._crop["zoom"] * (1.12 ** (-dy)))
+        return True
+
+    def _set_zoom(self, value):
+        try:
+            zoom = float(value)
+        except (TypeError, ValueError):
+            return
+        zoom = min(max(zoom, CROP_MIN_ZOOM), CROP_MAX_ZOOM)
+        self._crop["zoom"] = zoom
+        self._syncing = True
+        self.zoom.set_value(zoom)
+        self._syncing = False
+        self.zoom_value.set_text(f"{zoom:.2f}×")
+        if self._pixbuf is not None:
+            self._crop = _clamp_crop(
+                self._crop, self._pixbuf.get_width(),
+                self._pixbuf.get_height(), self._screen_size,
+            )
+        self._schedule_render()
+
+    def _on_zoom_changed(self, scale):
+        if self._syncing:
+            return
+        self._set_zoom(scale.get_value())
+
+    def _on_whole_changed(self, switch, _param):
+        self._whole = bool(switch.get_active())
+        self.zoom.set_sensitive(not self._whole)
+        self.whole_row.set_subtitle(
+            "Every edge is shown, with the rest of the screen filled by a "
+            "darkened continuation of the artwork"
+            if self._whole else
+            "Fit every edge on screen instead of filling it with a crop"
+        )
+        self._schedule_render()
+
+    def _on_reset(self, _button):
+        self._crop = dict(DEFAULT_CROP)
+        self._whole = False
+        self.whole_switch.set_active(False)
+        self.zoom.set_sensitive(True)
+        self._syncing = True
+        self.zoom.set_value(CROP_MIN_ZOOM)
+        self._syncing = False
+        self.zoom_value.set_text(f"{CROP_MIN_ZOOM:.2f}×")
+        self._schedule_render()
+
+    def _on_key_pressed(self, _controller, keyval, _keycode, _state):
+        if keyval == Gdk.KEY_Escape:
+            self.close()
+            return True
+        return False
+
+    def _on_apply_clicked(self, _button):
+        if self._whole:
+            self._on_apply(None)
+        else:
+            self._crop = _clamp_crop(
+                self._crop,
+                self._pixbuf.get_width() if self._pixbuf else 1,
+                self._pixbuf.get_height() if self._pixbuf else 1,
+                self._screen_size,
+            )
+            self._on_apply(dict(self._crop))
+        self.close()
+
+
 class RaptorWallpaperWindow(Adw.ApplicationWindow):
     def __init__(self, app):
         super().__init__(application=app)
@@ -864,7 +1552,9 @@ class RaptorWallpaperWindow(Adw.ApplicationWindow):
         self._cfg = load_config()
         self._selected_path = self._cfg.get("image")
         self._fill_mode = self._cfg.get("fill_mode", 2)
-        self._convert_mode = self._cfg.get("convert_mode", "smart")
+        self._convert_mode = self._cfg.get("convert_mode", "crop")
+        self._lock_fill_mode = self._cfg.get("lock_fill_mode", self._fill_mode)
+        self._lock_convert_mode = self._cfg.get("lock_convert_mode", self._convert_mode)
         self._screen_size = screen_size()
         self._cards = []
         self._search_text = ""
@@ -873,10 +1563,60 @@ class RaptorWallpaperWindow(Adw.ApplicationWindow):
         self._gallery_reload_source = 0
         self._config_reload_source = 0
         self._preview_generation = 0
+        self._crop_window = None
 
         self._build_ui()
         self._populate_gallery()
         self._watch_sources()
+        self._migrate_saved_conversion()
+
+    def _migrate_saved_conversion(self):
+        """Rebuild the desktop once when Smart frame's rendering changes.
+
+        The old app left a screen-sized PNG in the data directory, and Plasma
+        and Xfce keep pointing at it; a new cache key alone would leave that
+        old letterboxed file in place. Re-applying the saved source is the only
+        way the fix reaches a wallpaper that is already on screen.
+        """
+        version = self._cfg.get("convert_mode_version")
+        if isinstance(version, int) and version >= CONVERT_MODE_VERSION:
+            return
+        desktop_image = self._cfg.get("image")
+        lock_image = self._cfg.get("lock_image")
+        desktop = bool(desktop_image and Path(desktop_image).is_file()
+                       and _desktop_points_at_applied())
+        lock = bool(lock_image and Path(lock_image).is_file()
+                    and _lockscreen_points_at_applied())
+        if not desktop and not lock:
+            return
+        desktop_ok = True
+        lock_ok = True
+        if desktop:
+            desktop_ok, _msg = apply_wallpaper(
+                desktop_image, self._fill_mode, self._convert_mode, self._screen_size
+            )
+        if lock:
+            lock_ok, _msg = apply_lockscreen_wallpaper(
+                lock_image, self._lock_fill_mode, self._lock_convert_mode, self._screen_size
+            )
+        if not desktop_ok or not lock_ok:
+            return
+        # Each target keeps its own source: desktop A and lock screen B must
+        # not turn into each other on the next version bump.
+        self._cfg["convert_mode_version"] = CONVERT_MODE_VERSION
+        if desktop:
+            self._cfg.update({
+                "image": desktop_image,
+                "fill_mode": self._fill_mode,
+                "convert_mode": self._convert_mode,
+            })
+        if lock:
+            self._cfg.update({
+                "lock_image": lock_image,
+                "lock_fill_mode": self._lock_fill_mode,
+                "lock_convert_mode": self._lock_convert_mode,
+            })
+        save_config(self._cfg)
 
     def _build_ui(self):
         root = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
@@ -918,13 +1658,31 @@ class RaptorWallpaperWindow(Adw.ApplicationWindow):
 
         self.preview = Gtk.Picture()
         # Show the whole converted frame, not a centre crop: the point of the
-        # preview is to prove that edge text and faces survived conversion.
+        # preview is to show exactly what the desktop will receive.
         self.preview.set_content_fit(Gtk.ContentFit.CONTAIN)
         self.preview.set_size_request(-1, 240)
         self.preview.set_halign(Gtk.Align.FILL)
         self.preview.set_valign(Gtk.Align.FILL)
-        self.preview.add_css_class("card")
-        content.append(self.preview)
+        self.preview_button = Gtk.Button()
+        self.preview_button.add_css_class("flat")
+        self.preview_button.set_child(self.preview)
+        self.preview_button.set_tooltip_text(
+            "Click to crop and position this wallpaper"
+        )
+        try:
+            self.preview_button.set_cursor(Gdk.Cursor.new_from_name("pointer"))
+        except (TypeError, GLib.Error, RuntimeError):
+            pass
+        self.preview_button.connect("clicked", self._on_preview_clicked)
+        content.append(self.preview_button)
+
+        preview_hint = Gtk.Label(
+            label="Click the preview to crop and position. Your original file "
+                  "is never changed.",
+            xalign=0, wrap=True,
+        )
+        preview_hint.add_css_class("dim-label")
+        content.append(preview_hint)
 
         self.selected_label = Gtk.Label(label="No wallpaper selected", xalign=0)
         self.selected_label.add_css_class("heading")
@@ -983,8 +1741,9 @@ class RaptorWallpaperWindow(Adw.ApplicationWindow):
         self.convert_row = Adw.ComboRow()
         self.convert_row.set_title("If the image isn't 16:9")
         self.convert_row.set_subtitle(
-            "Smart frame keeps every pixel at its original size on a blurred "
-            "copy of the same image — no stretching, cropping, or generated detail."
+            "Crop fills the screen with the framing you choose and stays sharp. "
+            "Whole artwork keeps every edge on a darkened continuation of the "
+            "same image. Nothing is stretched or generated."
         )
         convert_model = Gtk.StringList.new([name for name, _ in CONVERT_MODES])
         self.convert_row.set_model(convert_model)
@@ -1194,7 +1953,7 @@ class RaptorWallpaperWindow(Adw.ApplicationWindow):
         cfg = load_config()
         self._cfg = cfg
         self._fill_mode = cfg.get("fill_mode", 2)
-        self._convert_mode = cfg.get("convert_mode", "smart")
+        self._convert_mode = cfg.get("convert_mode", "crop")
         for index, (_name, value) in enumerate(FILL_MODES):
             if value == self._fill_mode:
                 self.fill_row.set_selected(index)
@@ -1233,7 +1992,48 @@ class RaptorWallpaperWindow(Adw.ApplicationWindow):
     def _on_card_selected(self, card):
         self._select_card(card)
 
+    def _on_preview_clicked(self, _button):
+        """Open the crop editor for the image currently shown in the preview."""
+        if not self._selected_path or not Path(self._selected_path).is_file():
+            self._toast("Choose a wallpaper first")
+            return
+        if self._crop_window is not None:
+            self._crop_window.present()
+            return
+        crop = load_crop(self._selected_path) or dict(DEFAULT_CROP)
+        self._crop_window = WallpaperCropWindow(
+            self, self._selected_path, crop, self._screen_size,
+            self._on_crop_applied,
+        )
+        self._crop_window.connect("close-request", self._on_crop_window_closed)
+        self._crop_window.present()
+
+    def _on_crop_window_closed(self, *_args):
+        self._crop_window = None
+        return False
+
+    def _on_crop_applied(self, crop):
+        """Save the chosen framing, refresh the preview and apply it."""
+        if not self._selected_path:
+            return
+        if crop is None:
+            self._convert_mode = "smart"
+            clear_crop(self._selected_path)
+        else:
+            self._convert_mode = "crop"
+            if not save_crop(self._selected_path, crop):
+                self._toast("The crop could not be saved")
+                return
+        for index, (_name, value) in enumerate(CONVERT_MODES):
+            if value == self._convert_mode:
+                self.convert_row.set_selected(index)
+                break
+        self._update_preview(self._selected_path)
+        self._on_apply_clicked(None)
+
     def _select_card(self, card):
+        if self._crop_window is not None:
+            self._crop_window.close()
         for c in self._cards:
             c.set_selected(c is card)
         self._selected_path = str(card.image_path)
@@ -1372,8 +2172,11 @@ class RaptorWallpaperWindow(Adw.ApplicationWindow):
             ok, msg = apply_lockscreen_wallpaper(
                 selected_path, fill_mode, convert_mode, screen
             )
-            if ok and is_xfce_session() and not remember_applied(
-                selected_path, fill_mode, convert_mode
+            # Keep the source even for a lock-screen-only apply: the next
+            # launch needs it to rebuild that image, and it is the selection
+            # the window should show.
+            if ok and not remember_applied(
+                selected_path, fill_mode, convert_mode, target="lock"
             ):
                 msg += " (settings could not be saved)"
             GLib.idle_add(self._on_lock_done, ok, msg)
@@ -1427,7 +2230,7 @@ def main():
         image_path = os.path.abspath(sys.argv[2])
         cfg = load_config()
         fill_mode = _parse_fill_mode_arg(sys.argv, cfg.get("fill_mode", 2))
-        convert_mode = cfg.get("convert_mode", "smart")
+        convert_mode = cfg.get("convert_mode", "crop")
         ok, msg = apply_wallpaper(
             image_path, fill_mode, convert_mode, screen_size()
         )
@@ -1457,7 +2260,7 @@ def main():
                 index = -1
             choice = images[(index + 1) % len(images)]
         fill_mode = cfg.get("fill_mode", 2)
-        convert_mode = cfg.get("convert_mode", "smart")
+        convert_mode = cfg.get("convert_mode", "crop")
         ok, msg = apply_wallpaper(
             choice, fill_mode, convert_mode, screen_size()
         )

@@ -4,7 +4,7 @@
 
 Raptor OS is a Bazzite-based Linux distribution I maintain. It's an atomic image with KDE Plasma, plus the tools I actually want on a desktop: updates, hardware controls, local music, and tasks.
 
-> **Before installing:** back up anything important. Try Raptor OS in a virtual machine or on a separate drive first. Allow at least 50 GB for a dual boot. The OCI image and the installer ISO are separate builds, so use only an ISO and checksum published on the official release page.
+> **Before installing:** Back up important files. Test Raptor OS in a virtual machine or on a separate drive first. Allow at least 50 GB for a dual-boot installation. The installer currently expects one disk; multi-disk layouts and custom mount points are not supported by Anaconda's bootc install path yet. The OCI image build and fresh-install ISO build are separate; use only an ISO and checksum published on the official release page.
 
 ## What I'm going for
 
@@ -48,7 +48,7 @@ Raptor Update Manager can roll back to the previous OSTree deployment when one e
 
 ### The apps
 
-Raptor Tasks keeps tasks locally, with search and filters. Raptor Wallpaper is a searchable gallery that can set the desktop or the lock screen. Raptor Music is a wrapper: Raptor owns the interface, library, queue, metadata and playback controls, while provider adapters plug Spotify, YouTube, SoundCloud, Bandcamp and Audius into it. The UI doesn't know about provider APIs or audio engines, and local files are a first-class source. Linking a provider or reading its metadata doesn't give you the right to play whole tracks, so each integration uses the provider's own player, a handoff, or an authorized stream. `UnifiedTrack`, `AudioSource` and `AudioBackend` keep those differences at the edges of the app.
+Raptor Tasks stores tasks locally with search and filters. Raptor Wallpaper provides a searchable gallery and can set the desktop or lock-screen image. Raptor Music uses a wrapper-first design: Raptor provides the unified interface, library, queue, metadata model and playback controls, while provider adapters connect Spotify, YouTube, SoundCloud, Bandcamp, and Audius. The UI stays independent of provider APIs and audio-engine details. Local files remain a first-class source. Jamendo, Apple Music, MusicBrainz and TIDAL are not playable catalogues: old playlist rows that still name them are refused in the app instead of opening a provider page. They are not requirements for the core app. Provider linking or metadata access does not grant full-track playback rights, so Raptor Music only plays audio it is authorized to stream and never opens a provider player. The normalized `UnifiedTrack`, `AudioSource` and `AudioBackend` layers keep those differences behind the app's provider and playback boundaries.
 
 ---
 
@@ -76,25 +76,49 @@ GameMode runs when a game asks for it, or when you launch with `gamemoderun %com
 
 ## System Requirements
 
+Raptor OS comes as two images. Both are x86-64 and UEFI only, and legacy BIOS/CSM does not boot them. Pick the image that matches the machine, then use its table.
+
+### Raptor OS (Plasma)
+
+This is the desktop image for current hardware.
+
 | Component | Minimum to install and use | Recommended |
 |---|---|---|
-| **CPU / architecture** | x86-64 (AMD64/Intel 64); 4 cores, roughly 2 GHz class. Examples: Intel Core i5-8250U (4C/8T) or AMD Ryzen 3 2200G (4C/4T). The image needs x86-64-v2, so roughly Intel Nehalem (2008) / AMD Bulldozer (2011) and newer — Core 2, Phenom II, and older machines cannot boot it | 6-core Ryzen 5 3600 / Intel Core i5-10400 class or newer |
-| **Memory** | 8 GB RAM | 16 GB+ for gaming, browsers and multitasking |
-| **Graphics API** | Working Linux graphics driver with **Vulkan 1.3+** | Modern discrete or integrated GPU with current Mesa / vendor driver |
-| **AMD GPU** | Radeon RX 460/560 (Polaris), Vega or newer with `amdgpu` + RADV; older GCN 1/2 needs a recent kernel/driver. Pre-GCN cards are OpenGL-only, with no Vulkan or Proton path | Radeon RX 5000-series / RDNA or newer |
-| **Intel GPU** | Intel HD Graphics 520, UHD 620/630 or newer when Mesa ANV exposes Vulkan 1.3. Pre-Broadwell graphics (Gen7 and older, such as HD 4000 and HD 3000) are OpenGL-only, with no Vulkan or Proton path | Intel Iris Xe or Arc |
-| **NVIDIA GPU** | Pascal-class such as GTX 1060 or newer, with the matching legacy/modern NVIDIA image; Kepler cards (GTX 780 and similar) use the Xfce image, which ships the 470 driver (see below) | Turing (GTX 16 / RTX 20) or newer with the appropriate driver image |
-| **Storage** | 50 GB free on an internal SSD; GPT partitioning | 120 GB+ SSD, plus separate space for games and optional apps |
-| **Firmware** | UEFI; legacy BIOS/CSM is unsupported | UEFI with Secure Boot configured if desired |
+| **CPU / architecture** | x86-64 (AMD64/Intel 64) with x86-64-v2 support and 4 cores at roughly 2 GHz. Intel Nehalem (2008) and AMD Bulldozer (2011) or newer. Core 2, Phenom II and older CPUs cannot boot it. Examples: Intel Core i5-8250U (4C/8T) or AMD Ryzen 3 2200G (4C/4T). | 6-core Ryzen 5 3600 or Intel Core i5-10400 class or newer |
+| **Memory** | 8 GB RAM | 16 GB or more for gaming, browsers and multitasking |
+| **Graphics API** | A working Linux graphics driver with **Vulkan 1.3+** | A modern discrete or integrated GPU with a current Mesa or vendor driver |
+| **AMD GPU** | Radeon RX 460/560 (Polaris), Vega or newer with `amdgpu` and RADV. Older GCN 1/2 needs a recent kernel and driver. Pre-GCN cards are OpenGL only. | Radeon RX 5000 series, RDNA or newer |
+| **Intel GPU** | Intel HD Graphics 520, UHD 620/630 or newer when Mesa ANV exposes Vulkan 1.3. Pre-Broadwell graphics (Gen7 and older, such as HD 4000 and HD 3000) are OpenGL only. | Intel Iris Xe or Arc |
+| **NVIDIA GPU** | NVIDIA cards run on Nouveau with the generic image: fine for the desktop and light games, slow for 3D. For proprietary 3D, use a matching NVIDIA Bazzite image; Maxwell (GTX 750) or newer is the compatibility floor, and Pascal (GTX 1060) or newer is the performance recommendation. Kepler cards use the Xfce image for the 470 driver. | Turing (GTX 16 / RTX 20) or newer with the matching NVIDIA driver image |
+| **Storage** | 50 GB free on an internal SSD, GPT partitioning | 120 GB or more on an SSD, plus space for games and optional apps |
+| **Firmware** | UEFI; legacy BIOS/CSM is unsupported | UEFI with Secure Boot if you want it |
 | **Network** | Internet access for installation, updates and optional app downloads | Stable broadband |
 
-**NVIDIA notes:** Bazzite's legacy proprietary-driver image covers Pascal, Maxwell and Volta; the modern open-driver image covers Turing and newer. Kepler and older aren't supported by the proprietary images at all. Raptor has to be built or rebased on the matching NVIDIA base image, so don't assume the generic image has every driver in it.
+### Raptor OS (Xfce)
 
-**Older hardware:** Kepler cards (GTX 780 and similar) stop at Vulkan 1.2 on every driver that exists for them, and modern Proton, DXVK 2.x and VKD3D-Proton all want 1.3. What does work on them is native Linux and OpenGL games, older Proton with DXVK 1.10, or Wine through OpenGL. The 470 legacy driver gives them full 3D speed, but it needs X11 and Plasma 6.8 no longer ships an X11 session, so it lives on the Xfce image instead. That's what **Raptor OS (Xfce) — the old-PC image** is for: Xfce on X11 with the 470 driver for Kepler cards. On the Plasma image those cards still run on Nouveau, which is fine for the desktop and light games but slow in 3D because it can't reclock. Installation is UEFI only; legacy BIOS/CSM isn't supported.
+This is the old-PC image. Use it for older and lower-memory machines, dated CPUs and GPUs, and Kepler cards.
 
-**Raptor OS (Xfce) — the old-PC image:** for 4 GB machines, dated CPUs and GPUs, and Kepler cards, install the Xfce image instead of Plasma. Same Raptor apps and gaming setup, but the Xfce desktop on X11, the NVIDIA 470 driver, and no Plasma or KDE apps: Thunar, the Xfce terminal, Mousepad and Ristretto take their place. The Raptor HUD shell itself is Plasma-only and isn't on this image, but more of it carries over than you'd expect: its GTK theme and the "Raptor OS" menu category, the terminal profile, and a bottom panel laid out like the HUD taskbar. The Wallpaper app sets the backdrop through xfconf, and the lock-screen button works (Xfce shows the desktop wallpaper there). The right-click Wine entries, the battery and AC defaults, and the GameMode compositor toggle all work in Xfce's own format. The Windows-like windowing is ported too, with the same title-bar buttons, snapping and double-click behaviour as xfwm4 settings, and files open on a double-click in Thunar. On low-end machines Xfce starts with its compositor off (GameMode still manages it per game), and the image ships `xfce4-taskmanager` and `xfce4-screenshooter` so a runaway process or a screenshot doesn't need another install. Everything else works the same: Music, Cortex, Tasks, Update Manager, Shroudly, the first-boot app picker, Wine in the picker, and the Bluetooth headset fix.
+| Component | Minimum to install and use | Recommended |
+|---|---|---|
+| **CPU / architecture** | x86-64 (AMD64/Intel 64) with x86-64-v2 support and 4 cores at roughly 2 GHz. Intel Nehalem (2008) and AMD Bulldozer (2011) or newer. Core 2, Phenom II and older CPUs cannot boot it. | A four-core x86-64-v2 CPU or newer |
+| **Memory** | 8 GB RAM. Machines with 4 GB are the optimization target for this image, but 4 GB is not a supported minimum yet. | 8 GB or more |
+| **Graphics API** | OpenGL on X11 for the desktop. Vulkan 1.2 on Kepler with the 470 driver. Vulkan 1.3 for modern Proton, DXVK 2.x and VKD3D-Proton. | A card with Vulkan 1.3 for modern games |
+| **AMD GPU** | A card with a working Mesa driver for the desktop. Vulkan 1.3 needs Polaris or newer. Older GCN 1/2 needs a recent kernel and driver, and pre-GCN cards are OpenGL only. | Radeon RX 5000 series, RDNA or newer |
+| **Intel GPU** | A card with a working Mesa driver for the desktop. Vulkan 1.3 needs Broadwell or newer. Gen7 and older are OpenGL only. | Intel Iris Xe or newer |
+| **NVIDIA GPU** | Kepler (GTX 780 and similar) on the included 470 legacy driver. Maxwell, Pascal, Volta and Turing also work on that driver. Newer cards are better served by the matching modern NVIDIA driver image. | Kepler on the 470 driver, or a Vulkan 1.3 card for modern games |
+| **Storage** | 50 GB free on an internal SSD or eMMC, GPT partitioning | 120 GB or more |
+| **Firmware** | UEFI; legacy BIOS/CSM is unsupported | UEFI with Secure Boot if you want it |
+| **Network** | Internet access for installation, updates and optional app downloads | Stable broadband |
 
-**Low-memory / Chromebook-class hardware:** Raptor is x86-64 only, so ARM Chromebooks are out. Bazzite's gaming baseline is a quad-core 2 GHz CPU and 8 GB of RAM, which puts a lot of entry-level Chromebook processors and 4 GB devices below the supported line. The 4 GB configuration is an **optimization target under development, not a supported minimum**. The Xfce image is the one aimed at 4 GB machines. Compatible x86-64 Chromebooks still need UEFI, a working Wi-Fi device and Vulkan 1.3 graphics, and support is model by model. Having Vulkan doesn't mean games will run well.
+Bazzite's legacy proprietary driver covers Pascal, Maxwell and Volta, and its modern open driver covers Turing and newer. Raptor has to be built or rebased on the matching NVIDIA base image; the generic base does not include every NVIDIA driver. The Xfce image installs the 470 driver itself.
+
+Kepler cards stop at Vulkan 1.2. Modern Proton, DXVK 2.x and VKD3D-Proton need Vulkan 1.3, so they do not run on Kepler. Native Linux and OpenGL games, older Proton with DXVK 1.10, and Wine through OpenGL do run. The 470 driver needs X11, and Plasma 6.8 no longer ships an X11 session, which is why the 470 driver lives on the Xfce image. On the Plasma image Kepler cards use Nouveau, which handles the desktop and light games but is slow for 3D because it cannot reclock.
+
+Raptor OS (Xfce) uses Xfce on X11 instead of Plasma on Wayland. It ships Thunar, the Xfce terminal, Mousepad and Ristretto instead of the KDE apps, and it does not include the Plasma-only Raptor HUD shell. The Raptor apps, the Wine menu entries, the battery and AC defaults, the GameMode compositor toggle, the window behaviour and the Raptor OS menu category carry over. The Wallpaper app sets the Xfce backdrop through xfconf, and the lock-screen button works.
+
+Raptor is x86-64 only, so ARM Chromebooks are unsupported. Bazzite's gaming baseline is a quad-core 2 GHz CPU and 8 GB RAM, which puts many entry-level Chromebook processors and 4 GB devices below the supported line. The Xfce image is the one aimed at those machines, but 4 GB remains an optimization target under development, not a supported minimum. Compatible x86-64 Chromebooks still need UEFI, a supported Wi-Fi device and Vulkan 1.3 graphics. Support is model-specific and not guaranteed, and Vulkan support alone does not mean games will run well.
+
+The Xfce image starts with its compositor off and ships `xfce4-taskmanager` and `xfce4-screenshooter`; the Bluetooth headset fix also applies there.
 
 Hardware baseline follows [Bazzite's published gaming requirements](https://docs.bazzite.gg/Gaming/Hardware_compatibility_for_gaming/) and [GPU support notes](https://docs.bazzite.gg/General/FAQ/). The GPU examples are API floors, not promises about frame rates: see Intel's [Vulkan support matrix](https://www.intel.com/content/www/us/en/support/articles/000005524/graphics.html), AMD's [Vulkan 1.3 compatibility notes](https://www.amd.com/en/resources/support-articles/release-notes/RN-RAD-WIN-22-1-2-VULKAN-1-3.html), the [Mesa RADV hardware/API matrix](https://docs.mesa3d.org/drivers/radv.html), and NVIDIA's [Vulkan driver support](https://developer.nvidia.com/vulkan-driver).
 
@@ -108,7 +132,7 @@ Raptor Wallpaper can set the desktop and lock-screen image separately.
 
 ## Installation
 
-**Official downloads:** [Raptor OS on Internet Archive](https://archive.org/details/raptor-os_202605). Use an ISO only when the release page lists it with its matching SHA-256 checksum. The image and ISO builds are separate, and build artifacts aren't release downloads. The installer leaves disk selection and partitioning to you and never erases a drive on its own.
+**Official downloads:** [Raptor OS on Internet Archive](https://archive.org/details/raptor-os_202605). Use an ISO only when the release page lists it with its matching SHA-256 checksum. The image and ISO builds are separate; build artifacts are not stable release downloads. The installer leaves disk selection and partitioning interactive on one disk and does not automatically erase a drive.
 
 After downloading the ISO, flash it to a USB drive with one of these:
 
@@ -212,15 +236,17 @@ A picker with a thumbnail grid. Select an image to apply it. The gallery has fiv
 
 Raptor Music uses a provider-neutral `UnifiedTrack` model for online discovery state, persistent provider records and queue resolution. Slint gets lightweight display rows from those records, and the queue resolves IDs back through the model before handing a source to the audio engine. There's one small compatibility conversion left at the CPAL player boundary while the decoder API is migrated.
 
-It searches Spotify, YouTube, SoundCloud, Audius and Bandcamp at once and mixes the results, so tiny artists, mid-size indie acts and the big names sit side by side. The same song from two places collapses into one row. No ads, no tracking, and nothing about what you listen to leaves the machine.
+Raptor Music searches Spotify, YouTube, SoundCloud, Audius, and Bandcamp all at once and mixes the results together, so tiny artists, mid-size indie acts, and the big names show up side by side. The same song from two places collapses into one row. No ads, no tracking. Searches, artwork and stream metadata go to the providers you search; Raptor does not send listening history to a server of its own.
 
-Spotify works without a developer app. Search uses the same public session the web player gives logged-out visitors, and signing in uses the web player's own public client, so your library and playlists sync without registering anything. Tokens stay in the system credential store. An imported Spotify playlist becomes a local playlist whose entries keep their provider IDs and play through the same YouTube match as a search result. YouTube is keyless too, through yt-dlp, and the audio comes straight from the video. YouTube Music signs in inside the app, imports playlists and liked songs as an Imported profile, turns them into playable local playlists, and hands the same private session to yt-dlp. Local files show their embedded ID3, FLAC or MP4 cover, or a `cover.jpg` / `folder.png` next to the track. SoundCloud uses its public API. Bandcamp search uses the autocomplete endpoint on Bandcamp's own site, which is undocumented and can change; playback goes through Bandcamp's embedded player and respects the artist's streaming and purchase settings. Raptor doesn't pull protected media URLs or get around provider restrictions.
+Spotify works without a developer app: search uses the same public session the web player hands out to logged-out visitors, and signing in uses the web player's own public client, so your library and playlists sync without registering anything. Tokens stay in the operating-system credential store. Imported Spotify playlists become local playlists whose entries keep their provider IDs and play through the same YouTube audio match as a search result. YouTube is keyless too, through yt-dlp — no API key to set up — and audio comes straight from the video. YouTube Music signs in inside Raptor Music, imports playlists and liked songs as an Imported profile, creates playable local playlists from them, and hands the same private session to yt-dlp for search and playback. Local files show their embedded ID3, FLAC or MP4 cover art, or a `cover.jpg` / `folder.png` beside the track. SoundCloud uses its public API. Bandcamp search uses the public autocomplete endpoint served by Bandcamp's website. That endpoint is undocumented and can change; playback resolves the public track page and plays it through the local audio engine, without extracting protected media URLs or bypassing provider restrictions.
 
-Rodio now copies authorized HTTPS responses into an unnamed temporary file in 64 KiB chunks and decodes from there, which bounds RAM use instead of holding a whole track in memory. It's disk-backed buffering, not progressive streaming. The CPAL paths use temporary files the same way. Audius is still available as its own catalogue source. MusicBrainz, Apple Music and Jamendo are not playable catalogues: MusicBrainz only ever had metadata and opened its website, and the other two needed developer credentials the app can't ship. Raptor Music doesn't bypass subscriptions, ads, DRM or playback restrictions. The database lives in `$XDG_DATA_HOME/raptor-music/` or `~/.local/share/raptor-music/`.
+A first track starts from an HTTP range stream so playback can begin after a small probe; when the host cannot provide a trustworthy range stream, Raptor Music falls back to copying the authorized HTTPS response to an unnamed temporary file in 64 KiB chunks and decoding from that file. Both paths bound application RAM use rather than allocating a full-track byte vector. The existing CPAL streaming paths also use temporary disk files. Audius remains available as an independent catalogue source. MusicBrainz, Apple Music and Jamendo are not playable catalogues: MusicBrainz was metadata-only and opened its website, and the other two required developer credentials the app cannot ship. Raptor Music does not bypass subscriptions, ads, DRM or playback restrictions. The database is stored under `$XDG_DATA_HOME/raptor-music/` or `~/.local/share/raptor-music/`.
 
 ## Release pipeline (maintainers)
 
-The **Build Raptor OS** job publishes both signed OCI images from one matrix run, Plasma (`raptor-os`) and Xfce (`raptor-os-xfce`), for existing installs and Raptor Update Manager. It doesn't build an installer ISO. The separate **Build Raptor OS ISOs** job builds both installer ISOs from those published images in one run: `raptor-os-home-edition.iso` for Plasma and `raptor-os-xfce-edition.iso` for Xfce, each with a SHA-256 checksum and the pinned image digest. The ISOs are network installers built from Fedora 44's Everything netinst image (the images themselves are Fedora 45; the installer environment stays on 44 for now). Installing needs a working network connection, the build verifies Fedora's signed checksum and the image's cosign signature before installing by digest, and the installed system is switched to the mutable `:latest` tag so updates keep arriving. Publish the ISOs and checksums to the release page before treating them as public releases.
+The **Build Raptor OS** job publishes both signed OCI images from one matrix run, Plasma (`raptor-os`) and Xfce (`raptor-os-xfce`), for existing installations and Raptor Update Manager. It does not create an installer ISO.
+
+The separate **Build Raptor OS ISOs** build produces both installer ISOs from those published images in one run, with the Plasma and Xfce jobs running in parallel: `raptor-os-home-edition.iso` for Plasma and `raptor-os-xfce-edition.iso` for Xfce. Each ISO is uploaded as its own workflow artifact with a SHA-256 checksum and the pinned image digest, under `raptor-os-plasma-iso-<run>` and `raptor-os-xfce-iso-<run>`. Download the artifact you want, unzip it, and flash the ISO. The ISOs are network installers built from Fedora 44's Everything netinst image (the images themselves are Fedora 45; the installer environment stays on Fedora 44 for now). Installation needs a working network connection. The build verifies Fedora's signed checksum and the image's cosign signature, installs the image by digest through Anaconda's bootc command, and records the mutable `:latest` tag as the update target, so updates keep arriving through Raptor Update Manager. Publish the ISOs and checksums to the Internet Archive release page before treating them as public releases.
 
 ## Discord alternatives
 
@@ -263,13 +289,13 @@ Raptor Shroudly is a ported version of Shroudly, ported and updated for compatib
 - **Game Mode** doesn't rewrite CPU policy over and over or run disruptive memory operations at launch.
 
 ### Memory & Low-RAM Tuning
-- **ZRAM** is on, for compressed swap in memory. Size and compression come from the image's zram-generator config; what you actually get depends on RAM, workload and CPU speed.
-- **Kernel reclaim is tuned for compressed swap:** `vm.swappiness=180`, `vm.page-cluster=0`, `vm.watermark_boost_factor=0`, `vm.watermark_scale_factor=125`, and smaller dirty-page ratios. Anonymous pages stay in zram instead of pushing out file cache, reclaim starts earlier, and one big write can't flood a slow disk or eMMC. Both images share these.
-- **Bounded journal.** journald is capped at 200 MB system and 64 MB runtime, with old boots vacuumed, so logs can't fill a small SSD or eMMC.
-- **Slow-disk service timeouts.** Services get 120 s to start and 30 s to stop. That's enough for a cold start on a spinning disk or a worn eMMC, where systemd's 90 s default could mark a healthy unit failed.
-- **Baloo** indexes filenames only, with content indexing off and fewer workers.
-- **Cortex One-Click Boost** applies the Performance profile, pauses the indexers you configured, and asks for bounded reclaim only under pressure.
-- Cortex doesn't flush all caches, change OOM scores or force compaction as routine maintenance.
+- **ZRAM** — enabled for compressed swap in memory. Capacity and compression behavior are controlled by the image's zram-generator configuration; actual results depend on available RAM, workload, and CPU speed.
+- **Kernel reclaim tuned for compressed swap** — `vm.swappiness=180`, `vm.page-cluster=0`, `vm.watermark_boost_factor=0`, `vm.watermark_scale_factor=125`, and smaller dirty-page ratios. This keeps anonymous pages in zram instead of dropping file cache, wakes reclaim earlier, and stops one large write from flooding a slow disk or eMMC. Both images share these settings.
+- **Bounded journal** — journald is capped at 200 MB system and 64 MB runtime, so log growth cannot crowd a small SSD or eMMC; old boots are vacuumed automatically.
+- **Slow-disk service timeouts** — services get 120 s to start and 30 s to stop. That is enough for a cold start on a spinning disk or a worn eMMC, where systemd's 90 s default could mark a healthy unit failed and tear it down.
+- **Baloo** — filename-only indexing with full-text content indexing disabled and a reduced worker count
+- **Cortex One-Click Boost** — applies the Performance power profile, pauses configured optional indexers, and requests bounded memory reclaim only under pressure
+- Cortex does not flush all caches, change process OOM scores, or force memory compaction as routine optimization.
 
 ### Audio
 - **PipeWire runs a 512-sample default quantum** (about 10.7 ms) for the native graph and for `pipewire-pulse`, which Electron and Chromium apps use. Real-time scheduling is on, with a bounded RT budget.
@@ -303,8 +329,8 @@ Raptor OS runs KDE Plasma on Wayland with KWin. Older X11 apps go through XWayla
 ---
 
 ## Built With
-- [BlueBuild](https://blue-build.org) for the custom OCI image builds.
-- [Bazzite](https://bazzite.gg) as the base, pinned to `stable-45` (Fedora 45, kernel 7.3) with KDE Plasma 6 on Wayland. I pin the major version instead of the moving `stable` tag, so a Fedora 46 move is a decision rather than a surprise. Package steps use BlueBuild's `dnf` module because the Fedora 45 images are bootc images, where `rpm-ostree` can't change the build container.
+- [BlueBuild](https://blue-build.org) — custom OCI image build system
+- [Bazzite](https://bazzite.gg) — base image pinned to `stable-45` (Fedora 45, kernel 7.3), with KDE Plasma 6 on Wayland. The major version is pinned instead of the moving `stable` tag so a future Fedora 46 move is a deliberate change. Package steps use BlueBuild's `dnf` module because Fedora 45 images are bootc images, where `rpm-ostree` cannot modify the build container.
 
 ## Changelog
 See [changelog.md](changelog.md) for the full history.

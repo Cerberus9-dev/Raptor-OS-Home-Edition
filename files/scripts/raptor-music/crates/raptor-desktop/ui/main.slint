@@ -7,6 +7,10 @@ export struct TrackData {
     artist: string,
     album: string,
     duration: string,
+    // `has-cover` is computed in Rust from the on-disk cache, so the UI never
+    // guesses whether an empty image means "still loading" or "no artwork".
+    has_cover: bool,
+    initial: string,
     cover: image,
 }
 
@@ -14,6 +18,9 @@ export struct PlaylistData {
     id: string,
     name: string,
     track_count: int,
+    has_cover: bool,
+    initial: string,
+    cover: image,
 }
 
 export struct ImportedProfileData {
@@ -121,22 +128,29 @@ component Chip inherits Rectangle {
 
 component Cover inherits Rectangle {
     in property <image> source;
+    in property <bool> has-cover: false;
+    in property <string> fallback: "";
     in property <string> placeholder: "♫";
     in property <length> size: 44px;
     in property <bool> round: false;
     width: root.size;
     height: root.size;
     border-radius: root.round ? root.size / 2 : 7px;
-    background: #2b3628;
+    background: root.has-cover ? #2b3628 : @linear-gradient(140deg, #3a4b31 0%, #20281c 100%);
     clip: true;
+    // A letter tile is a fallback, never a substitute for real artwork: it is
+    // only shown when Rust says the image cache has nothing for this row.
     Text {
-        text: root.placeholder;
-        color: #c7dda2;
-        font-size: root.size * 0.5;
+        visible: !root.has-cover;
+        text: root.fallback != "" ? root.fallback : root.placeholder;
+        color: #d7e9b8;
+        font-size: root.size * 0.4;
+        font-weight: 700;
         horizontal-alignment: center;
         vertical-alignment: center;
     }
     Image {
+        visible: root.has-cover;
         source: root.source;
         width: parent.width;
         height: parent.height;
@@ -150,6 +164,8 @@ component TrackRow inherits Rectangle {
     in property <string> album: "";
     in property <string> duration: "";
     in property <image> cover;
+    in property <bool> has-cover: false;
+    in property <string> initial: "♫";
     in property <bool> selected: false;
     in property <bool> playing: false;
     in property <bool> show-album: true;
@@ -167,7 +183,7 @@ component TrackRow inherits Rectangle {
         padding-left: 10px;
         padding-right: 8px;
         spacing: 12px;
-        Cover { size: 38px; source: root.cover; }
+        Cover { size: 38px; source: root.cover; has-cover: root.has-cover; fallback: root.initial; }
         VerticalLayout {
             horizontal-stretch: 1;
             spacing: 2px;
@@ -220,6 +236,9 @@ component TrackRow inherits Rectangle {
 component PlaylistCard inherits Rectangle {
     in property <string> name: "";
     in property <int> count: 0;
+    in property <image> cover;
+    in property <bool> has-cover: false;
+    in property <string> initial: "♫";
     callback clicked;
     height: 168px;
     border-radius: 11px;
@@ -229,16 +248,13 @@ component PlaylistCard inherits Rectangle {
     VerticalLayout {
         padding: 12px;
         spacing: 8px;
-        Rectangle {
-            height: 92px;
-            border-radius: 8px;
-            background: @linear-gradient(135deg, #3d5a2a 0%, #202b1c 100%);
-            Text {
-                text: "♫";
-                color: #cbe6a0;
-                font-size: 34px;
-                horizontal-alignment: center;
-                vertical-alignment: center;
+        HorizontalLayout {
+            alignment: center;
+            Cover {
+                source: root.cover;
+                has-cover: root.has-cover;
+                fallback: root.initial;
+                size: 92px;
             }
         }
         Text {
@@ -304,17 +320,27 @@ export component MainWindow inherits Window {
     in-out property <[TrackData]> online_track_list: [];
     in-out property <[TrackData]> online_artist_list: [];
     in-out property <[TrackData]> online_collection_list: [];
+    in-out property <[TrackData]> podcast_list: [];
+    in-out property <[TrackData]> podcast_episode_list: [];
+    in-out property <string> podcast_show_title: "";
     in-out property <string> online_search_status: "Search artist names, song titles or keywords";
     in-out property <string> online_sort_method: "relevant";
     in-out property <int> selected_online_track_index: -1;
     in-out property <[TrackData]> queue_list: [];
     in-out property <[TrackData]> recent_track_list: [];
     in-out property <[TrackData]> recommended_track_list: [];
+    in-out property <[TrackData]> recent_album_list: [];
+    // Saved online and imported tracks, shown beside local files in Library.
+    in-out property <[TrackData]> library_track_list: [];
     in-out property <[PlaylistData]> recent_playlist_list: [];
     in-out property <[PlaylistData]> playlist_list: [];
+    in-out property <[string]> recent_search_list: [];
     // Playlist detail is filled by the Rust side when a playlist is opened.
     in-out property <[TrackData]> playlist_track_list: [];
     in-out property <string> playlist_detail_name: "";
+    in-out property <image> playlist_detail_cover;
+    in-out property <bool> has_playlist_detail_cover: false;
+    in-out property <string> playlist_detail_initial: "♫";
     in-out property <[ImportedProfileData]> imported_profile_list: [];
     in-out property <string> imported_profile_detail: "Select an imported profile to inspect its playlists, saved tracks, artists and listening history.";
     in-out property <string> new_playlist_name: "";
@@ -351,6 +377,7 @@ export component MainWindow inherits Window {
     in-out property <string> profile_import_status: "Import a profile export to preview what can be transferred";
     in-out property <bool> discord_presence_enabled: false;
     in-out property <string> discord_client_id: "";
+    in-out property <string> discord_developer_portal: "https://discord.com/developers/applications";
     in-out property <string> discord_details_template: "{title}";
     in-out property <string> discord_state_template: "by {artist}";
     in-out property <string> discord_custom_phrase: "Jamming out to";
@@ -373,9 +400,14 @@ export component MainWindow inherits Window {
     callback online_track_selected(int);
     callback recent_track_selected(int);
     callback recommended_track_selected(int);
+    callback recent_album_selected(int);
+    callback library_track_selected(int);
     callback recent_playlist_selected(int);
     callback artist_selected(int);
     callback collection_selected(int);
+    callback collection_play_clicked(int);
+    callback podcast_selected(int);
+    callback podcast_episode_selected(int);
     callback search_changed(string);
     callback queue_selected(int);
     callback playlist_selected(int);
@@ -385,6 +417,8 @@ export component MainWindow inherits Window {
     callback delete_playlist_clicked();
     callback add_to_playlist_clicked();
     callback load_playlist_clicked();
+    callback playlist_cover_clicked();
+    callback playlist_cover_reset_clicked();
     callback remove_queue_clicked();
     callback clear_queue_clicked();
     callback add_to_queue_clicked();
@@ -394,12 +428,9 @@ export component MainWindow inherits Window {
     callback save_discord_presence_clicked();
     callback reset_discord_presence_clicked();
     callback connect_spotify_clicked();
-    callback open_external_service_clicked(string);
-    callback connect_youtube_clicked();
     callback connect_youtube_music_clicked();
     callback disconnect_youtube_music_clicked();
     callback disconnect_spotify_clicked();
-    callback disconnect_youtube_clicked();
     callback play_clicked();
     callback volume_changed(float);
     callback balance_changed(float);
@@ -642,9 +673,13 @@ export component MainWindow inherits Window {
                         width: content-scroll.visible-width;
                         padding-left: 30px;
                         padding-right: 30px;
-                        padding-top: 24px;
-                        padding-bottom: 30px;
-                        spacing: 18px;
+                        padding-top: 20px;
+                        padding-bottom: 28px;
+                        spacing: 16px;
+                        // Without this a short page (Browse) was stretched to
+                        // the full window height, pushing its cards to the
+                        // bottom and leaving a huge empty area above them.
+                        alignment: start;
 
                         // ── HOME ─────────────────────────────────────────────
                         if root.active_view == "home" && root.search_query == "" : VerticalLayout {
@@ -702,18 +737,11 @@ export component MainWindow inherits Window {
                                         }
                                     }
                                 }
-                                Rectangle {
-                                    width: 112px;
-                                    height: 112px;
-                                    border-radius: 10px;
-                                    background: #24331e;
-                                    Text {
-                                        text: "♫";
-                                        color: #cbe6a0;
-                                        font-size: 46px;
-                                        horizontal-alignment: center;
-                                        vertical-alignment: center;
-                                    }
+                                Cover {
+                                    size: 112px;
+                                    source: root.recent_playlist_list[0].cover;
+                                    has-cover: root.recent_playlist_list[0].has_cover;
+                                    fallback: root.recent_playlist_list[0].initial;
                                 }
                             }
                         }
@@ -733,6 +761,8 @@ export component MainWindow inherits Window {
                                 album: t.album;
                                 duration: t.duration;
                                 cover: t.cover;
+                                has-cover: t.has_cover;
+                                initial: t.initial;
                                 activated => { root.recent_track_selected(index); }
                                 queue => {
                                     root.online_track_selected(-1);
@@ -742,6 +772,77 @@ export component MainWindow inherits Window {
                                     root.menu_track_id = t.id;
                                     root.menu_queue_index = -1;
                                     root.menu_track_source = "recent";
+                                }
+                            }
+                        }
+
+                        // Albums come from listening history, not a generated
+                        // recommendation feed, so every card is a real album
+                        // the listener already played.
+                        if root.active_view == "home" && root.recent_album_list.length > 0 : Text {
+                            text: "Recently played albums";
+                            color: #f2f6ec;
+                            font-size: 20px;
+                            font-weight: 700;
+                            height: 34px;
+                        }
+                        if root.active_view == "home" && root.recent_album_list.length > 0 : HorizontalLayout {
+                            spacing: 12px;
+                            for a[index] in root.recent_album_list : Rectangle {
+                                horizontal-stretch: 1;
+                                height: 96px;
+                                border-radius: 10px;
+                                background: #171d17;
+                                border-width: 1px;
+                                border-color: #283228;
+                                HorizontalLayout {
+                                    padding: 10px;
+                                    spacing: 10px;
+                                    Cover {
+                                        size: 74px;
+                                        source: a.cover;
+                                        has-cover: a.has_cover;
+                                        fallback: a.initial;
+                                    }
+                                    VerticalLayout {
+                                        horizontal-stretch: 1;
+                                        spacing: 2px;
+                                        alignment: center;
+                                        Text { text: a.title; color: #eef4ea; font-size: 12px; font-weight: 600; overflow: elide; }
+                                        Text { text: a.artist; color: #9daa9c; font-size: 10px; overflow: elide; }
+                                        Text { text: "▶  Play album"; color: #b4d66d; font-size: 9px; }
+                                    }
+                                }
+                                TouchArea {
+                                    mouse-cursor: pointer;
+                                    clicked => { root.recent_album_selected(index); }
+                                }
+                            }
+                        }
+
+                        if root.active_view == "home" && root.library_track_list.length > 0 : Text {
+                            text: "Saved from your services";
+                            color: #f2f6ec;
+                            font-size: 20px;
+                            font-weight: 700;
+                            height: 34px;
+                        }
+                        if root.active_view == "home" : VerticalLayout {
+                            spacing: 2px;
+                            for t[index] in root.library_track_list : TrackRow {
+                                title: t.title;
+                                artist: t.artist;
+                                album: t.album;
+                                duration: t.duration;
+                                cover: t.cover;
+                                has-cover: t.has_cover;
+                                initial: t.initial;
+                                activated => { root.library_track_selected(index); }
+                                queue => { root.track_menu_action(t.id, "queue", -1); }
+                                menu => {
+                                    root.menu_track_id = t.id;
+                                    root.menu_queue_index = -1;
+                                    root.menu_track_source = "library";
                                 }
                             }
                         }
@@ -761,6 +862,8 @@ export component MainWindow inherits Window {
                                 album: t.album;
                                 duration: t.duration;
                                 cover: t.cover;
+                                has-cover: t.has_cover;
+                                initial: t.initial;
                                 activated => { root.recommended_track_selected(index); }
                                 queue => { root.track_menu_action(t.id, "queue", -1); }
                                 menu => {
@@ -786,6 +889,9 @@ export component MainWindow inherits Window {
                                 horizontal-stretch: 1;
                                 name: p.name;
                                 count: p.track_count;
+                                cover: p.cover;
+                                has-cover: p.has_cover;
+                                initial: p.initial;
                                 clicked => { root.playlist_selected(index); }
                             }
                         }
@@ -815,11 +921,31 @@ export component MainWindow inherits Window {
                                 font-weight: 800;
                             }
                             if root.search_query == "" : VerticalLayout {
-                                spacing: 12px;
+                                spacing: 10px;
+                                alignment: start;
                                 Text {
                                     text: "Find something new";
                                     color: #9daa9c;
                                     font-size: 13px;
+                                }
+                                if root.recent_search_list.length > 0 : VerticalLayout {
+                                    spacing: 6px;
+                                    Text {
+                                        text: "Recent searches";
+                                        color: #c3cdc1;
+                                        font-size: 11px;
+                                        font-weight: 700;
+                                    }
+                                    HorizontalLayout {
+                                        spacing: 8px;
+                                        for q[index] in root.recent_search_list : Chip {
+                                            text: q;
+                                            clicked => {
+                                                root.search_query = q;
+                                                root.search_changed(q);
+                                            }
+                                        }
+                                    }
                                 }
                                 HorizontalLayout {
                                     spacing: 12px;
@@ -862,6 +988,11 @@ export component MainWindow inherits Window {
                                     active: root.active_search_filter == "collections";
                                     clicked => { root.active_search_filter = "collections"; }
                                 }
+                                Chip {
+                                    text: "Podcasts";
+                                    active: root.active_search_filter == "podcasts";
+                                    clicked => { root.active_search_filter = "podcasts"; }
+                                }
                                 Rectangle { horizontal-stretch: 1; }
                                 Text {
                                     text: root.online_search_status;
@@ -889,12 +1020,13 @@ export component MainWindow inherits Window {
                             if root.search_query != "" && (root.active_search_filter == "all" || root.active_search_filter == "songs") : VerticalLayout {
                                 spacing: 2px;
                                 for t[index] in root.track_list : TrackRow {
-                                    visible: index < 8;
                                     title: t.title;
                                     artist: t.artist;
                                     album: t.album;
                                     duration: t.duration;
                                     cover: t.cover;
+                                has-cover: t.has_cover;
+                                initial: t.initial;
                                     activated => { root.track_selected(index); root.play_clicked(); }
                                     queue => { root.track_menu_action(t.id, "queue", -1); }
                                     menu => {
@@ -911,6 +1043,11 @@ export component MainWindow inherits Window {
                                 font-size: 18px;
                                 font-weight: 700;
                             }
+                            if root.search_query != "" && (root.active_search_filter == "all" || root.active_search_filter == "artists") && root.online_artist_list.length == 0 : Text {
+                                text: root.online_search_status == "Searching…" ? "Looking for artists…" : "No artists matched this search. Try a broader name or the All tab.";
+                                color: #8f9c8e;
+                                font-size: 11px;
+                            }
                             if root.search_query != "" && (root.active_search_filter == "all" || root.active_search_filter == "artists") : VerticalLayout {
                                 spacing: 2px;
                                 for a[index] in root.online_artist_list : Rectangle {
@@ -921,7 +1058,7 @@ export component MainWindow inherits Window {
                                         padding-left: 10px;
                                         padding-right: 10px;
                                         spacing: 12px;
-                                        Cover { size: 38px; round: true; source: a.cover; }
+                                        Cover { size: 38px; round: true; source: a.cover; has-cover: a.has_cover; fallback: a.initial; }
                                         VerticalLayout {
                                             horizontal-stretch: 1;
                                             spacing: 1px;
@@ -944,6 +1081,11 @@ export component MainWindow inherits Window {
                                 font-size: 18px;
                                 font-weight: 700;
                             }
+                            if root.search_query != "" && (root.active_search_filter == "all" || root.active_search_filter == "collections") && root.online_collection_list.length == 0 : Text {
+                                text: root.online_search_status == "Searching…" ? "Looking for albums and playlists…" : "No albums or playlists matched this search.";
+                                color: #8f9c8e;
+                                font-size: 11px;
+                            }
                             if root.search_query != "" && (root.active_search_filter == "all" || root.active_search_filter == "collections") : VerticalLayout {
                                 spacing: 2px;
                                 for c[index] in root.online_collection_list : Rectangle {
@@ -954,7 +1096,7 @@ export component MainWindow inherits Window {
                                         padding-left: 10px;
                                         padding-right: 10px;
                                         spacing: 12px;
-                                        Cover { size: 38px; placeholder: c.album == "Album" ? "▣" : "≡"; source: c.cover; }
+                                        Cover { size: 38px; placeholder: c.album == "Album" ? "▣" : "≡"; source: c.cover; has-cover: c.has_cover; fallback: c.initial; }
                                         VerticalLayout {
                                             horizontal-stretch: 1;
                                             spacing: 1px;
@@ -962,11 +1104,67 @@ export component MainWindow inherits Window {
                                             Text { text: c.title; color: #eef4ea; font-size: 13px; font-weight: 600; overflow: elide; }
                                             Text { text: c.artist; color: #9daa9c; font-size: 11px; overflow: elide; }
                                         }
+                                        Button { text: "Play"; clicked => { root.collection_play_clicked(index); } }
+                                        Button { text: "Open"; clicked => { root.collection_selected(index); } }
+                                    }
+                                }
+                            }
+
+                            if root.search_query != "" && (root.active_search_filter == "all" || root.active_search_filter == "podcasts") && root.podcast_list.length > 0 : Text {
+                                text: "Podcasts";
+                                color: #f2f6ec;
+                                font-size: 18px;
+                                font-weight: 700;
+                            }
+                            if root.search_query != "" && (root.active_search_filter == "all" || root.active_search_filter == "podcasts") : VerticalLayout {
+                                spacing: 2px;
+                                for p[index] in root.podcast_list : Rectangle {
+                                    height: 54px;
+                                    border-radius: 8px;
+                                    background: #171d17;
+                                    HorizontalLayout {
+                                        padding-left: 10px;
+                                        padding-right: 10px;
+                                        spacing: 12px;
+                                        Cover { size: 38px; placeholder: "◉"; source: p.cover; has-cover: p.has_cover; fallback: p.initial; }
+                                        VerticalLayout {
+                                            horizontal-stretch: 1;
+                                            spacing: 1px;
+                                            alignment: center;
+                                            Text { text: p.title; color: #eef4ea; font-size: 13px; font-weight: 600; overflow: elide; }
+                                            Text { text: p.artist; color: #9daa9c; font-size: 11px; overflow: elide; }
+                                        }
                                         Text { text: "Open"; color: #b4d66d; font-size: 11px; vertical-alignment: center; }
                                     }
                                     TouchArea {
                                         mouse-cursor: pointer;
-                                        clicked => { root.collection_selected(index); }
+                                        clicked => { root.podcast_selected(index); }
+                                    }
+                                }
+                            }
+
+                            if root.podcast_episode_list.length > 0 && (root.active_search_filter == "all" || root.active_search_filter == "podcasts") : Text {
+                                text: root.podcast_show_title + " · Episodes";
+                                color: #f2f6ec;
+                                font-size: 18px;
+                                font-weight: 700;
+                            }
+                            if root.podcast_episode_list.length > 0 && (root.active_search_filter == "all" || root.active_search_filter == "podcasts") : VerticalLayout {
+                                spacing: 2px;
+                                for t[index] in root.podcast_episode_list : TrackRow {
+                                    title: t.title;
+                                    artist: t.artist;
+                                    album: t.album;
+                                    duration: t.duration;
+                                    cover: t.cover;
+                                has-cover: t.has_cover;
+                                initial: t.initial;
+                                    activated => { root.podcast_episode_selected(index); }
+                                    queue => { root.track_menu_action(t.id, "queue", -1); }
+                                    menu => {
+                                        root.menu_track_id = t.id;
+                                        root.menu_queue_index = -1;
+                                        root.menu_track_source = "online";
                                     }
                                 }
                             }
@@ -978,6 +1176,11 @@ export component MainWindow inherits Window {
                                 font-weight: 700;
                                 visible: root.online_track_list.length > 0;
                             }
+                            if root.search_query != "" && (root.active_search_filter == "all" || root.active_search_filter == "songs") && root.online_track_list.length == 0 && root.track_list.length == 0 : Text {
+                                text: root.online_search_status == "Searching…" ? "Searching songs…" : "No songs matched this search. Try fewer words or an artist name.";
+                                color: #8f9c8e;
+                                font-size: 11px;
+                            }
                             if root.search_query != "" && (root.active_search_filter == "all" || root.active_search_filter == "songs") : VerticalLayout {
                                 spacing: 2px;
                                 for t[index] in root.online_track_list : TrackRow {
@@ -986,6 +1189,8 @@ export component MainWindow inherits Window {
                                     album: t.album;
                                     duration: t.duration;
                                     cover: t.cover;
+                                has-cover: t.has_cover;
+                                initial: t.initial;
                                     selected: index == root.selected_online_track_index;
                                     activated => { root.online_track_selected(index); root.play_clicked(); }
                                     queue => { root.track_menu_action(t.id, "queue", -1); }
@@ -996,7 +1201,7 @@ export component MainWindow inherits Window {
                                     }
                                 }
                             }
-                            if root.search_query != "" && root.online_track_list.length == 0 && root.online_artist_list.length == 0 && root.online_collection_list.length == 0 && root.track_list.length == 0 : Text {
+                            if root.search_query != "" && root.online_track_list.length == 0 && root.online_artist_list.length == 0 && root.online_collection_list.length == 0 && root.podcast_list.length == 0 && root.track_list.length == 0 : Text {
                                 text: "Nothing matched yet. Try an artist, a song title, or a broader keyword.";
                                 color: #9daa9c;
                                 font-size: 13px;
@@ -1012,7 +1217,9 @@ export component MainWindow inherits Window {
                                 Button { text: "Import folder"; primary: true; clicked => { root.scan_directory_clicked(); } }
                             }
                             Text {
-                                text: root.track_list.length == 1 ? "1 local track" : "\{root.track_list.length} local tracks";
+                                text: root.library_track_list.length > 0
+                                    ? "\{root.track_list.length} local · \{root.library_track_list.length} saved from services"
+                                    : (root.track_list.length == 1 ? "1 local track" : "\{root.track_list.length} local tracks");
                                 color: #9daa9c;
                                 font-size: 12px;
                             }
@@ -1036,6 +1243,8 @@ export component MainWindow inherits Window {
                                 album: t.album;
                                 duration: t.duration;
                                 cover: t.cover;
+                                has-cover: t.has_cover;
+                                initial: t.initial;
                                 selected: index == root.selected_track_index;
                                 playing: root.player_state_label == "Playing" && root.current_track_title == t.title;
                                 activated => { root.track_selected(index); root.play_clicked(); }
@@ -1046,18 +1255,41 @@ export component MainWindow inherits Window {
                                     root.menu_track_source = "local";
                                 }
                             }
+                            if root.library_track_list.length > 0 : Text {
+                                text: "Saved from your services";
+                                color: #f2f6ec;
+                                font-size: 18px;
+                                font-weight: 700;
+                                height: 30px;
+                            }
+                            for t[index] in root.library_track_list : TrackRow {
+                                title: t.title;
+                                artist: t.artist;
+                                album: t.album;
+                                duration: t.duration;
+                                cover: t.cover;
+                                has-cover: t.has_cover;
+                                initial: t.initial;
+                                playing: root.player_state_label == "Playing" && root.current_track_title == t.title;
+                                activated => { root.library_track_selected(index); }
+                                queue => { root.track_menu_action(t.id, "queue", -1); }
+                                menu => {
+                                    root.menu_track_id = t.id;
+                                    root.menu_queue_index = -1;
+                                    root.menu_track_source = "library";
+                                }
+                            }
                         }
 
                         // ── PLAYLIST DETAIL ──────────────────────────────────
                         if root.active_view == "playlist" : VerticalLayout {
                             spacing: 14px;
                             HorizontalLayout {
-                                Rectangle {
-                                    width: 146px;
-                                    height: 146px;
-                                    border-radius: 12px;
-                                    background: @linear-gradient(135deg, #48632f 0%, #1b2418 100%);
-                                    Text { text: "♫"; color: #d6efb2; font-size: 58px; horizontal-alignment: center; vertical-alignment: center; }
+                                Cover {
+                                    size: 146px;
+                                    source: root.playlist_detail_cover;
+                                    has-cover: root.has_playlist_detail_cover;
+                                    fallback: root.playlist_detail_initial;
                                 }
                                 VerticalLayout {
                                     horizontal-stretch: 1;
@@ -1081,6 +1313,8 @@ export component MainWindow inherits Window {
                                     HorizontalLayout {
                                         spacing: 8px;
                                         Button { text: "Play"; primary: true; enabled: root.playlist_track_list.length > 0; clicked => { root.load_playlist_clicked(); } }
+                                        Button { text: "Change cover"; clicked => { root.playlist_cover_clicked(); } }
+                                        if root.has_playlist_detail_cover : Button { text: "Reset cover"; clicked => { root.playlist_cover_reset_clicked(); } }
                                         Button { text: "Delete playlist"; clicked => { root.delete_playlist_clicked(); } }
                                     }
                                     HorizontalLayout {
@@ -1101,6 +1335,8 @@ export component MainWindow inherits Window {
                                 album: t.album;
                                 duration: t.duration;
                                 cover: t.cover;
+                                has-cover: t.has_cover;
+                                initial: t.initial;
                                 playing: root.player_state_label == "Playing" && root.current_track_title == t.title;
                                 activated => { root.playlist_track_selected(index); }
                                 queue => { root.track_menu_action(t.id, "queue", -1); }
@@ -1142,6 +1378,8 @@ export component MainWindow inherits Window {
                                 album: t.album;
                                 duration: t.duration;
                                 cover: t.cover;
+                                has-cover: t.has_cover;
+                                initial: t.initial;
                                 playing: root.player_state_label == "Playing" && root.current_track_title == t.title;
                                 activated => { root.online_track_selected(index); root.play_clicked(); }
                                 queue => { root.track_menu_action(t.id, "queue", -1); }
@@ -1276,6 +1514,7 @@ export component MainWindow inherits Window {
                                 spacing: 8px;
                                 Button { text: "Save & test"; primary: true; clicked => { root.save_discord_presence_clicked(); } }
                                 Button { text: "Turn off"; clicked => { root.reset_discord_presence_clicked(); } }
+                                Text { text: "Application ID: " + root.discord_developer_portal; color: #9daa9c; font-size: 11px; wrap: word-wrap; }
                             }
 
                             Rectangle { height: 1px; background: #283228; }
@@ -1374,36 +1613,57 @@ export component MainWindow inherits Window {
                     }
                     ListView {
                         vertical-stretch: 1;
-                        for t[index] in root.queue_list : Rectangle {
-                            height: 56px;
-                            border-radius: 7px;
-                            background: index == root.playing_queue_index ? #2b3a27 : (index == root.selected_queue_index ? #232d22 : transparent);
-                            TouchArea {
-                                mouse-cursor: pointer;
-                                clicked => { root.queue_selected(index); root.play_clicked(); }
+                        for t[index] in root.queue_list : VerticalLayout {
+                            spacing: 1px;
+                            // Section labels make the queue read like a player:
+                            // what is playing now, what comes next, and the
+                            // already-played rows above it stay dimmed.
+                            if index == root.playing_queue_index : Text {
+                                text: "NOW PLAYING";
+                                color: #b4d66d;
+                                font-size: 9px;
+                                font-weight: 700;
+                                height: 14px;
                             }
-                            HorizontalLayout {
-                                padding-left: 6px;
-                                padding-right: 2px;
-                                spacing: 8px;
-                                Cover { size: 36px; source: t.cover; }
-                                VerticalLayout {
-                                    horizontal-stretch: 1;
-                                    spacing: 1px;
-                                    alignment: center;
-                                    Text { text: t.title; color: #eef4ea; font-size: 11px; font-weight: 600; overflow: elide; }
-                                    Text { text: t.artist; color: #9daa9c; font-size: 9px; overflow: elide; }
+                            if index == root.playing_queue_index + 1 || (root.playing_queue_index < 0 && index == 0) : Text {
+                                text: "UP NEXT";
+                                color: #7f8c7f;
+                                font-size: 9px;
+                                font-weight: 700;
+                                height: 14px;
+                            }
+                            Rectangle {
+                                height: 56px;
+                                border-radius: 7px;
+                                background: index == root.playing_queue_index ? #2b3a27 : (index == root.selected_queue_index ? #232d22 : transparent);
+                                opacity: root.playing_queue_index >= 0 && index < root.playing_queue_index ? 0.55 : 1.0;
+                                TouchArea {
+                                    mouse-cursor: pointer;
+                                    clicked => { root.queue_selected(index); root.play_clicked(); }
                                 }
-                                Button {
-                                    text: "✕";
-                                    clicked => { root.track_menu_action(t.id, "remove", index); }
-                                }
-                                Button {
-                                    text: "⋮";
-                                    clicked => {
-                                        root.menu_track_id = t.id;
-                                        root.menu_queue_index = index;
-                                        root.menu_track_source = "queue";
+                                HorizontalLayout {
+                                    padding-left: 6px;
+                                    padding-right: 2px;
+                                    spacing: 8px;
+                                    Cover { size: 36px; source: t.cover; has-cover: t.has_cover; fallback: t.initial; }
+                                    VerticalLayout {
+                                        horizontal-stretch: 1;
+                                        spacing: 1px;
+                                        alignment: center;
+                                        Text { text: t.title; color: index == root.playing_queue_index ? #d9f0b6 : #eef4ea; font-size: 11px; font-weight: 600; overflow: elide; }
+                                        Text { text: t.artist; color: #9daa9c; font-size: 9px; overflow: elide; }
+                                    }
+                                    Button {
+                                        text: "✕";
+                                        clicked => { root.track_menu_action(t.id, "remove", index); }
+                                    }
+                                    Button {
+                                        text: "⋮";
+                                        clicked => {
+                                            root.menu_track_id = t.id;
+                                            root.menu_queue_index = index;
+                                            root.menu_track_source = "queue";
+                                        }
                                     }
                                 }
                             }
@@ -1434,7 +1694,8 @@ export component MainWindow inherits Window {
                 Cover {
                     size: 58px;
                     source: root.current_track_cover;
-                    placeholder: "♫";
+                    has-cover: root.has_current_cover;
+                    fallback: "♫";
                 }
                 VerticalLayout {
                     width: 210px;
@@ -1518,6 +1779,8 @@ export component MainWindow inherits Window {
                 if root.menu_track_source != "queue" : Button { text: "Play next"; clicked => { root.track_menu_action(root.menu_track_id, "next", -1); root.menu_track_id = ""; } }
                 if root.menu_track_source != "queue" : Button { text: "Add to queue"; clicked => { root.track_menu_action(root.menu_track_id, "queue", -1); root.menu_track_id = ""; } }
                 if root.menu_track_source == "queue" : Button { text: "Remove from queue"; clicked => { root.track_menu_action(root.menu_track_id, "remove", root.menu_queue_index); root.menu_track_id = ""; } }
+                if root.menu_track_source == "queue" : Button { text: "Move up in queue"; clicked => { root.track_menu_action(root.menu_track_id, "queue-up", root.menu_queue_index); root.menu_track_id = ""; } }
+                if root.menu_track_source == "queue" : Button { text: "Move down in queue"; clicked => { root.track_menu_action(root.menu_track_id, "queue-down", root.menu_queue_index); root.menu_track_id = ""; } }
                 Button { text: "Start song radio"; clicked => { root.track_menu_action(root.menu_track_id, "radio", -1); root.menu_track_id = ""; } }
                 Button { text: "Go to artist"; clicked => { root.track_menu_action(root.menu_track_id, "artist", -1); root.menu_track_id = ""; } }
                 Button { text: "Go to album"; clicked => { root.track_menu_action(root.menu_track_id, "album", -1); root.menu_track_id = ""; } }

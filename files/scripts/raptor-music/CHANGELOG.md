@@ -17,7 +17,14 @@ Nothing needs an API key for search, and MusicBrainz, Apple Music and
 Jamendo are no longer offered as playable catalogues — MusicBrainz was
 metadata-only and always sent you to its website, and the other two needed
 developer credentials the app cannot ship. Nothing hands playback off to a
-browser any more, and a result with no in-app audio says so instead.
+browser or another player. The last code paths that could — the old YouTube
+and Discord service links, Apple Music's web link and the browser OAuth
+fallback — are no longer exposed in the app. Spotify and YouTube Music sign
+in inside Raptor Music;
+YouTube, Spotify, SoundCloud and Audius audio decodes in the local player;
+Bandcamp now plays through the local player from its public track page, so
+no second player window opens for any provider. A result with no in-app
+audio says so instead.
 
 Connecting Spotify no longer asks for a developer app or opens a loopback
 redirect. It opens Spotify's real sign-in inside Raptor Music and imports
@@ -48,5 +55,27 @@ for the current track. Settings has a Live preview and Reset defaults for
 Discord Rich Presence, and rarely used buttons are quieter, with primary
 actions highlighted.
 
-No ads, no tracking, nothing about what you listen to leaves your machine.
+Playback is one tap and keeps going. Search results play when you tap the
+row, albums and playlists have a Play button that replaces the queue with the
+whole collection, and podcasts now have their own search section. Podcast
+shows come from the public iTunes directory, their episodes come from the
+show's own RSS feed, and the local player plays the episode audio in order.
+When a music queue reaches the end, Raptor Music fills it with a radio mix
+based on the last song instead of stopping, and it repeats only after the
+catalogue is exhausted. A first song or podcast episode now starts from a
+range stream instead of waiting for the whole file; if the host cannot provide
+a trustworthy stream, playback falls back to buffering the complete file. The
+next queue track downloads while the current one plays, and finished downloads
+stay in a small local cache, so skips and queue transitions start from disk
+instead of waiting on the network. Podcast episodes skip the look-ahead
+download because they are usually much larger than a song. Nothing here opens
+a browser, a podcast app or a second player window. Local files and completed
+downloads now seek to the requested position instead of restarting at the
+beginning. The stream, podcast feed and enclosure paths share one public-HTTPS
+guard that checks every redirect, podcast HLS enclosures are refused
+instead of being passed to the external downloader, and old playlist rows
+from removed catalogues are skipped when a collection replaces the queue.
+
+No ads, no tracking. Searches go to the providers you asked about; Raptor
+does not send listening history anywhere else.
 Searches go to the providers you asked about, and that's it.
