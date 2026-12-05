@@ -185,6 +185,12 @@ assert_contains files/scripts/raptor-music/crates/raptor-audio/Cargo.toml 'rodio
 echo "=== Checking Raptor Music provider authorization contracts ==="
 assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/provider_auth.rs "fetch_spotify_playlist_pages"
 assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/provider_auth.rs "fetch_youtube_playlist_pages"
+assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/provider_auth.rs "pub fn youtube_data_web_login"
+assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/provider_auth.rs "fn wait_for_oauth_callback"
+assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/provider_auth.rs "RAPTOR_GOOGLE_CLIENT_SECRET"
+assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs "on_connect_youtube_clicked"
+assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs "youtube_data_import_creates_playable_youtube_tracks"
+assert_contains files/scripts/raptor-music/crates/raptor-desktop/ui/main.slint "callback connect_youtube_clicked();"
 # The four catalogues that could not play in the app are gone, not hidden.
 # Their source kinds stay in the model so old library rows still load, and
 # the app refuses those rows at play time.
