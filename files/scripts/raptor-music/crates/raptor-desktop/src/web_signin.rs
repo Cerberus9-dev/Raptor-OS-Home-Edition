@@ -256,6 +256,7 @@ fn run_login_window(
         .with_url(url)
         .with_initialization_script(script)
         .with_navigation_handler(|url: String| allowed_navigation(&url))
+        .with_new_window_req_handler(|_| false)
         .with_ipc_handler(move |request| {
             // On Linux the request URL is the main-frame URL. When it is
             // available, only the provider's own page may hand us a session.
