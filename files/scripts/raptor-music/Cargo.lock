@@ -5190,6 +5190,8 @@ version = "0.2.17"
 dependencies = [
  "chrono",
  "serde",
+ "serde_json",
+ "url",
  "uuid",
 ]
 
@@ -5198,6 +5200,7 @@ name = "raptor-desktop"
 version = "0.2.17"
 dependencies = [
  "base64 0.22.1",
+ "encoding_rs",
  "keyring",
  "raptor-audio",
  "raptor-core",

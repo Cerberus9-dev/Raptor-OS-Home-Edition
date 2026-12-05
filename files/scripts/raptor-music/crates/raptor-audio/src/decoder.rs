@@ -2,10 +2,11 @@ use std::fs::File;
 use std::path::Path;
 use symphonia::core::codecs::DecoderOptions;
 use symphonia::core::errors::Error as SymphoniaError;
-use symphonia::core::formats::FormatOptions;
+use symphonia::core::formats::{FormatOptions, SeekMode, SeekTo};
 use symphonia::core::io::MediaSourceStream;
 use symphonia::core::meta::MetadataOptions;
 use symphonia::core::probe::Hint;
+use symphonia::core::units::Time;
 
 pub struct AudioMetadata {
     pub title: String,
@@ -79,8 +80,36 @@ impl AudioDecoder {
     pub fn new(path: &Path) -> Result<Self, String> {
         let file = File::open(path).map_err(|e| format!("Failed to open file: {}", e))?;
         let mss = MediaSourceStream::new(Box::new(file), Default::default());
+        let extension = path.extension().and_then(|e| e.to_str());
+        Self::from_stream(mss, extension)
+    }
+
+    /// Open a remote file through an HTTP range stream. The decoder probes
+    /// only the beginning of the media, so playback can start while the rest
+    /// of the song or podcast episode is still arriving. The caller owns the
+    /// fallback policy if this or a later read fails.
+    pub fn new_http_stream(
+        url: &str,
+        extension: &str,
+        allowed_hosts: &[&str],
+    ) -> Result<Self, String> {
+        const MAX_PROGRESSIVE_BYTES: u64 = 256 * 1024 * 1024;
+        let source = crate::stream::HttpMediaSource::new(
+            url,
+            MAX_PROGRESSIVE_BYTES,
+            allowed_hosts,
+        )?;
+        let mss = MediaSourceStream::new(Box::new(source), Default::default());
+        let extension = extension
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric())
+            .then_some(extension);
+        Self::from_stream(mss, extension)
+    }
+
+    fn from_stream(mss: MediaSourceStream, extension: Option<&str>) -> Result<Self, String> {
         let mut hint = Hint::new();
-        if let Some(ext) = path.extension().and_then(|e| e.to_str()) {
+        if let Some(ext) = extension {
             hint.with_extension(ext);
         }
 
@@ -114,6 +143,37 @@ impl AudioDecoder {
             channels,
             duration_secs,
         })
+    }
+
+    /// Seek the demuxer to the nearest packet before `seconds`. Used for a
+    /// progressive stream, where decoding from byte zero to a deep podcast
+    /// offset would otherwise re-download most of the episode. Returns the
+    /// actual position so the caller can skip the small residual accurately.
+    pub fn seek_to_secs(&mut self, seconds: f64) -> Result<f64, String> {
+        if !seconds.is_finite() || seconds < 0.0 {
+            return Err("The seek position is invalid".into());
+        }
+        let time_base = self
+            .format_reader
+            .tracks()
+            .iter()
+            .find(|track| track.id == self.track_id)
+            .and_then(|track| track.codec_params.time_base)
+            .ok_or_else(|| "This audio has no seek index".to_string())?;
+        let whole = seconds.floor() as u64;
+        let seeked = self
+            .format_reader
+            .seek(
+                SeekMode::Accurate,
+                SeekTo::Time {
+                    time: Time::new(whole, seconds - whole as f64),
+                    track_id: Some(self.track_id),
+                },
+            )
+            .map_err(|error| format!("Could not seek this audio stream: {error}"))?;
+        self.decoder.reset();
+        let actual = time_base.calc_time(seeked.actual_ts);
+        Ok(actual.seconds as f64 + actual.frac)
     }
 
     pub fn sample_rate(&self) -> u32 {
@@ -176,4 +236,46 @@ impl AudioDecoder {
 
 fn syms_codecs_null() -> symphonia::core::codecs::CodecType {
     symphonia::core::codecs::CODEC_TYPE_NULL
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::Write;
+
+    fn write_test_wav(path: &Path, seconds: u32) -> std::io::Result<()> {
+        let sample_rate = 8_000u32;
+        let samples = sample_rate * seconds;
+        let data_len = samples * 2;
+        let mut file = File::create(path)?;
+        file.write_all(b"RIFF")?;
+        file.write_all(&(36 + data_len).to_le_bytes())?;
+        file.write_all(b"WAVEfmt ")?;
+        file.write_all(&16u32.to_le_bytes())?;
+        file.write_all(&1u16.to_le_bytes())?;
+        file.write_all(&1u16.to_le_bytes())?;
+        file.write_all(&sample_rate.to_le_bytes())?;
+        file.write_all(&(sample_rate * 2).to_le_bytes())?;
+        file.write_all(&2u16.to_le_bytes())?;
+        file.write_all(&16u16.to_le_bytes())?;
+        file.write_all(b"data")?;
+        file.write_all(&data_len.to_le_bytes())?;
+        for index in 0..samples {
+            let sample = ((index % 100) as i16 - 50) * 200;
+            file.write_all(&sample.to_le_bytes())?;
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn local_file_seek_moves_to_the_requested_position() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("seek-test.wav");
+        write_test_wav(&path, 2).unwrap();
+        let mut decoder = AudioDecoder::new(&path).unwrap();
+        let actual = decoder.seek_to_secs(1.25).unwrap();
+        assert!((actual - 1.25).abs() < 0.1, "seek landed at {actual}");
+        let packet = decoder.next_packet_samples().unwrap();
+        assert!(packet.is_some(), "decoder produced no samples after seeking");
+    }
 }
