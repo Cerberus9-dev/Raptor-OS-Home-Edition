@@ -16,6 +16,21 @@ Here's what I changed since v3.0.0. I'll fold this into the next release notes w
 - The Xfce image now starts with Xfce's compositor off, ships `xfce4-taskmanager` and `xfce4-screenshooter`, and the app picker gained Papers, draw.io, Simple Scan and Ignition. The ISO installer still uses the Fedora 44 netinst environment; the installed system is Fedora 45.
 - The image pipeline is faster to iterate on. Raptor Music and Raptor Shroudly now build in parallel jobs instead of one after the other, unchanged builds come from content-addressed caches (the Shroudly cache is saved only after a complete, verified build), a new push to the same PR or branch cancels the superseded run, and the redundant validation/lint pass inside the image build is gone because the quality gate already runs it. Recipe-only changes no longer rebuild the bundled apps.
 
+### Wi-Fi, Bluetooth and audio
+- Wi-Fi reconnects on its own more often. When the device-level reconnect does not bring the link back, the watchdog now activates the saved profile whose network is actually in range — the same thing you would do by hand — instead of only asking NetworkManager for "a network". A profile you turned off is still never selected.
+- Wi-Fi comes back after a resume even though the pre-suspend check can no longer see the link. The hook runs late enough that NetworkManager has usually already dropped Wi-Fi for sleep — and if it does not run at all, it leaves no record — so every resume looked like "Wi-Fi was not in use" and the watchdog left the radio alone on purpose, which is the one case where it should have acted. A link the watchdog saw in the last fifteen minutes now counts as in use, and a resume with no record at all only activates a saved network that is actually in range. Within that fifteen-minute window this also reconnects a network you disconnected by hand; switching Wi-Fi off at the radio is still respected.
+- A Wi-Fi link that stays weak gets 802.11 power saving switched off automatically. Power save parks the radio between beacons, which on some adapters looks like a connected link that behaves weakly — low throughput, high latency, drops — while other devices on the same network are fine. It is left alone (and worth the battery) until a link has been under −72 dBm for three minutes in a row, and it is restored after five minutes above −65 dBm. This is runtime-only: the image still does not force a global power-save setting, and the Cortex switch is unchanged.
+- Bluetooth duplicate entries are cleaned up. A cancelled or retried pairing can leave an empty second record for a device that is already paired, so the desktop lists the headset twice. The cleanup only removes a record that holds no key material at all, shares its name with a properly paired record on the same adapter, and has not been written for ten minutes; the connected device and every record with keys are left alone.
+- The friendly adapter name is re-applied every minute, not only at boot and after resume. A controller that appears late — or comes back from a driver reload — was left showing its kernel name (`hci0`) until the next reboot. The recovery also stops reloading `btusb` on a healthy controller: its health check looked for `Powered: yes` at the start of the line, but bluetoothctl indents it with a tab, so every resume decided Bluetooth was dead, ran all three recovery steps and reset the adapter — which is what put the kernel name back.
+- A controller that is slow to come back after a resume is no longer declared dead after three seconds. Each recovery step now waits for the controller before escalating, and if it still does not appear after a driver reload, the USB device it sits on is re-enumerated — the software equivalent of unplugging a dongle — before the recovery reports failure.
+- Bluetooth headsets stop sounding like a phone call while music plays. WirePlumber is already told never to switch a headset to the HSP/HFP profile on its own; this adds the way back. When media is playing and nothing holds the microphone, a card stuck on the phone profile is moved to A2DP. If anything holds the mic — a call, a game, a browser tab, even paused or muted, because it would record next — the profile is left exactly as chosen.
+- When moving the card is not enough, the headset is reconnected once. If the card falls back to the phone profile after the move, or its A2DP transport has failed outright (the sink sits in an error state), the device is disconnected and connected again — the same thing you do by hand to make it sound right — at most once every ten minutes and never while something holds the microphone. A reconnect that fails is reported as such instead of being counted as a repair.
+- Bluetooth codecs are now offered in quality order: LDAC, then AAC, then SBC-XQ, then plain SBC. Codec selection happens when the card is created, and the old settings only reached it through a per-card rule, so a headset that supports a better codec could still negotiate plain SBC. Hardware volume and mSBC stay on for the mic side.
+
+### Raptor Update Manager
+- The Update Manager now finds the same update `rpm-ostree upgrade` does. On container images rpm-ostree's check-only command can answer "no update" while an ordinary upgrade resolves the newer published image, which is why the terminal offered an update that the window said did not exist. When the check comes back empty, the app compares the booted image digest with the digest the published tag resolves to and offers the update when they differ; if the registry cannot be reached it keeps the check's own answer instead of guessing. A slow local status read no longer aborts the check either.
+- There's a What's New button now. When an update is waiting it shows the pending system version and commit, the package changes from `rpm-ostree db diff`, and which Flatpak apps have newer builds, without downloading or installing anything until you confirm. When a system update stages, the root helper records the exact package diff; after the reboot a one-time popup shows what changed, the same summary lands in Update History, and the button reopens the last update's details whenever you want them.
+
 ### Raptor Music
 - Songs actually play when you click them. YouTube results now go through the built-in player instead of a separate embedded window, queue rows play on the first click, and a search result stays playable even if saving it to the local library fails.
 - The song menu is a centered popup now, so it always fits on screen and no longer pushes the queue around. It has Play now, Play next, Add to queue, Start song radio, Find artist, Find album, Save to library and a Save to playlist list. Queue rows add Remove from queue.
@@ -33,10 +48,13 @@ Here's what I changed since v3.0.0. I'll fold this into the next release notes w
 - The maximized window no longer leaves a narrow column: the main view follows the scroll viewport, so shelves and lists use the full width. Album and artist result rows load the provider's own artwork instead of a placeholder, with covers fetched in parallel under a short budget so a slow CDN cannot hold up the result list.
 - Settings has an Autoplay next track switch, a Reset action and clearer descriptions, and Imported profiles can disconnect Spotify or YouTube Music again. When nothing follows a track, the player says Track finished or Queue finished instead of looking like it is still playing.
 
+- Raptor Music now seeks local files and completed downloads to the requested position instead of restarting them at the beginning. Audio and podcast URLs, including redirects, share a public-HTTPS guard that refuses loopback, private and IPv6-mapped addresses. Podcast HLS enclosures are refused instead of being passed to the external downloader. Old playlist rows from removed catalogues are dropped before the queue is replaced, and podcast feeds decode their declared charset.
+
 ### Raptor Wallpaper
 - Smart frame now scales the whole artwork up to the screen instead of capping it at its original size. A 16:9 painting on a 16:9 screen fills it exactly; square or portrait art fills one edge and keeps the rest of its shape on a soft copy of the same artwork, so the dark letterbox is gone. The lock screen gets the same prepared image and the matching fill mode. Opening the app rebuilds each of the desktop and lock screen once when that target still uses an image Raptor applied and its saved source is known, and leaves either one alone if it was changed elsewhere; a lock screen set by an older version without a saved source may need one Apply to Lock Screen.
 
 ### Raptor Shroudly
+- The game-port catch-all is installed only in Games and apps mode and at a controlled position in the mangle table, so an existing ACCEPT rule cannot bypass it and Advanced mode's UDP rules stay exactly as they were. The description no longer implies native TCP is proxied when only the UDP engine is active.
 - Games and apps mode on Linux now starts the UDP-only packet engine even when no Flatpak game is installed, so native Roblox and other direct-UDP clients get game-UDP decoys without Advanced mode. If the engine or its admin prompt is unavailable, the mode turns itself off and reports that instead of claiming success.
 - On Raptor OS's GNOME and KDE desktops, Shroudly now reads the manual proxy or PAC this network set before it takes the system proxy over, and passes that address to the ordinary engine as its upstream. Games and apps mode goes through that engine too, so a school or company network that allows nothing out directly has a way through for browsers and for apps that honour the app proxy (Sober/Flatpak Roblox included). A PAC is reduced to its first HTTP or SOCKS proxy for every site; an HTTPS-only proxy in it is reported as unusable rather than sent as plain HTTP. Advanced mode's raw packet path cannot hand HTTPS connections to an upstream proxy (that would need a TCP stack of its own), so on a proxy-only network Games and apps is still the path for apps that ignore the system proxy; Shroudly no longer offers Advanced mode there for such a program. Game UDP is the exception and does go through that proxy now, as the next entry says. A proxy that demands interactive sign-in or authentication the system does not store still cannot be used; Shroudly says so in the log rather than claiming it works. The network's proxy is read when protection starts, so after joining a different network, stop and start protection once.
 - Advanced mode on a network that already had a proxy now says so in the window: its HTTPS connections go straight out in that mode, so Games and apps is the mode that carries Roblox's web traffic through the proxy, and the notice has a button to switch. Settings has a game-UDP check beside it that asks the proxy for a SOCKS5 UDP association and sends one DNS-sized test datagram through it, then says whether game UDP can ride that proxy at all: yes, no with the reason (a plain HTTP proxy, one that refuses the association), not confirmed when the proxy accepted it but nothing came back, or could not check with the proxy to start. While the packet engine runs, its own live relay answers instead, so no second association is opened: a refusal is No, an association that ended is a retry, and an accepted association is only a Yes once its counters show game datagrams went through and replies came back. On Windows, where the packet engine has no UDP relay of its own, the check runs the one-off test even while Advanced mode is on. This is the same relay path the engine already uses; the check only reports it.
@@ -49,9 +67,7 @@ Here's what I changed since v3.0.0. I'll fold this into the next release notes w
 
 ## [v3.0.0] - 2026-11-12
 
-Raptor OS v3.0.0 updates the desktop apps, gaming and Windows compatibility, hardware recovery, performance defaults, first-run setup, and image build.
-
-Major update to the V3 line — the Raptor apps got a full fix round, plus other major updates like the Shroudly UDP engine and faster Bluetooth resume.
+v3.0.0 is the release where the Raptor apps got a full fix round. Music search works again, Wallpaper and Update Manager open, Cortex shows your fans, the crash popup is off, and Raptor Shroudly's Games and apps mode handles game UDP. Bluetooth reconnects faster after you open the lid, and the image picked up the first-run setup and the new Xfce edition.
 
 ### Highlights
 - Music search works now — no accounts or API keys, Spotify, YouTube, SoundCloud, Audius, and Bandcamp in one search.
@@ -69,29 +85,28 @@ Major update to the V3 line — the Raptor apps got a full fix round, plus other
 - The three boost buttons finally do the same thing. Quick Optimize, One-Click Boost, and Pre-Game Boost all run the one-tap boost now, and the old duplicate Quick Optimize handler that nothing called is gone. The manual memory switches are gone too: Cortex picks a safe pressure-aware policy itself (bounded reclaim, zram recompress, and OOM protection for the desktop) for both 1-tap and the scheduled cleanup, while the service list on the Games page is what 1-tap pauses — change it once and every boost picks it up. There's a collapsed "What 1-tap does" section on the Optimize page spelling out the saved defaults, and an off-by-default switch to clear the shader cache as part of a boost. After a boost, the result reads like a short report: mode, GPU profile, how many services were paused, memory freed, and CPU/GPU temperatures and fans before and after, with a note that everything restores when the game exits.
 
 ### GameMode desktop behavior
-- Added GameMode hooks that suppress notification popups and reduce KDE animation duration while a game session is active, then restore your previous settings when the session ends.
+- GameMode quiets the desktop while a game runs. Notification popups are suppressed and KDE's animation duration is cut, and both go back to your own settings when the session ends.
 
 ### Raptor Update Manager
-- Changed system update detection to use rpm-ostree's cached local status instead of resolving and downloading an OCI image on every manual check.
-- Run system and user Flatpak update checks concurrently with bounded timeouts.
+- Update detection reads rpm-ostree's cached local status instead of resolving and downloading an OCI image on every manual check.
+- System and user Flatpak checks run at the same time, each with a timeout, so one slow remote can't hold up the other.
 - The app opens again. A missing variable was crashing it before the window ever appeared, and that's fixed.
 - Update checks are honest now. If the background timer never ran and there's no saved state, the app checks for itself instead of reporting everything's up to date on empty data — and if a check fails, it says so rather than pretending nothing's new.
 - The confirmation before updating is back, and a staged update waits 30 seconds with a working Cancel button instead of rebooting on the spot. A failed reboot leaves a Retry button instead of a dead end, and the button turns into Reboot Now after you cancel a countdown.
 - Flatpak results are reported per scope now, so a broken system update can't hide behind a successful user one, and the confirmation dialog says what it's actually about — app-only updates don't mention a reboot that isn't coming.
 - Nothing in the app tells you to run a terminal command anymore. Errors come with a retry in the app.
 - A third-party repo that 404s no longer blocks every update. rpm-ostree aborts the whole transaction when one enabled repo cannot serve its metadata — Cloudflare WARP's `pkg.cloudflareclient.com` returning 404 was the common case. The Update Manager now recognises that failure, disables only the broken vendor repo (Fedora and RPM Fusion are protected), and retries the check. Repos that fail for a possibly transient reason are left alone.
-- Raptor Music now seeks local files and completed downloads to the requested position instead of restarting them at the beginning. Audio and podcast URLs, including redirects, share a public-HTTPS guard that refuses loopback, private and IPv6-mapped addresses. Podcast HLS enclosures are refused instead of being passed to the external downloader. Old playlist rows from removed catalogues are dropped before the queue is replaced, and podcast feeds decode their declared charset.
 
 ### Raptor Music provider integration
 - The Discover search bar is actually on screen now. The Settings and imported-profiles panels were hidden with `visible: false`, which in Slint still reserves layout space, so the tall Settings panel pushed the search box and every result below the window. Those panels are now real `if` branches that leave the layout when another view is active, so search and results sit directly under the page title.
-- Removed the Apple Music and Jamendo discovery preferences. Those catalogues are no longer playable, so old rows are refused instead of contacting a provider.
-- Bandcamp search uses the public autocomplete endpoint used by Bandcamp's website. The endpoint is undocumented and may change; playback resolves the public track page and plays it through the local audio engine.
+- Apple Music and Jamendo discovery preferences are back, off by default and independent in Settings. A catalogue you leave off is skipped instead of being contacted on every search.
+- Bandcamp track search goes through the public autocomplete endpoint Bandcamp's own site uses. It's undocumented and can change without notice, and playback stays in the official embedded player rather than pulling protected media URLs.
 - YouTube search and playback are keyless now, through yt-dlp — no API key to set up. Audio comes straight from the video through yt-dlp, and ffmpeg handles the remuxing.
 - Search checks every source at once now — Spotify, YouTube, SoundCloud, Audius, and Bandcamp — and mixes the results together, so tiny artists, mid-size indie acts, and the big names all show up side by side. The same song from two places collapses into one row, and a track that only exists on one source is never dropped. When a source fails, the app says which one failed instead of pretending nothing exists.
 - No ads, no tracking. Searches, artwork and stream metadata go to the providers you search; Raptor does not send listening history to a server of its own.
 - Spotify works without a developer app now. Search uses the same public session the web player hands out to logged-out visitors, and signing in uses the web player's own public client, so your library and playlists sync without registering anything. Tokens stay in the OS credential store.
-- Changed Rodio's HTTPS response handling from a full-track RAM vector to 64 KiB disk-backed copying into an unnamed temporary file. This bounds RAM use; the current player also starts from an HTTP range stream when the host supports one.
-- Added schema migration 4 and normalized `UnifiedTrack` persistence. Online discovery state and queue playback resolution now use the normalized model; a compatibility conversion remains at the CPAL engine boundary.
+- Rodio no longer holds a whole track in RAM. The HTTPS response is copied into an unnamed temporary file in 64 KiB chunks and decoded from there, which bounds memory use but still downloads the file before decoding.
+- Schema migration 4 stores `UnifiedTrack` records properly. Online discovery state and queue playback resolve through that model now, with one small compatibility conversion left at the CPAL engine boundary.
 - Provider adapters, normalized persistence, and migration all have regression checks now, so a bad change gets caught before it ships.
 
 ### Raptor Wallpaper
@@ -146,29 +161,29 @@ Major update to the V3 line — the Raptor apps got a full fix round, plus other
 
 ### Raptor Music
 
-- Added Audius search for tracks, artists, albums, and playlists. Independent sort combines relevance-ranked and recent results.
-- Added Apple Music catalog search and short official previews when a MusicKit developer token is configured. Preview URLs and redirects are validated, downloads are size-limited, and temporary files are cleaned up.
-- Added Spotify export and supported Raptor profile imports. You can review data before importing and keep playlists, saved tracks, followed artists, and listening history in separate saved profiles. Importing metadata does not create local audio files.
-- Improved playlist merging, artist pages, search for short queries, queue controls, direct track selection, and the three-dot add-to-queue/playlist menu.
-- Added optional Discord Rich Presence with a user-supplied application ID and custom details. Sharing is off by default; playback title and artist can be inserted into the activity text.
+- Audius search covers tracks, artists, albums and playlists, with a sort that mixes relevance-ranked and recent results.
+- Apple Music catalogue search and short official previews work when a MusicKit developer token is set. Preview URLs and redirects are validated, downloads are size-limited, and temporary files are cleaned up afterwards.
+- Spotify export and Raptor profile imports both work now. You can review the data before importing and keep playlists, saved tracks, followed artists and listening history in separate saved profiles. Importing metadata never creates local audio files.
+- Playlist merging, artist pages, short-query search, queue controls, direct track selection and the three-dot add-to-queue menu all got a pass.
+- Discord Rich Presence is optional, with your own application ID and custom details. Sharing is off by default, and the playback title and artist can be dropped into the activity text.
 - Expanded Discord IPC discovery for native and common Flatpak socket locations, with an optional explicit socket path. Raptor Music now answers RPC PING frames during both handshakes and activity acknowledgements, and skips stale socket candidates instead of abandoning discovery.
 - Kept local files and online provider results separate. MusicBrainz supplies release metadata, not audio; Spotify and Google account connections support metadata import; TIDAL remains an external handoff. These integrations do not provide full subscription streaming from those services.
 
 ### Desktop and system
 
-- Added the optional Raptor Flight Deck panel layout for KDE Plasma 6.
+- There's an optional Raptor Flight Deck panel layout for KDE Plasma 6.
 - Packaged the custom Raptor Shroudly application with its own launcher, desktop entry, and icon. Its current dashboard detects supported local apps; network routing and traffic steering are not implemented.
-- Added the one-time Raptor OS welcome dialog ahead of the browser, chat-client, and optional-app setup.
+- A one-time Raptor OS welcome dialog comes up before the browser, chat-client and optional-app setup.
 - Kept ordinary Windows applications on standard Wine and added the optional UMU/Proton launch path for games. Added launch logs, MSI handling, and Protontricks application registration.
 - Consolidated suspend/resume recovery for touchpad, Wi-Fi, Bluetooth, and mute LEDs. Recovery respects devices and radios you intentionally disabled.
-- Removed global Steam network overrides and vendor-specific GameMode GPU power overrides. Steam and graphics drivers retain their own defaults unless you apply a specific workaround.
-- Added and refined Cortex GPU/fan telemetry, power-profile integration, bounded memory reclaim, and low-memory application settings.
+- Global Steam network overrides and vendor-specific GameMode GPU power overrides are gone. Steam and the graphics drivers keep their own defaults unless you apply a specific workaround.
+- Cortex gained GPU and fan telemetry, power-profile integration, bounded memory reclaim and low-memory application settings, and they've had a few passes since.
 - Expanded validation and image-build checks for the Raptor applications, service configuration, embedded scripts, and published image contents.
 
 ### Player interface
 - Replaced fixed Slint window dimensions with preferred initial dimensions and minimum size constraints, allowing KDE/X11 window managers to resize and maximize the player normally.
 - Reworked the player interface with graphite-and-sage styling, separate browse/library/queue views, global search, and a persistent playback dock.
-- Made the Local Library and Audius result lists expand with the window. Local searches stay on-device; online searches query Audius.
+- The Local Library and Audius result lists expand with the window now. Local searches stay on the device; online searches go to Audius.
 
 ### Low-memory application tuning
 - **Firefox:** reduce the default content-process ceiling from four to two (web-isolated from two to one), halve in-memory page/media cache defaults, seed a usable default profile on first launch, and apply preferences to both native and Flatpak profile locations. Existing user-set values are preserved rather than overwritten. This trades some parallel page isolation/throughput for lower baseline RAM on low-memory systems.
@@ -177,71 +192,71 @@ Major update to the V3 line — the Raptor apps got a full fix round, plus other
 - **Raptor Proton:** derive the default prefix from its selected GAMEID and reclaim an idle Proton wineserver through UMU's selected Proton environment (`umu-run wineboot -k`) only when no other process using that exact prefix remains. This avoids invoking an unrelated host Wine server and preserves concurrent Windows apps sharing a prefix. Fix the generated helper's process-ID expansion so it can correctly exclude its own launcher when checking for active apps.
 
 ### Cortex telemetry
-- Fixed GPU summary detection by importing the regex module used by Linux DRM device discovery, restoring adapter model, utilization, clock, and exposed memory reporting.
+- GPU summary detection works again. It was missing the regex module that Linux DRM device discovery uses, so adapter model, utilisation, clock and exposed memory reporting all came back empty.
 - Expanded read-only fan telemetry to report standard hwmon RPM sensors, NVIDIA driver fan percentages, and PWM-only sensors with an explicit duty-cycle label instead of misrepresenting them as RPM.
-- Added tests for AMD-style DRM and hwmon RPM/PWM data. If hardware exposes no fan sensor, Cortex reports the reading as unavailable.
+- AMD-style DRM and hwmon RPM/PWM data have tests now. If the hardware exposes no fan sensor, Cortex says the reading is unavailable.
 
 ### Online search and playback
-- Added debounced online track discovery through Audius alongside the existing local-library search; local queries still work offline and local files remain on-device.
+- Online discovery through Audius is debounced and sits next to the existing local-library search. Local queries still work offline, and local files stay on the device.
 - Filtered online results to public, available, streamable tracks, preserve stable provider IDs in the library, and allow selected online results to enter the normal playback queue.
-- Added bounded download-to-cache playback for Audius MP3 streams, with a 256 MiB safety limit, short request timeouts, and automatic temporary-file cleanup. Buffers are written to the per-user cache rather than the typical RAM-backed runtime directory.
-- Added tests for streamability filtering, malformed responses, and stable remote track IDs. Audius availability varies by artist and track; it is not a complete licensed streaming catalog.
+- Audius MP3 streams play through a bounded download-to-cache path: 256 MiB limit, short request timeouts, and temporary files cleaned up afterwards. Buffers go to the per-user cache instead of the usual RAM-backed runtime directory.
+- Streamability filtering, malformed responses and stable remote track IDs have tests. Audius availability varies by artist and track, and it isn't a complete licensed catalogue.
 
 ### Boot-time hardware detection and service cleanup
-- Removed blanket USB autosuspend disable rules for HID, Bluetooth and USB audio devices; controller permissions remain, but idle power behavior stays with the kernel unless a device-specific issue requires a workaround.
+- The blanket USB autosuspend disable rules for HID, Bluetooth and USB audio are gone. Controller permissions stay, but idle power behaviour is the kernel's business unless a specific device needs a workaround.
 
-- Removed global Steam HTTP/2, multi-connection, write-buffer, and shader-cache overrides. These undocumented per-client settings can regress downloads or cache behavior on some systems; Steam now retains its own defaults, with troubleshooting guidance kept in the README.
+- Steam's HTTP/2, multi-connection, write-buffer and shader-cache settings are no longer forced globally. Those undocumented per-client knobs regress downloads and cache behaviour on some systems, so Steam keeps its own defaults and the troubleshooting notes live in the README.
 - Moved Wi-Fi power-save handling from a forced global override to an opt-in Raptor Cortex setting. NetworkManager defaults and scan-MAC randomization are preserved for battery life and privacy; if your adapter has reconnect or latency problems, you can disable 802.11 power saving from the GUI.
-- Added a bounded privileged helper that atomically updates the NetworkManager override, reloads configuration, restores the previous file on reload failure, and tells you to reconnect for the active connection to adopt the change.
+- A bounded privileged helper makes the NetworkManager override change: it updates the file atomically, reloads configuration, puts the previous file back if the reload fails, and tells you to reconnect so the active connection picks it up.
 
-- Added build checks that extract and compile the embedded Python entry points, including Raptor Cortex.
-- Added a regression check that prevents the image from depending on `systemd-udev-settle.service`.
+- The build extracts and compiles the embedded Python entry points now, Raptor Cortex included.
+- A regression check keeps the image from depending on `systemd-udev-settle.service` again.
 
 - GPU detection now performs one bounded PCI display-device probe instead of repeatedly invoking `lspci`; the optional verbose AMD iGPU probe is also bounded.
 - NVIDIA power queries and changes have time limits and safely tolerate an unavailable or unresponsive driver utility instead of holding the boot-critical service indefinitely.
 - Corrected hybrid-GPU classification so an Intel iGPU does not automatically cause a separate AMD adapter to be classified as an AMD iGPU.
-- Removed the redundant Raptor power-profile readiness check from the enabled boot services. Power Profiles Daemon itself remains enabled and owns the selected profile; the extra unit only queried it.
+- The extra Raptor power-profile readiness unit is out of the enabled boot services. Power Profiles Daemon stays enabled and owns the selected profile; that unit only asked it questions.
 - Kept the optional service-health checker installed but removed it from the default boot path. It only re-checked services already ordered by systemd and offered no user-facing recovery.
-- Removed the redundant global `sysctl --system` reload from GPU detection; systemd-sysctl already loads the static Raptor sysctl file during normal boot.
+- GPU detection no longer runs a global `sysctl --system` reload, because systemd-sysctl already loads the static Raptor sysctl file at boot.
 
 ### Image build and app-payload verification fixes
 
 - Corrected post-build verification to use BlueBuild's actual version-suffixed image tags. The previous verifier attempted a change tag without the version suffix and `latest`, while the build published version-suffixed change tags and branch-version tags, causing a false-negative after a successful image build.
 - Raptor Music and Shroudly installers now fall back to the source-files bind mount when the temporary staging destination is not visible to a later script module. This addresses a real build log where both installers skipped despite the image build having built and staged their payloads.
-- Added regression assertions for tag derivation and both payload fallback paths.
+- Tag derivation and both payload fallback paths have regression assertions.
 
 ### GPU compatibility and resource safety
 
-- Removed forced AMD Vulkan ICD selection and forced Intel Mesa driver overrides so Mesa/Vulkan can select the supported driver for each device and hybrid-GPU configuration.
-- Removed forced VKD3D feature levels and DXR feature flags. Unsupported capabilities must not be advertised to games by a global environment override.
+- Forced AMD Vulkan ICD selection and forced Intel Mesa overrides are gone, so Mesa and Vulkan pick the supported driver for each device and hybrid setup.
+- Forced VKD3D feature levels and DXR flags are gone too. A global environment override should never advertise capabilities the hardware doesn't have.
 - Limited Proton NVAPI enablement to NVIDIA hardware rather than applying it to AMD and Intel systems.
-- Removed experimental RADV performance flags and NVIDIA threaded-optimization overrides from global profiles; removed the setting that disabled NVIDIA shader-cache cleanup to avoid unbounded cache growth.
-- Added build assertions to prevent these cross-vendor overrides from returning unnoticed.
+- The experimental RADV performance flags, the NVIDIA threaded-optimisation overrides and the setting that stopped NVIDIA cleaning its shader cache are all out of the global profiles.
+- Build assertions stop those cross-vendor overrides from creeping back in.
 
 ### Steam behavior and gaming troubleshooting
 
-- Added evidence-based Steam troubleshooting guidance for sluggish Big Picture/web views, shader pre-caching, and download rates constrained by CPU decompression or storage writes.
+- The README has Steam troubleshooting that points at evidence: sluggish Big Picture and web views, shader pre-caching, and download rates held back by CPU decompression or storage writes.
 - Kept Steam's network compatibility flags out of universal defaults: HTTP/2 workarounds are reported for some affected Linux configurations, but Valve marked the original broad issue as solved. Per-machine diagnosis is safer than imposing undocumented client behavior on every installation.
 - Documented the Bazzite-reported GPU-accelerated web-view toggle as a reversible troubleshooting option, including its reported NVIDIA menu-rendering caveat.
 
 ### Recovery and lock-screen controls
 
-- Added a guarded **Roll Back System** action to Raptor Update Manager. It appears only when rpm-ostree reports a valid current deployment and a previous deployment, confirms before acting, verifies the deployment list again in the privileged helper, and stages `rpm-ostree rollback` without forcing an immediate reboot.
-- Added explicit recovery messaging that distinguishes an OSTree system rollback from Flatpak updates and user-home configuration; the rollback does not promise to restore those independent data stores.
+- Raptor Update Manager has a guarded **Roll Back System** action. It only shows up when rpm-ostree reports a valid current deployment and a previous one, asks first, checks the deployment list again in the privileged helper, and stages `rpm-ostree rollback` without forcing an immediate reboot.
+- The recovery message is explicit about what a rollback covers: the OSTree system, not Flatpak updates or your home configuration. It doesn't promise to restore those.
 - Raptor Wallpaper can now apply the selected image to the KDE Plasma lock screen independently of the desktop background. It selects the supported `org.kde.image` wallpaper plugin and writes both the image and preview entries through `kwriteconfig6`, with bounded subprocess calls and visible error reporting.
 - Expanded the build checks to syntax-check the update manager, parse its embedded Python, and verify the rollback and lock-screen integration points.
 
 ### Continuous quality gate
 
-- Added a lightweight quality check that runs on every push and proposed change, independent of path filters. It lints every pipeline file with actionlint, runs the repository's application/integration validator, and syntax-checks every tracked shell script.
+- A lightweight quality check runs on every push and proposed change, whatever the path filters say: actionlint on every pipeline file, the repository's application and integration validator, and a syntax check on every tracked shell script.
 - The full image build remains responsible for image-build and published-image verification; the new checks give faster feedback for documentation-only, build-file-only, and application-only commits too.
 
 ### Desktop theme and wallpapers
 
 - Refined the Raptor HUD palette from bright electric blue toward flight-deck navy, graphite, instrument cyan, caution amber, and operational green.
-- Updated the GTK3/GTK4 theme with Adwaita cards, navigation sidebars, toolbars, status pages, and semantic status colors. First-party GTK apps use these styles when they load the Raptor theme.
-- Updated theme metadata and first-login service descriptions to use the Raptor flight-deck theme.
-- Added a fifth bundled **Raptor Flight Deck** wallpaper: a dark aerospace grid, navigation/radar markings, and a clean top-down aircraft outline, available in Raptor Wallpaper without changing your selected background automatically.
+- The GTK3/GTK4 theme picked up Adwaita cards, navigation sidebars, toolbars, status pages and semantic status colours. First-party GTK apps get these when they load the Raptor theme.
+- Theme metadata and the first-login service descriptions use the Raptor flight-deck naming now.
+- There's a fifth bundled **Raptor Flight Deck** wallpaper: a dark aerospace grid with navigation and radar markings and a clean top-down aircraft outline. It sits in Raptor Wallpaper without changing your current background.
 
 ### Hybrid-GPU telemetry
 
@@ -251,7 +266,7 @@ Major update to the V3 line — the Raptor apps got a full fix round, plus other
 
 ### First-login welcome and application tour
 
-- Added a one-time **Welcome to Raptor OS Home** dialog before the existing browser, chat, and optional-app choices. It lists the Raptor apps and can be dismissed without blocking setup.
+- A one-time **Welcome to Raptor OS Home** dialog comes before the browser, chat and optional-app choices. It lists the Raptor apps and can be dismissed without blocking setup.
 - The completion stamp is stored per user under the XDG data directory, so the welcome screen does not repeat after dismissal. If the dialog dependency is unavailable, setup continues rather than trapping you.
 
 ### Raptor Tasks and Wallpaper updates
@@ -259,7 +274,7 @@ Major update to the V3 line — the Raptor apps got a full fix round, plus other
 - Raptor Tasks now has live text search, an Open/Completed status filter, category filtering, a compact open/completed/total summary, active-first alphabetical ordering, and separate messages for an empty task list and a filter with no matches.
 - Recolored the Tasks and Wallpaper application icons to match the aviation-inspired flight-deck navy and instrument-cyan palette.
 - Raptor Wallpaper now includes a larger selected-image preview, the selected filename, live gallery search, and a no-results message.
-- Fixed both apps' JSON writers to append a real newline rather than a literal backslash-n sequence, so files saved by the apps remain valid JSON on the next launch.
+- Both apps' JSON writers append a real newline instead of a literal backslash-n, so the files they save stay valid JSON on the next launch.
 - Restored the `apply_wallpaper` function docstring to its proper position before executable statements.
 - Task editing now stays open when a save fails, letting you correct the problem and retry instead of losing the draft.
 - Wallpaper file selection now rejects unsupported or inaccessible paths, avoids duplicate gallery cards, and captures the chosen image/fit mode before applying so a later click cannot change the in-flight operation.
@@ -275,29 +290,29 @@ Major update to the V3 line — the Raptor apps got a full fix round, plus other
 
 ### Raptor Tasks fixes
 
-- Fixed the Ctrl+N shortcut by registering it through a GTK ShortcutController rather than calling a nonexistent window shortcut helper.
-- Added a native empty-state panel so a new task list explains how to get started instead of presenting a blank window.
+- Ctrl+N works again. It's registered through a GTK ShortcutController now instead of a window shortcut helper that doesn't exist.
+- A new task list explains how to get started on an empty-state panel instead of showing a blank window.
 - Task storage now writes to a temporary file, flushes it to disk, and atomically replaces the previous JSON file. Failed writes leave the previous file intact and surface a toast instead of silently losing changes.
 - Damaged or invalid task data is preserved under a separate `.corrupt` backup name instead of being silently interpreted as an empty list and overwritten on the next save.
 - Editing uses a working copy so an unsuccessful save does not mutate the existing in-memory task.
-- Added build-time extraction and Python AST validation for the embedded Tasks application, plus checks for its shortcut controller, atomic persistence, corruption preservation, and empty state.
+- The build extracts and AST-validates the embedded Tasks application, and checks its shortcut controller, atomic persistence, corruption preservation and empty state.
 
 ### App picker and KDE Connect
 
-- Made the optional-app catalogue reusable after first boot: the first-run service still respects its one-time completion stamp, while the new **Raptor App Picker** application-menu entry opens the catalogue on demand without changing that stamp.
-- Added in-dialog type-to-search and increased the picker window size so the existing large catalogue is easier to browse on common laptop displays.
-- Added KDE Connect as an optional Flatpak for Android-to-desktop notifications, file sharing, clipboard integration, and device controls. It remains opt-in and adds no default background service.
-- Updated the README to describe the real post-first-boot installation path rather than implying every catalogue item is available through Discover.
+- The optional-app catalogue is reusable after first boot. The first-run service still respects its completion stamp, and the new **Raptor App Picker** entry in the app menu opens the catalogue without touching it.
+- The picker has type-to-search and a bigger window, which makes that long catalogue easier to browse on a laptop screen.
+- KDE Connect is an optional Flatpak now, for Android notifications, file sharing, clipboard sync and device controls. It stays opt-in and adds no background service by default.
+- The README describes the real post-first-boot path instead of implying every catalogue item comes through Discover.
 
 ### Dolphin and archive fixes
 - Corrected the archive-hardening installer so its logging/comment block is valid shell rather than embedding literal `\\n` text in the command; the repository validator now runs `bash -n` against this installer.
 
-- Made Ark, 7-Zip and Info-ZIP unzip explicit image dependencies instead of relying on incidental base-image packages.
+- Ark, 7-Zip and Info-ZIP `unzip` are explicit image dependencies now instead of whatever the base image happened to carry.
 - Routed additional ZIP MIME aliases to Ark, including archives opened from outside Dolphin, avoiding the reported Bazzite behavior where an externally opened ZIP is sent back to Dolphin as a folder.
 - Expanded Ark defaults to common bzip2/gzip/xz/zstd, cpio, ISO, CAB, RPM/DEB, Java archive, and comic-book archive MIME types so supported formats open in the archive manager instead of being misrouted to Dolphin.
 - Restored common Dolphin archive actions through Raptor-owned KIO service menus: Extract Here, Extract To, and Create Archive call Ark's documented batch/add interfaces directly. The slow upstream per-selection plugins stay disabled; drag-and-drop extraction remains unavailable.
 - Kept the existing conservative Dolphin safeguards: archive content metadata extraction and the slow archive context-menu plugins remain disabled to avoid known selection/context-menu hangs. This intentionally trades those context-menu entries for responsiveness; archive opening remains through Ark.
-- Added image-build checks for Ark and unzip.
+- The image build checks for Ark and unzip.
 
 ### Raptor Cortex layout
 
@@ -317,18 +332,18 @@ Major update to the V3 line — the Raptor apps got a full fix round, plus other
 
 ### Wi-Fi connection reliability
 
-- Fixed a watchdog logic error that treated NetworkManager's connecting/configuring states as healthy forever, allowing stalled Wi-Fi activation to evade recovery indefinitely.
-- Added a per-adapter stalled-activation counter, a three-minute grace period, and a serialized recovery lock so timer and resume recovery cannot fight each other.
+- The watchdog counted NetworkManager's connecting and configuring states as healthy forever, so a stalled Wi-Fi activation could dodge recovery indefinitely. That logic error is fixed.
+- Each adapter has a stalled-activation counter and a three-minute grace period now, with a serialised recovery lock so timer and resume recovery can't fight each other.
 - Bounded NetworkManager CLI operations to prevent a stuck D-Bus request from holding the recovery helper open indefinitely.
 - Bounded radio-state, saved-profile, scan, and autoconnect queries individually; saved-network inspection is capped to eight profiles, and explicit driver reload commands have time limits so recovery cannot wait forever on one helper call.
-- Removed automatic Wi-Fi driver reload from background/watch/resume recovery. Recovery now stops after a bounded radio reset and reports the failure; driver reload remains available only through explicit force recovery.
+- Background, watchdog and resume recovery no longer reload the Wi-Fi driver. They stop after one bounded radio reset and report the failure; a driver reload is only for explicit force recovery.
 - Preserved saved connection profiles and credentials; the watchdog does not delete networks or alter their security settings.
 
 ### Wine and Proton reliability
 
 - Kept the normal Wine installer independent of UMU availability: Wine and its KDE integration can still be installed even if the optional Proton launcher is unavailable. The Proton action now checks for UMU only when you invoke it.
 - Corrected the Proton launcher's MSI handling. UMU accepts an executable as its launch target; passing `wine msiexec` as though UMU were a general Wine command wrapper was incorrect. MSI installers now produce a clear instruction to use standard Wine (`wine msiexec /i installer.msi`), while Proton remains available for executable game launches.
-- Added build assertions to prevent the optional UMU dependency from blocking the normal Wine installer and to guard against reintroducing the invalid MSI invocation.
+- Build assertions keep the optional UMU dependency from blocking the normal Wine installer, and keep the invalid MSI invocation from coming back.
 
 ### Build reliability and persistent app integration
 
@@ -340,7 +355,7 @@ Major update to the V3 line — the Raptor apps got a full fix round, plus other
 
 ### Choice, compatibility, and distribution improvements
 
-- Added a QEMU/KVM minimum-spec VM test script and guide. Its default profile provisions 4 GiB RAM, an Intel Core i3-6100-class Skylake CPU profile (2 cores / 4 threads), UEFI, and a sparse 64 GiB disk for repeatable installer and desktop smoke testing. Clock speed, cache, integrated graphics, and physical-system performance are documented limitations of CPU virtualization.
+- There's a QEMU/KVM minimum-spec VM script and guide. It provisions 4 GiB RAM, a Skylake i3-6100-class CPU profile (2 cores, 4 threads), UEFI and a sparse 64 GiB disk, so installer and desktop smoke tests are repeatable. Clock speed, cache, integrated graphics and real-system performance are documented limits of CPU virtualisation.
 
 - Expanded the first-boot chat-client chooser beyond official Discord and Vesktop to include Equibop (Equicord) and GoofCord. All are optional downloads; none is silently preinstalled, and skipping remains supported.
 - Documented Meowcord accurately as a separate self-hosted, federated Discord-like service in very early alpha, not a desktop client that can be installed from the first-boot Flatpak chooser.
@@ -360,8 +375,8 @@ Major update to the V3 line — the Raptor apps got a full fix round, plus other
 - PipeWire and WirePlumber restart limits now use valid systemd `[Unit]` directives. Audio RT memory locking is capped at 16 MiB, normal scheduling priority matches PipeWire's request, while USB audio retains quality 10 to preserve fidelity.
 - Firefox's low-memory profile defaults now also seed Flatpak Firefox profiles. Brave's optimized launcher scales raster-worker count to installed RAM without reducing Chromium's site-isolation process model. Generated browser and gaming helper scripts are syntax-checked during image construction.
 - ModemManager remains available for WWAN-equipped laptops; Firefox uses the active system DNS resolver instead of forcing Cloudflare DoH, preserving network-provided DNS behavior.
-- Updated Manager now streams every privileged and user-scoped helper through a queue-backed reader with hard deadlines and process-group cleanup. Silent or stalled helpers can no longer block the GUI indefinitely. Flatpak update checks and updates cover system and user installations separately; system refs update as root, user refs update as the logged-in account. Wi-Fi power-save state is restored after system updates.
-- Updated Manager build-time checks now parse its generated Python GUI and polkit XML and syntax-check all generated shell helpers.
+- Update Manager runs every privileged and user-scoped helper through a queue-backed reader with hard deadlines and process-group cleanup, so a silent helper can't freeze the window. Flatpak checks and updates handle system and user installs separately: system refs as root, user refs as you. Wi-Fi power-save state is restored after a system update.
+- Update Manager's build-time checks parse its generated Python GUI and polkit XML, and syntax-check every generated shell helper.
 - The ISO build no longer depends on the archived `build-container-installer` project. It verifies the signed Raptor image with the repository's Cosign public key, pins the verified digest, verifies the official Fedora 44 Kinoite ISO, and remasters it with `mkksiso`; disk selection remains interactive.
 - Game Mode now includes the KDE crash reporter in its reversible optional-process pause list; it is resumed when the game session ends.
 - README hardware requirements now state the Bazzite quad-core ~2 GHz / 8 GB baseline, Vulkan 1.3 capability, clearer AMD/Intel/NVIDIA driver-generation caveats, and the fact that 4 GB is still an unvalidated optimization target rather than a supported minimum.

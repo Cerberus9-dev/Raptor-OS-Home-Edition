@@ -2,53 +2,51 @@
 
 **Current version:** v3.0.0
 
-Raptor OS is a Bazzite-based Linux distribution I maintain, with KDE Plasma on an atomic image. It includes the tools I want on a desktop: updates, hardware controls, local music, and task management.
-
+Raptor OS is a Bazzite-based Linux distribution I maintain. It's an atomic image with KDE Plasma, plus the tools I actually want on a desktop: updates, hardware controls, local music, and tasks.
 
 > **Before installing:** Back up important files. Test Raptor OS in a virtual machine or on a separate drive first. Allow at least 50 GB for a dual-boot installation. The installer currently expects one disk; multi-disk layouts and custom mount points are not supported by Anaconda's bootc install path yet. The OCI image build and fresh-install ISO build are separate; use only an ISO and checksum published on the official release page.
 
-## Project goals
+## What I'm going for
 
-- **Desktop-first setup:** updates, app installation, hardware settings, and recovery should be accessible through graphical tools.
-- **Keep the base reliable:** use the atomic update model and retain a rollback path. Avoid system-wide tweaks that trade stability for small benchmark gains.
-- **Windows app support:** use Wine for ordinary Windows programs and the optional Proton/UMU path for games. Compatibility depends on the application.
-- **Hardware support:** test Wi-Fi, Bluetooth, graphics, audio, controllers, sleep and resume on real hardware before describing a fix as complete.
-- **Measured performance changes:** make changes only when there is a clear benefit, and avoid disabling services that other desktop or gaming features need.
-- **Optional software:** you pick your own browsers, chat clients, and other apps instead of installing a large default bundle.
-- **Document limitations:** distinguish tested hardware and features from work that is still being developed.
+- **Desktop first.** Updates, installing apps, hardware settings and recovery should all have a graphical path. You shouldn't need a terminal for the basics.
+- **Keep the base reliable.** Atomic updates, a rollback path, and no system-wide hacks that buy a benchmark point and cost stability.
+- **Windows apps.** Wine for normal programs, optional Proton/UMU for games. Whether a specific app works depends on the app.
+- **Test on real hardware.** I call Wi-Fi, Bluetooth, graphics, audio, controllers, sleep and resume fixed after using them on a machine, not after reading the code.
+- **Measured changes only.** Performance settings move when there's a reason, and I don't switch off services that other desktop or gaming features need.
+- **You pick your apps.** You choose your browser, chat client and everything else. Nothing gets a big default bundle.
+- **Say what's tested.** Tested hardware and unfinished work are labelled as such.
 
-This README covers Home Edition. Security Edition has a separate repository, toolset, and configuration.
+This README covers Home Edition. Security Edition has its own repository and configuration.
 
-### Application architecture & language policy
+### How the apps are built
 
-Raptor OS is an atomic image. Applications are baked into the image at build time rather than installed through a normal package manager at runtime.
+The image is atomic, so apps are baked in at build time instead of being installed at runtime.
 
-**Language ownership:**
+What gets written in what:
 
-- **OS image construction & system glue** → Bash + BlueBuild / rpm-ostree
-- **Simple desktop utilities** → Python (GTK4 / libadwaita)
+- **OS image and system glue** → Bash with BlueBuild / rpm-ostree
+- **Small desktop utilities** → Python (GTK4 / libadwaita)
 - **Core or performance-sensitive apps** → Rust
-- **Third-party engines we package** → Keep upstream, wrap cleanly, credit properly
+- **Third-party engines** → leave upstream alone, wrap it, credit it
 
-**Naming conventions:**
+Naming:
 
 - User-facing name: `Raptor <Name>`
 - Binary: `raptor-<name>`
 - Desktop file: `raptor-<name>.desktop`
 - Install script: `files/scripts/<name>/install.sh`
 
-#### Raptor Shroudly specifically
+#### Shroudly
 
-- **Raptor Shroudly is a ported version of upstream Shroudly**, ported and updated for compatibility by Me. The **upstream Shroudly Electron application** is the functional core (engine + UI), sourced from the pinned submodule and credited; Raptor keeps upstream intact and applies its own changes (the footer credit, the Advanced-engine build, and game-UDP handling) as a patch at build time. Its packaged Electron payload is included in the image and verified by the build.
-- The **Rust/Slint dashboard** (`files/scripts/shroudly-raptor/crates/shroudly-raptor`) is the future native Raptor layer. It does not yet perform network routing; it is intentionally separate from the upstream project.
+Raptor Shroudly is a **ported version of upstream Shroudly**, **ported and updated for compatibility by Cerberus**. The upstream Electron app by umutxyp / Codeshare Technology Ltd is the engine and the UI, and it stays as it is: it comes from the pinned submodule and it's credited. My changes (the footer credit, the Advanced engine build, game UDP handling) are a patch applied at build time. The packaged Electron payload ships in the image and the build verifies it.
 
-This separation is deliberate, not accidental duplication.
+The Rust/Slint dashboard in `files/scripts/shroudly-raptor/crates/shroudly-raptor` is where the native Raptor layer is heading. It doesn't route any traffic yet, and it's a separate thing from upstream.
 
-### Recovery
+### Rolling back
 
-Raptor Update Manager can stage a rollback to the previous OSTree deployment when one is available. It does not roll back Flatpak versions, personal files, or every setting in the home directory.
+Raptor Update Manager can roll back to the previous OSTree deployment when one exists. It won't roll back Flatpaks, your files, or everything in your home directory.
 
-### Raptor desktop apps
+### The apps
 
 Raptor Tasks stores tasks locally with search and filters. Raptor Wallpaper provides a searchable gallery and can set the desktop or lock-screen image. Raptor Music uses a wrapper-first design: Raptor provides the unified interface, library, queue, metadata model and playback controls, while provider adapters connect Spotify, YouTube, SoundCloud, Bandcamp, and Audius. The UI stays independent of provider APIs and audio-engine details. Local files remain a first-class source. Jamendo, Apple Music, MusicBrainz and TIDAL are not playable catalogues: old playlist rows that still name them are refused in the app instead of opening a provider page. They are not requirements for the core app. Provider linking or metadata access does not grant full-track playback rights, so Raptor Music only plays audio it is authorized to stream and never opens a provider player. The normalized `UnifiedTrack`, `AudioSource` and `AudioBackend` layers keep those differences behind the app's provider and playback boundaries.
 
@@ -56,27 +54,25 @@ Raptor Tasks stores tasks locally with search and filters. Raptor Wallpaper prov
 
 ## Gaming and power defaults
 
-When a game requests GameMode, Raptor OS suppresses notification popups and reduces KDE animation duration. The GameMode end hook restores the previous notification state and animation setting. These desktop changes do not alter network settings.
+When a game asks for GameMode, Raptor turns off notification popups and shortens KDE's animations. The end hook puts both back. None of it touches networking.
 
 ## Raptor Update Manager
 
-System updates use rpm-ostree's local status and cached update information rather than resolving an image on every manual check, with a fast live check when the cache has nothing to say. System and user Flatpak update checks run concurrently with bounded timeouts. Choose **Update & Reboot** to start a system update; a confirmation comes first, then a 30-second countdown with a working Cancel button, and the machine restarts after the new deployment is staged. Flatpak-only updates do not require a reboot.
+Updates read rpm-ostree's local status and cached update information instead of resolving an image on every check, with a live check when the cache has nothing useful. Flatpak checks for the system and for you run at the same time, with timeouts. **Update & Reboot** asks first, counts down 30 seconds with a Cancel button that works, then restarts once the new deployment is staged. Flatpak-only updates don't need a reboot.
 
-
-
-Raptor leaves Steam's network and shader-cache settings at their defaults and does not force vendor-specific GPU power states through GameMode. Controller access rules remain available. USB autosuspend follows kernel defaults except for device-specific recovery settings.
+Raptor leaves Steam's network and shader cache settings at their defaults and doesn't force GPU power states through GameMode. Controller access rules are still there. USB autosuspend follows the kernel defaults, apart from the per-device recovery settings.
 
 ## Wi-Fi power management
 
-NetworkManager keeps its normal Wi-Fi power-saving and scan-MAC privacy defaults. Raptor Cortex → Settings → Wi-Fi Compatibility provides an opt-in **Disable Wi-Fi power saving** switch for adapters that exhibit reconnect failures or latency spikes with 802.11 power saving. The workaround is not enabled globally because it can reduce laptop battery life. Reconnect to Wi-Fi after changing the setting.
+NetworkManager keeps its normal Wi-Fi power-saving and scan-MAC defaults. Cortex → Settings → Wi-Fi Compatibility has an opt-in **Disable Wi-Fi power saving** switch for adapters that keep dropping connections or spike in latency with 802.11 power saving on. It's off by default because it costs battery life. Reconnect to Wi-Fi after changing it.
 
 ## Steam performance and troubleshooting
 
-GameMode is available when a game requests it natively or is launched with `gamemoderun %command%`. Raptor does not enable GameMode's global GPU performance-level overrides: upstream labels these at-your-own-risk changes, and forcing them across mixed AMD/NVIDIA hardware is not a safe universal default. The system power profile and graphics driver retain control.
+GameMode runs when a game asks for it, or when you launch with `gamemoderun %command%`. Raptor doesn't turn on GameMode's global GPU performance overrides: upstream marks those as at-your-own-risk, and forcing them across mixed AMD and NVIDIA hardware isn't a safe default. The power profile and the graphics driver stay in charge.
 
-- Leave Steam's shader pre-caching at its own default unless troubleshooting a specific issue; disabling it can increase first-run shader compilation stutter.
-- If Steam's store/library interface or Big Picture is sluggish while games run normally, try **Steam → Settings → Interface → Enable GPU accelerated rendering in web views**, then restart Steam. Some NVIDIA setups may show menu-rendering artifacts; turn the option back off if they appear.
-- Downloads can be limited by CPU decompression, verification, or storage write speed as well as network bandwidth. Check CPU and disk activity before changing network settings.
+- Leave Steam's shader pre-caching alone unless you're chasing a specific problem. Turning it off makes the first run of a game stutter more.
+- If the Steam store or Big Picture feels sluggish while games run fine, try **Steam → Settings → Interface → Enable GPU accelerated rendering in web views**, then restart Steam. Some NVIDIA setups draw menu artifacts with it on; turn it back off if that happens.
+- Downloads can be limited by CPU decompression, verification or disk writes, not just bandwidth. Check CPU and disk activity before touching network settings.
 
 ## System Requirements
 
@@ -122,21 +118,23 @@ Raptor OS (Xfce) uses Xfce on X11 instead of Plasma on Wayland. It ships Thunar,
 
 Raptor is x86-64 only, so ARM Chromebooks are unsupported. Bazzite's gaming baseline is a quad-core 2 GHz CPU and 8 GB RAM, which puts many entry-level Chromebook processors and 4 GB devices below the supported line. The Xfce image is the one aimed at those machines, but 4 GB remains an optimization target under development, not a supported minimum. Compatible x86-64 Chromebooks still need UEFI, a supported Wi-Fi device and Vulkan 1.3 graphics. Support is model-specific and not guaranteed, and Vulkan support alone does not mean games will run well.
 
-Hardware baseline follows [Bazzite's published gaming requirements](https://docs.bazzite.gg/Gaming/Hardware_compatibility_for_gaming/) and [GPU support notes](https://docs.bazzite.gg/General/FAQ/). GPU examples are API-floor examples, not game-performance guarantees: see Intel's [Vulkan support matrix](https://www.intel.com/content/www/us/en/support/articles/000005524/graphics.html), AMD's [Vulkan 1.3 compatibility notes](https://www.amd.com/en/resources/support-articles/release-notes/RN-RAD-WIN-22-1-2-VULKAN-1-3.html), the [Mesa RADV hardware/API matrix](https://docs.mesa3d.org/drivers/radv.html), and NVIDIA's [Vulkan driver support](https://developer.nvidia.com/vulkan-driver).
+The Xfce image starts with its compositor off and ships `xfce4-taskmanager` and `xfce4-screenshooter`; the Bluetooth headset fix also applies there.
+
+Hardware baseline follows [Bazzite's published gaming requirements](https://docs.bazzite.gg/Gaming/Hardware_compatibility_for_gaming/) and [GPU support notes](https://docs.bazzite.gg/General/FAQ/). The GPU examples are API floors, not promises about frame rates: see Intel's [Vulkan support matrix](https://www.intel.com/content/www/us/en/support/articles/000005524/graphics.html), AMD's [Vulkan 1.3 compatibility notes](https://www.amd.com/en/resources/support-articles/release-notes/RN-RAD-WIN-22-1-2-VULKAN-1-3.html), the [Mesa RADV hardware/API matrix](https://docs.mesa3d.org/drivers/radv.html), and NVIDIA's [Vulkan driver support](https://developer.nvidia.com/vulkan-driver).
 
 ---
 
 ## Desktop customization
 
-Raptor OS includes an optional **Raptor Flight Deck** panel preset for KDE Plasma 6. Right-click the desktop, choose **Add Panel**, then select **Raptor Flight Deck**. It creates a compact bottom panel with the standard KDE launcher, workspace switcher, running applications, system tray and clock. It does not replace or remove an existing panel; remove the old panel manually after checking the new layout.
+Raptor OS includes an optional **Raptor Flight Deck** panel preset for KDE Plasma 6. Right-click the desktop, choose **Add Panel**, then select **Raptor Flight Deck**. It builds a compact bottom panel with the launcher, workspace switcher, running apps, system tray and clock. It doesn't replace or remove your current panel, so remove the old one yourself once you're happy with the new layout.
 
-Raptor Wallpaper also supports setting the desktop and lock-screen image independently.
+Raptor Wallpaper can set the desktop and lock-screen image separately.
 
 ## Installation
 
 **Official downloads:** [Raptor OS on Internet Archive](https://archive.org/details/raptor-os_202605). Use an ISO only when the release page lists it with its matching SHA-256 checksum. The image and ISO builds are separate; build artifacts are not stable release downloads. The installer leaves disk selection and partitioning interactive on one disk and does not automatically erase a drive.
 
-After downloading the ISO, flash it to a USB drive:
+After downloading the ISO, flash it to a USB drive with one of these:
 
 - **[Rufus](https://rufus.ie/en/)** — select **DD image mode** + **GPT** partition scheme
 - **[Ventoy](https://www.ventoy.net)** — copy ISO to Ventoy USB, boot and select it
@@ -160,11 +158,11 @@ systemctl reboot
 
 ## First Boot
 
-A one-time **Welcome to Raptor OS Home** dialog appears before the browser, chat-client, and optional-app choices:
+A one-time **Welcome to Raptor OS Home** dialog comes before the browser, chat-client and optional-app choices:
 
-1. **Browser choice** — no browser ships in the image; Raptor keeps the default *minimal*. Choose Firefox, Brave, Zen Browser, Floorp, Waterfox, Chromium, Chrome, or Edge (each a one-time Flathub download, Firefox pre-selected). Shows a network check, download progress bar, and retry prompt on failure. "Skip — No Browser" installs nothing and forces no default.
-2. **Chat client choice** — choose official Discord, Vesktop (Vencord), Equibop (Equicord), or GoofCord. None is pre-installed. "Skip — Install Neither" is always available.
-3. **App picker** — around 140 optional entries across 17 categories, covering communication, productivity, privacy, creative work, media, gaming, emulation, education, development, accessibility, and system utilities. Nothing is pre-selected. Reopen **Raptor App Picker** from the application menu to install more software later. "Skip — Install Nothing" is always available.
+1. **Browser choice** — no browser ships in the image; Raptor keeps the default *minimal*. Choose Firefox, Brave, Zen Browser, Floorp, Waterfox, Chromium, Chrome, or Edge (each a one-time Flathub download, Firefox pre-selected). There's a network check, a progress bar, and a retry prompt if it fails. "Skip — No Browser" installs nothing and forces no default.
+2. **Chat client choice** — official Discord, Vesktop (Vencord), Equibop (Equicord), or GoofCord. None is pre-installed. "Skip — Install Neither" is always there.
+3. **App picker** — around 140 optional entries across 17 categories: communication, productivity, privacy, creative work, media, gaming, emulation, education, development, accessibility and system utilities. Nothing is pre-selected. Reopen **Raptor App Picker** from the menu to install more later. "Skip — Install Nothing" is always there.
 
 ---
 
@@ -209,34 +207,34 @@ A one-time **Welcome to Raptor OS Home** dialog appears before the browser, chat
 
 ## Raptor Cortex
 
-Cortex is organized into Overview, Graphics, Games, Optimize, and Settings tabs. The Graphics tab groups live GPU temperature, model/load/clock/VRAM telemetry, and GPU performance profiles in one place, while the Overview tab carries the read-only fan sensors next to the CPU temperature. Unsupported readings are omitted rather than fabricated; fan controls remain with firmware and supported kernel interfaces. Memory compression uses ZRAM with conservative sizing.
+Cortex has five tabs: Overview, Graphics, Games, Optimize and Settings. Graphics holds live GPU temperature, model, load, clock and VRAM next to the performance profiles; Overview keeps the read-only fan sensors beside the CPU temperature. If the driver doesn't expose a reading, it's left out rather than made up. Fan control stays with the firmware. Memory compression is ZRAM, sized conservatively.
 
-**Performance and memory manager**
+**Power and memory**
 
-GTK4/Adwaita app with Power Saving / Balanced / Performance modes. **power-profiles-daemon is the sole owner of CPU governor, boost, EPP, frequency and firmware power policy**, keeping KDE Powerdevil's battery slider functional. Cortex applies separate device-level tuning (such as PCIe/NVMe where supported) and reports failures instead of silently claiming success.
+It's a GTK4/Adwaita app with Power Saving, Balanced and Performance modes. **power-profiles-daemon owns the CPU side** — governor, boost, EPP, frequency and firmware power policy — which is what keeps KDE's battery slider working. Cortex only does device-level tuning of its own, like PCIe or NVMe where the hardware supports it, and says so when something fails instead of pretending it worked.
 
-- **Live stats** — RAM, swap, ZRAM, CPU boost, CPU temperature (colour-coded), CPU frequency, memory/swap state, and time since the last optimization run. GPU temperature, adapter model/load/clock/VRAM live in the Graphics tab when the driver exposes them, and the read-only fan row sits on Overview next to the CPU temperature
-- **Optimize Memory Now** — performs bounded, pressure-aware reclaim; it does not indiscriminately flush useful file/game caches
-- **Quick Actions** — One-Click Boost (Performance profile, supported GPU profile, optional indexer pause and pressure-aware memory reclaim), Restore Desktop, Clear Shader Cache
-- **Persistent Settings** — apply saved mode on every boot, auto-switch to Performance for games launched from the Game Library, auto-restore the previous mode when they exit
-- **Scheduled Cleanup** — optional, disabled-by-default pressure-aware memory reclaim on a configurable timer (5–120 min)
-- **Game Mode** — pauses optional file indexers, thumbnail work, and KDE crash reporting while a game is active; audio, networking, Bluetooth, package management, storage maintenance, and user applications remain available. Suspended work is restored when Game Mode ends
+- **Live stats.** RAM, swap, ZRAM, CPU boost, temperature (colour-coded), frequency, memory and swap state, and how long since the last optimisation.
+- **Optimize Memory Now.** Bounded reclaim that reacts to pressure. It doesn't throw away useful file or game cache.
+- **Quick Actions.** One-Click Boost (Performance profile, the supported GPU profile, optional indexer pause, pressure-aware reclaim), Restore Desktop, Clear Shader Cache.
+- **Persistent settings.** Apply the saved mode on every boot, switch to Performance for games launched from the Game Library, and go back when they exit.
+- **Scheduled cleanup.** Off by default. Pressure-aware reclaim on a timer you set, anywhere from 5 to 120 minutes.
+- **Game Mode.** Pauses optional file indexers, thumbnail work and KDE crash reporting while a game runs. Audio, networking, Bluetooth, package management, storage maintenance and your own apps keep running, and everything resumes when the game exits.
 
 ## GPU profiles
 
-GPU profile selection is part of **Raptor Cortex → Graphics**. The available choices are Auto Detect, Balanced, Max Performance, Extreme, and Power Saving. A selection is applied immediately and saved for the next boot.
+GPU profile selection lives in **Raptor Cortex → Graphics**. The choices are Auto Detect, Balanced, Max Performance, Extreme and Power Saving. Picking one applies it immediately and saves it for the next boot.
 
 ## Raptor Tasks
 
-A GTK4/Libadwaita task list with category filters, keyboard shortcuts, an empty-state message, and per-user JSON storage. Newest tasks show up first, deleting one offers an Undo, and a damaged entry is skipped with a note instead of wiping the list. Saves are atomic so an interrupted write cannot truncate the previous task list; damaged data is preserved for recovery rather than silently discarded.
+A GTK4/Libadwaita task list with category filters, keyboard shortcuts, an empty state and per-user JSON storage. Newest tasks come first, deleting one offers an Undo, and a damaged entry is skipped with a note instead of wiping the list. Saves are atomic, so an interrupted write can't truncate the previous list, and damaged data is kept for recovery rather than thrown away.
 
 ## Raptor Wallpaper
 
-Wallpaper picker with a thumbnail grid. Select an image to apply it; the gallery includes five Raptor wallpapers and images from your Pictures folder. Fit mode control (Fill/Fit/Stretch/Center/Tile). Right-click any image file in Dolphin → **Set as Raptor Wallpaper** to apply it directly with no window opening. Add the Raptor Wallpaper widget from **Add Widgets** and right-click the desktop to open the picker or jump to the next or a random wallpaper. Settings are saved atomically, damaged preferences are preserved for recovery, and inaccessible image folders no longer prevent the rest of the gallery from loading.
+A picker with a thumbnail grid. Select an image to apply it. The gallery has five Raptor wallpapers plus anything in your Pictures folder, with Fill, Fit, Stretch, Center and Tile modes. Right-click any image in Dolphin → **Set as Raptor Wallpaper** applies it without opening a window. You can also add the Raptor Wallpaper widget from **Add Widgets** and right-click the desktop to open the picker, jump to the next wallpaper or pick a random one. Settings are saved atomically, damaged preferences are kept for recovery, and an unreadable folder no longer stops the rest of the gallery from loading.
 
 ## Raptor Music
 
-Raptor Music uses a provider-neutral `UnifiedTrack` model for online discovery state, persistent provider-track records and queue playback resolution. Slint receives lightweight display rows derived from those records; the queue resolves IDs back through the normalized model before handing a source to the current audio engine. A small compatibility conversion remains at the CPAL player boundary while the decoder API is migrated.
+Raptor Music uses a provider-neutral `UnifiedTrack` model for online discovery state, persistent provider records and queue resolution. Slint gets lightweight display rows from those records, and the queue resolves IDs back through the model before handing a source to the audio engine. There's one small compatibility conversion left at the CPAL player boundary while the decoder API is migrated.
 
 Raptor Music searches Spotify, YouTube, SoundCloud, Audius, and Bandcamp all at once and mixes the results together, so tiny artists, mid-size indie acts, and the big names show up side by side. The same song from two places collapses into one row. No ads, no tracking. Searches, artwork and stream metadata go to the providers you search; Raptor does not send listening history to a server of its own.
 
@@ -252,43 +250,43 @@ The separate **Build Raptor OS ISOs** build produces both installer ISOs from th
 
 ## Discord alternatives
 
-The first-boot chooser offers the official Discord client, Vesktop, Equibop, and GoofCord as optional downloads. Equibop is the Equicord-based Discord desktop client and is available on Flathub as `org.equicord.equibop`. GoofCord is another community Discord client with privacy-focused settings and plugin/theme support.
+The first-boot chooser offers the official Discord client, Vesktop, Equibop and GoofCord as optional downloads. Equibop is the Equicord-based client, on Flathub as `org.equicord.equibop`. GoofCord is a community client with privacy-focused defaults and plugin/theme support.
 
-[Meowcord](https://github.com/meowcorded/meowcord) is also documented as an alternative, but it is **not a desktop Discord client**: it is a self-hosted, federated Discord-like service, currently described by its maintainers as very early alpha. It requires hosting infrastructure and a server instance, so Raptor does not pretend it can be installed as a normal first-boot desktop app. You can explore or self-host it separately.
+[Meowcord](https://github.com/meowcorded/meowcord) is listed as an alternative too, but it's **not a desktop Discord client**. It's a self-hosted, federated Discord-like service, and its maintainers call it very early alpha. It needs hosting and a server instance, so Raptor doesn't pretend it's something you can install from the first-boot list. You can try or self-host it separately.
 
 ## Raptor Shroudly
 
-Raptor Shroudly is a ported version of Shroudly, ported and updated for compatibility by Cerberus. The upstream Shroudly desktop app by **umutxyp / Codeshare Technology Ltd** is bundled in the image as the functional core (engine + UI), with the original project credited; Raptor's own changes are applied as a patch at build time, and upstream is not claimed as Raptor's work. It routes supported apps' traffic through the Shroudly engine — Games and apps mode covers Roblox (via Sober) and other Flatpak programs, running the packet engine for UDP only on Linux so game and voice traffic get decoy handling while regular web traffic stays on the proxy — and Advanced mode adds packet-layer handling for game UDP. The separate Rust/Slint dashboard (`files/scripts/shroudly-raptor/crates/shroudly-raptor`) is a future native layer and is not the shipped app.
+Raptor Shroudly is a ported version of Shroudly, ported and updated for compatibility by Cerberus. The upstream Shroudly desktop app by **umutxyp / Codeshare Technology Ltd** ships in the image as the functional core, engine and UI, with the original project credited. Raptor's own changes are a patch applied at build time, and upstream isn't claimed as Raptor's work. It routes supported apps' traffic through the Shroudly engine: Games and apps mode covers Roblox (through Sober) and other Flatpak programs, running the packet engine for UDP only on Linux so game and voice traffic get decoy handling while normal web traffic stays on the proxy. Advanced mode adds packet-layer handling for game UDP. The separate Rust/Slint dashboard is the future native layer and isn't the shipped app.
 
 ---
 
 ## Performance
 
 ### GPU
-- **Auto GPU detection** at boot — AMD, NVIDIA, Intel and hybrid configurations; selects supported GPU environment and driver settings. CPU power policy is handled separately by power-profiles-daemon
-- **Cortex telemetry** — reports GPU model, utilization, clock, VRAM, and available fan sensors. Fan readings are read-only; Cortex does not write fan speeds or overclock settings.
-- **Shader compilation** — driver and game behavior varies by GPU and Mesa version; no fixed performance improvement is claimed.
-- **Mesa GL threading** is enabled for Wine/Proton where supported; native applications keep driver defaults to avoid global compatibility regressions
-- **`WINE_FULLSCREEN_FSR` and `DXVK_ASYNC` not set globally** — both caused flickering in OpenGL games (Project Zomboid). Set per-game in Steam launch options instead
+- **Auto GPU detection** at boot handles AMD, NVIDIA, Intel and hybrid setups and sets the supported environment and driver options. CPU power policy is power-profiles-daemon's job.
+- **Cortex telemetry** reports GPU model, utilisation, clock, VRAM and whatever fan sensors exist. Fan readings are read-only; Cortex doesn't write fan speeds or overclock anything.
+- **Shader compilation** depends on the driver, the GPU and the Mesa version, so I don't claim a fixed improvement.
+- **Mesa GL threading** is on for Wine and Proton where it's supported. Native apps keep the driver defaults, because forcing it everywhere caused compatibility problems.
+- **`WINE_FULLSCREEN_FSR` and `DXVK_ASYNC` are not set globally.** Both caused flickering in OpenGL games (Project Zomboid). Set them per game in Steam's launch options instead.
 
 ### Wine & Windows Apps
-- **Normal Wine is the default:** use `wine program.exe`, `winecfg`, `wineboot`, `wineserver`, and `winetricks` as expected. The standard `~/.wine` prefix remains the default; no mandatory profile manager, wizard, storefront setup, or custom prefix setup is imposed.
-- **Simple desktop integration:** opening a Windows executable can launch it with Wine, and MSI installers are passed to `wine msiexec /i`. KDE's context menu offers a direct **Open with Raptor Wine** action.
-- **Optional Proton for games:** **Run with Raptor Proton** uses UMU to launch Windows executables with Proton, its game-focused patches, and supported DXVK/VKD3D translation in the Steam Linux Runtime. The Steam client is not required. UMU may download its runtime and Proton components on first use. MSI installers remain on the normal Wine path (`wine msiexec /i installer.msi`); the Proton helper is for executable game launches.
-- **Keep the layers separate:** regular desktop applications stay on Wine by default; you choose Proton only when a game or application benefits from it. Existing Wine commands and user-supplied `WINEPREFIX` values remain usable.
-- **Useful components included:** Wine Mono, Gecko, and Winetricks are available for common Windows application dependencies. No global DLL overrides or forced esync/fsync settings are applied.
-- **Compatibility is program-specific:** anti-cheat, DRM, kernel drivers, unsupported APIs, and application-specific bugs can still prevent software from running. Raptor does not promise universal Windows compatibility.
+- **Normal Wine is the default.** `wine program.exe`, `winecfg`, `wineboot`, `wineserver` and `winetricks` behave as you'd expect, and `~/.wine` is still the prefix. There's no mandatory profile manager, wizard, storefront setup or custom prefix.
+- **Simple desktop integration.** Opening a Windows executable can launch it with Wine, MSI installers go to `wine msiexec /i`, and Dolphin's context menu has **Open with Raptor Wine**.
+- **Optional Proton for games.** **Run with Raptor Proton** uses UMU to launch a Windows executable with Proton, its game patches and DXVK/VKD3D in the Steam Linux Runtime. You don't need the Steam client. UMU may download its runtime and Proton pieces on first use. MSI installers stay on the Wine path; the Proton helper is for game executables.
+- **Keep the layers apart.** Desktop applications stay on Wine unless you pick Proton for something that benefits from it. Existing Wine commands and your own `WINEPREFIX` values keep working.
+- **What's included.** Wine Mono, Gecko and Winetricks cover the common dependencies. No global DLL overrides, no forced esync or fsync.
+- **Compatibility is per program.** Anti-cheat, DRM, kernel drivers, unsupported APIs and plain old app bugs can still stop something from running. Raptor doesn't promise universal Windows compatibility.
 
 ### File Manager (Dolphin)
-- **Default file browser** — Dolphin, not Nautilus (removed). Folders and image types are bound via system-wide `/etc/xdg/mimeapps.list` (+ skel + login migration for existing accounts)
-- **Archive-selection safeguards** — Dolphin's information-panel archive extraction and Baloo content reads are disabled for archive files, and Ark's expensive upstream Compress/Extract plugins are removed to avoid known selection/context-menu stalls. Raptor replaces them with lightweight KIO service menus for **Extract Here**, **Extract To…**, and **Create Archive…**, calling Ark's documented batch interface directly. Double-clicking archives opens Ark; the image includes Ark, 7-Zip and Info-ZIP `unzip`, and common ZIP MIME aliases are routed to Ark to avoid external-open loops. Drag-and-drop extraction remains disabled, and these workarounds do not claim to eliminate every upstream Ark/Dolphin freeze.
-- **Preview plugins limited to images + folders** — video/audio/document thumbnail generation could stall selection on large media folders; restricting the enabled thumbnails keeps Dolphin responsive
-- **Archive MIME defaults bound to Ark** — double-clicking common ZIP/TAR/7z/RAR formats opens Ark; ZIP MIME aliases are explicitly associated to avoid Dolphin's external-open-as-folder bug
+- **Dolphin is the default**, not Nautilus (which is removed). Folders and image types are bound through `/etc/xdg/mimeapps.list`, with a skel copy and a login migration for existing accounts.
+- **Archive safeguards.** Dolphin's information-panel extraction and Baloo's content reads are disabled for archives, and Ark's expensive Compress/Extract plugins are removed because they caused selection and context-menu stalls. Raptor replaces them with small KIO service menus for **Extract Here**, **Extract To…** and **Create Archive…** that call Ark's documented batch interface. Double-clicking an archive opens Ark; the image ships Ark, 7-Zip and Info-ZIP `unzip`, and common ZIP MIME aliases point at Ark so it doesn't loop through an external handler. Drag-and-drop extraction stays off. None of this claims to fix every upstream Ark or Dolphin freeze.
+- **Thumbnails for images and folders only.** Video, audio and document thumbnails could stall selection on big media folders, so they're off.
+- **Archive MIME defaults point at Ark.** Common ZIP, TAR, 7z and RAR files open in Ark on a double-click, and ZIP aliases are set explicitly to avoid Dolphin's open-as-folder bug.
 
 ### CPU & Power
-- **power-profiles-daemon** owns CPU governor, boost, EPP, frequency limits and supported firmware platform profiles. KDE Powerdevil and Raptor Cortex use this shared interface, so the desktop battery slider remains authoritative
-- **Cortex device tuning** is limited to independent controls such as PCIe/NVMe power settings; unsupported hardware is left unchanged
-- **Game Mode** avoids repeatedly rewriting CPU policy or performing disruptive memory operations at game launch
+- **power-profiles-daemon** owns the governor, boost, EPP, frequency limits and supported firmware profiles. KDE Powerdevil and Cortex both use that interface, so the battery slider stays authoritative.
+- **Cortex device tuning** stays on independent controls such as PCIe and NVMe power settings. Unsupported hardware isn't touched.
+- **Game Mode** doesn't rewrite CPU policy over and over or run disruptive memory operations at launch.
 
 ### Memory & Low-RAM Tuning
 - **ZRAM** — enabled for compressed swap in memory. Capacity and compression behavior are controlled by the image's zram-generator configuration; actual results depend on available RAM, workload, and CPU speed.
@@ -300,38 +298,39 @@ Raptor Shroudly is a ported version of Shroudly, ported and updated for compatib
 - Cortex does not flush all caches, change process OOM scores, or force memory compaction as routine optimization.
 
 ### Audio
-- **PipeWire 512-sample default quantum** (~10.7 ms) for both the native graph and the `pipewire-pulse` compatibility layer used by Electron/Chromium apps; real-time scheduling is enabled with bounded RT runtime
-- **ALSA buffering is device-aware** — built-in outputs use a 512-sample period; USB audio uses a more conservative 1024-sample period and avoids USB autosuspend; the general resampling path uses quality 6 while USB audio retains quality 10 for fidelity
-- **Audio devices suspend after 60 seconds idle** rather than being held awake indefinitely; Bluetooth profile switching prefers high-quality A2DP when a headset supports it
-- **PipeWire, pipewire-pulse and WirePlumber restart on failure**, with systemd start limits to prevent crash loops
+- **PipeWire runs a 512-sample default quantum** (about 10.7 ms) for the native graph and for `pipewire-pulse`, which Electron and Chromium apps use. Real-time scheduling is on, with a bounded RT budget.
+- **ALSA buffering depends on the device.** Built-in outputs use a 512-sample period and USB audio a more conservative 1024-sample period, and USB audio doesn't autosuspend. Resampling uses quality 6 generally, and quality 10 for USB audio.
+- **Audio devices suspend after 60 seconds idle** instead of being held awake forever. Bluetooth headsets prefer A2DP, and codec order is LDAC, AAC, SBC-XQ, then SBC.
+- **PipeWire, pipewire-pulse and WirePlumber restart on failure**, with systemd start limits so they can't crash-loop.
 
 ### Network
-- **BBR congestion control + CAKE qdisc**, **128 MB TCP buffers**, **socket busy-polling**, **TCP fast-open**
-- **Network's own DNS wins, fast DoT resolvers on fallback** — the per-link (DHCP) resolver is always used first (so school/corporate DNS and captive portals work out of the box); Cloudflare/Quad9 DoT are consulted only when a network provides no DNS server. Pinning Cloudflare as the *only* resolver broke DPI'd networks that block `1.1.1.1`
-- **Bounded Wi-Fi recovery** — NetworkManager gets time to complete normal association; a watchdog now detects activation states stuck for about three minutes, serializes recovery attempts, bounds CLI calls, and uses a radio reset only after checking for a likely saved network. Automatic driver reloads are avoided because they can disrupt hardware and are reserved for explicit recovery. Resume recovery remains separate and respects the user's Wi-Fi-off choice
+- **BBR congestion control with the CAKE qdisc**, 128 MB TCP buffers, socket busy-polling and TCP fast open.
+- **Your network's DNS wins**, with fast DoT resolvers only as a fallback. The DHCP resolver is always asked first, so school and corporate DNS and captive portals work out of the box; Cloudflare and Quad9 DoT are used only when a network hands out no DNS at all. Pinning Cloudflare as the only resolver broke networks that block `1.1.1.1`.
+- **Bounded Wi-Fi recovery.** NetworkManager gets its normal chance to associate. After that a watchdog notices an activation stuck for about three minutes, serialises its attempts, bounds every CLI call, and only power-cycles the radio once it has confirmed a saved network is in range. Driver reloads are left to explicit recovery. After a resume, Wi-Fi is reconnected if it was up shortly before the suspend; if you turned the radio off, it stays off.
 
 ### Input
-- **Bluetooth recovery** — the resume hook checks the controller and restarts the Bluetooth stack when needed. Other USB devices retain the kernel's normal autosuspend policy.
-- **Touchpad recovery** — the resume hook rebinds the touchpad driver when required.
-- **Hardware recovery after suspend** (`raptor-hardware-fixes.sh`) — reconnects Wi-Fi and Bluetooth with bounded recovery steps and syncs mute LEDs with audio state.
+- **Bluetooth recovery.** The resume hook checks the controller and restarts the Bluetooth stack when it doesn't come back, gives it time to answer before escalating, re-applies the adapter name, and re-enumerates the USB device as a last resort. Other USB devices keep the kernel's normal autosuspend policy.
+- **Touchpad recovery.** The resume hook rebinds the touchpad driver when it comes back dead.
+- **Hardware recovery after suspend** (`raptor-hardware-fixes.sh`) reconnects Wi-Fi and Bluetooth with bounded steps and keeps the mute LEDs in sync with the audio state.
 
 ---
 
 ## Window management
-Raptor OS runs KDE Plasma on Wayland with KWin. Legacy X11 applications run through XWayland; this is not a separate Xorg session.
 
-- **Window decorations** — Raptor Aurorae theme with Minimize, Maximize, and Close controls on the right and the App Menu on the left
-- **Titlebar double-click** — maximizes the window
-- **Focus behavior** — click-to-focus
-- **Window snapping and tiling** — dragging a window to a screen edge or corner snaps it to that half or quarter of the screen, and windows snap to each other and to screen edges while dragging
-- **Double-click to open** — files and folders open on a double-click, like Windows
-- **Panel** — KDE Plasma's panel uses the Raptor Flight Deck theme. The optional layout preset is available from Plasma's Add Panel menu.
+Raptor OS runs KDE Plasma on Wayland with KWin. Older X11 apps go through XWayland; that's not a separate Xorg session.
 
---- 
+- **Window decorations** use the Raptor Aurorae theme, with Minimize, Maximize and Close on the right and the App Menu on the left.
+- **Double-clicking the title bar** maximizes the window.
+- **Focus** is click-to-focus.
+- **Snapping and tiling.** Drag a window to an edge or corner and it takes that half or quarter, and windows snap to each other and to screen edges while you drag.
+- **Double-click to open** files and folders, like Windows.
+- **Panel.** KDE's panel uses the Raptor Flight Deck theme, and the optional layout is in Plasma's Add Panel menu.
+
+---
 
 ## Built With
 - [BlueBuild](https://blue-build.org) — custom OCI image build system
 - [Bazzite](https://bazzite.gg) — base image pinned to `stable-45` (Fedora 45, kernel 7.3), with KDE Plasma 6 on Wayland. The major version is pinned instead of the moving `stable` tag so a future Fedora 46 move is a deliberate change. Package steps use BlueBuild's `dnf` module because Fedora 45 images are bootc images, where `rpm-ostree` cannot modify the build container.
 
 ## Changelog
-See [changelog.md](changelog.md) for full version history.
+See [changelog.md](changelog.md) for the full history.

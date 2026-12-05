@@ -864,6 +864,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let db_for_discord_reset = Arc::clone(&db);
     let connection_for_discord_reset = Arc::clone(&discord_connection);
     let ui_handle_discord_reset = ui.as_weak();
+    ui.on_open_discord_developer_portal(open_discord_developer_portal);
+
     ui.on_reset_discord_presence_clicked(move || {
         let ui = match ui_handle_discord_reset.upgrade() { Some(ui) => ui, None => return };
         let details = "{title}";
@@ -3854,6 +3856,15 @@ fn clear_discord_presence(connection: &mut Option<DiscordConnection>) {
 
 #[cfg(not(unix))]
 fn clear_discord_presence(_connection: &mut Option<DiscordConnection>) {}
+
+fn open_discord_developer_portal() {
+    if let Err(error) = std::process::Command::new("xdg-open")
+        .arg("https://discord.com/developers/applications")
+        .spawn()
+    {
+        eprintln!("Could not open the Discord Developer Portal: {error}");
+    }
+}
 
 fn update_discord_from_database(
     db: &Arc<Mutex<LibraryDatabase>>,
@@ -6909,7 +6920,7 @@ fn recent_searches(db: &LibraryDatabase) -> Vec<String> {
 
 fn remember_recent_search(db: &LibraryDatabase, query: &str) {
     let query = query.trim();
-    if query.chars().count() < 2 {
+    if query.chars().count() <= 1 {
         return;
     }
     let mut searches = recent_searches(db);

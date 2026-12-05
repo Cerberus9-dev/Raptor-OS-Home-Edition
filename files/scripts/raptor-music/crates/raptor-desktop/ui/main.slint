@@ -426,6 +426,7 @@ export component MainWindow inherits Window {
     callback skip_forward_clicked();
     callback save_discord_presence_clicked();
     callback reset_discord_presence_clicked();
+    callback open_discord_developer_portal();
     callback connect_spotify_clicked();
     callback connect_youtube_music_clicked();
     callback disconnect_youtube_music_clicked();
@@ -1513,6 +1514,7 @@ export component MainWindow inherits Window {
                                 spacing: 8px;
                                 Button { text: "Save & test"; primary: true; clicked => { root.save_discord_presence_clicked(); } }
                                 Button { text: "Turn off"; clicked => { root.reset_discord_presence_clicked(); } }
+                                Button { text: "Developer Portal"; clicked => { root.open_discord_developer_portal(); } }
                             }
 
                             Rectangle { height: 1px; background: #283228; }
