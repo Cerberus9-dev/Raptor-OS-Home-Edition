@@ -506,11 +506,25 @@ assert_contains .github/workflows/build-iso.yml 'retention-days: 14'
 # The image build must restore the modes that upload-artifact drops.
 assert_contains .github/workflows/build-images.yml "chmod 0755 files/staging/raptor-music files/staging/raptor-shroudly"
 assert_contains README.md "raptor-os-xfce-edition.iso"
-assert_contains README.md "### Raptor OS (Plasma)"
-assert_contains README.md "### Raptor OS (Xfce)"
+assert_contains README.md "### Requirements by image"
+assert_contains README.md "| Component | Plasma | Xfce |"
+assert_contains README.md "**Minimum:**"
+assert_contains README.md "**Recommended:**"
+# Both image columns in the 9-row table must keep their labels and line break.
+test "$(grep -oF '**Minimum:**' README.md | wc -l)" -eq 18
+test "$(grep -oF '**Recommended:**' README.md | wc -l)" -eq 18
+test "$(grep -oF '<br>**Recommended:**' README.md | wc -l)" -eq 18
 assert_contains README.md "Intel Core i5-8250U"
 assert_contains README.md "Vulkan 1.3+"
-assert_contains README.md "optimization target under development"
+assert_contains README.md "Intel Core i3-6100"
+assert_contains README.md "lowers the memory floor to 4 GB"
+assert_contains README.md "**Minimum:** 8 GB"
+assert_contains README.md "**Minimum:** 4 GB"
+assert_contains README.md "### What makes the Xfce 4 GB profile work"
+assert_contains README.md "32 MiB free-page reserve"
+assert_contains README.md "Baloo indexing is off by default"
+assert_contains README.md "Wine is not in the base image."
+assert_contains README.md "Wine (with Protontricks, Winetricks and UMU)"
 assert_contains changelog.md "## [v3.0.0] - 2026-11-12"
 
 echo "=== Raptor Tasks installer and embedded Python validation ==="
@@ -1762,6 +1776,7 @@ done
 test -f files/system_files/99-raptor-memory.conf
 assert_contains files/system_files/99-raptor-memory.conf "vm.swappiness = 180"
 assert_contains files/system_files/99-raptor-memory.conf "vm.page-cluster = 0"
+assert_contains files/system_files/baloofilerc "Indexing-Enabled=false"
 assert_contains files/system_files/10-raptor-journal-size.conf "SystemMaxUse=200M"
 assert_contains files/system_files/10-raptor-timeouts.conf "DefaultTimeoutStartSec=120s"
 assert_contains files/system_files/10-raptor-timeouts.conf "DefaultTimeoutStopSec=30s"
@@ -1885,8 +1900,7 @@ test ! -e .github/workflows/build-xfce.yml
 test ! -e .github/workflows/cosign.yml
 # Changelog and README carry the Xfce image.
 assert_contains changelog.md "### Raptor OS (Xfce) — the old-PC image"
-assert_contains README.md "### Raptor OS (Xfce)"
-assert_contains README.md "This is the old-PC image."
+assert_contains README.md "The Xfce image is the 4 GB low-memory option"
 assert_contains README.md "Build Raptor OS"
 assert_contains README.md "raptor-os-xfce"
 echo "Raptor OS (Xfce) checks passed."
