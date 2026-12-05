@@ -266,7 +266,9 @@ assert_not_contains files/system_files/raptor-firstboot.service "SuccessExitStat
 echo "=== Checking Update Manager contracts ==="
 assert_contains files/scripts/raptor-update/install.sh "from queue import Queue, Empty"
 assert_contains files/scripts/raptor-update/install.sh 'flatpak", "update", "--user'
-assert_contains files/scripts/raptor-update/install.sh "trap restore_wifi_power_save EXIT"
+assert_contains files/scripts/raptor-update/install.sh "rpm-ostree update 2>&1 | tee"
+assert_not_contains files/scripts/raptor-update/install.sh "RAPTOR_UPDATE_MAX_ATTEMPTS"
+assert_not_contains files/scripts/raptor-update/install.sh "check_network"
 assert_contains files/scripts/raptor-update/install.sh "UPDATE_MANAGER_SHELL_SYNTAX_ERROR"
 assert_contains files/scripts/raptor-update/install.sh "def stream_process"
 assert_contains files/scripts/raptor-update/install.sh "ThreadPoolExecutor(max_workers=2)"
@@ -278,7 +280,13 @@ assert_contains files/scripts/raptor-update/install.sh "start_new_session=True"
 assert_contains files/scripts/raptor-update/install.sh "os.killpg"
 assert_contains files/scripts/raptor-update/install.sh "timeout=3 * 60 * 60"
 assert_contains files/scripts/raptor-update/install.sh "timeout=900"
-assert_contains files/scripts/raptor-update/install.sh 'rpm-ostree upgrade 2>&1 | tee "$out"'
+assert_contains files/scripts/raptor-update/install.sh 'rpm-ostree update 2>&1 | tee "$out"'
+assert_contains files/scripts/raptor-update/install.sh 'No upgrade available'
+assert_contains files/scripts/raptor-update/install.sh 'No change'
+assert_contains files/scripts/raptor-update/install.sh 'exit 77'
+assert_contains files/scripts/raptor-update/install.sh 'staged no deployment'
+assert_contains files/scripts/raptor-update/install.sh "keep_wifi_awake"
+assert_contains files/scripts/raptor-update/install.sh "restore_wifi_power_save"
 assert_contains files/scripts/raptor-update/install.sh "_stop_process_group(proc)"
 assert_contains files/scripts/raptor-update/install.sh "/etc/rpm-ostreed.conf"
 assert_contains files/scripts/raptor-update/install.sh "AutomaticUpdatePolicy=check"
@@ -293,6 +301,77 @@ assert_contains files/scripts/raptor-update/install.sh "def _repair_broken_repos
 assert_contains files/scripts/raptor-update/install.sh "__repo_error__"
 assert_contains files/scripts/raptor-update/install.sh "PROTECTED_RE="
 assert_contains files/scripts/raptor-update/install.sh "RAPTOR_YUM_REPOS_DIR"
+
+# The system update helper must run the terminal command directly. Exercise the
+# embedded helper with a fake rpm-ostree: a no-op must exit 77 so the GUI skips
+# the reboot, and a real failure must keep its exit code.
+update_helper_tmp="$(mktemp)"
+update_helper_bin="$(mktemp -d)"
+awk "/^cat << 'EOF' > \\/usr\\/lib\\/raptor\\/update-helper$/ { inside=1; next } /^EOF$/ && inside { exit } inside { print }" files/scripts/raptor-update/install.sh > "$update_helper_tmp"
+test -s "$update_helper_tmp"
+cat > "$update_helper_bin/rpm-ostree" <<'RAPTOR_FAKE_RPMOSTREE'
+#!/bin/bash
+if [ "${1:-}" = "status" ]; then
+    if [ "${FAKE_STATUS_STAGED:-0}" = "1" ]; then
+        printf '%s\n' '{"deployments": [{"booted": true, "staged": false}, {"staged": true}]}'
+    elif [ "${FAKE_STATUS_BROKEN:-0}" = "1" ]; then
+        exit 1
+    else
+        printf '%s\n' '{"deployments": [{"booted": true, "staged": false}]}'
+    fi
+    exit 0
+fi
+if [ "${1:-}" != "update" ]; then
+    echo "unexpected rpm-ostree command: $*" >&2
+    exit 99
+fi
+printf '%s\n' "${FAKE_UPDATE_OUTPUT:-}"
+exit "${FAKE_UPDATE_RC:-0}"
+RAPTOR_FAKE_RPMOSTREE
+chmod +x "$update_helper_bin/rpm-ostree"
+# Keep the What's New writer from touching /var/lib during the success cases.
+cat > "$update_helper_bin/install" <<'RAPTOR_FAKE_INSTALL'
+#!/bin/bash
+exit 1
+RAPTOR_FAKE_INSTALL
+chmod +x "$update_helper_bin/install"
+run_update_helper() {
+    if PATH="$update_helper_bin:$PATH" env "$@" \
+        bash "$update_helper_tmp" >/dev/null 2>&1; then
+        update_helper_status=0
+    else
+        update_helper_status=$?
+    fi
+}
+run_update_helper FAKE_UPDATE_OUTPUT="No upgrade available."
+test "$update_helper_status" -eq 77
+# Container no-ops are reported as "No change." or with no output at all.
+run_update_helper FAKE_UPDATE_OUTPUT="No change."
+test "$update_helper_status" -eq 77
+run_update_helper FAKE_UPDATE_OUTPUT="No updates available."
+test "$update_helper_status" -eq 77
+run_update_helper FAKE_UPDATE_OUTPUT="No update available."
+test "$update_helper_status" -eq 77
+run_update_helper FAKE_UPDATE_OUTPUT=""
+test "$update_helper_status" -eq 77
+# Exit 0 alone is not success: without a staged deployment it is a real error.
+run_update_helper FAKE_UPDATE_OUTPUT="Updating image registry..."
+test "$update_helper_status" -eq 1
+# An update staged by an earlier run still makes rpm-ostree answer "No upgrade
+# available.", but the helper must report success so the GUI offers the reboot.
+run_update_helper FAKE_UPDATE_OUTPUT="No upgrade available." FAKE_STATUS_STAGED=1
+test "$update_helper_status" -eq 0
+# A successful update that stages a deployment is a success.
+run_update_helper FAKE_UPDATE_OUTPUT="Updating image registry..." FAKE_STATUS_STAGED=1
+test "$update_helper_status" -eq 0
+# An unreadable status with explicit no-op output is still nothing to install.
+run_update_helper FAKE_UPDATE_OUTPUT="No upgrade available." FAKE_STATUS_BROKEN=1
+test "$update_helper_status" -eq 77
+# A real failure keeps its exit code.
+run_update_helper FAKE_UPDATE_OUTPUT="error: nope" FAKE_UPDATE_RC=1
+test "$update_helper_status" -eq 1
+rm -f "$update_helper_tmp"
+rm -rf "$update_helper_bin"
 
 # Exercise the exact embedded config writer against a temporary rpm-ostreed.conf.
 ostree_config_tmp="$(mktemp)"
