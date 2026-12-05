@@ -5,6 +5,14 @@
 I fixed playback, brought the search box back on screen, and made profile
 imports sign into your real services.
 
+MusicBrainz, Apple Music, Jamendo and TIDAL were only hidden before; the code
+that signed into or searched them is gone now, including the Apple Music
+sign-in bridge and its separate token storage. Their source kinds stay in the
+library model so old rows still load, and a play attempt still explains that
+they cannot play. The player's four copies of the stop, pause, resume, seek
+and play handling are one function now, so a command behaves the same while
+decoding, while filling the buffer and after the last packet.
+
 Search covers Spotify, YouTube, SoundCloud, Bandcamp and Audius in one go,
 and mixes the results instead of letting one provider fill the whole list. A
 small artist from Bandcamp or SoundCloud shows up next to a big name from

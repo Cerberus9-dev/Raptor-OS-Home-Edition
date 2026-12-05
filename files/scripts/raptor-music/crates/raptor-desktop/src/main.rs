@@ -3,7 +3,6 @@ slint::include_modules!();
 mod profile_import;
 mod provider_auth;
 mod token_store;
-mod apple_music_auth;
 mod web_signin;
 mod ytmusic;
 mod local_artwork;
@@ -80,7 +79,6 @@ fn start_provider_connection(
     std::thread::spawn(move || {
         let provider_key = match provider {
             provider_auth::OAuthProvider::Spotify => "spotify",
-            provider_auth::OAuthProvider::Tidal => "tidal",
             provider_auth::OAuthProvider::YoutubeData => "youtube",
         };
         let result = (|| -> Result<String, String> {
@@ -110,7 +108,7 @@ fn start_provider_connection(
                 return Err("This service has no in-app sign-in in Raptor Music".into());
             };
             match provider {
-                provider_auth::OAuthProvider::Spotify | provider_auth::OAuthProvider::Tidal | provider_auth::OAuthProvider::YoutubeData => {
+                provider_auth::OAuthProvider::Spotify | provider_auth::OAuthProvider::YoutubeData => {
                     let mut provider_warnings = Vec::new();
                     // A web-player token can be valid for playback and public
                     // library reads while /v1/me is unavailable. Do not throw
@@ -137,7 +135,6 @@ fn start_provider_connection(
                     let mut imported = profile_import::ImportedProfile {
                         source: match provider {
                             provider_auth::OAuthProvider::YoutubeData => "YouTube Data API account".into(),
-                            provider_auth::OAuthProvider::Tidal => "TIDAL account".into(),
                             provider_auth::OAuthProvider::Spotify => "Spotify account".into(),
                         },
                         display_name: Some(provider_profile.display_name.clone()),
@@ -257,7 +254,6 @@ fn start_provider_connection(
                     });
                     let provider_name = match provider {
                         provider_auth::OAuthProvider::Spotify => "Spotify",
-                        provider_auth::OAuthProvider::Tidal => "TIDAL",
                         provider_auth::OAuthProvider::YoutubeData => "YouTube account",
                     };
                     let optional_warning_summary = if provider_warnings.is_empty() {
@@ -3976,419 +3972,6 @@ fn parse_audius_tracks(payload: &serde_json::Value) -> Result<Vec<Track>, String
     Ok(tracks)
 }
 
-fn parse_apple_music_tracks(payload: &serde_json::Value) -> Result<Vec<Track>, String> {
-    let rows = payload.get("results")
-        .and_then(|results| results.get("songs"))
-        .and_then(|songs| songs.get("data"))
-        .and_then(serde_json::Value::as_array)
-        .ok_or_else(|| "Apple Music returned an unexpected search response".to_string())?;
-
-    let mut tracks = Vec::new();
-    for row in rows.iter().take(100) {
-        let Some(attributes) = row.get("attributes") else { continue; };
-        let Some(provider_track_id) = row.get("id").and_then(serde_json::Value::as_str) else { continue; };
-        let Some(title) = attributes.get("name").and_then(serde_json::Value::as_str) else { continue; };
-        let Some(artist) = attributes.get("artistName").and_then(serde_json::Value::as_str) else { continue; };
-        let preview_url = attributes.get("previews")
-            .and_then(serde_json::Value::as_array)
-            .and_then(|previews| previews.first())
-            .and_then(|preview| preview.get("url"))
-            .and_then(serde_json::Value::as_str);
-        let Some(preview_url) = preview_url else { continue; };
-        let Ok(parsed_url) = reqwest::Url::parse(preview_url) else { continue; };
-        if parsed_url.scheme() != "https"
-            || !matches!(parsed_url.host_str(), Some("audio-ssl.itunes.apple.com" | "audio.itunes.apple.com"))
-        {
-            continue;
-        }
-        let duration_secs = attributes.get("durationInMillis")
-            .and_then(serde_json::Value::as_u64)
-            .map(|millis| millis / 1000);
-        let album = attributes.get("albumName")
-            .and_then(serde_json::Value::as_str)
-            .filter(|value| !value.trim().is_empty())
-            .map(|value| format!("{value} · Apple Music preview"));
-        let stable_id = Uuid::new_v5(
-            &Uuid::NAMESPACE_URL,
-            format!("raptor-music:apple-music:{provider_track_id}").as_bytes(),
-        );
-        tracks.push(Track {
-            id: stable_id,
-            title: title.to_string(),
-            artist: artist.to_string(),
-            album,
-            duration_secs,
-            source: PlaybackSource::RemoteStream {
-                provider_id: "apple_music_preview".into(),
-                provider_track_id: preview_url.to_string(),
-            },
-        });
-    }
-    Ok(tracks)
-}
-
-
-fn parse_jamendo_tracks(payload: &serde_json::Value) -> Result<Vec<Track>, String> {
-    let rows = payload.get("results").and_then(serde_json::Value::as_array)
-        .ok_or_else(|| "Jamendo returned an unexpected search response".to_string())?;
-    let mut tracks = Vec::new();
-    for row in rows.iter().take(200) {
-        let Some(provider_track_id) = row.get("id").and_then(serde_json::Value::as_str) else { continue; };
-        if provider_track_id.is_empty() || !provider_track_id.chars().all(|ch| ch.is_ascii_digit()) { continue; }
-        let Some(title) = row.get("name").and_then(serde_json::Value::as_str).filter(|value| !value.trim().is_empty()) else { continue; };
-        let Some(artist) = row.get("artist_name").and_then(serde_json::Value::as_str).filter(|value| !value.trim().is_empty()) else { continue; };
-        let Some(license) = row.get("license_ccurl").and_then(serde_json::Value::as_str) else { continue; };
-        let Ok(license_url) = reqwest::Url::parse(license) else { continue; };
-        if license_url.host_str() != Some("creativecommons.org") { continue; }
-        let duration_secs = row.get("duration").and_then(serde_json::Value::as_u64);
-        let license_name = license_url.path().trim_matches('/')
-            .split('/')
-            .filter(|part| !part.is_empty() && *part != "licenses")
-            .map(|part| part.to_ascii_uppercase())
-            .collect::<Vec<_>>()
-            .join(" ");
-        let license_label = if license_name.is_empty() {
-            "Creative Commons".to_string()
-        } else {
-            format!("CC {license_name}")
-        };
-        let album = row.get("album_name").and_then(serde_json::Value::as_str)
-            .filter(|value| !value.trim().is_empty())
-            .map(|value| format!("{value} · Jamendo · {license_label}"))
-            .or_else(|| Some(format!("Jamendo · {license_label}")));
-        let stable_id = Uuid::new_v5(
-            &Uuid::NAMESPACE_URL,
-            format!("raptor-music:jamendo:{provider_track_id}").as_bytes(),
-        );
-        tracks.push(Track {
-            id: stable_id,
-            title: title.to_string(),
-            artist: artist.to_string(),
-            album,
-            duration_secs,
-            source: PlaybackSource::RemoteStream {
-                provider_id: "jamendo".into(),
-                provider_track_id: provider_track_id.to_string(),
-            },
-        });
-    }
-    Ok(tracks)
-}
-
-fn search_jamendo_tracks(query: &str) -> Result<Vec<Track>, String> {
-    let client_id = std::env::var("RAPTOR_JAMENDO_CLIENT_ID")
-        .map_err(|_| "Jamendo catalog not configured · set RAPTOR_JAMENDO_CLIENT_ID".to_string())?;
-    let client_id = client_id.trim();
-    if client_id.is_empty() {
-        return Err("Jamendo catalog client ID is empty".into());
-    }
-    let client = raptor_audio::public_http_client_builder()
-        .user_agent("RaptorMusic/0.2.18")
-        .connect_timeout(Duration::from_secs(8))
-        .timeout(Duration::from_secs(20))
-        .build()
-        .map_err(|error| format!("Could not initialize Jamendo search: {error}"))?;
-    let mut tracks = Vec::new();
-    let mut seen_ids = HashSet::new();
-    for page in 0..4 {
-        let offset = (page * 200).to_string();
-        let response = client.get("https://api.jamendo.com/v3.0/tracks/")
-            .query(&[
-                ("client_id", client_id),
-                ("format", "json"),
-                ("limit", "200"),
-                ("offset", offset.as_str()),
-                ("search", query.trim()),
-                ("include", "licenses"),
-                ("type", "single albumtrack"),
-            ])
-            .send()
-            .and_then(|response| response.error_for_status())
-            .map_err(|error| format!("Jamendo catalog search failed: {error}"))?;
-        let payload: serde_json::Value = response.json()
-            .map_err(|error| format!("Jamendo returned unreadable search results: {error}"))?;
-        let page_size = payload.get("results").and_then(serde_json::Value::as_array)
-            .map(Vec::len).unwrap_or(0);
-        for track in parse_jamendo_tracks(&payload)? {
-            if seen_ids.insert(track.id) {
-                tracks.push(track);
-            }
-        }
-        if page_size < 200 {
-            break;
-        }
-    }
-    Ok(tracks)
-}
-
-fn search_apple_music_tracks(query: &str) -> Result<Vec<Track>, String> {
-    let developer_token = std::env::var("RAPTOR_APPLE_MUSIC_DEVELOPER_TOKEN")
-        .map_err(|_| "Apple Music catalog needs a developer token".to_string())?;
-    let developer_token = developer_token.trim();
-    if developer_token.is_empty() {
-        return Err("Apple Music developer token is empty".to_string());
-    }
-    let storefront = std::env::var("RAPTOR_APPLE_MUSIC_STOREFRONT")
-        .unwrap_or_else(|_| "us".to_string())
-        .to_lowercase();
-    if storefront.len() != 2 || !storefront.chars().all(|ch| ch.is_ascii_lowercase()) {
-        return Err("Apple Music storefront must be a two-letter country code".to_string());
-    }
-    let pages = apple_music_catalog_search_pages(&storefront, developer_token, query.trim(), "songs", 8)?;
-    let mut tracks = Vec::new();
-    let mut seen = HashSet::new();
-    for payload in pages {
-        for track in parse_apple_music_tracks(&payload)? {
-            if seen.insert(track.id) { tracks.push(track); }
-        }
-    }
-    Ok(tracks)
-}
-
-
-fn apple_music_api_client() -> Result<reqwest::blocking::Client, String> {
-    raptor_audio::public_http_client_builder()
-        .user_agent("RaptorMusic/0.2.18")
-        .redirect(reqwest::redirect::Policy::none())
-        .connect_timeout(Duration::from_secs(8))
-        .timeout(Duration::from_secs(20))
-        .build()
-        .map_err(|error| format!("Could not initialize Apple Music library access: {error}"))
-}
-
-fn apple_music_api_get(
-    client: &reqwest::blocking::Client,
-    url: &reqwest::Url,
-    developer_token: &str,
-    user_token: &str,
-) -> Result<serde_json::Value, String> {
-    if url.scheme() != "https" || url.host_str() != Some("api.music.apple.com")
-        || !url.path().starts_with("/v1/me/")
-        || !url.username().is_empty() || url.password().is_some()
-    {
-        return Err("Apple Music returned an untrusted library pagination URL".into());
-    }
-    let response = client.get(url.clone())
-        .bearer_auth(developer_token)
-        .header("Music-User-Token", user_token)
-        .send()
-        .map_err(|error| format!("Apple Music library request failed: {error}"))?;
-    let status = response.status();
-    if !status.is_success() {
-        return Err(format!("Apple Music library request returned HTTP {status}"));
-    }
-    response.json::<serde_json::Value>()
-        .map_err(|error| format!("Apple Music returned unreadable library data: {error}"))
-}
-
-fn apple_music_resource_pages(
-    client: &reqwest::blocking::Client,
-    initial_url: reqwest::Url,
-    developer_token: &str,
-    user_token: &str,
-) -> Result<Vec<serde_json::Value>, String> {
-    let mut page_url = Some(initial_url);
-    let mut seen = HashSet::new();
-    let mut resources = Vec::new();
-    for _ in 0..100 {
-        let Some(url) = page_url.take() else { break; };
-        let key = url.as_str().to_string();
-        if !seen.insert(key) {
-            return Err("Apple Music repeated a library pagination URL".into());
-        }
-        let payload = apple_music_api_get(client, &url, developer_token, user_token)?;
-        if let Some(rows) = payload.get("data").and_then(serde_json::Value::as_array) {
-            for row in rows {
-                if resources.len() >= 20_000 { return Err("Apple Music library exceeded the 20,000-item safety limit".into()); }
-                resources.push(row.clone());
-            }
-        }
-        if let Some(next) = payload.get("next").and_then(serde_json::Value::as_str) {
-            page_url = Some(apple_music_pagination_url(&url, next)?);
-        }
-    }
-    if page_url.is_some() {
-        return Err("Apple Music library pagination exceeded its page safety limit".into());
-    }
-    Ok(resources)
-}
-
-fn apple_music_pagination_url(current: &reqwest::Url, next: &str) -> Result<reqwest::Url, String> {
-    let parsed = current.join(next)
-        .map_err(|_| "Apple Music returned an invalid pagination link".to_string())?;
-    if parsed.scheme() != "https"
-        || parsed.host_str() != Some("api.music.apple.com")
-        || parsed.port_or_known_default() != Some(443)
-        || !parsed.username().is_empty()
-        || parsed.password().is_some()
-        || !parsed.path().starts_with("/v1/me/")
-    {
-        return Err("Apple Music returned an untrusted pagination destination".into());
-    }
-    Ok(parsed)
-}
-
-fn apple_music_initial_url(path: &str) -> Result<reqwest::Url, String> {
-    reqwest::Url::parse(&format!("https://api.music.apple.com/v1/me/{path}"))
-        .map_err(|_| "Could not construct Apple Music library endpoint".into())
-}
-
-fn apple_music_track_from_resource(row: &serde_json::Value) -> Option<profile_import::ImportedTrack> {
-    let attributes = row.get("attributes")?;
-    let title = attributes.get("name")?.as_str()?.trim();
-    let artist = attributes.get("artistName").and_then(serde_json::Value::as_str).unwrap_or("Unknown artist").trim();
-    if title.is_empty() || artist.is_empty() { return None; }
-    Some(profile_import::ImportedTrack {
-        source_id: row.get("id").and_then(serde_json::Value::as_str).map(str::to_owned),
-        title: title.to_string(),
-        artist: artist.to_string(),
-        album: attributes.get("albumName").and_then(serde_json::Value::as_str).map(str::to_owned),
-        artwork_url: apple_music_artwork_url(attributes),
-        duration_secs: attributes.get("durationInMillis").and_then(serde_json::Value::as_u64).map(|ms| ms / 1_000),
-    })
-}
-
-fn apple_music_artwork_url(attributes: &serde_json::Value) -> Option<String> {
-    let template = attributes.pointer("/artwork/url")?.as_str()?;
-    let url = template.replace("{w}", "512").replace("{h}", "512");
-    let parsed = reqwest::Url::parse(&url).ok()?;
-    if parsed.scheme() == "https" && matches!(parsed.host_str(), Some("is1-ssl.mzstatic.com" | "is2-ssl.mzstatic.com" | "is3-ssl.mzstatic.com" | "is4-ssl.mzstatic.com" | "is5-ssl.mzstatic.com")) {
-        Some(url)
-    } else { None }
-}
-
-fn fetch_apple_music_library_import(
-    developer_token: &str,
-    user_token: &str,
-) -> Result<(profile_import::ImportedProfile, Vec<String>), String> {
-    let client = apple_music_api_client()?;
-    let mut profile = profile_import::ImportedProfile {
-        source: "Apple Music".into(),
-        display_name: Some("Apple Music Library".into()),
-        ..profile_import::ImportedProfile::default()
-    };
-    let mut warnings = Vec::new();
-
-    match apple_music_resource_pages(
-        &client, apple_music_initial_url("library/songs?limit=100")?,
-        developer_token, user_token,
-    ) {
-        Ok(songs) => profile.saved_tracks = songs.iter().filter_map(apple_music_track_from_resource).collect(),
-        Err(error) => warnings.push(format!("Library songs: {error}")),
-    }
-
-    let playlists = match apple_music_resource_pages(
-        &client, apple_music_initial_url("library/playlists?limit=100")?,
-        developer_token, user_token,
-    ) {
-        Ok(rows) => rows,
-        Err(error) => { warnings.push(format!("Playlists: {error}")); Vec::new() }
-    };
-    let mut track_budget = 50_000usize;
-    for playlist in playlists.into_iter().take(500) {
-        let Some(id) = playlist.get("id").and_then(serde_json::Value::as_str) else { continue; };
-        let attributes = playlist.get("attributes").cloned().unwrap_or_default();
-        let name = attributes.get("name").and_then(serde_json::Value::as_str).unwrap_or("Untitled playlist").trim();
-        if name.is_empty() { continue; }
-        let mut tracks = Vec::new();
-        if track_budget > 0 {
-            let mut endpoint = apple_music_initial_url("library/playlists/")?;
-            {
-                let mut segments = endpoint.path_segments_mut().map_err(|_| "Could not build Apple Music playlist URL")?;
-                segments.pop_if_empty();
-                segments.push(id);
-                segments.push("tracks");
-            }
-            endpoint.query_pairs_mut().append_pair("limit", "100");
-            match apple_music_resource_pages(&client, endpoint, developer_token, user_token) {
-                Ok(rows) => {
-                    tracks = rows.iter().filter_map(apple_music_track_from_resource)
-                        .take(track_budget).collect();
-                    track_budget = track_budget.saturating_sub(tracks.len());
-                }
-                Err(error) => warnings.push(format!("Playlist {name}: {error}")),
-            }
-        }
-        let description = attributes.pointer("/description/standard")
-            .and_then(serde_json::Value::as_str)
-            .or_else(|| attributes.get("description").and_then(serde_json::Value::as_str))
-            .filter(|value| !value.trim().is_empty()).map(str::to_owned);
-        profile.playlists.push(profile_import::ImportedPlaylist {
-            source_id: Some(id.to_string()),
-            name: name.to_string(),
-            description,
-            artwork_url: apple_music_artwork_url(&attributes),
-            tracks,
-        });
-    }
-
-    match apple_music_resource_pages(
-        &client, apple_music_initial_url("library/artists?limit=100")?,
-        developer_token, user_token,
-    ) {
-        Ok(rows) => {
-            profile.library_artists = rows.iter().filter_map(|row| {
-                let name = row.pointer("/attributes/name")?.as_str()?.trim();
-                if name.is_empty() { return None; }
-                Some(profile_import::ImportedArtist {
-                    source_id: row.get("id").and_then(serde_json::Value::as_str).map(str::to_owned),
-                    name: name.to_string(),
-                })
-            }).collect();
-        }
-        Err(error) => warnings.push(format!("Library artists: {error}")),
-    }
-    match apple_music_resource_pages(
-        &client, apple_music_initial_url("recent/played/tracks?limit=30&types=songs")?,
-        developer_token, user_token,
-    ) {
-        Ok(rows) => {
-            profile.listening_history = rows.iter().filter_map(apple_music_track_from_resource)
-                .map(|track| profile_import::ImportedListen {
-                    track,
-                    // Apple's recent-played endpoint returns the ordered recent
-                    // resources, but not a per-item playback timestamp.
-                    played_at: None,
-                    ms_played: None,
-                    play_count: 1,
-                }).collect();
-        }
-        Err(error) => warnings.push(format!("Recent listening: {error}")),
-    }
-    Ok((profile, warnings))
-}
-
-fn save_apple_music_library_import(
-    imported: profile_import::ImportedProfile,
-    warnings: Vec<String>,
-    db: &Arc<Mutex<LibraryDatabase>>,
-    ui: &slint::Weak<MainWindow>,
-    action: &str,
-) -> Result<String, String> {
-    let playlist_count = imported.playlists.len();
-    let playlist_track_count: usize = imported.playlists.iter().map(|playlist| playlist.tracks.len()).sum();
-    let saved_count = imported.saved_tracks.len();
-    let library_artist_count = imported.library_artists.len();
-    let recent_count = imported.listening_history.len();
-    let payload = serde_json::to_string(&imported)
-        .map_err(|_| "Could not prepare the Apple Music library import".to_string())?;
-    db.lock().map_err(|_| "The local profile database is unavailable".to_string())?
-        // One connected Apple Music account is active per desktop profile.
-        // A stable local key makes Refresh Library update, not duplicate, its import.
-        .save_imported_profile("apple_music", imported.display_name.as_deref(), Some("connected-account"), &payload)
-        .map_err(|error| format!("Could not save Apple Music library: {error}"))?;
-    let ui_refresh = ui.clone();
-    let db_refresh = Arc::clone(db);
-    let _ = slint::invoke_from_event_loop(move || {
-        if let Some(ui) = ui_refresh.upgrade() { refresh_imported_profile_list(&ui, &db_refresh); }
-    });
-    let warning_text = if warnings.is_empty() { String::new() } else { format!(" Some sections were unavailable: {}.", warnings.join(" · ")) };
-    Ok(format!(
-        "Apple Music {action}: {saved_count} library songs · {playlist_count} playlists · {playlist_track_count} playlist tracks · {library_artist_count} library artists · {recent_count} recent plays.{warning_text}"
-    ))
-}
-
-
 fn normalized_sort_method(value: &str) -> &'static str {
     match value {
         "popular" => "popular",
@@ -4425,57 +4008,6 @@ fn parse_audius_collections(payload: &serde_json::Value) -> Result<Vec<AudiusCol
     Ok(collections)
 }
 
-fn parse_apple_music_collections(payload: &serde_json::Value) -> Result<Vec<AudiusCollection>, String> {
-    let results = payload.get("results")
-        .ok_or_else(|| "Apple Music returned an unexpected collection search response".to_string())?;
-    let mut collections = Vec::new();
-    for (key, kind) in [("albums", "Album"), ("playlists", "Playlist")] {
-        let Some(rows) = results.get(key).and_then(serde_json::Value::as_object)
-            .and_then(|group| group.get("data")).and_then(serde_json::Value::as_array) else { continue; };
-        for row in rows.iter().take(25) {
-            let Some(id) = row.get("id").and_then(serde_json::Value::as_str).map(str::trim) else { continue; };
-            let Some(attributes) = row.get("attributes") else { continue; };
-            let Some(title) = attributes.get("name").and_then(serde_json::Value::as_str).map(str::trim) else { continue; };
-            let Some(url) = attributes.get("url").and_then(serde_json::Value::as_str)
-                .and_then(apple_music_web_url) else { continue; };
-            if id.is_empty() || title.is_empty() || id.len() > 128
-                || !id.chars().all(|ch| ch.is_ascii_alphanumeric() || ch == '-' || ch == '_') { continue; }
-            let creator = attributes.get("artistName").and_then(serde_json::Value::as_str)
-                .filter(|name| !name.trim().is_empty()).unwrap_or("Apple Music");
-            collections.push(AudiusCollection {
-                id: id.to_string(), title: title.to_string(), creator: creator.to_string(),
-                kind: kind.to_string(), provider: "apple_music".into(), external_url: Some(url),
-                artwork_url: apple_music_artwork_url(attributes),
-            });
-        }
-    }
-    Ok(collections)
-}
-
-fn search_apple_music_collections(query: &str) -> Result<Vec<AudiusCollection>, String> {
-    let developer_token = std::env::var("RAPTOR_APPLE_MUSIC_DEVELOPER_TOKEN")
-        .map_err(|_| "Apple Music catalog needs a developer token".to_string())?;
-    if developer_token.trim().is_empty() {
-        return Err("Apple Music developer token is empty".into());
-    }
-    let storefront = std::env::var("RAPTOR_APPLE_MUSIC_STOREFRONT")
-        .unwrap_or_else(|_| "us".into()).to_lowercase();
-    if storefront.len() != 2 || !storefront.chars().all(|ch| ch.is_ascii_lowercase()) {
-        return Err("Apple Music storefront must be a two-letter country code".into());
-    }
-    let pages = apple_music_catalog_search_pages(&storefront, developer_token.trim(), query.trim(), "albums,playlists", 8)?;
-    let mut collections = Vec::new();
-    let mut seen = HashSet::new();
-    for payload in pages {
-        for collection in parse_apple_music_collections(&payload)? {
-            if seen.insert((collection.provider.clone(), collection.id.clone())) {
-                collections.push(collection);
-            }
-        }
-    }
-    Ok(collections)
-}
-
 fn search_audius_collections(query: &str) -> Result<Vec<AudiusCollection>, String> {
     let query = query.trim();
     if query.is_empty() { return Ok(Vec::new()); }
@@ -4491,84 +4023,6 @@ fn search_audius_collections(query: &str) -> Result<Vec<AudiusCollection>, Strin
     let payload: serde_json::Value = response.json()
         .map_err(|error| format!("Audius returned unreadable collection results: {error}"))?;
     parse_audius_collections(&payload)
-}
-
-fn apple_music_collection_tracks_url(
-    base: &str, next: &str, storefront: &str, collection_id: &str, kind: &str
-) -> Result<String, String> {
-    let base_url = reqwest::Url::parse(base)
-        .map_err(|_| "Apple Music collection pagination base URL is invalid".to_string())?;
-    let url = base_url.join(next)
-        .map_err(|_| "Apple Music returned an invalid collection pagination URL".to_string())?;
-    let resource = match kind {
-        "Album" => "albums",
-        "Playlist" => "playlists",
-        _ => return Err("Unsupported Apple Music collection type".into()),
-    };
-    let expected_path = format!("/v1/catalog/{storefront}/{resource}/{collection_id}/tracks");
-    if url.scheme() != "https" || url.host_str() != Some("api.music.apple.com")
-        || url.port_or_known_default() != Some(443) || !url.username().is_empty()
-        || url.password().is_some() || url.path() != expected_path || url.fragment().is_some()
-    {
-        return Err("Apple Music returned an untrusted collection pagination URL".into());
-    }
-    Ok(url.to_string())
-}
-
-fn fetch_apple_music_collection_tracks(collection: &AudiusCollection) -> Result<Vec<Track>, String> {
-    if collection.provider != "apple_music"
-        || !matches!(collection.kind.as_str(), "Album" | "Playlist")
-        || collection.id.is_empty() || !collection.id.chars().all(|ch| ch.is_ascii_digit())
-    {
-        return Err("Invalid Apple Music collection identifier".into());
-    }
-    let developer_token = std::env::var("RAPTOR_APPLE_MUSIC_DEVELOPER_TOKEN")
-        .map_err(|_| "Apple Music catalog needs a developer token".to_string())?;
-    if developer_token.trim().is_empty() {
-        return Err("Apple Music developer token is empty".into());
-    }
-    let storefront = std::env::var("RAPTOR_APPLE_MUSIC_STOREFRONT")
-        .unwrap_or_else(|_| "us".into()).to_lowercase();
-    if storefront.len() != 2 || !storefront.chars().all(|ch| ch.is_ascii_lowercase()) {
-        return Err("Apple Music storefront must be a two-letter country code".into());
-    }
-    let resource = if collection.kind == "Album" { "albums" } else { "playlists" };
-    let client = raptor_audio::public_http_client_builder()
-        .user_agent("RaptorMusic/0.2.21")
-        .connect_timeout(Duration::from_secs(8))
-        .timeout(Duration::from_secs(15))
-        .redirect(reqwest::redirect::Policy::none())
-        .build()
-        .map_err(|error| format!("Could not initialize Apple Music collection request: {error}"))?;
-    let endpoint = format!("https://api.music.apple.com/v1/catalog/{storefront}/{resource}/{}/tracks", collection.id);
-    let mut next_url = Some(endpoint.clone());
-    let mut tracks = Vec::new();
-    let mut seen_ids = HashSet::new();
-    for page in 0..4 {
-        let Some(url) = next_url.take() else { break; };
-        let response = client.get(&url).bearer_auth(developer_token.trim())
-            .query(if page == 0 { &[("limit", "100")][..] } else { &[][..] })
-            .send().and_then(|response| response.error_for_status())
-            .map_err(|error| format!("Could not load {}: {error}", collection.title))?;
-        let payload: serde_json::Value = response.json()
-            .map_err(|error| format!("Apple Music returned unreadable collection tracks: {error}"))?;
-        let rows = payload.get("data").and_then(serde_json::Value::as_array)
-            .ok_or_else(|| "Apple Music returned an unexpected collection track listing".to_string())?;
-        let normalized = serde_json::json!({"results":{"songs":{"data":rows}}});
-        for track in parse_apple_music_tracks(&normalized)? {
-            let provider_id = match &track.source {
-                PlaybackSource::RemoteStream { provider_id, provider_track_id } if provider_id == "apple_music_preview" => provider_track_id.clone(),
-                _ => continue,
-            };
-            if seen_ids.insert(provider_id) { tracks.push(track); }
-        }
-        next_url = payload.get("next").and_then(serde_json::Value::as_str)
-            .map(|next| apple_music_collection_tracks_url(&endpoint, next, &storefront, &collection.id, &collection.kind))
-            .transpose()?;
-    }
-    // Return the bounded partial listing when the collection exceeds four
-    // catalog pages; large public playlists must not fail wholesale.
-    Ok(tracks)
 }
 
 fn fetch_audius_collection_tracks(collection: &AudiusCollection) -> Result<Vec<Track>, String> {
@@ -4617,8 +4071,6 @@ fn parse_audius_artist_search_page(
 
 fn collection_provider_label(provider: &str) -> &'static str {
     match provider {
-        "apple_music" => "Apple Music",
-        "musicbrainz" => "MusicBrainz",
         "audius" => "Audius",
         "search" => "Search results",
         _ => "External catalog",
@@ -4641,15 +4093,6 @@ fn audius_artwork_url(value: &serde_json::Value, field: &str) -> Option<String> 
         }
     }
     None
-}
-
-/// Cover Art Archive serves a front cover for a release group and redirects
-/// to its archive host. Both are allowlisted in the artwork downloader.
-fn musicbrainz_cover_url(release_group_id: &str) -> Option<String> {
-    if Uuid::parse_str(release_group_id).is_err() {
-        return None;
-    }
-    Some(format!("https://coverartarchive.org/release-group/{release_group_id}/front-250"))
 }
 
 /// Albums and artists are not separate provider endpoints here. Reuse the
@@ -4751,315 +4194,6 @@ fn search_audius_artists(query: &str, sort_method: &str) -> Result<Vec<AudiusArt
         if page_count < 30 { break; }
     }
     Ok(artists)
-}
-
-fn apple_music_search_pagination_url(endpoint: &str, next: &str, storefront: &str) -> Result<String, String> {
-    let base = reqwest::Url::parse(endpoint)
-        .map_err(|_| "Apple Music search endpoint is invalid".to_string())?;
-    let url = base.join(next)
-        .map_err(|_| "Apple Music returned an invalid search pagination URL".to_string())?;
-    let expected_path = format!("/v1/catalog/{storefront}/search");
-    if url.scheme() != "https" || url.host_str() != Some("api.music.apple.com")
-        || url.port_or_known_default() != Some(443)
-        || !url.username().is_empty() || url.password().is_some()
-        || url.path() != expected_path || url.fragment().is_some()
-    {
-        return Err("Apple Music returned an untrusted search pagination URL".to_string());
-    }
-    Ok(url.to_string())
-}
-
-fn apple_music_catalog_search_pages(
-    storefront: &str, developer_token: &str, query: &str, types: &str, max_pages: usize,
-) -> Result<Vec<serde_json::Value>, String> {
-    if max_pages == 0 || max_pages > 8 {
-        return Err("Apple Music search page limit must be between 1 and 8".to_string());
-    }
-    let endpoint = format!("https://api.music.apple.com/v1/catalog/{storefront}/search");
-    let client = raptor_audio::public_http_client_builder()
-        .user_agent("RaptorMusic/0.2.19")
-        .connect_timeout(Duration::from_secs(8)).timeout(Duration::from_secs(15))
-        .redirect(reqwest::redirect::Policy::none()).build()
-        .map_err(|error| format!("Could not initialize Apple Music search: {error}"))?;
-    let mut next_url = Some(endpoint.clone());
-    let mut pages = Vec::new();
-    let mut seen_urls = HashSet::new();
-    for page_index in 0..max_pages {
-        let Some(url) = next_url.take() else { break; };
-        if !seen_urls.insert(url.clone()) {
-            return Err("Apple Music repeated a search pagination URL".to_string());
-        }
-        let mut request = client.get(&url).bearer_auth(developer_token);
-        if page_index == 0 {
-            request = request.query(&[("term", query), ("types", types), ("limit", "25")]);
-        }
-        let response = request.send().and_then(|response| response.error_for_status())
-            .map_err(|error| format!("Apple Music catalog search failed: {error}"))?;
-        let payload: serde_json::Value = response.json()
-            .map_err(|error| format!("Apple Music returned unreadable search results: {error}"))?;
-        let next = payload.get("results").and_then(|results| results.get("next"))
-            .or_else(|| payload.get("next")).and_then(serde_json::Value::as_str);
-        next_url = next.map(|next| apple_music_search_pagination_url(&endpoint, next, storefront)).transpose()?;
-        pages.push(payload);
-    }
-    Ok(pages)
-}
-
-fn apple_music_web_url(value: &str) -> Option<String> {
-    let url = reqwest::Url::parse(value).ok()?;
-    if url.scheme() == "https" && url.host_str() == Some("music.apple.com")
-        && url.port_or_known_default() == Some(443)
-        && url.username().is_empty() && url.password().is_none()
-    {
-        Some(url.to_string())
-    } else { None }
-}
-
-fn apple_music_catalog_pagination_url(
-    endpoint: &str, next: &str, storefront: &str, artist_id: &str
-) -> Result<String, String> {
-    let base = reqwest::Url::parse(endpoint)
-        .map_err(|_| "Apple Music catalog pagination base URL is invalid".to_string())?;
-    let url = base.join(next)
-        .map_err(|_| "Apple Music catalog returned an invalid pagination URL".to_string())?;
-    let expected_path = format!("/v1/catalog/{storefront}/artists/{artist_id}/albums");
-    if url.scheme() != "https" || url.host_str() != Some("api.music.apple.com")
-        || url.port_or_known_default() != Some(443)
-        || !url.username().is_empty() || url.password().is_some()
-        || url.path() != expected_path || url.fragment().is_some()
-    {
-        return Err("Apple Music returned an untrusted catalog pagination URL".to_string());
-    }
-    Ok(url.to_string())
-}
-
-fn apple_music_artist_discography(artist: &AudiusArtist) -> Result<Vec<AudiusCollection>, String> {
-    if artist.provider != "apple_music" || artist.id.is_empty()
-        || !artist.id.chars().all(|ch| ch.is_ascii_digit()) {
-        return Err("Invalid Apple Music artist identifier".to_string());
-    }
-    let developer_token = std::env::var("RAPTOR_APPLE_MUSIC_DEVELOPER_TOKEN")
-        .map_err(|_| "Apple Music catalog needs a developer token".to_string())?;
-    if developer_token.trim().is_empty() { return Err("Apple Music developer token is empty".into()); }
-    let storefront = std::env::var("RAPTOR_APPLE_MUSIC_STOREFRONT")
-        .unwrap_or_else(|_| "us".into()).to_lowercase();
-    if storefront.len() != 2 || !storefront.chars().all(|ch| ch.is_ascii_lowercase()) {
-        return Err("Apple Music storefront must be a two-letter country code".into());
-    }
-    let client = raptor_audio::public_http_client_builder()
-        .user_agent("RaptorMusic/0.2.19").connect_timeout(Duration::from_secs(8))
-        .timeout(Duration::from_secs(15)).redirect(reqwest::redirect::Policy::none()).build()
-        .map_err(|error| format!("Could not initialize Apple Music discography request: {error}"))?;
-    let endpoint = format!("https://api.music.apple.com/v1/catalog/{storefront}/artists/{}/albums", artist.id);
-    let mut next_url = Some(endpoint.clone());
-    let mut albums = Vec::new();
-    for _page in 0..8 {
-        let Some(url) = next_url.take() else { break; };
-        let response = client.get(&url).bearer_auth(developer_token.trim())
-            .query(if url == endpoint { &[("limit", "25")][..] } else { &[][..] })
-            .send().and_then(|response| response.error_for_status())
-            .map_err(|error| format!("Apple Music artist albums request failed: {error}"))?;
-        let payload: serde_json::Value = response.json()
-            .map_err(|error| format!("Apple Music artist albums response was unreadable: {error}"))?;
-        let normalized = serde_json::json!({"results":{"albums":{"data":payload.get("data").cloned().unwrap_or_else(|| serde_json::Value::Array(Vec::new()))}}});
-        albums.extend(parse_apple_music_collections(&normalized)?);
-        next_url = payload.get("next").and_then(serde_json::Value::as_str)
-            .map(|next| apple_music_catalog_pagination_url(&endpoint, next, &storefront, &artist.id))
-            .transpose()?;
-    }
-    albums.retain(|album| album.provider == "apple_music");
-    let mut seen = HashSet::new();
-    albums.retain(|album| seen.insert(album.id.clone()));
-    Ok(albums)
-}
-
-fn search_apple_music_artists(query: &str) -> Result<Vec<AudiusArtist>, String> {
-    let developer_token = std::env::var("RAPTOR_APPLE_MUSIC_DEVELOPER_TOKEN")
-        .map_err(|_| "Apple Music catalog needs a developer token".to_string())?;
-    if developer_token.trim().is_empty() { return Err("Apple Music developer token is empty".into()); }
-    let storefront = std::env::var("RAPTOR_APPLE_MUSIC_STOREFRONT")
-        .unwrap_or_else(|_| "us".into()).to_lowercase();
-    if storefront.len() != 2 || !storefront.chars().all(|ch| ch.is_ascii_lowercase()) {
-        return Err("Apple Music storefront must be a two-letter country code".into());
-    }
-    let client = raptor_audio::public_http_client_builder()
-        .user_agent("RaptorMusic/0.2.18")
-        .connect_timeout(Duration::from_secs(8))
-        .timeout(Duration::from_secs(15))
-        .build().map_err(|error| format!("Could not initialize Apple Music artist search: {error}"))?;
-    let response = client.get(format!("https://api.music.apple.com/v1/catalog/{storefront}/search"))
-        .bearer_auth(developer_token.trim())
-        .query(&[("term", query.trim()), ("types", "artists"), ("limit", "25")])
-        .send().and_then(|response| response.error_for_status())
-        .map_err(|error| format!("Apple Music artist search failed: {error}"))?;
-    let payload: serde_json::Value = response.json()
-        .map_err(|error| format!("Apple Music returned unreadable artist results: {error}"))?;
-    let rows = payload.pointer("/results/artists/data").and_then(serde_json::Value::as_array)
-        .ok_or_else(|| "Apple Music returned an unexpected artist search response".to_string())?;
-    Ok(rows.iter().filter_map(|row| {
-        let id = row.get("id")?.as_str()?.trim();
-        let attributes = row.get("attributes")?;
-        let name = attributes.get("name")?.as_str()?.trim();
-        let url = apple_music_web_url(attributes.get("url")?.as_str()?)?;
-        if id.is_empty() || name.is_empty() { return None; }
-        Some(AudiusArtist {
-            id: id.to_string(),
-            name: name.to_string(),
-            handle: "Apple Music".into(),
-            provider: "apple_music".into(),
-            external_url: Some(url),
-            artwork_url: apple_music_artwork_url(attributes),
-        })
-    }).collect())
-}
-
-fn musicbrainz_search(query: &str, entity: &str) -> Result<serde_json::Value, String> {
-    musicbrainz_search_page(query, entity, 0)
-}
-
-fn musicbrainz_search_page(
-    query: &str,
-    entity: &str,
-    offset: u64,
-) -> Result<serde_json::Value, String> {
-    // MusicBrainz asks clients to stay at or below one request per second.
-    // Keep the lock across waiting and the complete request so concurrent
-    // searches cannot accidentally exceed the service's shared rate limit.
-    static REQUEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
-    static LAST_REQUEST: std::sync::Mutex<Option<Instant>> = std::sync::Mutex::new(None);
-    let _guard = REQUEST_LOCK.lock().map_err(|_| "MusicBrainz request lock is unavailable".to_string())?;
-    if let Some(last) = *LAST_REQUEST.lock().map_err(|_| "MusicBrainz rate-limit state is unavailable".to_string())? {
-        let elapsed = last.elapsed();
-        if elapsed < Duration::from_millis(1100) { std::thread::sleep(Duration::from_millis(1100) - elapsed); }
-    }
-    *LAST_REQUEST.lock().map_err(|_| "MusicBrainz rate-limit state is unavailable".to_string())? = Some(Instant::now());
-    let client = raptor_audio::public_http_client_builder()
-        .user_agent("RaptorMusic/0.2.18 (https://github.com/Cerberus9-dev/Raptor-OS-Home-Edition)")
-        .connect_timeout(Duration::from_secs(8)).timeout(Duration::from_secs(15))
-        .redirect(reqwest::redirect::Policy::none()).build()
-        .map_err(|error| format!("Could not initialize MusicBrainz catalog: {error}"))?;
-    client.get(format!("https://musicbrainz.org/ws/2/{entity}"))
-        .query(&[("query", query), ("fmt", "json"), ("limit", "100"), ("offset", &offset.to_string())])
-        .send().and_then(|response| response.error_for_status())
-        .map_err(|error| format!("MusicBrainz {entity} search failed: {error}"))?
-        .json().map_err(|error| format!("MusicBrainz {entity} response was unreadable: {error}"))
-}
-
-fn parse_musicbrainz_artists(payload: &serde_json::Value) -> Result<Vec<AudiusArtist>, String> {
-    let rows = payload.get("artists").and_then(serde_json::Value::as_array)
-        .ok_or_else(|| "MusicBrainz returned an unexpected artist response".to_string())?;
-    let mut seen = HashSet::new();
-    Ok(rows.iter().filter_map(|row| {
-        let id = row.get("id")?.as_str()?;
-        if Uuid::parse_str(id).is_err() || !seen.insert(id.to_string()) { return None; }
-        let name = row.get("name")?.as_str()?.trim();
-        if name.is_empty() { return None; }
-        let disambiguation = row.get("disambiguation").and_then(serde_json::Value::as_str).unwrap_or("").trim();
-        Some(AudiusArtist {
-            id: id.into(),
-            name: name.into(),
-            handle: if disambiguation.is_empty() { "MusicBrainz".into() } else { format!("MusicBrainz · {disambiguation}") },
-            provider: "musicbrainz".into(),
-            external_url: None,
-            artwork_url: None,
-        })
-    }).collect())
-}
-
-fn search_musicbrainz_artists(query: &str) -> Result<Vec<AudiusArtist>, String> {
-    let query = query.trim();
-    if query.len() < 2 { return Ok(Vec::new()); }
-    let payload = musicbrainz_search(&format!("artist:{query}"), "artist")?;
-    parse_musicbrainz_artists(&payload)
-}
-
-fn musicbrainz_artist_discography(artist: &AudiusArtist) -> Result<Vec<AudiusCollection>, String> {
-    if artist.provider != "musicbrainz" || Uuid::parse_str(&artist.id).is_err() {
-        return Err("Invalid MusicBrainz artist identifier".to_string());
-    }
-
-    // Release-group searches are capped at 100 rows per request. Follow the
-    // reported count in sequential, rate-limited pages, with a hard ceiling
-    // so unusually large or malformed catalogs cannot stall the UI forever.
-    let query = format!("arid:{}", artist.id);
-    let first_page = musicbrainz_search_page(&query, "release-group", 0)?;
-    let reported_count = first_page.get("release-group-count")
-        .and_then(serde_json::Value::as_u64)
-        .unwrap_or_else(|| first_page.get("release-groups")
-            .and_then(serde_json::Value::as_array)
-            .map(|rows| rows.len() as u64)
-            .unwrap_or(0));
-    let mut pages = vec![first_page];
-    let page_limit = reported_count.min(500);
-    let mut offset = 100_u64;
-    while offset < page_limit {
-        pages.push(musicbrainz_search_page(&query, "release-group", offset)?);
-        offset += 100;
-    }
-    let payload = merge_musicbrainz_release_group_pages(pages)?;
-    parse_musicbrainz_release_groups(&payload)
-}
-
-fn merge_musicbrainz_release_group_pages(
-    pages: Vec<serde_json::Value>,
-) -> Result<serde_json::Value, String> {
-    let mut merged = Vec::new();
-    let mut seen = HashSet::new();
-    let mut reported_count = 0_u64;
-    for page in pages {
-        if let Some(count) = page.get("release-group-count").and_then(serde_json::Value::as_u64) {
-            reported_count = reported_count.max(count);
-        }
-        let rows = page.get("release-groups").and_then(serde_json::Value::as_array)
-            .ok_or_else(|| "MusicBrainz returned an unexpected release page".to_string())?;
-        for row in rows {
-            let id = row.get("id").and_then(serde_json::Value::as_str)
-                .ok_or_else(|| "MusicBrainz returned a release without an identifier".to_string())?;
-            if seen.insert(id.to_string()) {
-                merged.push(row.clone());
-            }
-        }
-    }
-    Ok(serde_json::json!({
-        "release-group-count": reported_count,
-        "release-groups": merged
-    }))
-}
-
-fn search_musicbrainz_collections(query: &str) -> Result<Vec<AudiusCollection>, String> {
-    let query = query.trim();
-    if query.len() < 2 { return Ok(Vec::new()); }
-    let payload = musicbrainz_search(query, "release-group")?;
-    parse_musicbrainz_release_groups(&payload)
-}
-
-fn parse_musicbrainz_release_groups(payload: &serde_json::Value) -> Result<Vec<AudiusCollection>, String> {
-    let rows = payload.get("release-groups").and_then(serde_json::Value::as_array)
-        .ok_or_else(|| "MusicBrainz returned an unexpected release response".to_string())?;
-    let mut ordered_rows = rows.iter().collect::<Vec<_>>();
-    ordered_rows.sort_by(|left, right| {
-        let left_date = left.get("first-release-date").and_then(serde_json::Value::as_str).unwrap_or("");
-        let right_date = right.get("first-release-date").and_then(serde_json::Value::as_str).unwrap_or("");
-        right_date.cmp(left_date)
-    });
-    let mut seen = HashSet::new();
-    Ok(ordered_rows.into_iter().filter_map(|row| {
-        let id = row.get("id")?.as_str()?;
-        Uuid::parse_str(id).ok()?;
-        if !seen.insert(id.to_string()) { return None; }
-        let title = row.get("title")?.as_str()?.trim();
-        if title.is_empty() { return None; }
-        let creator = row.get("artist-credit").and_then(serde_json::Value::as_array)
-            .and_then(|credits| credits.first())
-            .and_then(|credit| credit.get("name").or_else(|| credit.get("artist").and_then(|artist| artist.get("name"))))
-            .and_then(serde_json::Value::as_str).unwrap_or("Various artists");
-        let kind = row.get("primary-type").and_then(serde_json::Value::as_str).unwrap_or("Release");
-        let date = row.get("first-release-date").and_then(serde_json::Value::as_str).unwrap_or("");
-        Some(AudiusCollection { id: id.into(), title: title.into(),
-            creator: if date.is_empty() { creator.into() } else { format!("{creator} · {date}") },
-            kind: kind.into(), provider: "musicbrainz".into(),
-            external_url: None, artwork_url: musicbrainz_cover_url(id) })
-    }).collect())
 }
 
 fn parse_audius_artist_albums(payload: &serde_json::Value, artist_name: &str) -> Result<Vec<AudiusCollection>, String> {
@@ -5710,62 +4844,13 @@ mod audius_artist_album_tests {
 }
 
 #[cfg(test)]
-mod apple_music_collection_search_tests {
-    use super::*;
-
-    #[test]
-    fn parses_apple_music_albums_and_playlists_as_external_handoffs() {
-        let payload = serde_json::json!({"results":{
-            "albums":{"data":[{"id":"album123","attributes":{
-                "name":"Independent Album","artistName":"Independent Artist",
-                "url":"https://music.apple.com/us/album/independent-album/123"
-            }}]},
-            "playlists":{"data":[{"id":"playlist456","attributes":{
-                "name":"Fresh Finds","curatorName":"Apple Music",
-                "url":"https://music.apple.com/us/playlist/fresh-finds/456"
-            }}]}
-        }});
-        let rows = parse_apple_music_collections(&payload).expect("valid Apple Music response");
-        assert_eq!(rows.len(), 2);
-        assert_eq!(rows[0].kind, "Album");
-        assert_eq!(rows[0].provider, "apple_music");
-        assert_eq!(rows[1].kind, "Playlist");
-        assert!(rows.iter().all(|row| row.external_url.as_deref().unwrap().starts_with("https://music.apple.com/")));
-    }
-
-    #[test]
-    fn rejects_untrusted_apple_music_collection_urls_and_bad_ids() {
-        let payload = serde_json::json!({"results":{
-            "albums":{"data":[
-                {"id":"valid123","attributes":{"name":"Bad host","artistName":"Artist","url":"https://example.com/album"}},
-                {"id":"bad/id","attributes":{"name":"Bad id","artistName":"Artist","url":"https://music.apple.com/us/album/good/123"}}
-            ]}
-        }});
-        assert!(parse_apple_music_collections(&payload).unwrap().is_empty());
-    }
-
-    #[test]
-    fn apple_music_collection_links_reject_custom_ports_and_credentials() {
-        assert!(apple_music_web_url("https://music.apple.com:8443/us/album/test/123").is_none());
-        assert!(apple_music_web_url("https://user:pass@music.apple.com/us/album/test/123").is_none());
-        assert!(apple_music_web_url("https://music.apple.com/us/album/test/123").is_some());
-    }
-
-    #[test]
-    fn malformed_apple_music_collection_response_is_not_empty_success() {
-        assert!(parse_apple_music_collections(&serde_json::json!({"data":[]})).is_err());
-    }
-}
-
-#[cfg(test)]
 mod collection_provider_label_tests {
     use super::*;
 
     #[test]
     fn collection_rows_name_the_actual_catalog_provider() {
         assert_eq!(collection_provider_label("audius"), "Audius");
-        assert_eq!(collection_provider_label("apple_music"), "Apple Music");
-        assert_eq!(collection_provider_label("musicbrainz"), "MusicBrainz");
+        assert_eq!(collection_provider_label("search"), "Search results");
         assert_eq!(collection_provider_label("unknown"), "External catalog");
     }
 }
@@ -5812,90 +4897,6 @@ mod search_artwork_tests {
         }), "artwork").is_none());
     }
 
-    #[test]
-    fn musicbrainz_cover_requires_a_release_group_uuid() {
-        let id = "7f5f5f5f-5f5f-5f5f-5f5f-5f5f5f5f5f5f";
-        assert_eq!(
-            musicbrainz_cover_url(id).as_deref(),
-            Some("https://coverartarchive.org/release-group/7f5f5f5f-5f5f-5f5f-5f5f-5f5f5f5f5f5f/front-250")
-        );
-        assert!(musicbrainz_cover_url("not-a-uuid").is_none());
-    }
-
-    #[test]
-    fn apple_music_artwork_replaces_the_size_template() {
-        let attributes = serde_json::json!({
-            "artwork": {"url": "https://is5-ssl.mzstatic.com/image/thumb/x/{w}x{h}bb.jpg"}
-        });
-        assert_eq!(
-            apple_music_artwork_url(&attributes).as_deref(),
-            Some("https://is5-ssl.mzstatic.com/image/thumb/x/512x512bb.jpg")
-        );
-        let bad = serde_json::json!({"artwork": {"url": "https://evil.invalid/{w}.jpg"}});
-        assert!(apple_music_artwork_url(&bad).is_none());
-    }
-}
-
-#[cfg(test)]
-mod apple_music_catalog_pagination_tests {
-    use super::*;
-
-    #[test]
-    fn apple_music_search_pagination_accepts_only_catalog_search_urls() {
-        let endpoint = "https://api.music.apple.com/v1/catalog/us/search";
-        assert!(apple_music_search_pagination_url(endpoint, "?offset=25", "us").is_ok());
-        assert!(apple_music_search_pagination_url(endpoint, "https://example.com/steal", "us").is_err());
-        assert!(apple_music_search_pagination_url(endpoint, "https://api.music.apple.com/v1/me/library/songs", "us").is_err());
-        assert!(apple_music_search_pagination_url(endpoint, "https://api.music.apple.com:8443/v1/catalog/us/search?offset=25", "us").is_err());
-    }
-
-    #[test]
-    fn apple_music_search_pagination_rejects_invalid_page_limits() {
-        assert!(apple_music_catalog_search_pages("us", "token", "artist", "songs", 0).is_err());
-        assert!(apple_music_catalog_search_pages("us", "token", "artist", "songs", 9).is_err());
-    }
-}
-
-#[cfg(test)]
-mod apple_music_search_tests {
-    use super::*;
-
-    #[test]
-    fn parses_only_playable_apple_music_previews() {
-        let payload = serde_json::json!({
-            "results": { "songs": { "data": [
-                { "id": "12345", "attributes": {
-                    "name": "Test Track", "artistName": "Independent Artist",
-                    "albumName": "Test EP", "durationInMillis": 187000,
-                    "previews": [{ "url": "https://audio-ssl.itunes.apple.com/preview.m4a" }]
-                }},
-                { "id": "67890", "attributes": {
-                    "name": "No Preview", "artistName": "Another Artist",
-                    "previews": []
-                }},
-                { "id": "99999", "attributes": {
-                    "name": "Unsafe Preview", "artistName": "Bad Host",
-                    "previews": [{ "url": "https://example.com/audio.m4a" }]
-                }}
-            ]}}
-        });
-        let tracks = parse_apple_music_tracks(&payload).expect("valid Apple Music response");
-        assert_eq!(tracks.len(), 1);
-        assert_eq!(tracks[0].title, "Test Track");
-        assert_eq!(tracks[0].artist, "Independent Artist");
-        assert_eq!(tracks[0].duration_secs, Some(187));
-        assert_eq!(tracks[0].album.as_deref(), Some("Test EP · Apple Music preview"));
-        assert!(matches!(&tracks[0].source,
-            PlaybackSource::RemoteStream { provider_id, provider_track_id }
-                if provider_id == "apple_music_preview"
-                    && provider_track_id == "https://audio-ssl.itunes.apple.com/preview.m4a"
-        ));
-    }
-
-    #[test]
-    fn malformed_apple_music_response_is_not_reported_as_empty_success() {
-        assert!(parse_apple_music_tracks(&serde_json::json!({"data": []})).is_err());
-    }
 }
 
 #[cfg(test)]
@@ -6062,63 +5063,6 @@ mod audius_collection_search_tests {
     #[test]
     fn malformed_collection_payload_is_not_an_empty_success() {
         assert!(parse_audius_collections(&serde_json::json!({"oops": []})).is_err());
-    }
-}
-
-#[cfg(test)]
-mod jamendo_search_tests {
-    use super::*;
-
-    #[test]
-    fn parses_licensed_jamendo_results_as_streamable_tracks() {
-        let payload = serde_json::json!({
-            "results": [{
-                "id": "1848357",
-                "name": "mañana será tarde",
-                "artist_name": "fankel",
-                "album_name": "Night EP",
-                "duration": 272,
-                "license_ccurl": "https://creativecommons.org/licenses/by-nc-nd/3.0/"
-            }, {
-                "id": "invalid/id",
-                "name": "Invalid ID",
-                "artist_name": "Unknown",
-                "license_ccurl": "https://creativecommons.org/licenses/by/4.0/"
-            }, {
-                "id": "1848358",
-                "name": "Missing license",
-                "artist_name": "Unknown"
-            }]
-        });
-        let tracks = parse_jamendo_tracks(&payload).expect("valid Jamendo response");
-        assert_eq!(tracks.len(), 1);
-        assert_eq!(tracks[0].title, "mañana será tarde");
-        assert_eq!(tracks[0].artist, "fankel");
-        assert_eq!(tracks[0].duration_secs, Some(272));
-        assert!(tracks[0].album.as_deref().unwrap().contains("Jamendo"));
-        assert_eq!(tracks[0].source, PlaybackSource::RemoteStream {
-            provider_id: "jamendo".into(),
-            provider_track_id: "1848357".into(),
-        });
-    }
-
-
-    #[test]
-    fn keeps_up_to_two_hundred_licensed_jamendo_results() {
-        let rows = (0..220).map(|index| serde_json::json!({
-            "id": format!("{index}"),
-            "name": format!("Track {index}"),
-            "artist_name": "Independent Artist",
-            "license_ccurl": "https://creativecommons.org/licenses/by/4.0/"
-        })).collect::<Vec<_>>();
-        let payload = serde_json::json!({"results": rows});
-        let tracks = parse_jamendo_tracks(&payload).expect("valid Jamendo response");
-        assert_eq!(tracks.len(), 200);
-    }
-
-    #[test]
-    fn rejects_unexpected_jamendo_payload() {
-        assert!(parse_jamendo_tracks(&serde_json::json!({"oops": []})).is_err());
     }
 }
 
@@ -7390,6 +6334,8 @@ fn is_approved_track_artwork_host(host: &str) -> bool {
     host == "i.scdn.co"
         || host.ends_with(".scdn.co")
         || host.ends_with(".spotifycdn.com")
+        // Only old library rows still point at these three removed
+        // providers, so their covers keep working.
         || host.ends_with(".mzstatic.com")
         || host.ends_with(".audius.co")
         || host.ends_with(".audiususercontent.com")
@@ -7571,7 +6517,8 @@ fn is_approved_profile_artwork_host(host: &str) -> bool {
         || host.ends_with(".spotifycdn.com")
         || host.ends_with(".googleusercontent.com")
         || host.ends_with(".ggpht.com")
-        // Apple Music artwork is served from Apple's mzstatic CDN.
+        // Imported Apple Music profiles saved before its removal keep their
+        // avatar instead of losing it on the next refresh.
         || host == "mzstatic.com"
         || host.ends_with(".mzstatic.com")
 }
@@ -7876,182 +6823,6 @@ mod local_library_visibility_tests {
 }
 
 #[cfg(test)]
-mod apple_music_library_tests {
-    use super::*;
-
-    #[test]
-    fn parses_library_and_recent_played_track_resources_without_inventing_timestamps() {
-        let row = serde_json::json!({
-            "id": "l.song-123",
-            "attributes": {
-                "name": "Independent Track",
-                "artistName": "Small Artist",
-                "albumName": "Self Released EP",
-                "durationInMillis": 183000
-            }
-        });
-        let track = apple_music_track_from_resource(&row).unwrap();
-        assert_eq!(track.source_id.as_deref(), Some("l.song-123"));
-        assert_eq!(track.title, "Independent Track");
-        assert_eq!(track.artist, "Small Artist");
-        let listen = profile_import::ImportedListen {
-            track,
-            played_at: None,
-            ms_played: None,
-            play_count: 1,
-        };
-        assert_eq!(listen.play_count, 1);
-        assert!(listen.played_at.is_none());
-    }
-
-    #[test]
-    fn apple_music_artwork_templates_are_restricted_to_apple_cdn() {
-        let valid = serde_json::json!({"artwork":{"url":"https://is5-ssl.mzstatic.com/image/{w}x{h}.jpg"}});
-        assert_eq!(apple_music_artwork_url(&valid).as_deref(), Some("https://is5-ssl.mzstatic.com/image/512x512.jpg"));
-        let invalid = serde_json::json!({"artwork":{"url":"https://attacker.invalid/{w}x{h}.jpg"}});
-        assert!(apple_music_artwork_url(&invalid).is_none());
-    }
-}
-
-#[cfg(test)]
-mod apple_music_artist_link_tests {
-    use super::*;
-
-    #[test]
-    fn apple_music_artist_links_reject_non_apple_hosts_and_insecure_schemes() {
-        assert!(apple_music_web_url("https://music.apple.com/us/artist/example/123").is_some());
-        assert!(apple_music_web_url("http://music.apple.com/us/artist/example/123").is_none());
-        assert!(apple_music_web_url("https://music.apple.com.attacker.invalid/artist/123").is_none());
-        assert!(apple_music_web_url("https://attacker.invalid/music.apple.com/artist/123").is_none());
-    }
-
-    #[test]
-    fn apple_music_artist_results_are_marked_for_external_handoff() {
-        let artist = AudiusArtist {
-            id: "123".into(), name: "Independent Artist".into(), handle: "Apple Music".into(),
-            provider: "apple_music".into(),
-            external_url: apple_music_web_url("https://music.apple.com/us/artist/independent-artist/123"),
-            artwork_url: None,
-        };
-        assert_eq!(artist.provider, "apple_music");
-        assert!(artist.external_url.is_some());
-    }
-}
-#[cfg(test)]
-mod musicbrainz_catalog_tests {
-    use super::*;
-    #[test]
-    fn musicbrainz_artist_results_have_no_external_destination() {
-        let id = Uuid::new_v4().to_string();
-        let payload = serde_json::json!({"artists":[{"id":id,"name":"In-App Artist"}]});
-        let artists = parse_musicbrainz_artists(&payload).unwrap();
-        assert_eq!(artists.len(), 1);
-        assert_eq!(artists[0].name, "In-App Artist");
-        assert!(artists[0].external_url.is_none());
-    }
-    #[test]
-    fn musicbrainz_release_groups_are_metadata_only_collection_rows() {
-        let id = Uuid::new_v4().to_string();
-        let payload = serde_json::json!({"release-groups":[{"id":id,"title":"Independent EP",
-            "primary-type":"EP","first-release-date":"2025-04-12","artist-credit":[{"name":"Small Artist"}]}]});
-        let rows = parse_musicbrainz_release_groups(&payload).unwrap();
-        assert_eq!(rows.len(),1); assert_eq!(rows[0].title,"Independent EP");
-        assert_eq!(rows[0].provider,"musicbrainz"); assert_eq!(rows[0].kind,"EP");
-        assert!(rows[0].external_url.is_none());
-    }
-
-    #[test]
-    fn musicbrainz_discography_pages_merge_and_deduplicate_release_groups() {
-        let first = Uuid::new_v4().to_string();
-        let second = Uuid::new_v4().to_string();
-        let pages = vec![
-            serde_json::json!({"release-group-count": 201, "release-groups":[
-                {"id":first,"title":"First","primary-type":"Album"}
-            ]}),
-            serde_json::json!({"release-group-count": 201, "release-groups":[
-                {"id":first,"title":"First duplicate","primary-type":"Album"},
-                {"id":second,"title":"Second","primary-type":"EP"}
-            ]})
-        ];
-        let merged = merge_musicbrainz_release_group_pages(pages).unwrap();
-        let rows = merged.get("release-groups").unwrap().as_array().unwrap();
-        assert_eq!(merged.get("release-group-count").unwrap().as_u64(), Some(201));
-        assert_eq!(rows.len(), 2);
-        assert_eq!(rows[0].get("id").unwrap().as_str(), Some(first.as_str()));
-        assert_eq!(rows[1].get("id").unwrap().as_str(), Some(second.as_str()));
-    }
-
-    #[test]
-    fn musicbrainz_discography_pages_reject_malformed_page_shapes() {
-        assert!(merge_musicbrainz_release_group_pages(vec![
-            serde_json::json!({"release-groups": []}),
-            serde_json::json!({"unexpected": []})
-        ]).is_err());
-    }
-
-    #[test]
-    fn musicbrainz_discography_is_sorted_newest_first() {
-        let older = Uuid::new_v4().to_string();
-        let newer = Uuid::new_v4().to_string();
-        let payload = serde_json::json!({"release-groups":[
-            {"id":older,"title":"Older release","primary-type":"Album","first-release-date":"2020"},
-            {"id":newer,"title":"Newer release","primary-type":"Single","first-release-date":"2025"}
-        ]});
-        let rows = parse_musicbrainz_release_groups(&payload).unwrap();
-        assert_eq!(rows.len(), 2);
-        assert_eq!(rows[0].title, "Newer release");
-        assert_eq!(rows[1].title, "Older release");
-    }
-}
-
-#[cfg(test)]
-mod apple_music_artist_catalog_pagination_tests {
-    use super::*;
-
-    #[test]
-    fn apple_music_artist_catalog_pagination_stays_on_the_same_artist_endpoint() {
-        let base = "https://api.music.apple.com/v1/catalog/us/artists/12345/albums";
-        assert!(apple_music_catalog_pagination_url(base, "/v1/catalog/us/artists/12345/albums?offset=25", "us", "12345").is_ok());
-        assert!(apple_music_catalog_pagination_url(base, "https://attacker.invalid/v1/catalog/us/artists/12345/albums", "us", "12345").is_err());
-        assert!(apple_music_catalog_pagination_url(base, "https://api.music.apple.com:8443/v1/catalog/us/artists/12345/albums", "us", "12345").is_err());
-        assert!(apple_music_catalog_pagination_url(base, "/v1/catalog/us/artists/99999/albums?offset=25", "us", "12345").is_err());
-        assert!(apple_music_catalog_pagination_url(base, "/v1/me/library/albums?offset=25", "us", "12345").is_err());
-        assert!(apple_music_catalog_pagination_url(base, "https://user:pass@api.music.apple.com/v1/catalog/us/artists/12345/albums", "us", "12345").is_err());
-    }
-}
-
-#[cfg(test)]
-mod apple_music_pagination_tests {
-    use super::*;
-
-    #[test]
-    fn apple_music_pagination_only_accepts_https_api_paths_without_credentials_or_custom_ports() {
-        let base = reqwest::Url::parse("https://api.music.apple.com/v1/me/library/songs").unwrap();
-        assert!(apple_music_pagination_url(&base, "/v1/me/library/songs?offset=100").is_ok());
-        assert!(apple_music_pagination_url(&base, "https://api.music.apple.com:8443/v1/me/library/songs").is_err());
-        assert!(apple_music_pagination_url(&base, "https://user:pass@api.music.apple.com/v1/me/library/songs").is_err());
-        assert!(apple_music_pagination_url(&base, "https://attacker.invalid/v1/me/library/songs").is_err());
-        assert!(apple_music_pagination_url(&base, "http://api.music.apple.com/v1/me/library/songs").is_err());
-        assert!(apple_music_pagination_url(&base, "https://api.music.apple.com/v1/catalog/us/songs").is_err());
-    }
-    
-    #[test]
-    fn apple_music_collection_pagination_is_limited_to_exact_album_or_playlist_endpoint() {
-        let album = "https://api.music.apple.com/v1/catalog/us/albums/123456/tracks";
-        assert!(apple_music_collection_tracks_url(album, "?offset=100", "us", "123456", "Album").is_ok());
-        assert!(apple_music_collection_tracks_url(album, "https://evil.example/steal", "us", "123456", "Album").is_err());
-        assert!(apple_music_collection_tracks_url(album, "https://api.music.apple.com/v1/catalog/us/albums/999/tracks", "us", "123456", "Album").is_err());
-        assert!(apple_music_collection_tracks_url(album, "http://api.music.apple.com/v1/catalog/us/albums/123456/tracks", "us", "123456", "Album").is_err());
-
-        let playlist = "https://api.music.apple.com/v1/catalog/us/playlists/789012/tracks";
-        assert!(apple_music_collection_tracks_url(playlist, "?offset=100", "us", "789012", "Playlist").is_ok());
-        assert!(apple_music_collection_tracks_url(playlist, "https://api.music.apple.com/v1/catalog/us/albums/789012/tracks", "us", "789012", "Playlist").is_err());
-        assert!(apple_music_collection_tracks_url(playlist, "?offset=100", "us", "789012", "Unknown").is_err());
-    }
-
-}
-
-#[cfg(test)]
 mod search_scope_tests {
     use super::*;
 
@@ -8151,6 +6922,45 @@ mod imported_profile_tests {
         assert!(!is_removed_catalogue(&AudioSourceKind::Spotify));
         assert!(!is_removed_catalogue(&AudioSourceKind::YouTube));
         assert!(!is_removed_catalogue(&AudioSourceKind::Local));
+    }
+
+    #[test]
+    fn an_old_removed_provider_track_row_still_deserializes() {
+        // The whole stored row must keep parsing, not only its source name.
+        let row = serde_json::json!({
+            "id": Uuid::new_v4().to_string(),
+            "source": "apple_music",
+            "source_track_id": "old-preview-1",
+            "title": "Old Row",
+            "artists": ["Artist"],
+            "album": null,
+            "artwork_url": null,
+            "duration_secs": null,
+            "isrc": null,
+            "access": "unavailable",
+            "target": "unavailable"
+        });
+        let track: UnifiedTrack = serde_json::from_value(row).unwrap();
+        assert_eq!(track.title, "Old Row");
+        assert!(is_removed_catalogue(&track.source));
+    }
+
+    #[test]
+    fn old_provider_rows_still_deserialize_and_are_refused() {
+        // Old library rows are stored as JSON. Their source names must keep
+        // parsing after the provider code is deleted, so the rows load and the
+        // app can refuse them instead of failing the whole library read.
+        for kind in [
+            AudioSourceKind::AppleMusic,
+            AudioSourceKind::Jamendo,
+            AudioSourceKind::MusicBrainz,
+            AudioSourceKind::Tidal,
+        ] {
+            let stored = serde_json::to_string(&kind).unwrap();
+            let parsed: AudioSourceKind = serde_json::from_str(&stored).unwrap();
+            assert_eq!(parsed, kind);
+            assert!(is_removed_catalogue(&parsed));
+        }
     }
 
     #[test]
