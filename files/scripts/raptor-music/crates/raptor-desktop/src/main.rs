@@ -1230,6 +1230,20 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         if filtered.is_empty() && tokens.len() > 1 {
             filtered = matching(false);
         }
+        // Last resort: tolerate a small typo in a local title, artist or album.
+        // Providers rank their own results, so this only applies to the local
+        // library and never replaces a working exact match.
+        if filtered.is_empty() {
+            filtered = all_tracks.iter().filter(|track| {
+                let haystack = format!(
+                    "{} {} {}",
+                    track.title,
+                    track.artist,
+                    track.album.as_deref().unwrap_or("")
+                ).to_lowercase();
+                search_text::fuzzy_matches(&haystack, &tokens)
+            }).cloned().collect();
+        }
 
         *visible_ids_for_search.lock().unwrap() = filtered.iter().map(|track| track.id).collect();
         *selected_id_for_search.lock().unwrap() = None;
@@ -1360,10 +1374,18 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             {
                 let ui_early = ui_weak.clone();
                 let generation_early = Arc::clone(&generation);
+                let online_tracks_early = Arc::clone(&online_tracks);
                 let early_tracks = tracks.clone();
                 let _ = slint::invoke_from_event_loop(move || {
                     if let Some(ui) = ui_early.upgrade() {
                         if generation_early.load(Ordering::Acquire) == request_generation {
+                            // The rows are visible before artists, albums and
+                            // podcasts finish. Publish the matching data model
+                            // in the same step: otherwise a tap lands in
+                            // `on_online_track_selected` while `online_tracks`
+                            // is still empty, so the row looks clickable but
+                            // silently does nothing until the final publish.
+                            *online_tracks_early.lock().unwrap() = early_tracks.clone();
                             // TrackData is not Send, so the rows are built here
                             // on the event-loop thread from the Send track list.
                             let early_rows = unified_tracks_to_slint(&early_tracks);
@@ -3252,7 +3274,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
                             let t_title = track.map(|t| t.title.clone()).unwrap_or_default();
                             let t_artist = track.map(|t| t.artists.join(", ")).unwrap_or_default();
-                            let has_cover = track.map(|t| t.artwork_url.is_some() || matches!(
+                            let has_cover = track.map(|t| unified_track_artwork_url(t).is_some() || matches!(
                                 t.target,
                                 PlaybackTarget::Native(PlaybackSource::LocalFile { .. })
                             )).unwrap_or(false);
@@ -4146,7 +4168,7 @@ fn add_derived_albums(collections: &mut Vec<AudiusCollection>, tracks: &[Unified
             kind: "Album".into(),
             provider: "search".into(),
             external_url: None,
-            artwork_url: track.artwork_url.clone(),
+            artwork_url: unified_track_artwork_url(track),
         });
         added += 1;
     }
@@ -4170,7 +4192,7 @@ fn add_derived_artists(artists: &mut Vec<AudiusArtist>, tracks: &[UnifiedTrack])
                 handle: name.to_lowercase().replace(' ', "-"),
                 provider: "search".into(),
                 external_url: None,
-                artwork_url: track.artwork_url.clone(),
+                artwork_url: unified_track_artwork_url(track),
             });
             added += 1;
             if added >= 16 { break; }
@@ -5400,11 +5422,22 @@ fn play_track_now(
 ) {
     // A second press on the row that is already resolving must not queue a
     // duplicate Play behind the first one. That duplicate used to restart the
-    // download and make the same song appear to load for twice as long.
+    // download and make the same song appear to load for twice as long. The
+    // audio worker can accept Pause while its loader is resolving, so treat
+    // that second press as a pause instead of an unexplained no-op.
     if matches!(player.get_state(), PlayerState::Loading)
         && *active_entry.lock().unwrap() == Some(queue_entry_id)
     {
-        ui.set_player_state_label("Still loading this track…".into());
+        if let Some(token) = *active_session_token.lock().unwrap() {
+            player.pause(token);
+            // Play again must resume this load, not resolve the queue row a
+            // second time. With no selected queue row, `selection_changed`
+            // stays false and the Paused branch in on_play_clicked runs.
+            ui.set_selected_queue_index(-1);
+            ui.set_player_state_label("Paused while loading — press Play to resume".into());
+        } else {
+            ui.set_player_state_label("Still loading this track…".into());
+        }
         return;
     }
     bump_playback_intent();
@@ -6148,13 +6181,48 @@ fn is_local_unified(track: &UnifiedTrack) -> bool {
     )
 }
 
+/// A safe YouTube thumbnail for a video id. The id is never interpolated
+/// into a URL unless it is exactly the 11-character YouTube shape; provider
+/// ids are not trusted as path segments.
+fn youtube_thumbnail_url(provider_track_id: &str) -> Option<String> {
+    let id = provider_track_id.trim();
+    if id.len() != 11
+        || !id.bytes().all(|byte| byte.is_ascii_alphanumeric() || byte == b'-' || byte == b'_')
+    {
+        return None;
+    }
+    Some(format!("https://i.ytimg.com/vi/{id}/hqdefault.jpg"))
+}
+
+/// The artwork URL a row can actually use. Explicit provider artwork wins;
+/// a YouTube result without a stored URL still gets the video thumbnail,
+/// which is the same image YouTube search exposed.
+fn unified_track_artwork_url(track: &UnifiedTrack) -> Option<String> {
+    if let Some(url) = track.artwork_url.as_deref()
+        .map(str::trim)
+        .filter(|url| !url.is_empty())
+    {
+        return Some(url.to_string());
+    }
+    if let PlaybackTarget::Native(PlaybackSource::RemoteStream {
+        provider_id,
+        provider_track_id,
+    }) = &track.target
+    {
+        if provider_id.as_str() == "youtube" {
+            return youtube_thumbnail_url(provider_track_id);
+        }
+    }
+    None
+}
+
 /// Whether the cover for this row can be drawn right now. It is cheap (a cache
 /// lookup, not a decode) and is recomputed whenever a list is rebuilt after
 /// artwork prefetching, so a row switches from its fallback tile to the real
 /// image instead of staying blank.
 fn unified_track_has_cover(track: &UnifiedTrack) -> bool {
-    if let Some(url) = track.artwork_url.as_deref() {
-        return cached_track_artwork_path(url).is_some();
+    if let Some(url) = unified_track_artwork_url(track) {
+        return cached_track_artwork_path(&url).is_some();
     }
     if let PlaybackTarget::Native(PlaybackSource::LocalFile { path }) = &track.target {
         return local_artwork::cover_path_for_audio_file(path).is_some();
@@ -6452,8 +6520,8 @@ fn local_cover_image(path: &Path) -> slint::Image {
 /// itself when the row is a local track. Local files never make a network
 /// request for artwork.
 fn unified_track_cover(track: &UnifiedTrack) -> slint::Image {
-    if track.artwork_url.is_some() {
-        return load_track_artwork(track.artwork_url.as_deref());
+    if let Some(url) = unified_track_artwork_url(track) {
+        return load_track_artwork(Some(&url));
     }
     if let PlaybackTarget::Native(PlaybackSource::LocalFile { path }) = &track.target {
         return local_cover_image(path);
@@ -6473,14 +6541,15 @@ fn load_track_artwork(url: Option<&str>) -> slint::Image {
 }
 
 fn track_needs_artwork(track: &UnifiedTrack) -> bool {
-    track.artwork_url.as_deref().is_some_and(|url| cached_track_artwork_path(url).is_none())
+    unified_track_artwork_url(track)
+        .is_some_and(|url| cached_track_artwork_path(&url).is_none())
 }
 
 /// Download missing covers in parallel. Search runs on a worker thread, so
 /// this never blocks the UI. Already-cached images are skipped.
 fn prefetch_track_artwork(tracks: &[UnifiedTrack]) {
     let urls = tracks.iter()
-        .filter_map(|track| track.artwork_url.clone())
+        .filter_map(unified_track_artwork_url)
         .collect();
     prefetch_artwork_urls(urls);
 }
@@ -6843,6 +6912,51 @@ mod local_library_visibility_tests {
             render_presence_template("by {artist} · {title}", "Night Drive", "Example Artist", "Playing"),
             "by Example Artist · Night Drive"
         );
+    }
+
+    fn youtube_unified(artwork_url: Option<&str>) -> UnifiedTrack {
+        UnifiedTrack::from_provider(
+            ProviderTrackRecord {
+                source: AudioSourceKind::YouTube,
+                source_track_id: "dQw4w9WgXcQ".into(),
+                title: "Never Gonna Give You Up".into(),
+                artists: vec!["Rick Astley".into()],
+                album: None,
+                artwork_url: artwork_url.map(|url| url.to_string()),
+                duration_secs: Some(213),
+                isrc: None,
+            },
+            PlaybackAccess::DirectStream,
+            PlaybackTarget::Native(PlaybackSource::RemoteStream {
+                provider_id: "youtube".into(),
+                provider_track_id: "dQw4w9WgXcQ".into(),
+            }),
+        )
+    }
+
+    #[test]
+    fn youtube_rows_without_artwork_use_the_video_thumbnail() {
+        let track = youtube_unified(None);
+        assert_eq!(
+            unified_track_artwork_url(&track).as_deref(),
+            Some("https://i.ytimg.com/vi/dQw4w9WgXcQ/hqdefault.jpg")
+        );
+    }
+
+    #[test]
+    fn explicit_provider_artwork_wins_over_the_thumbnail() {
+        let track = youtube_unified(Some("https://i.scdn.co/image/example"));
+        assert_eq!(
+            unified_track_artwork_url(&track).as_deref(),
+            Some("https://i.scdn.co/image/example")
+        );
+    }
+
+    #[test]
+    fn invalid_youtube_ids_do_not_become_thumbnail_paths() {
+        assert!(youtube_thumbnail_url("../../etc").is_none());
+        assert!(youtube_thumbnail_url("short").is_none());
+        assert!(youtube_thumbnail_url("dQw4w9WgXcQ/extra").is_none());
     }
 }
 

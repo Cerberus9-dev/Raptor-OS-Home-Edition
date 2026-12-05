@@ -599,11 +599,12 @@ def _cover_pixbuf(pixbuf, width, height):
 
 
 def _scale_pixbuf_high_quality(pixbuf, target_width, target_height):
-    """Scale with HYPER sampling, doubling first on large enlargements.
+    """Scale with high-quality sampling, halving down and doubling up.
 
     A single 8x jump is sampled from an already-small image and looks soft on
-    a 1080p or 4K panel. Doubling in steps keeps edges as crisp as the source
-    allows; it never invents detail that is not in the file.
+    a 1080p or 4K panel; a single large downscale can alias fine detail. Do
+    both in bounded steps before the final HYPER pass. This never invents
+    detail that is not in the file.
     """
     target_width = max(1, int(target_width))
     target_height = max(1, int(target_height))
@@ -613,6 +614,24 @@ def _scale_pixbuf_high_quality(pixbuf, target_width, target_height):
         return pixbuf
     current = pixbuf
     steps = 0
+    # Downscale in halves first: sampling a 6000px photo straight to 1080p
+    # aliases high-frequency detail, while halving keeps the average of each
+    # source block. The final HYPER pass lands on the exact target size.
+    while (width > target_width * 2 and height > target_height * 2
+           and steps < 6):
+        width = max(target_width, width // 2)
+        height = max(target_height, height // 2)
+        scaled = current.scale_simple(
+            width, height, GdkPixbuf.InterpType.BILINEAR
+        )
+        if scaled is None:
+            break
+        current = scaled
+        steps += 1
+    width = max(1, current.get_width())
+    height = max(1, current.get_height())
+    steps = 0
+    # Enlarge in doubles: a single 8x jump from a small image is soft.
     while (width * 2 < target_width and height * 2 < target_height
            and steps < 4):
         width *= 2
@@ -675,6 +694,51 @@ def _crop_frame(pixbuf, width, height, crop):
     )
     view = pixbuf.new_subpixbuf(x, y, rect_width, rect_height)
     return _scale_pixbuf_high_quality(view, width, height)
+
+
+def _crop_math_self_test():
+    """Check crop geometry at several source/screen sizes without a display."""
+    screen = (1920, 1080)
+    for source_width, source_height in (
+        (1920, 1080), (2400, 2400), (800, 600), (4000, 3000),
+    ):
+        for zoom in (1.0, 1.5, 5.0):
+            for cx, cy in ((0.5, 0.5), (0.0, 0.0), (1.0, 1.0)):
+                x, y, width, height, clamped = _crop_source_rect(
+                    source_width, source_height, *screen,
+                    {"zoom": zoom, "cx": cx, "cy": cy},
+                )
+                assert width >= 1 and height >= 1
+                assert 0 <= x <= source_width - width
+                assert 0 <= y <= source_height - height
+                assert abs(width / height - screen[0] / screen[1]) <= 0.02
+                assert 0.0 <= clamped["cx"] <= 1.0
+                assert 0.0 <= clamped["cy"] <= 1.0
+    edge = _clamp_crop(
+        {"zoom": 1.0, "cx": -5.0, "cy": 9.0},
+        2400, 2400, screen,
+    )
+    assert 0.0 <= edge["cx"] <= 1.0 and 0.0 <= edge["cy"] <= 1.0
+
+
+def _scale_self_test():
+    """Check that scaling lands on exact dimensions and preserves the source."""
+    pixbuf = GdkPixbuf.Pixbuf.new(
+        GdkPixbuf.Colorspace.RGB, True, 8, 64, 64
+    )
+    up = _scale_pixbuf_high_quality(pixbuf, 1920, 1920)
+    assert (up.get_width(), up.get_height()) == (1920, 1920)
+    down = _scale_pixbuf_high_quality(up, 240, 240)
+    assert (down.get_width(), down.get_height()) == (240, 240)
+    assert pixbuf.get_width() == 64 and pixbuf.get_height() == 64
+
+    import tempfile
+    with tempfile.NamedTemporaryFile(suffix=".png") as source:
+        pixbuf.savev(source.name, "png", [], [])
+        before = Path(source.name).read_bytes()
+        result = prepare_wallpaper(source.name, "original", (1920, 1080))
+        assert Path(result) == Path(source.name)
+        assert Path(source.name).read_bytes() == before
 
 
 def _backdrop_pixbuf(pixbuf, width, height):
@@ -972,6 +1036,92 @@ def is_xfce_session():
     return "xfce" in desktop
 
 
+def _xfce_last_image_properties(xfconf):
+    """The backdrop properties Xfce is actually using.
+
+    Xfce names each monitor's backdrop after the connector (monitor0,
+    monitorHDMI-1, monitorDP-1, …). The old fixed monitor0 path only worked
+    on the simplest single-monitor setup; on a laptop with an external screen
+    the visible desktop could keep its old wallpaper while the command still
+    returned success. Enumerate the live properties and update every one.
+    """
+    fallback = "/backdrop/screen0/monitor0/workspace0/last-image"
+    try:
+        result = subprocess.run(
+            [xfconf, "-c", "xfce4-desktop", "-l"],
+            check=False, capture_output=True, text=True, timeout=5,
+        )
+    except (OSError, subprocess.SubprocessError) as exc:
+        print(f"[raptor-wallpaper] xfconf list failed: {exc}", file=sys.stderr)
+        return [fallback]
+    if result.returncode != 0:
+        return [fallback]
+    properties = [
+        line.strip() for line in result.stdout.splitlines()
+        if line.strip().startswith("/backdrop/")
+        and line.strip().endswith("/last-image")
+    ]
+    return properties or [fallback]
+
+
+def _set_xfce_backdrop(xfconf, image_path, style):
+    """Set the image and fit on every Xfce backdrop property.
+
+    Returns True only when at least one monitor accepted the image. Each
+    command tries to create the property first and then retries without -n,
+    because xfconf-query rejects -n for a property that already exists.
+    """
+    applied = False
+    for image_property in _xfce_last_image_properties(xfconf):
+        if not image_property.endswith("/last-image"):
+            continue
+        image_command = [
+            xfconf, "-c", "xfce4-desktop", "-p", image_property,
+            "-t", "string", "-s", image_path,
+        ]
+        result = None
+        for create in (True, False):
+            command = list(image_command)
+            if create:
+                command.insert(5, "-n")
+            try:
+                result = subprocess.run(
+                    command, check=False, capture_output=True, text=True,
+                    timeout=5,
+                )
+            except (OSError, subprocess.SubprocessError) as exc:
+                print(f"[raptor-wallpaper] xfconf image failed: {exc}",
+                      file=sys.stderr)
+                result = None
+                break
+            if result.returncode == 0:
+                break
+        if result is None or result.returncode != 0:
+            continue
+        style_property = image_property[:-len("/last-image")] + "/image-style"
+        style_command = [
+            xfconf, "-c", "xfce4-desktop", "-p", style_property,
+            "-t", "int", "-s", str(style),
+        ]
+        for create in (True, False):
+            command = list(style_command)
+            if create:
+                command.insert(5, "-n")
+            try:
+                style_result = subprocess.run(
+                    command, check=False, capture_output=True, text=True,
+                    timeout=5,
+                )
+            except (OSError, subprocess.SubprocessError) as exc:
+                print(f"[raptor-wallpaper] xfconf style failed: {exc}",
+                      file=sys.stderr)
+                break
+            if style_result.returncode == 0:
+                break
+        applied = True
+    return applied
+
+
 def apply_lockscreen_wallpaper(image_path, fill_mode=2, convert_mode="crop",
                                target_size=None, crop=None):
     """Set the lock-screen image without changing the desktop wallpaper.
@@ -1078,34 +1228,21 @@ def apply_wallpaper(image_path, fill_mode, convert_mode="crop",
         fill = int(fill_mode)
     except (TypeError, ValueError):
         fill = 2
-    # Xfce path: xfconf-query sets the backdrop image and style for the
-    # primary monitor (screen0/monitor0, workspace0). xfconf image-style
-    # values are 0 Auto, 1 Centered, 2 Tiled, 3 Stretched, 4 Scaled,
-    # 5 Zoomed; Raptor's fill modes map Fill->Zoomed, Fit->Scaled,
-    # Stretch->Stretched, Center->Centered, Tile->Tiled. Only the primary
-    # monitor is set — multi-monitor setups can set the rest in Xfce's
-    # Desktop settings. xfconf-query is absent on Plasma, so this branch
-    # is skipped there and the Plasma path below runs instead.
+    # Xfce path: update every live backdrop property, one per monitor and
+    # workspace, so an external screen does not keep the old image. xfconf
+    # image-style values are 0 Auto, 1 Centered, 2 Tiled, 3 Stretched,
+    # 4 Scaled, 5 Zoomed; Raptor's fill modes map Fill->Zoomed, Fit->Scaled,
+    # Stretch->Stretched, Center->Centered, Tile->Tiled. This branch is
+    # gated on an Xfce session: a Plasma install that happens to have
+    # xfconf installed must still use the Plasma path below.
     xfconf = shutil.which("xfconf-query")
-    if xfconf:
+    if is_xfce_session():
+        if not xfconf:
+            return False, "Xfce's xfconf-query is unavailable, so the wallpaper could not be set"
         style = {2: 5, 1: 4, 0: 3, 6: 1, 3: 2}.get(fill, 5)
-        try:
-            image_result = subprocess.run(
-                [xfconf, "-c", "xfce4-desktop",
-                 "-p", "/backdrop/screen0/monitor0/workspace0/last-image",
-                 "-n", "-t", "string", "-s", image_path],
-                check=False, capture_output=True, text=True, timeout=5,
-            )
-            if image_result.returncode == 0:
-                subprocess.run(
-                    [xfconf, "-c", "xfce4-desktop",
-                     "-p", "/backdrop/screen0/monitor0/workspace0/image-style",
-                     "-n", "-t", "int", "-s", str(style)],
-                    check=False, capture_output=True, text=True, timeout=5,
-                )
-                return True, "Wallpaper applied"
-        except (OSError, subprocess.SubprocessError) as exc:
-            print(f"[raptor-wallpaper] xfconf failed: {exc}", file=sys.stderr)
+        if _set_xfce_backdrop(xfconf, image_path, style):
+            return True, "Wallpaper applied"
+        return False, "Xfce's desktop settings could not be updated"
     script = f"""
 var allDesktops = desktops();
 for (var i = 0; i < allDesktops.length; i++) {{
@@ -1165,6 +1302,16 @@ def load_picture_async(picture, image_path, width, height):
     def worker():
         try:
             pixbuf = GdkPixbuf.Pixbuf.new_from_file_at_scale(path, width, height, True)
+            # new_from_file_at_scale decodes the pixels but does not apply the
+            # camera's EXIF orientation. Thumbnails and the top preview could
+            # therefore appear sideways while the crop editor (which uses
+            # _load_source_pixbuf) showed the correct rotation.
+            try:
+                oriented = pixbuf.apply_embedded_orientation()
+                if oriented is not None:
+                    pixbuf = oriented
+            except (AttributeError, GLib.Error):
+                pass
         except (GLib.Error, OSError, ValueError):
             pixbuf = None
         GLib.idle_add(_set_picture, pixbuf)
@@ -1233,7 +1380,8 @@ class WallpaperCropWindow(Adw.Window):
 
     PREVIEW_WIDTH = 900
 
-    def __init__(self, parent, image_path, crop, screen_size, on_apply):
+    def __init__(self, parent, image_path, crop, screen_size, on_apply,
+                 on_restore=None):
         super().__init__()
         self.set_transient_for(parent)
         self.set_modal(True)
@@ -1243,6 +1391,7 @@ class WallpaperCropWindow(Adw.Window):
         self._screen_size = (max(320, int(screen_size[0])),
                             max(240, int(screen_size[1])))
         self._on_apply = on_apply
+        self._on_restore = on_restore
         self._crop = _sanitize_crop(crop) or dict(DEFAULT_CROP)
         self._whole = False
         self._pixbuf = None
@@ -1353,6 +1502,14 @@ class WallpaperCropWindow(Adw.Window):
         )
         reset.connect("clicked", self._on_reset)
         actions.append(reset)
+        if self._on_restore is not None:
+            restore = Gtk.Button(label="Use original")
+            restore.set_tooltip_text(
+                "Apply the untouched original file; no Raptor crop or "
+                "generated backdrop"
+            )
+            restore.connect("clicked", self._on_restore_clicked)
+            actions.append(restore)
         body.append(actions)
 
         keys = Gtk.EventControllerKey()
@@ -1522,6 +1679,12 @@ class WallpaperCropWindow(Adw.Window):
         self._syncing = False
         self.zoom_value.set_text(f"{CROP_MIN_ZOOM:.2f}×")
         self._schedule_render()
+
+    def _on_restore_clicked(self, _button):
+        """Close the editor and let the window apply the untouched source."""
+        self.close()
+        if self._on_restore is not None:
+            self._on_restore()
 
     def _on_key_pressed(self, _controller, keyval, _keycode, _state):
         if keyval == Gdk.KEY_Escape:
@@ -2003,7 +2166,7 @@ class RaptorWallpaperWindow(Adw.ApplicationWindow):
         crop = load_crop(self._selected_path) or dict(DEFAULT_CROP)
         self._crop_window = WallpaperCropWindow(
             self, self._selected_path, crop, self._screen_size,
-            self._on_crop_applied,
+            self._on_crop_applied, self._on_restore_original,
         )
         self._crop_window.connect("close-request", self._on_crop_window_closed)
         self._crop_window.present()
@@ -2026,6 +2189,20 @@ class RaptorWallpaperWindow(Adw.ApplicationWindow):
                 return
         for index, (_name, value) in enumerate(CONVERT_MODES):
             if value == self._convert_mode:
+                self.convert_row.set_selected(index)
+                break
+        self._update_preview(self._selected_path)
+        self._on_apply_clicked(None)
+
+    def _on_restore_original(self):
+        """Apply the source exactly as uploaded, with no crop or conversion."""
+        if not self._selected_path:
+            return
+        if not clear_crop(self._selected_path):
+            self._toast("The saved crop could not be cleared")
+        self._convert_mode = "original"
+        for index, (_name, value) in enumerate(CONVERT_MODES):
+            if value == "original":
                 self.convert_row.set_selected(index)
                 break
         self._update_preview(self._selected_path)
@@ -2221,6 +2398,14 @@ def _parse_fill_mode_arg(argv, default):
 
 
 def main():
+    # --self-test : exercise crop geometry, scaling dimensions and source
+    # preservation without opening a window. Used by the image validation.
+    if len(sys.argv) >= 2 and sys.argv[1] == "--self-test":
+        _crop_math_self_test()
+        _scale_self_test()
+        print("raptor-wallpaper self-test passed")
+        return
+
     # --apply <path> [--fill-mode N] : headless mode for the Dolphin
     # right-click context menu. Applies the given image immediately with the
     # last-used fit mode (or the one passed) and exits — no window opens.

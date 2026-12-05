@@ -3,12 +3,12 @@ use crate::decoder::AudioDecoder;
 use crate::ringbuf::{make_spsc, push_frames, pop_frames};
 use crate::resample::LinearResampler;
 use crate::channel::convert_channels;
-use crossbeam_channel::{unbounded, Receiver, Sender, TryRecvError};
+use crossbeam_channel::{unbounded, Receiver, RecvTimeoutError, Sender, TryRecvError};
 use std::sync::{Arc, Mutex};
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 use std::thread;
 use std::io::{Read, Write};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use std::path::{Path, PathBuf};
 use std::collections::{HashMap, HashSet};
 use std::hash::{Hash, Hasher};
@@ -25,6 +25,16 @@ pub enum PlayerCommand {
 }
 
 const MAX_TONE_DB: f32 = 12.0;
+
+/// A remote track is allowed to take this long to resolve and download before
+/// the worker ends the attempt with a visible error. The actual resolver has
+/// its own shorter HTTP/yt-dlp deadlines; this is the outer guarantee that a
+/// malformed or stalled source can never leave the session in Loading forever.
+// The loader now includes provider resolution, the HTTP range probe, and a
+// possible full-download fallback. Keep the outer bound generous enough that
+// a 30-second probe does not consume most of the download budget, while the
+// command loop still paces and cancels it every 25 ms.
+const LOAD_TIMEOUT: Duration = Duration::from_secs(120);
 
 /// One RBJ biquad. Coefficients are normalised by a0 when they are set, so
 /// the sample loop only needs two denominator coefficients.
@@ -513,6 +523,64 @@ struct ProgressiveAudio {
     allowed_hosts: &'static [&'static str],
 }
 
+/// The result of the blocking part of remote playback. The loader also opens
+/// the decoder, including the HTTP range probe, so the audio worker never
+/// performs network I/O. `AudioDecoder` is `Send` (asserted in its tests), so
+/// the prepared value can cross the loader channel; a skipped load still
+/// abandons the result without touching the active session.
+enum PreparedRemoteAudio {
+    Stream(AudioDecoder),
+    File {
+        file: tempfile::NamedTempFile,
+        decoder: AudioDecoder,
+    },
+}
+
+/// Resolve and download a remote source away from the command loop. The
+/// cancellation flag is checked before each expensive stage so a skipped
+/// track does not begin a new download after the listener has moved on. A
+/// blocking resolver or stream probe already in progress cannot be
+/// interrupted, but the worker no longer waits for it and the result is
+/// discarded.
+fn prepare_remote_audio(
+    source: &PlaybackSource,
+    force_full_buffer: bool,
+    cancelled: &AtomicBool,
+) -> Result<PreparedRemoteAudio, String> {
+    if cancelled.load(Ordering::Acquire) {
+        return Err("Playback was cancelled".into());
+    }
+    if !force_full_buffer {
+        if let Some(audio) = progressive_audio_for(source) {
+            if cancelled.load(Ordering::Acquire) {
+                return Err("Playback was cancelled".into());
+            }
+            // Probe and open the range stream here, not on the audio worker.
+            // A slow CDN or a server that ignores Range used to hold the
+            // command loop until the stream timeout, delaying Stop, Pause,
+            // Seek and a newer Play. If the direct stream is unusable, fall
+            // through to the complete-download path in this same thread.
+            match AudioDecoder::new_http_stream(
+                &audio.url,
+                audio.extension,
+                audio.allowed_hosts,
+            ) {
+                Ok(decoder) => return Ok(PreparedRemoteAudio::Stream(decoder)),
+                Err(_) => {}
+            }
+        }
+    }
+    if cancelled.load(Ordering::Acquire) {
+        return Err("Playback was cancelled".into());
+    }
+    let file = download_remote_audio(source)?;
+    if cancelled.load(Ordering::Acquire) {
+        return Err("Playback was cancelled".into());
+    }
+    let decoder = AudioDecoder::new(file.path())?;
+    Ok(PreparedRemoteAudio::File { file, decoder })
+}
+
 fn progressive_audio_for(source: &PlaybackSource) -> Option<ProgressiveAudio> {
     let PlaybackSource::RemoteStream { provider_id, provider_track_id } = source else {
         return None;
@@ -725,6 +793,15 @@ enum CommandOutcome {
     Ended,
 }
 
+/// Why the command loop stopped waiting for a remote loader.
+enum LoadWait {
+    Ready(Result<PreparedRemoteAudio, String>),
+    Timeout,
+    Ended,
+    Restart,
+    CommandChannelClosed,
+}
+
 /// Apply one command to the session. The caller decides what a restart or an
 /// ended session means for its own loop, so every decode path reacts the same
 /// way without repeating the command handling. This never touches the output
@@ -777,6 +854,62 @@ fn apply_player_command(
             CommandOutcome::Restart
         }
         _ => CommandOutcome::Continue,
+    }
+}
+
+/// Wait for a loader result without blocking transport commands. This is the
+/// whole point of running resolution/download/stream probe on another thread:
+/// a Stop, Pause, Seek or newer Play is applied while the loader is still
+/// blocked, and the loader result is then discarded by the caller.
+fn wait_for_remote_loader(
+    session: &mut Session,
+    rx: &Receiver<PlayerCommand>,
+    load_rx: &Receiver<Result<PreparedRemoteAudio, String>>,
+    state: &Mutex<PlayerState>,
+    event_tx: &Sender<PlayerEvent>,
+    is_paused: &AtomicBool,
+    cancelled: &AtomicBool,
+    timeout: Duration,
+) -> LoadWait {
+    let started = Instant::now();
+    loop {
+        if started.elapsed() > timeout {
+            cancelled.store(true, Ordering::Release);
+            return LoadWait::Timeout;
+        }
+        match rx.try_recv() {
+            Ok(command) => match apply_player_command(
+                session,
+                command,
+                state,
+                event_tx,
+                is_paused,
+            ) {
+                CommandOutcome::Ended => {
+                    cancelled.store(true, Ordering::Release);
+                    return LoadWait::Ended;
+                }
+                CommandOutcome::Restart => {
+                    cancelled.store(true, Ordering::Release);
+                    return LoadWait::Restart;
+                }
+                CommandOutcome::Continue => {}
+            },
+            Err(TryRecvError::Empty) => {}
+            Err(TryRecvError::Disconnected) => {
+                cancelled.store(true, Ordering::Release);
+                return LoadWait::CommandChannelClosed;
+            }
+        }
+        match load_rx.recv_timeout(Duration::from_millis(25)) {
+            Ok(result) => return LoadWait::Ready(result),
+            Err(RecvTimeoutError::Timeout) => {}
+            Err(RecvTimeoutError::Disconnected) => {
+                return LoadWait::Ready(Err(
+                    "The audio loader stopped unexpectedly".to_string(),
+                ));
+            }
+        }
     }
 }
 
@@ -1081,68 +1214,75 @@ impl AudioPlayer {
                             }
                         }
                         PlaybackSource::RemoteStream { .. } => {
-                            // First try a range stream so the decoder can start
-                            // after a one-byte probe instead of a complete
-                            // download. Any probe or read failure falls back
-                            // to the complete file below.
-                            if !session.force_full_buffer {
-                                if let Some(audio) = progressive_audio_for(&session.source) {
-                                    match AudioDecoder::new_http_stream(
-                                        &audio.url,
-                                        audio.extension,
-                                        audio.allowed_hosts,
-                                    ) {
-                                        Ok(dec) => {
-                                            using_stream = true;
-                                            decoder = Some(dec);
-                                        }
-                                        Err(_) => {
-                                            // The full download path has its own
-                                            // yt-dlp retry and security checks.
-                                        }
-                                    }
-                                }
-                            }
+                            // Remote resolution, download and stream probing
+                            // can take tens of seconds. Run them on a helper
+                            // thread so this loop keeps consuming Stop, Pause,
+                            // Seek and newer Play commands instead of freezing
+                            // behind yt-dlp, a slow CDN or a range probe. The
+                            // helper returns an opened decoder or a completed
+                            // file; the worker never performs network I/O.
+                            // Drop any temp file or prefetched file from the
+                            // previous attempt before the loader replaces the
+                            // decoder. A seek/restart inside the same session
+                            // must not keep the old file alive while a new
+                            // progressive stream is opened.
+                            session.remote_file = None;
+                            let source = session.source.clone();
+                            let force_full_buffer = session.force_full_buffer;
+                            let cancelled = Arc::new(AtomicBool::new(false));
+                            let worker_cancelled = Arc::clone(&cancelled);
+                            let (load_tx, load_rx) = unbounded::<Result<PreparedRemoteAudio, String>>();
+                            thread::spawn(move || {
+                                let result = prepare_remote_audio(
+                                    &source,
+                                    force_full_buffer,
+                                    &worker_cancelled,
+                                );
+                                let _ = load_tx.send(result);
+                            });
 
-                            if decoder.is_none() {
-                                if session.remote_file.is_none() {
-                                    match download_remote_audio(&session.source) {
-                                        Ok(file) => session.remote_file = Some(file),
-                                        Err(error) => {
-                                            *state.lock().unwrap() = PlayerState::Error;
-                                            let _ = event_tx.send(PlayerEvent::PlaybackFailed {
-                                                session_token: session.token,
-                                                error_message: error,
-                                            });
-                                            let _ = event_tx.send(PlayerEvent::SessionTerminated { session_token: session.token });
-                                            session.remote_file = None;
-                                            break 'play_session;
-                                        }
-                                    }
+                            let loaded = match wait_for_remote_loader(
+                                &mut session,
+                                &rx,
+                                &load_rx,
+                                &state,
+                                &event_tx,
+                                &is_paused_shared,
+                                &cancelled,
+                                LOAD_TIMEOUT,
+                            ) {
+                                LoadWait::Ready(result) => result,
+                                LoadWait::Timeout => Err(
+                                    "This track took too long to resolve. Check your connection or try another source."
+                                        .to_string(),
+                                ),
+                                LoadWait::Ended => break 'play_session,
+                                LoadWait::Restart => continue 'play_session,
+                                LoadWait::CommandChannelClosed => return,
+                            };
+
+                            match loaded {
+                                Ok(PreparedRemoteAudio::Stream(dec)) => {
+                                    // The loader already opened the range
+                                    // stream, so playback can start before the
+                                    // complete file arrives and transport
+                                    // commands were never blocked by the probe.
+                                    using_stream = true;
+                                    decoder = Some(dec);
                                 }
-                                let Some(file) = session.remote_file.as_ref() else {
+                                Ok(PreparedRemoteAudio::File { file, decoder: dec }) => {
+                                    session.remote_file = Some(file);
+                                    decoder = Some(dec);
+                                }
+                                Err(error) => {
                                     *state.lock().unwrap() = PlayerState::Error;
                                     let _ = event_tx.send(PlayerEvent::PlaybackFailed {
                                         session_token: session.token,
-                                        error_message: "Online audio buffer was not created".into(),
+                                        error_message: error,
                                     });
                                     let _ = event_tx.send(PlayerEvent::SessionTerminated { session_token: session.token });
                                     session.remote_file = None;
                                     break 'play_session;
-                                };
-                                let path = file.path().to_path_buf();
-                                match AudioDecoder::new(&path) {
-                                    Ok(dec) => decoder = Some(dec),
-                                    Err(error) => {
-                                        *state.lock().unwrap() = PlayerState::Error;
-                                        let _ = event_tx.send(PlayerEvent::PlaybackFailed {
-                                            session_token: session.token,
-                                            error_message: error,
-                                        });
-                                        let _ = event_tx.send(PlayerEvent::SessionTerminated { session_token: session.token });
-                                        session.remote_file = None;
-                                        break 'play_session;
-                                    }
                                 }
                             }
                         }
@@ -1394,6 +1534,10 @@ impl AudioPlayer {
                 // arrives, without adding a hard-coded startup delay.
                 let mut output_started = false;
 
+                // A Pause pressed while the source was still resolving must
+                // survive into the just-built output stream. Preserve it from
+                // the shared pause flag rather than the stale session value.
+                session.preserve_paused = is_paused_shared.load(Ordering::Acquire);
                 if session.preserve_paused {
                     *state.lock().unwrap() = PlayerState::Paused;
                 } else {
@@ -1886,6 +2030,52 @@ mod command_tests {
         let (event_tx, event_rx) = unbounded();
         let outcome = apply_player_command(session, command, state, &event_tx, paused);
         (outcome, event_rx.try_iter().collect())
+    }
+
+    #[test]
+    fn a_stop_queued_during_a_blocked_load_is_consumed_immediately() {
+        let token = Uuid::new_v4();
+        let mut current = session(token);
+        let state = Mutex::new(PlayerState::Playing);
+        let paused = AtomicBool::new(false);
+        let (event_tx, _event_rx) = unbounded();
+        let (command_tx, command_rx) = unbounded();
+        // Keep the sender alive so the loader channel looks connected but
+        // never produces a result; only the Stop can end the wait.
+        let (_load_tx, load_rx) = unbounded();
+        command_tx
+            .send(PlayerCommand::Stop { session_token: token })
+            .unwrap();
+        let cancelled = AtomicBool::new(false);
+        let started = Instant::now();
+
+        let outcome = wait_for_remote_loader(
+            &mut current,
+            &command_rx,
+            &load_rx,
+            &state,
+            &event_tx,
+            &paused,
+            &cancelled,
+            Duration::from_secs(5),
+        );
+
+        assert!(matches!(outcome, LoadWait::Ended));
+        assert!(started.elapsed() < Duration::from_secs(1));
+        assert!(cancelled.load(Ordering::Acquire));
+    }
+
+    #[test]
+    fn a_cancelled_remote_load_never_contacts_a_provider() {
+        let source = PlaybackSource::RemoteStream {
+            provider_id: "youtube".into(),
+            provider_track_id: "dQw4w9WgXcQ".into(),
+        };
+        let cancelled = AtomicBool::new(true);
+        match prepare_remote_audio(&source, false, &cancelled) {
+            Err(message) => assert!(message.contains("cancelled"), "unexpected error: {message}"),
+            Ok(_) => panic!("a cancelled load must not start provider resolution"),
+        }
     }
 
     #[test]
