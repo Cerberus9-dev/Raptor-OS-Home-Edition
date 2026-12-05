@@ -705,6 +705,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         ui.set_discord_details_template(db_lock.get_state_value("discord_details_template").ok().flatten().unwrap_or_else(|| "{title}".into()).into());
         ui.set_discord_state_template(db_lock.get_state_value("discord_state_template").ok().flatten().unwrap_or_else(|| "by {artist}".into()).into());
         ui.set_discord_custom_phrase(db_lock.get_state_value("discord_custom_phrase").ok().flatten().unwrap_or_else(|| "Jamming out to".into()).into());
+        ui.set_discord_developer_portal(discord_developer_portal().into());
         let saved_volume = db_lock.get_state_value("player_volume").ok().flatten()
             .and_then(|value| value.parse::<f32>().ok())
             .filter(|value| value.is_finite())
@@ -864,8 +865,6 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let db_for_discord_reset = Arc::clone(&db);
     let connection_for_discord_reset = Arc::clone(&discord_connection);
     let ui_handle_discord_reset = ui.as_weak();
-    ui.on_open_discord_developer_portal(open_discord_developer_portal);
-
     ui.on_reset_discord_presence_clicked(move || {
         let ui = match ui_handle_discord_reset.upgrade() { Some(ui) => ui, None => return };
         let details = "{title}";
@@ -3857,13 +3856,8 @@ fn clear_discord_presence(connection: &mut Option<DiscordConnection>) {
 #[cfg(not(unix))]
 fn clear_discord_presence(_connection: &mut Option<DiscordConnection>) {}
 
-fn open_discord_developer_portal() {
-    if let Err(error) = std::process::Command::new("xdg-open")
-        .arg("https://discord.com/developers/applications")
-        .spawn()
-    {
-        eprintln!("Could not open the Discord Developer Portal: {error}");
-    }
+fn discord_developer_portal() -> &'static str {
+    "https://discord.com/developers/applications"
 }
 
 fn update_discord_from_database(

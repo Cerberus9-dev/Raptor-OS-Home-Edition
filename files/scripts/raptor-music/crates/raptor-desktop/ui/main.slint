@@ -377,6 +377,7 @@ export component MainWindow inherits Window {
     in-out property <string> profile_import_status: "Import a profile export to preview what can be transferred";
     in-out property <bool> discord_presence_enabled: false;
     in-out property <string> discord_client_id: "";
+    in-out property <string> discord_developer_portal: "https://discord.com/developers/applications";
     in-out property <string> discord_details_template: "{title}";
     in-out property <string> discord_state_template: "by {artist}";
     in-out property <string> discord_custom_phrase: "Jamming out to";
@@ -426,7 +427,6 @@ export component MainWindow inherits Window {
     callback skip_forward_clicked();
     callback save_discord_presence_clicked();
     callback reset_discord_presence_clicked();
-    callback open_discord_developer_portal();
     callback connect_spotify_clicked();
     callback connect_youtube_music_clicked();
     callback disconnect_youtube_music_clicked();
@@ -1514,7 +1514,7 @@ export component MainWindow inherits Window {
                                 spacing: 8px;
                                 Button { text: "Save & test"; primary: true; clicked => { root.save_discord_presence_clicked(); } }
                                 Button { text: "Turn off"; clicked => { root.reset_discord_presence_clicked(); } }
-                                Button { text: "Developer Portal"; clicked => { root.open_discord_developer_portal(); } }
+                                Text { text: "Application ID: " + root.discord_developer_portal; color: #9daa9c; font-size: 11px; wrap: word-wrap; }
                             }
 
                             Rectangle { height: 1px; background: #283228; }
