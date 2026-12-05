@@ -58,7 +58,7 @@ When a game asks for GameMode, Raptor turns off notification popups and shortens
 
 ## Raptor Update Manager
 
-Updates read rpm-ostree's local status and cached update information instead of resolving an image on every check, with a live check when the cache has nothing useful. Flatpak checks for the system and for you run at the same time, with timeouts. **Update & Reboot** asks first, counts down 30 seconds with a Cancel button that works, then restarts once the new deployment is staged. Flatpak-only updates don't need a reboot.
+Updates read rpm-ostree's local status and cached update information instead of resolving an image on every check, with a live check when the cache has nothing useful. Flatpak checks for the system and for you run at the same time, with timeouts. **Update & Reboot** runs `rpm-ostree update` itself, so it finds the same update the terminal does even when the saved check says there is nothing new. It asks first, counts down 30 seconds with a Cancel button that works, then restarts once the new deployment is staged. When there is no system update, it says so and does not reboot; Flatpak-only updates don't need a reboot.
 
 Raptor leaves Steam's network and shader cache settings at their defaults and doesn't force GPU power states through GameMode. Controller access rules are still there. USB autosuspend follows the kernel defaults, apart from the per-device recovery settings.
 

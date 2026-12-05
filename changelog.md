@@ -29,6 +29,7 @@ Here's what I changed since v3.0.0. I'll fold this into the next release notes w
 
 ### Raptor Update Manager
 - The Update Manager now finds the same update `rpm-ostree upgrade` does. On container images rpm-ostree's check-only command can answer "no update" while an ordinary upgrade resolves the newer published image, which is why the terminal offered an update that the window said did not exist. When the check comes back empty, the app compares the booted image digest with the digest the published tag resolves to and offers the update when they differ; if the registry cannot be reached it keeps the check's own answer instead of guessing. A slow local status read no longer aborts the check either.
+- **Update** runs `rpm-ostree update` directly now. The retry wrapper, network probe and per-attempt download timeout around the command are gone, so the window does exactly what the terminal does; when rpm-ostree reports no update and nothing is staged, the window says so instead of offering a reboot.
 - There's a What's New button now. When an update is waiting it shows the pending system version and commit, the package changes from `rpm-ostree db diff`, and which Flatpak apps have newer builds, without downloading or installing anything until you confirm. When a system update stages, the root helper records the exact package diff; after the reboot a one-time popup shows what changed, the same summary lands in Update History, and the button reopens the last update's details whenever you want them.
 
 ### Raptor Music
@@ -64,6 +65,7 @@ Here's what I changed since v3.0.0. I'll fold this into the next release notes w
 
 ### Raptor Update Manager
 - The Update Manager now finds the same update `rpm-ostree upgrade` does. On container images rpm-ostree's check-only command can answer "no update" while an ordinary upgrade resolves the newer published image, which is why the terminal offered an update that the window said did not exist. When the check comes back empty, the app now compares the booted image digest with the digest the published tag resolves to and offers the update when they differ; if the registry cannot be reached it keeps the check's own answer instead of guessing. A slow local status read no longer aborts the check either.
+- **Update** runs `rpm-ostree update` directly now. The retry wrapper, network probe and per-attempt download timeout around the command are gone, so the window does exactly what the terminal does; when rpm-ostree reports no update and nothing is staged, the window says so instead of offering a reboot.
 - Added a What's New button. When an update is waiting, it shows the pending system version and commit, the package changes from `rpm-ostree db diff`, and the Flatpak apps with newer builds, without downloading or installing anything until you confirm. When a system update stages, the root helper records the exact package diff; after the reboot a one-time What's new popup shows it, the same package summary is saved in Update History, and the button reopens the last update's details at any time.
 
 ## [v3.0.0] - 2026-11-12
