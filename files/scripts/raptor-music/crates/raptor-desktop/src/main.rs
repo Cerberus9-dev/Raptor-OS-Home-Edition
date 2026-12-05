@@ -32,11 +32,12 @@ fn refresh_provider_tokens_if_needed(
 
 fn restore_provider_connections(ui: slint::Weak<MainWindow>) {
     std::thread::spawn(move || {
-        // Only the services the app actually uses are restored. YouTube needs
-        // no account for search or playback, and YouTube Music keeps its own
-        // private session, so no OAuth token is needed for either.
+        // Spotify and the YouTube playlist import keep OAuth grants in the
+        // credential store. YouTube search and playback stay keyless, and
+        // YouTube Music keeps its own cookie session instead.
         let providers = [
             ("Spotify", "spotify", provider_auth::OAuthProvider::Spotify),
+            ("YouTube", "youtube", provider_auth::OAuthProvider::YoutubeData),
         ];
         let mut connected = Vec::new();
         let mut needs_attention = Vec::new();
@@ -82,70 +83,134 @@ fn start_provider_connection(
             provider_auth::OAuthProvider::YoutubeData => "youtube",
         };
         let result = (|| -> Result<String, String> {
-            let tokens = if provider == provider_auth::OAuthProvider::Spotify {
-                // Spotify's public web client rejects a loopback redirect.
-                // Sign in against its real web player in a Raptor Music window
-                // and use the non-anonymous session that page obtains.
-                let session = web_signin::spotify_web_login()?;
-                let now = std::time::SystemTime::now()
-                    .duration_since(std::time::SystemTime::UNIX_EPOCH)
-                    .unwrap_or_default().as_secs();
-                let tokens = provider_auth::OAuthTokenResponse {
-                    access_token: session.access_token,
-                    token_type: "Bearer".into(),
-                    expires_in: session.expires_at_unix.saturating_sub(now).max(60),
-                    refresh_token: None,
-                    scope: Some("web-player".into()),
-                    id_token: None,
-                };
-                token_store::save_tokens(provider_key, &tokens)?;
-                tokens
-            } else {
-                // Every service Raptor Music offers signs in inside its own
-                // window (Spotify and YouTube Music below). Nothing opens the
-                // system browser, so this path is refused rather than handed
-                // to an outside application.
-                return Err("This service has no in-app sign-in in Raptor Music".into());
-            };
-            match provider {
-                provider_auth::OAuthProvider::Spotify | provider_auth::OAuthProvider::YoutubeData => {
-                    let mut provider_warnings = Vec::new();
-                    // A web-player token can be valid for playback and public
-                    // library reads while /v1/me is unavailable. Do not throw
-                    // away a successful sign-in over the profile name; keep
-                    // the account and report the endpoint that failed.
-                    let provider_profile = match provider_auth::fetch_provider_profile(provider, &tokens.access_token) {
-                        Ok(profile) => profile,
-                        Err(error) if provider == provider_auth::OAuthProvider::Spotify => {
-                            provider_warnings.push(format!("Spotify profile lookup failed: {error}"));
-                            provider_auth::ProviderProfile {
-                                provider: "spotify".into(),
-                                id: "spotify-web".into(),
-                                display_name: "Spotify account".into(),
-                                avatar_url: None,
-                            }
-                        }
-                        Err(error) => return Err(error),
+            let tokens = match provider {
+                provider_auth::OAuthProvider::Spotify => {
+                    // Spotify's public web client rejects a loopback redirect.
+                    // Sign in against its real web player in a Raptor Music window
+                    // and use the non-anonymous session that page obtains.
+                    let session = web_signin::spotify_web_login()?;
+                    let now = std::time::SystemTime::now()
+                        .duration_since(std::time::SystemTime::UNIX_EPOCH)
+                        .unwrap_or_default().as_secs();
+                    let tokens = provider_auth::OAuthTokenResponse {
+                        access_token: session.access_token,
+                        token_type: "Bearer".into(),
+                        expires_in: session.expires_at_unix.saturating_sub(now).max(60),
+                        refresh_token: None,
+                        scope: Some("web-player".into()),
+                        id_token: None,
                     };
-                    let provider_playlists = provider_auth::collect_optional_provider_section(
+                    token_store::save_tokens(provider_key, &tokens)?;
+                    tokens
+                }
+                provider_auth::OAuthProvider::YoutubeData => {
+                    // Google blocks its login page inside embedded web views,
+                    // so the YouTube import opens the real browser and receives
+                    // the redirect on a loopback port.
+                    let tokens = provider_auth::youtube_data_web_login()?;
+                    token_store::save_tokens(provider_key, &tokens)?;
+                    tokens
+                }
+            };
+            let mut provider_warnings = Vec::new();
+            // A web-player token can be valid for playback and public
+            // library reads while /v1/me is unavailable. Do not throw
+            // away a successful sign-in over the profile name; keep
+            // the account and report the endpoint that failed.
+            let provider_profile = match provider_auth::fetch_provider_profile(provider, &tokens.access_token) {
+                Ok(profile) => profile,
+                Err(error) if provider == provider_auth::OAuthProvider::Spotify => {
+                    provider_warnings.push(format!("Spotify profile lookup failed: {error}"));
+                    provider_auth::ProviderProfile {
+                        provider: "spotify".into(),
+                        id: "spotify-web".into(),
+                        display_name: "Spotify account".into(),
+                        avatar_url: None,
+                    }
+                }
+                Err(error) => return Err(error),
+            };
+            // Playlists are the whole YouTube import, so a quota or permission
+            // failure must fail the connection instead of reporting an empty
+            // import. Spotify also imports saved tracks and artists, so its
+            // playlist section stays optional.
+            let provider_playlists = match provider {
+                provider_auth::OAuthProvider::Spotify => {
+                    provider_auth::collect_optional_provider_section(
                         "Playlists",
                         provider_auth::fetch_provider_playlists(provider, &tokens.access_token),
                         &mut provider_warnings,
-                    );
-                    let mut imported = profile_import::ImportedProfile {
-                        source: match provider {
-                            provider_auth::OAuthProvider::YoutubeData => "YouTube Data API account".into(),
-                            provider_auth::OAuthProvider::Spotify => "Spotify account".into(),
+                    )
+                }
+                provider_auth::OAuthProvider::YoutubeData => {
+                    provider_auth::fetch_provider_playlists(provider, &tokens.access_token)?
+                }
+            };
+            let mut imported = profile_import::ImportedProfile {
+                source: match provider {
+                    provider_auth::OAuthProvider::YoutubeData => "YouTube Data API account".into(),
+                    provider_auth::OAuthProvider::Spotify => "Spotify account".into(),
+                },
+                display_name: Some(provider_profile.display_name.clone()),
+                username: Some(provider_profile.id.clone()),
+                avatar_url: provider_profile.avatar_url.clone(),
+                ..profile_import::ImportedProfile::default()
+            };
+            if provider == provider_auth::OAuthProvider::Spotify {
+                let extras = provider_auth::fetch_spotify_profile_extras(&tokens.access_token);
+                provider_warnings.extend(extras.warnings);
+                imported.saved_tracks = extras.saved_tracks.into_iter().map(|track| {
+                    profile_import::ImportedTrack {
+                        source_id: Some(track.id),
+                        title: track.title,
+                        artist: track.artist,
+                        album: track.album,
+                        artwork_url: track.artwork_url,
+                        duration_secs: track.duration_secs,
+                    }
+                }).collect();
+                imported.followed_artists = extras.followed_artists.into_iter().map(|artist| {
+                    profile_import::ImportedArtist {
+                        source_id: Some(artist.id),
+                        name: artist.name,
+                    }
+                }).collect();
+                imported.listening_history = extras.listening_history.into_iter().map(|listen| {
+                    profile_import::ImportedListen {
+                        track: profile_import::ImportedTrack {
+                            source_id: Some(listen.track.id),
+                            title: listen.track.title,
+                            artist: listen.track.artist,
+                            album: listen.track.album,
+                            artwork_url: listen.track.artwork_url,
+                            duration_secs: listen.track.duration_secs,
                         },
-                        display_name: Some(provider_profile.display_name.clone()),
-                        username: Some(provider_profile.id.clone()),
-                        avatar_url: provider_profile.avatar_url.clone(),
-                        ..profile_import::ImportedProfile::default()
-                    };
-                    if provider == provider_auth::OAuthProvider::Spotify {
-                        let extras = provider_auth::fetch_spotify_profile_extras(&tokens.access_token);
-                        provider_warnings.extend(extras.warnings);
-                        imported.saved_tracks = extras.saved_tracks.into_iter().map(|track| {
+                        played_at: listen.played_at,
+                        ms_played: None,
+                        play_count: 1,
+                    }
+                }).collect();
+            }
+            let saved_track_count = imported.saved_tracks.len();
+            let followed_artist_count = imported.followed_artists.len();
+            let listening_event_count = imported.listening_history.len();
+            let mut imported_track_count = 0usize;
+            let mut skipped_playlists = Vec::new();
+            let mut truncated_playlist_rows = 0usize;
+            // Keep a high global safety ceiling, but always disclose when
+            // it prevents a complete import instead of silently truncating.
+            let mut track_budget = 100_000usize;
+            for playlist in provider_playlists {
+                let mut imported_tracks = Vec::new();
+                match provider_auth::fetch_provider_playlist_tracks(
+                    provider, &tokens.access_token, &playlist.id
+                ) {
+                    Ok(tracks) => {
+                        let keep = tracks.len().min(track_budget);
+                        truncated_playlist_rows += tracks.len().saturating_sub(keep);
+                        imported_track_count += keep;
+                        track_budget -= keep;
+                        imported_tracks = tracks.into_iter().take(keep).map(|track| {
                             profile_import::ImportedTrack {
                                 source_id: Some(track.id),
                                 title: track.title,
@@ -155,128 +220,75 @@ fn start_provider_connection(
                                 duration_secs: track.duration_secs,
                             }
                         }).collect();
-                        imported.followed_artists = extras.followed_artists.into_iter().map(|artist| {
-                            profile_import::ImportedArtist {
-                                source_id: Some(artist.id),
-                                name: artist.name,
-                            }
-                        }).collect();
-                        imported.listening_history = extras.listening_history.into_iter().map(|listen| {
-                            profile_import::ImportedListen {
-                                track: profile_import::ImportedTrack {
-                                    source_id: Some(listen.track.id),
-                                    title: listen.track.title,
-                                    artist: listen.track.artist,
-                                    album: listen.track.album,
-                                    artwork_url: listen.track.artwork_url,
-                                    duration_secs: listen.track.duration_secs,
-                                },
-                                played_at: listen.played_at,
-                                ms_played: None,
-                                play_count: 1,
-                            }
-                        }).collect();
                     }
-                    let saved_track_count = imported.saved_tracks.len();
-                    let followed_artist_count = imported.followed_artists.len();
-                    let listening_event_count = imported.listening_history.len();
-                    let mut imported_track_count = 0usize;
-                    let mut skipped_playlists = Vec::new();
-                    let mut truncated_playlist_rows = 0usize;
-                    // Keep a high global safety ceiling, but always disclose when
-                    // it prevents a complete import instead of silently truncating.
-                    let mut track_budget = 100_000usize;
-                    for playlist in provider_playlists {
-                        let mut imported_tracks = Vec::new();
-                        match provider_auth::fetch_provider_playlist_tracks(
-                            provider, &tokens.access_token, &playlist.id
-                        ) {
-                            Ok(tracks) => {
-                                let keep = tracks.len().min(track_budget);
-                                truncated_playlist_rows += tracks.len().saturating_sub(keep);
-                                imported_track_count += keep;
-                                track_budget -= keep;
-                                imported_tracks = tracks.into_iter().take(keep).map(|track| {
-                                    profile_import::ImportedTrack {
-                                        source_id: Some(track.id),
-                                        title: track.title,
-                                        artist: track.artist,
-                                        album: track.album,
-                                        artwork_url: track.artwork_url,
-                                        duration_secs: track.duration_secs,
-                                    }
-                                }).collect();
-                            }
-                            Err(error) => skipped_playlists.push(format!("{} ({error})", playlist.name)),
-                        }
-                        imported.playlists.push(profile_import::ImportedPlaylist {
-                            source_id: Some(playlist.id),
-                            name: playlist.name,
-                            description: playlist.description,
-                            artwork_url: playlist.image_url,
-                            tracks: imported_tracks,
-                        });
-                    }
-                    let playlist_count = imported.playlists.len();
-                    let payload = serde_json::to_string(&imported)
-                        .map_err(|_| "Could not prepare the imported provider profile".to_string())?;
-                    let (imported_id, (playlists_added, tracks_added)) = {
-                        let db_lock = db.lock()
-                            .map_err(|_| "The local profile database is unavailable".to_string())?;
-                        let imported_id = db_lock.save_imported_profile(
-                            provider_key,
-                            imported.display_name.as_deref(),
-                            imported.username.as_deref(),
-                            &payload,
-                        )
-                        .map_err(|error| format!("Could not save the imported profile: {error}"))?;
-                        let materialized = match materialize_imported_profile(
-                            &db_lock, provider_key, &imported,
-                        ) {
-                            Ok(counts) => counts,
-                            Err(error) => {
-                                provider_warnings.push(format!("Playlists could not be added: {error}"));
-                                (0, 0)
-                            }
-                        };
-                        (imported_id, materialized)
-                    };
-                    if let Some(avatar_url) = imported.avatar_url.as_deref() {
-                        let _ = cache_profile_avatar(avatar_url, imported_id);
-                    }
-                    let ui_for_refresh = ui.clone();
-                    let db_for_refresh = Arc::clone(&db);
-                    let _ = slint::invoke_from_event_loop(move || {
-                        if let Some(ui) = ui_for_refresh.upgrade() {
-                            refresh_imported_profile_list(&ui, &db_for_refresh);
-                            refresh_playlist_list(&ui, &db_for_refresh);
-                        }
-                    });
-                    let provider_name = match provider {
-                        provider_auth::OAuthProvider::Spotify => "Spotify",
-                        provider_auth::OAuthProvider::YoutubeData => "YouTube account",
-                    };
-                    let optional_warning_summary = if provider_warnings.is_empty() {
-                        String::new()
-                    } else {
-                        format!(" Optional data: {}.", provider_warnings.join(" · "))
-                    };
-                    let playlist_warnings = if skipped_playlists.is_empty() {
-                        String::new()
-                    } else {
-                        format!(" Could not read {} playlist(s): {}.", skipped_playlists.len(), skipped_playlists.join("; "))
-                    };
-                    let truncation_warning = if truncated_playlist_rows == 0 {
-                        String::new()
-                    } else {
-                        format!(" IMPORT INCOMPLETE: {truncated_playlist_rows} playlist rows exceeded the 100,000-entry safety ceiling.")
-                    };
-                    Ok(format!(
-                        "Imported {provider_name} profile {} · {playlist_count} playlists · {imported_track_count} playlist entries · {saved_track_count} saved tracks · {followed_artist_count} followed artists · {listening_event_count} listening events · {playlists_added} playable playlists ({tracks_added} tracks).{}{} Playback still uses the provider's own session or the YouTube match; the import itself grants no streaming rights.{}",
-                        provider_profile.display_name, playlist_warnings, truncation_warning, optional_warning_summary
-                    ))
+                    Err(error) => skipped_playlists.push(format!("{} ({error})", playlist.name)),
                 }
+                imported.playlists.push(profile_import::ImportedPlaylist {
+                    source_id: Some(playlist.id),
+                    name: playlist.name,
+                    description: playlist.description,
+                    artwork_url: playlist.image_url,
+                    tracks: imported_tracks,
+                });
             }
+            let playlist_count = imported.playlists.len();
+            let payload = serde_json::to_string(&imported)
+                .map_err(|_| "Could not prepare the imported provider profile".to_string())?;
+            let (imported_id, (playlists_added, tracks_added)) = {
+                let db_lock = db.lock()
+                    .map_err(|_| "The local profile database is unavailable".to_string())?;
+                let imported_id = db_lock.save_imported_profile(
+                    provider_key,
+                    imported.display_name.as_deref(),
+                    imported.username.as_deref(),
+                    &payload,
+                )
+                .map_err(|error| format!("Could not save the imported profile: {error}"))?;
+                let materialized = match materialize_imported_profile(
+                    &db_lock, provider_key, &imported,
+                ) {
+                    Ok(counts) => counts,
+                    Err(error) => {
+                        provider_warnings.push(format!("Playlists could not be added: {error}"));
+                        (0, 0)
+                    }
+                };
+                (imported_id, materialized)
+            };
+            if let Some(avatar_url) = imported.avatar_url.as_deref() {
+                let _ = cache_profile_avatar(avatar_url, imported_id);
+            }
+            let ui_for_refresh = ui.clone();
+            let db_for_refresh = Arc::clone(&db);
+            let _ = slint::invoke_from_event_loop(move || {
+                if let Some(ui) = ui_for_refresh.upgrade() {
+                    refresh_imported_profile_list(&ui, &db_for_refresh);
+                    refresh_playlist_list(&ui, &db_for_refresh);
+                }
+            });
+            let provider_name = match provider {
+                provider_auth::OAuthProvider::Spotify => "Spotify",
+                provider_auth::OAuthProvider::YoutubeData => "YouTube account",
+            };
+            let optional_warning_summary = if provider_warnings.is_empty() {
+                String::new()
+            } else {
+                format!(" Optional data: {}.", provider_warnings.join(" · "))
+            };
+            let playlist_warnings = if skipped_playlists.is_empty() {
+                String::new()
+            } else {
+                format!(" Could not read {} playlist(s): {}.", skipped_playlists.len(), skipped_playlists.join("; "))
+            };
+            let truncation_warning = if truncated_playlist_rows == 0 {
+                String::new()
+            } else {
+                format!(" IMPORT INCOMPLETE: {truncated_playlist_rows} playlist rows exceeded the 100,000-entry safety ceiling.")
+            };
+            Ok(format!(
+                "Imported {provider_name} profile {} · {playlist_count} playlists · {imported_track_count} playlist entries · {saved_track_count} saved tracks · {followed_artist_count} followed artists · {listening_event_count} listening events · {playlists_added} playable playlists ({tracks_added} tracks).{}{} Playback still uses the provider's own session or the YouTube match; the import itself grants no streaming rights.{}",
+                provider_profile.display_name, playlist_warnings, truncation_warning, optional_warning_summary
+            ))
         })();
         let status = result.unwrap_or_else(|error| format!("Provider connection failed: {error}"));
         let _ = slint::invoke_from_event_loop(move || {
@@ -289,13 +301,16 @@ fn start_provider_connection(
 
 /// The local database keeps provider imports as source IDs so they can be
 /// played without copying provider media. Spotify tracks use the normal
-/// Spotify-to-YouTube match; YouTube Music tracks become native yt-dlp streams.
+/// Spotify-to-YouTube match; both YouTube imports become native yt-dlp
+/// streams, but they stay under their own provider row.
 fn imported_profile_provider_key(label: &str) -> Option<&'static str> {
     let lower = label.to_ascii_lowercase();
     if lower.contains("spotify") {
         Some("spotify")
-    } else if lower.contains("youtube") {
+    } else if lower.contains("youtube music") || lower.contains("youtube_music") {
         Some("youtube_music")
+    } else if lower.contains("youtube") {
+        Some("youtube")
     } else {
         None
     }
@@ -320,7 +335,7 @@ fn imported_track_source_id(provider_key: &str, raw: &str) -> Option<String> {
             }
             Some(id.to_string())
         }
-        "youtube_music" => {
+        "youtube" | "youtube_music" => {
             if value.len() > 64
                 || !value.bytes().all(|byte| byte.is_ascii_alphanumeric() || byte == b'-' || byte == b'_')
             {
@@ -355,7 +370,7 @@ fn imported_track_to_unified(
         artwork_url: track.artwork_url.clone()
             .filter(|url| url.starts_with("https://"))
             .or_else(|| {
-                (provider_key == "youtube_music")
+                matches!(provider_key, "youtube" | "youtube_music")
                     .then(|| format!("https://i.ytimg.com/vi/{source_id}/hqdefault.jpg"))
             }),
         duration_secs: track.duration_secs,
@@ -369,7 +384,7 @@ fn imported_track_to_unified(
                 url: format!("https://open.spotify.com/track/{source_id}"),
             },
         )),
-        "youtube_music" => Some(UnifiedTrack::from_provider(
+        "youtube" | "youtube_music" => Some(UnifiedTrack::from_provider(
             common,
             PlaybackAccess::DirectStream,
             PlaybackTarget::Native(PlaybackSource::RemoteStream {
@@ -459,10 +474,10 @@ fn materialize_imported_profile(
     if !profile.saved_tracks.is_empty() {
         let marker = format!("{marker_prefix}saved-tracks");
         if !markers.contains(&marker) {
-            let name = if provider_key == "spotify" {
-                "Saved tracks · Spotify"
-            } else {
-                "Liked songs · YouTube Music"
+            let name = match provider_key {
+                "spotify" => "Saved tracks · Spotify",
+                "youtube" => "Saved videos · YouTube",
+                _ => "Liked songs · YouTube Music",
             };
             let (was_created, track_count) = materialize_imported_playlist(
                 db,
@@ -889,6 +904,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         let db_for_connect = Arc::clone(&db);
         move || start_provider_connection(provider_auth::OAuthProvider::Spotify, ui_weak.clone(), Arc::clone(&db_for_connect))
     });
+    ui.on_connect_youtube_clicked({
+        let ui_weak = ui_handle_provider_connect.clone();
+        let db_for_connect = Arc::clone(&db);
+        move || start_provider_connection(provider_auth::OAuthProvider::YoutubeData, ui_weak.clone(), Arc::clone(&db_for_connect))
+    });
     ui.on_connect_youtube_music_clicked({
         let ui_weak = ui_handle_provider_connect.clone();
         let db_for_connect = Arc::clone(&db);
@@ -901,6 +921,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     ui.on_disconnect_spotify_clicked({
         let ui_weak = ui_handle_provider_connect.clone();
         move || disconnect_provider("spotify", ui_weak.clone())
+    });
+    ui.on_disconnect_youtube_clicked({
+        let ui_weak = ui_handle_provider_connect.clone();
+        move || disconnect_provider("youtube", ui_weak.clone())
     });
 
     let pending_import: Arc<Mutex<Option<profile_import::ImportedProfile>>> = Arc::new(Mutex::new(None));
@@ -1009,7 +1033,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         let provider_key = imported_profile_provider_key(&provider)
             .or_else(|| imported_profile_provider_key(&profile.source));
         let Some(provider_key) = provider_key else {
-            ui.set_imported_profile_detail("Only Spotify and YouTube Music imports can be added as playable playlists.".into());
+            ui.set_imported_profile_detail("Only Spotify, YouTube and YouTube Music imports can be added as playable playlists.".into());
             return;
         };
         let result = {
@@ -7013,6 +7037,41 @@ mod imported_profile_tests {
         let playlist = db.get_playlists().unwrap().remove(0);
         let track = db.get_playlist_tracks(playlist.id).unwrap().remove(0);
         let unified = db.get_unified_track(track.id).unwrap().unwrap();
+        assert!(matches!(
+            unified.target,
+            PlaybackTarget::Native(PlaybackSource::RemoteStream { ref provider_id, .. })
+                if provider_id == "youtube"
+        ));
+    }
+
+    #[test]
+    fn profile_provider_keys_keep_youtube_and_youtube_music_apart() {
+        assert_eq!(imported_profile_provider_key("spotify"), Some("spotify"));
+        assert_eq!(imported_profile_provider_key("youtube_music"), Some("youtube_music"));
+        assert_eq!(imported_profile_provider_key("YouTube Music account"), Some("youtube_music"));
+        assert_eq!(imported_profile_provider_key("youtube"), Some("youtube"));
+        assert_eq!(imported_profile_provider_key("YouTube Data API account"), Some("youtube"));
+        assert_eq!(imported_profile_provider_key("Imported profile"), None);
+    }
+
+    #[test]
+    fn youtube_data_import_creates_playable_youtube_tracks() {
+        let db = LibraryDatabase::new(":memory:").unwrap();
+        let profile = profile_import::ImportedProfile {
+            source: "YouTube Data API account".into(),
+            playlists: vec![profile_import::ImportedPlaylist {
+                source_id: Some("PL-youtube".into()),
+                name: "Watch later mix".into(),
+                tracks: vec![imported_track("dQw4w9WgXcQ", "Video Song", "Independent Channel")],
+                ..profile_import::ImportedPlaylist::default()
+            }],
+            ..profile_import::ImportedProfile::default()
+        };
+        assert_eq!(materialize_imported_profile(&db, "youtube", &profile).unwrap(), (1, 1));
+        let playlist = db.get_playlists().unwrap().remove(0);
+        let track = db.get_playlist_tracks(playlist.id).unwrap().remove(0);
+        let unified = db.get_unified_track(track.id).unwrap().unwrap();
+        assert_eq!(unified.source, AudioSourceKind::YouTube);
         assert!(matches!(
             unified.target,
             PlaybackTarget::Native(PlaybackSource::RemoteStream { ref provider_id, .. })

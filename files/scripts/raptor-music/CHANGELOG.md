@@ -45,6 +45,16 @@ and a developer token is not something you should have to supply. The old
 Open Audius and Open Jamendo buttons, and the Music Providers settings tab,
 are gone as well.
 
+The YouTube import is connected now. Connecting YouTube imports your YouTube
+playlists as an Imported profile and creates real playlists whose videos play
+through yt-dlp. It opens your normal browser for the Google sign-in, because
+Google refuses its login page inside an embedded window, and receives the
+callback on a loopback port. It needs a Google OAuth desktop client in
+RAPTOR_GOOGLE_CLIENT_ID and, for installed-app clients, a client secret in
+RAPTOR_GOOGLE_CLIENT_SECRET. Before this, the import had no way to start and
+materialized no tracks even when called directly; both are fixed, and the
+saved grant is refreshed on startup and can be disconnected again.
+
 When a search comes back empty, the status line says why: which provider
 failed, and which one simply has no match.
 
