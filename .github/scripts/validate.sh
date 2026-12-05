@@ -185,9 +185,20 @@ assert_contains files/scripts/raptor-music/crates/raptor-audio/Cargo.toml 'rodio
 echo "=== Checking Raptor Music provider authorization contracts ==="
 assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/provider_auth.rs "fetch_spotify_playlist_pages"
 assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/provider_auth.rs "fetch_youtube_playlist_pages"
-assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs "search_jamendo_tracks"
-assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs "parse_jamendo_tracks"
-assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs "RAPTOR_JAMENDO_CLIENT_ID"
+assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/provider_auth.rs "pub fn youtube_data_web_login"
+assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/provider_auth.rs "fn wait_for_oauth_callback"
+assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/provider_auth.rs "RAPTOR_GOOGLE_CLIENT_SECRET"
+assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs "on_connect_youtube_clicked"
+assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs "youtube_data_import_creates_playable_youtube_tracks"
+assert_contains files/scripts/raptor-music/crates/raptor-desktop/ui/main.slint "callback connect_youtube_clicked();"
+# The four catalogues that could not play in the app are gone, not hidden.
+# Their source kinds stay in the model so old library rows still load, and
+# the app refuses those rows at play time.
+assert_not_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs "search_jamendo_tracks"
+assert_not_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs "parse_jamendo_tracks"
+assert_not_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs "RAPTOR_JAMENDO_CLIENT_ID"
+assert_not_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs "RAPTOR_APPLE_MUSIC_DEVELOPER_TOKEN"
+assert_not_contains files/scripts/raptor-music/crates/raptor-desktop/src/provider_auth.rs "Self::Tidal"
 assert_not_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs "provider_apple_catalog_enabled"
 assert_not_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs "provider_jamendo_catalog_enabled"
 assert_not_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs "if apple_catalog_enabled"
@@ -199,8 +210,10 @@ assert_not_contains files/scripts/raptor-music/crates/raptor-desktop/ui/main.sli
 assert_contains files/scripts/raptor-music/crates/raptor-desktop/ui/main.slint "Connect YouTube Music"
 assert_not_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs "start_apple_music_connection"
 assert_not_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs "start_apple_music_library_refresh"
-assert_contains files/scripts/raptor-music/crates/raptor-audio/src/player.rs "download_jamendo_track"
-assert_contains files/scripts/raptor-music/crates/raptor-audio/src/player.rs "is_jamendo_stream_url"
+assert_not_contains files/scripts/raptor-music/crates/raptor-audio/src/player.rs "download_jamendo_track"
+assert_not_contains files/scripts/raptor-music/crates/raptor-audio/src/player.rs "is_jamendo_stream_url"
+assert_contains files/scripts/raptor-music/crates/raptor-audio/src/player.rs 'fn apply_player_command'
+assert_contains files/scripts/raptor-music/crates/raptor-audio/src/player.rs 'mod command_tests'
 assert_contains files/scripts/raptor-music/crates/raptor-desktop/ui/main.slint 'if root.active_view == "home" : VerticalLayout {'
 assert_contains files/scripts/raptor-music/crates/raptor-desktop/ui/main.slint 'placeholder-text: "Search songs, artists, albums…";'
 assert_not_contains files/scripts/raptor-music/crates/raptor-desktop/ui/main.slint "visible: root.active_view == \"settings\""
@@ -209,30 +222,28 @@ assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs "se
 assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs "search_soundcloud_tracks"
 assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs "search_bandcamp_tracks"
 assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs "merge_provider_tracks"
+assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/search_text.rs "pub fn fuzzy_matches"
+assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs "search_text::fuzzy_matches"
 assert_not_contains files/scripts/raptor-music/crates/raptor-desktop/ui/main.slint "Open YouTube Music"
 assert_not_contains files/scripts/raptor-music/crates/raptor-desktop/ui/main.slint "Open TIDAL"
 assert_not_contains files/scripts/raptor-music/crates/raptor-desktop/ui/main.slint "Open Jamendo"
 assert_not_contains files/scripts/raptor-music/crates/raptor-desktop/ui/main.slint "Open Audius"
-assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs "creativecommons.org"
 
 assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/provider_auth.rs "parse_authorization_callback"
-assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/apple_music_auth.rs 'TcpListener::bind(("127.0.0.1",0))'
-assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/apple_music_auth.rs 'bytes.len()>MAX_BODY+8192'
-assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/apple_music_auth.rs "MusicKit.getInstance()"
-assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/apple_music_auth.rs "wait_for_user_token"
-assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs "fetch_apple_music_library_import"
-assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs "apple_music_pagination_url"
-assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs "apple_music_pagination_only_accepts_https_api_paths_without_credentials_or_custom_ports"
-assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'Some("connected-account")'
-assert_contains files/scripts/raptor-music/crates/raptor-library/tests/database_regression_tests.rs "apple_music_library_refresh_updates_the_existing_connected_profile"
+# Apple's MusicKit bridge is deleted along with the rest of the provider.
+if [[ -f files/scripts/raptor-music/crates/raptor-desktop/src/apple_music_auth.rs ]]; then
+    echo "FAIL: expected the Apple Music sign-in bridge to be removed"
+    exit 1
+fi
+assert_not_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs "fetch_apple_music_library_import"
+assert_not_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs "apple_music_pagination_url"
+assert_not_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs "apple_music_pagination_only_accepts_https_api_paths_without_credentials_or_custom_ports"
+assert_contains files/scripts/raptor-music/crates/raptor-library/tests/database_regression_tests.rs "library_refresh_updates_the_existing_connected_profile"
 assert_contains files/scripts/raptor-music/crates/raptor-library/tests/database_regression_tests.rs "assert_eq!(version, 6)"
 assert_contains files/scripts/raptor-music/crates/raptor-library/src/lib.rs "idx_playlist_tracks_playlist"
 
-assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs "recent/played/tracks?limit=30&types=songs"
-assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs "parses_library_and_recent_played_track_resources_without_inventing_timestamps"
-
-assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs "Music-User-Token"
-assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/token_store.rs "save_music_user_token"
+assert_not_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs "Music-User-Token"
+assert_not_contains files/scripts/raptor-music/crates/raptor-desktop/src/token_store.rs "save_music_user_token"
 
 assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/token_store.rs "set_password"
 assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/token_store.rs "get_password"
@@ -257,7 +268,9 @@ assert_not_contains files/system_files/raptor-firstboot.service "SuccessExitStat
 echo "=== Checking Update Manager contracts ==="
 assert_contains files/scripts/raptor-update/install.sh "from queue import Queue, Empty"
 assert_contains files/scripts/raptor-update/install.sh 'flatpak", "update", "--user'
-assert_contains files/scripts/raptor-update/install.sh "trap restore_wifi_power_save EXIT"
+assert_contains files/scripts/raptor-update/install.sh "rpm-ostree update 2>&1 | tee"
+assert_not_contains files/scripts/raptor-update/install.sh "RAPTOR_UPDATE_MAX_ATTEMPTS"
+assert_not_contains files/scripts/raptor-update/install.sh "check_network"
 assert_contains files/scripts/raptor-update/install.sh "UPDATE_MANAGER_SHELL_SYNTAX_ERROR"
 assert_contains files/scripts/raptor-update/install.sh "def stream_process"
 assert_contains files/scripts/raptor-update/install.sh "ThreadPoolExecutor(max_workers=2)"
@@ -269,7 +282,13 @@ assert_contains files/scripts/raptor-update/install.sh "start_new_session=True"
 assert_contains files/scripts/raptor-update/install.sh "os.killpg"
 assert_contains files/scripts/raptor-update/install.sh "timeout=3 * 60 * 60"
 assert_contains files/scripts/raptor-update/install.sh "timeout=900"
-assert_contains files/scripts/raptor-update/install.sh 'rpm-ostree upgrade 2>&1 | tee "$out"'
+assert_contains files/scripts/raptor-update/install.sh 'rpm-ostree update 2>&1 | tee "$out"'
+assert_contains files/scripts/raptor-update/install.sh 'No upgrade available'
+assert_contains files/scripts/raptor-update/install.sh 'No change'
+assert_contains files/scripts/raptor-update/install.sh 'exit 77'
+assert_contains files/scripts/raptor-update/install.sh 'staged no deployment'
+assert_contains files/scripts/raptor-update/install.sh "keep_wifi_awake"
+assert_contains files/scripts/raptor-update/install.sh "restore_wifi_power_save"
 assert_contains files/scripts/raptor-update/install.sh "_stop_process_group(proc)"
 assert_contains files/scripts/raptor-update/install.sh "/etc/rpm-ostreed.conf"
 assert_contains files/scripts/raptor-update/install.sh "AutomaticUpdatePolicy=check"
@@ -284,6 +303,187 @@ assert_contains files/scripts/raptor-update/install.sh "def _repair_broken_repos
 assert_contains files/scripts/raptor-update/install.sh "__repo_error__"
 assert_contains files/scripts/raptor-update/install.sh "PROTECTED_RE="
 assert_contains files/scripts/raptor-update/install.sh "RAPTOR_YUM_REPOS_DIR"
+
+# The system update helper must run the terminal command directly. Exercise the
+# embedded helper with a fake rpm-ostree: a no-op must exit 77 so the GUI skips
+# the reboot, and a real failure must keep its exit code.
+update_helper_tmp="$(mktemp)"
+update_helper_bin="$(mktemp -d)"
+awk "/^cat << 'EOF' > \\/usr\\/lib\\/raptor\\/update-helper$/ { inside=1; next } /^EOF$/ && inside { exit } inside { print }" files/scripts/raptor-update/install.sh > "$update_helper_tmp"
+test -s "$update_helper_tmp"
+cat > "$update_helper_bin/rpm-ostree" <<'RAPTOR_FAKE_RPMOSTREE'
+#!/bin/bash
+if [ "${1:-}" = "status" ]; then
+    if [ "${FAKE_STATUS_STAGED:-0}" = "1" ]; then
+        printf '%s\n' '{"deployments": [{"booted": true, "staged": false}, {"staged": true}]}'
+    elif [ "${FAKE_STATUS_STAGED_NO_FLAG:-0}" = "1" ]; then
+        # Some rpm-ostree builds omit `staged`; the new first deployment is
+        # still the next boot, and must count as a staged update.
+        printf '%s\n' '{"deployments": [{"booted": false, "staged": false}, {"booted": true}]}'
+    elif [ "${FAKE_STATUS_PINNED:-0}" = "1" ]; then
+        printf '%s\n' '{"deployments": [{"booted": false, "pinned": true}, {"booted": true}]}'
+    elif [ "${FAKE_STATUS_BROKEN:-0}" = "1" ]; then
+        exit 1
+    else
+        printf '%s\n' '{"deployments": [{"booted": true, "staged": false}]}'
+    fi
+    exit 0
+fi
+if [ "${1:-}" != "update" ]; then
+    echo "unexpected rpm-ostree command: $*" >&2
+    exit 99
+fi
+printf '%s\n' "${FAKE_UPDATE_OUTPUT:-}"
+exit "${FAKE_UPDATE_RC:-0}"
+RAPTOR_FAKE_RPMOSTREE
+chmod +x "$update_helper_bin/rpm-ostree"
+# Keep the What's New writer from touching /var/lib during the success cases.
+cat > "$update_helper_bin/install" <<'RAPTOR_FAKE_INSTALL'
+#!/bin/bash
+exit 1
+RAPTOR_FAKE_INSTALL
+chmod +x "$update_helper_bin/install"
+run_update_helper() {
+    if PATH="$update_helper_bin:$PATH" env "$@" \
+        bash "$update_helper_tmp" >/dev/null 2>&1; then
+        update_helper_status=0
+    else
+        update_helper_status=$?
+    fi
+}
+run_update_helper FAKE_UPDATE_OUTPUT="No upgrade available."
+test "$update_helper_status" -eq 77
+# Container no-ops are reported as "No change." or with no output at all.
+run_update_helper FAKE_UPDATE_OUTPUT="No change."
+test "$update_helper_status" -eq 77
+run_update_helper FAKE_UPDATE_OUTPUT="No updates available."
+test "$update_helper_status" -eq 77
+run_update_helper FAKE_UPDATE_OUTPUT="No update available."
+test "$update_helper_status" -eq 77
+run_update_helper FAKE_UPDATE_OUTPUT=""
+test "$update_helper_status" -eq 77
+# Exit 0 alone is not success: without a staged deployment it is a real error.
+run_update_helper FAKE_UPDATE_OUTPUT="Updating image registry..."
+test "$update_helper_status" -eq 1
+# An update staged by an earlier run still makes rpm-ostree answer "No upgrade
+# available.", but the helper must report success so the GUI offers the reboot.
+run_update_helper FAKE_UPDATE_OUTPUT="No upgrade available." FAKE_STATUS_STAGED=1
+test "$update_helper_status" -eq 0
+# A successful update that stages a deployment is a success.
+run_update_helper FAKE_UPDATE_OUTPUT="Updating image registry..." FAKE_STATUS_STAGED=1
+test "$update_helper_status" -eq 0
+# An unreadable status with explicit no-op output is still nothing to install.
+run_update_helper FAKE_UPDATE_OUTPUT="No upgrade available." FAKE_STATUS_BROKEN=1
+test "$update_helper_status" -eq 77
+# A real failure keeps its exit code.
+run_update_helper FAKE_UPDATE_OUTPUT="error: nope" FAKE_UPDATE_RC=1
+test "$update_helper_status" -eq 1
+# A build that omits `staged` still staged the new first deployment; reporting
+# that as "staged no deployment" would tell the user a real update failed.
+run_update_helper FAKE_UPDATE_OUTPUT="Updating image registry..." FAKE_STATUS_STAGED_NO_FLAG=1
+test "$update_helper_status" -eq 0
+# A pinned rollback above the booted deployment is not a pending update.
+run_update_helper FAKE_UPDATE_OUTPUT="No upgrade available." FAKE_STATUS_PINNED=1
+test "$update_helper_status" -eq 77
+rm -f "$update_helper_tmp"
+rm -rf "$update_helper_bin"
+
+# The authoritative check helper must use upgrade's own tristate flag.
+# `--unchanged-exit-77` is the deploy spelling; passing it to `upgrade` makes
+# real rpm-ostree reject the check. The fake exposes only the correct flag,
+# and also covers the older --preview fallback.
+check_helper_tmp="$(mktemp)"
+check_helper_bin="$(mktemp -d)"
+check_helper_log="$(mktemp)"
+check_helper_out="$(mktemp)"
+awk "/^cat << 'EOF' > \\/usr\\/lib\\/raptor\\/check-helper$/ { inside=1; next } /^EOF$/ && inside { exit } inside { print }" files/scripts/raptor-update/install.sh > "$check_helper_tmp"
+test -s "$check_helper_tmp"
+bash -n "$check_helper_tmp"
+if grep -Fq 'rpm-ostree update' "$check_helper_tmp"; then
+    echo "check-helper must never run a deploying rpm-ostree update" >&2
+    exit 1
+fi
+cat > "$check_helper_bin/rpm-ostree" <<'RAPTOR_FAKE_CHECK_RPMOSTREE'
+#!/bin/bash
+printf '%s\n' "$*" >> "${FAKE_CHECK_ARGS_LOG:-/dev/null}"
+mode="${FAKE_CHECK_MODE:-no-update}"
+if [ "$1" = "upgrade" ] && { [ "$2" = "--help" ] || [ "$2" = "-h" ]; }; then
+    case "$mode" in
+        old|preview-update)
+            printf '%s\n' 'Usage: rpm-ostree upgrade [OPTION...]' \
+                '  --preview       Just preview package differences'
+            ;;
+        *)
+            printf '%s\n' 'Usage: rpm-ostree upgrade [OPTION...]' \
+                '  --download-only             Just download latest ostree and RPM data' \
+                '  --upgrade-unchanged-exit-77 If no upgrade is available, exit 77'
+            ;;
+    esac
+    exit 0
+fi
+if [ "$1" = "upgrade" ] && [ "$2" = "--preview" ]; then
+    case "$mode" in
+        old) printf '%s\n' 'No upgrade available.'; exit 0 ;;
+        preview-update) printf '%s\n' 'Upgrading: example-package'; exit 0 ;;
+        *) printf '%s\n' "unexpected --preview in $mode mode" >&2; exit 2 ;;
+    esac
+fi
+case "$mode" in
+    no-update|update)
+        case " $* " in *' --download-only '*) ;; *)
+            printf '%s\n' "missing --download-only: $*" >&2; exit 2 ;; esac
+        case " $* " in *' --upgrade-unchanged-exit-77 '*) ;; *)
+            printf '%s\n' "wrong upgrade no-update flag: $*" >&2; exit 2 ;; esac
+        if [ "$mode" = "no-update" ]; then
+            printf '%s\n' 'No upgrade available.'
+            exit 77
+        fi
+        printf '%s\n' 'Pulling manifest: ostree-image-signed:docker://ghcr.io/owner/image:latest'
+        exit 0
+        ;;
+    fail)
+        printf '%s\n' 'error: network unreachable' >&2
+        exit 1
+        ;;
+esac
+RAPTOR_FAKE_CHECK_RPMOSTREE
+chmod +x "$check_helper_bin/rpm-ostree"
+run_check_helper() {
+    if PATH="$check_helper_bin:$PATH" \
+        RAPTOR_CHECK_MAX_ATTEMPTS=1 \
+        RAPTOR_CHECK_ATTEMPT_TIMEOUT=20 \
+        RAPTOR_CHECK_RETRY_SLEEP=0 \
+        FAKE_CHECK_ARGS_LOG="$check_helper_log" \
+        FAKE_CHECK_MODE="$1" \
+        bash "$check_helper_tmp" >"$check_helper_out" 2>&1; then
+        check_helper_status=0
+    else
+        check_helper_status=$?
+    fi
+}
+run_check_helper no-update
+test "$check_helper_status" -eq 0
+grep -Fq 'No upgrade available.' "$check_helper_out"
+run_check_helper update
+test "$check_helper_status" -eq 0
+grep -Fq 'AvailableUpdate:' "$check_helper_out"
+run_check_helper fail
+test "$check_helper_status" -eq 1
+grep -Fq 'Update resolution failed' "$check_helper_out"
+grep -Fq 'upgrade --download-only --upgrade-unchanged-exit-77' "$check_helper_log"
+if grep -Fq 'upgrade --download-only --unchanged-exit-77' "$check_helper_log"; then
+    echo "check-helper passed the deploy-only flag to upgrade" >&2
+    exit 1
+fi
+run_check_helper old
+test "$check_helper_status" -eq 0
+grep -Fq 'No upgrade available.' "$check_helper_out"
+run_check_helper preview-update
+test "$check_helper_status" -eq 0
+grep -Fq 'AvailableUpdate:' "$check_helper_out"
+grep -Fq 'upgrade --preview' "$check_helper_log"
+rm -f "$check_helper_tmp" "$check_helper_log" "$check_helper_out"
+rm -rf "$check_helper_bin"
 
 # Exercise the exact embedded config writer against a temporary rpm-ostreed.conf.
 ostree_config_tmp="$(mktemp)"
@@ -418,11 +618,25 @@ assert_contains .github/workflows/build-iso.yml 'retention-days: 14'
 # The image build must restore the modes that upload-artifact drops.
 assert_contains .github/workflows/build-images.yml "chmod 0755 files/staging/raptor-music files/staging/raptor-shroudly"
 assert_contains README.md "raptor-os-xfce-edition.iso"
-assert_contains README.md "### Raptor OS (Plasma)"
-assert_contains README.md "### Raptor OS (Xfce)"
+assert_contains README.md "### Requirements by image"
+assert_contains README.md "| Component | Plasma | Xfce |"
+assert_contains README.md "**Minimum:**"
+assert_contains README.md "**Recommended:**"
+# Both image columns in the 9-row table must keep their labels and line break.
+test "$(grep -oF '**Minimum:**' README.md | wc -l)" -eq 18
+test "$(grep -oF '**Recommended:**' README.md | wc -l)" -eq 18
+test "$(grep -oF '<br>**Recommended:**' README.md | wc -l)" -eq 18
 assert_contains README.md "Intel Core i5-8250U"
 assert_contains README.md "Vulkan 1.3+"
-assert_contains README.md "optimization target under development"
+assert_contains README.md "Intel Core i3-6100"
+assert_contains README.md "lowers the memory floor to 4 GB"
+assert_contains README.md "**Minimum:** 8 GB"
+assert_contains README.md "**Minimum:** 4 GB"
+assert_contains README.md "### What makes the Xfce 4 GB profile work"
+assert_contains README.md "32 MiB free-page reserve"
+assert_contains README.md "Baloo indexing is off by default"
+assert_contains README.md "Wine is not in the base image."
+assert_contains README.md "Wine (with Protontricks, Winetricks and UMU)"
 assert_contains changelog.md "## [v3.0.0] - 2026-11-12"
 
 echo "=== Raptor Tasks installer and embedded Python validation ==="
@@ -462,10 +676,11 @@ tree = ast.parse(open(sys.argv[1], encoding="utf-8").read())
 wanted = {
     node.name: node for node in ast.walk(tree)
     if isinstance(node, ast.FunctionDef)
-    and node.name in {"_sanitize_crop", "_sanitize_crops", "_smart_layout", "load_config", "save_config", "remember_applied", "_migrate_saved_conversion", "_lockscreen_points_at_applied"}
+    and node.name in {"_sanitize_crop", "_sanitize_crops", "_clamp_crop", "_crop_source_rect", "_smart_layout", "load_config", "save_config", "remember_applied", "_migrate_saved_conversion", "_lockscreen_points_at_applied"}
 }
 base = {"FILL_MODE_VERSION": 2, "CONVERT_MODE_VERSION": 3,
         "math": math, "CROP_MIN_ZOOM": 1.0, "CROP_MAX_ZOOM": 5.0,
+        "DEFAULT_CROP": {"zoom": 1.0, "cx": 0.5, "cy": 0.5},
         "FILL_MODES": [("Fill", 2), ("Fit", 1), ("Stretch", 0), ("Center", 6), ("Tile", 3)],
         "CONVERT_MODES": [("Smart", "smart"), ("Stretch", "stretch")],
         "_LEGACY_FILL_MODES": {0: 2, 1: 0, 2: 1, 3: 6, 4: 3},
@@ -473,8 +688,32 @@ base = {"FILL_MODE_VERSION": 2, "CONVERT_MODE_VERSION": 3,
         "is_xfce_session": lambda: False}
 with tempfile.TemporaryDirectory() as tmp:
     scope = dict(base, CONFIG_FILE=pathlib.Path(tmp) / "settings.json")
-    for name in ("_sanitize_crop", "_sanitize_crops", "save_config", "load_config", "remember_applied", "_smart_layout", "_migrate_saved_conversion", "_lockscreen_points_at_applied"):
+    for name in ("_sanitize_crop", "_sanitize_crops", "_clamp_crop", "_crop_source_rect", "save_config", "load_config", "remember_applied", "_smart_layout", "_migrate_saved_conversion", "_lockscreen_points_at_applied"):
         exec(compile(ast.Module(body=[wanted[name]], type_ignores=[]), "<wallpaper>", "exec"), scope)
+    # Crop geometry must stay inside the source, preserve the screen aspect
+    # ratio, and clamp drags at every supported zoom. This is the math the
+    # interactive editor and the renderer share, tested without a display.
+    crop_rect = scope["_crop_source_rect"]
+    for source_width, source_height in (
+        (1920, 1080), (2400, 2400), (800, 600), (4000, 3000),
+    ):
+        for zoom in (1.0, 1.5, 5.0):
+            for cx, cy in ((0.5, 0.5), (0.0, 0.0), (1.0, 1.0)):
+                x, y, width, height, clamped = crop_rect(
+                    source_width, source_height, 1920, 1080,
+                    {"zoom": zoom, "cx": cx, "cy": cy},
+                )
+                assert width >= 1 and height >= 1, (source_width, source_height, zoom)
+                assert 0 <= x <= source_width - width, (x, source_width, width)
+                assert 0 <= y <= source_height - height, (y, source_height, height)
+                assert abs(width / height - 1920 / 1080) <= 0.02, (width, height)
+                assert 0.0 <= clamped["cx"] <= 1.0
+                assert 0.0 <= clamped["cy"] <= 1.0
+    edge = scope["_clamp_crop"](
+        {"zoom": 1.0, "cx": -5.0, "cy": 9.0},
+        2400, 2400, (1920, 1080),
+    )
+    assert 0.0 <= edge["cx"] <= 1.0 and 0.0 <= edge["cy"] <= 1.0
     layout = scope["_smart_layout"]
     # The whole artwork is scaled up to fill a matching screen: no 100% cap and
     # no dark border for the screenshots this was reported with.
@@ -574,6 +813,14 @@ grep -Fq 'def _smart_layout' "$wallpaper_tmp"
 grep -Fq 'def _migrate_saved_conversion' "$wallpaper_tmp"
 grep -Fq 'def _desktop_points_at_applied' "$wallpaper_tmp"
 grep -Fq 'def _lockscreen_points_at_applied' "$wallpaper_tmp"
+grep -Fq 'def _xfce_last_image_properties' "$wallpaper_tmp"
+grep -Fq 'def _set_xfce_backdrop' "$wallpaper_tmp"
+grep -Fq 'apply_embedded_orientation' "$wallpaper_tmp"
+grep -Fq 'Use original' "$wallpaper_tmp"
+grep -Fq 'def _on_restore_original' "$wallpaper_tmp"
+grep -Fq 'def _crop_math_self_test' "$wallpaper_tmp"
+grep -Fq 'def _scale_self_test' "$wallpaper_tmp"
+grep -Fq -- '--self-test' "$wallpaper_tmp"
 grep -Fq 'if lock:' "$wallpaper_tmp"
 grep -Fq 'and _desktop_points_at_applied()' "$wallpaper_tmp"
 grep -Fq 'self._migrate_saved_conversion()' "$wallpaper_tmp"
@@ -784,6 +1031,10 @@ assert_contains recipes/recipe-xfce.yml 'acpi_enforce_resources=lax'
 # Advanced memory is automatic: no manual switches, one shared policy for
 # 1-tap and the scheduled cleanup.
 assert_contains files/scripts/raptor-cortex/install.sh 'AUTO_MEMORY_ARGS = ("1", "0", "1", "1", "0", "0", "0", "0")'
+assert_contains files/scripts/raptor-cortex/install.sh 'fan_inputs_zero'
+assert_contains files/scripts/raptor-cortex/install.sh 'live_fan_count'
+assert_contains files/scripts/raptor-cortex/install.sh 'Sensor driver(s) loaded but no fan input appeared'
+assert_contains files/scripts/raptor-cortex/install.sh 'exit 4'
 assert_not_contains files/scripts/raptor-cortex/install.sh 'Advanced Options'
 assert_not_contains files/scripts/raptor-cortex/install.sh 'self.opt_caches'
 echo "=== Shell syntax: Raptor Cortex installer ==="
@@ -865,6 +1116,28 @@ with tempfile.TemporaryDirectory() as tmp:
     assert "2300 RPM" in rendered, rendered
     assert "50% PWM duty" in rendered, rendered
 
+# A zero tachometer is not a live fan reading. It must not suppress the
+# lm-sensors fallback, and the diagnostic must say that a zero was seen.
+with tempfile.TemporaryDirectory() as tmp:
+    hwmon = Path(tmp)
+    board = hwmon / "hwmon0"
+    board.mkdir()
+    (board / "name").write_text("nct6775")
+    (board / "fan1_input").write_text("0")
+    (board / "fan1_label").write_text("SYS Fan")
+    namespace["_get_sensors_fan_info"] = lambda: ([
+        ("SYS Fan", "1800 RPM"),
+    ], True)
+    namespace["_get_ibm_fan_info"] = lambda: None
+    namespace["_get_thermal_fan_info"] = lambda: []
+    _fans, diag = namespace["get_fan_info_detailed"](tmp)
+    rendered = " | ".join(
+        f"{row['name']}: {row['value']}" for row in diag["readings"]
+    )
+    assert "1800 RPM" in rendered, rendered
+    assert diag["fan_inputs_zero"] == 1, diag
+    assert diag["live_fan_count"] >= 1, diag
+
 print("Cortex GPU and fan telemetry regression tests passed.")
 PY
 rm -f "$cortex_tmp"
@@ -913,14 +1186,24 @@ assert_not_contains files/system_files/zram-generator.conf 'compression-algorith
 
 echo "=== Raptor Update Manager cached update detection and reboot validation ==="
 bash -n files/scripts/raptor-update/install.sh
-assert_not_contains files/scripts/raptor-update/install.sh 'check-helper'
+# The authoritative check must use rpm-ostree's real transaction with
+# --download-only: it can never stage a deployment, but it catches the OCI
+# case where `upgrade --check` says nothing is available. It runs only when
+# the cheap registry comparison cannot confirm the image state.
+assert_contains files/scripts/raptor-update/install.sh 'cat << '\''EOF'\'' > /usr/lib/raptor/check-helper'
+assert_contains files/scripts/raptor-update/install.sh '--upgrade-unchanged-exit-77'
+assert_contains files/scripts/raptor-update/install.sh 'def _privileged_update_check'
+assert_contains files/scripts/raptor-update/install.sh 'def _needs_authoritative_check'
+assert_contains files/scripts/raptor-update/install.sh 'def _booted_version'
+assert_contains files/scripts/raptor-update/install.sh 'Installed: '
+assert_contains files/scripts/raptor-update/install.sh 'def _looks_like_connectivity_failure'
+assert_contains files/scripts/raptor-update/install.sh 'CHECK_TIMEOUT'
+assert_contains files/scripts/raptor-update/install.sh 'NOPASSWD: /usr/lib/raptor/check-helper'
 assert_contains files/scripts/raptor-update/install.sh 'def _read_ostree_status'
 assert_contains files/scripts/raptor-update/install.sh 'The rpm-ostreed automatic check timer refreshes remote metadata'
 assert_contains files/scripts/raptor-update/install.sh 'ThreadPoolExecutor(max_workers=2)'
 assert_contains files/scripts/raptor-update/install.sh 'Install Update and Reboot?'
 assert_contains files/scripts/raptor-update/install.sh 'self._countdown(REBOOT_COUNTDOWN_SECS)'
-assert_not_contains files/scripts/raptor-update/install.sh 'rpm-ostree upgrade --download-only --unchanged-exit-77'
-assert_not_contains files/scripts/raptor-update/install.sh 'CHECK_TIMEOUT'
 # A quiet check-only answer on a container image is confirmed against the
 # published tag: rpm-ostree --check can say "no update" while an ordinary
 # upgrade finds the newer image (the terminal updated, the app did not).
@@ -931,8 +1214,7 @@ assert_contains files/scripts/raptor-update/install.sh 'Docker-Content-Digest'
 assert_contains files/scripts/raptor-update/install.sh 'return _quiet_update_verdict(status, emit)'
 assert_contains files/scripts/raptor-update/install.sh 'live_has, live_msg = _live_ostree_check(status, emit)'
 
-# The check-helper was deleted 2026-12-01 (dead code — the GUI reads the cached
-# rpm-ostree status directly). There is no helper to test here anymore.
+# The embedded app must still parse and preserve its persistent history.
 update_tmp="$(mktemp --suffix=.py)"
 awk "/^cat << 'PYEOF' > \/usr\/bin\/raptor-update$/ { inside=1; next } /^PYEOF$/ && inside { exit } inside { print }" files/scripts/raptor-update/install.sh > "$update_tmp"
 test -s "$update_tmp"
@@ -991,6 +1273,18 @@ check = namespace["_local_update_signal"]
 assert check({"cached-update": {"ref-has-new-commit": True}, "deployments": [{"booted": True}]})[0]
 assert not check({"cached-update": None, "deployments": [{"booted": True}]})[0]
 assert check({"cached-update": None, "deployments": [{"booted": False}, {"booted": True}]})[0]
+# A staged deployment is a reboot, not another install. It must win over the
+# cached-update flag, which can still say "new commit" after staging.
+staged_has, staged_message = check({
+    "cached-update": {"ref-has-new-commit": True},
+    "deployments": [{"booted": False, "staged": True}, {"booted": True}],
+})
+assert staged_has and "reboot" in staged_message.lower(), (staged_has, staged_message)
+# A pinned rollback above the booted deployment is not a pending update.
+assert not check({
+    "cached-update": None,
+    "deployments": [{"booted": False, "pinned": True}, {"booted": True}],
+})[0]
 PY
 # A 404'd third-party repo must surface as its own signal (so the GUI can
 # repair it), not as a generic "could not check" error.
@@ -1047,8 +1341,8 @@ import time
 from types import SimpleNamespace
 
 wanted = ("_container_image_ref", "_booted_image_digests",
-          "_registry_has_newer_image", "_quiet_update_verdict",
-          "_live_ostree_check")
+          "_registry_has_newer_image", "_looks_like_connectivity_failure",
+          "_quiet_update_verdict", "_live_ostree_check")
 tree = ast.parse(open(sys.argv[1], encoding="utf-8").read())
 nodes = [node for node in tree.body
          if isinstance(node, ast.FunctionDef) and node.name in wanted]
@@ -1073,8 +1367,17 @@ assert ref("") is None
 digests = namespace["_booted_image_digests"]
 assert digests({"container-image-reference-digest": "sha256:" + "a" * 64}) == {
     "sha256:" + "a" * 64}
+# rpm-ostree has shipped values with surrounding whitespace; they must still
+# compare equal to the registry's digest instead of silently skipping the check.
+assert digests({"container-image-reference-digest": "  sha256:" + "a" * 64 + "\n"}) == {
+    "sha256:" + "a" * 64}
+# A digest-pinned origin is a valid local source of truth too.
+assert digests({"container-image-reference": "ostree-image-signed:docker://ghcr.io/o/i@sha256:" + "d" * 64}) == {
+    "sha256:" + "d" * 64}
 assert digests({"base-commit-meta": {"ostree.manifest-digest": "sha256:" + "b" * 64}}) == {
     "sha256:" + "b" * 64}
+assert digests({"base-commit-meta": {"ostree.manifest.digest": "sha256:" + "e" * 64}}) == {
+    "sha256:" + "e" * 64}
 assert digests({}) == set()
 
 status = {"deployments": [{
@@ -1103,6 +1406,12 @@ namespace["_registry_tag_digests"] = lambda *args: ({"sha256:" + "a" * 64}, "")
 assert verdict(status, None)[0] is False, verdict(status, None)
 namespace["_registry_tag_digests"] = lambda *args: (set(), "offline")
 assert verdict(status)[0] is False, verdict(status)
+assert verdict(status)[1].startswith("Could not verify"), verdict(status)
+
+connectivity = namespace["_looks_like_connectivity_failure"]
+assert connectivity("Could not resolve host: ghcr.io")
+assert connectivity("The live update check timed out.")
+assert not connectivity("rpm-ostree transaction in progress")
 
 
 class FakeSubprocess:
@@ -1121,11 +1430,142 @@ namespace["_registry_tag_digests"] = lambda *args: ({"sha256:" + "a" * 64}, "")
 assert namespace["_live_ostree_check"](status)[0] is False
 print("Registry digest cross-check tests passed.")
 PY
+# A quiet/inconclusive registry answer must fall through to the authoritative
+# transaction. A clearly offline check must not start a long download attempt.
+python3 - "$update_tmp" <<'PY'
+import ast
+import sys
+
+tree = ast.parse(open(sys.argv[1], encoding="utf-8").read())
+wanted = {"_container_image_ref", "_needs_authoritative_check",
+          "check_for_updates"}
+nodes = [
+    node for node in tree.body
+    if isinstance(node, ast.FunctionDef) and node.name in wanted
+]
+namespace = {}
+exec(compile(ast.Module(body=nodes, type_ignores=[]),
+             "<update-manager-fallback>", "exec"), namespace)
+check = namespace["check_for_updates"]
+namespace["_looks_like_connectivity_failure"] = lambda message: (
+    "timed out" in (message or "").lower()
+)
+
+calls = []
+namespace["_read_ostree_status"] = lambda: ({"deployments": [{"booted": True}]}, "")
+namespace["_local_update_signal"] = lambda _status: (False, "")
+namespace["_repair_broken_repositories"] = lambda _emit=None: False
+
+def fallback(_emit=None):
+    calls.append(True)
+    return True, "A system update is available — authoritative fallback."
+
+namespace["_live_ostree_check"] = lambda _status=None, _emit=None: (
+    False, "Could not verify whether a system update is available: registry offline.")
+namespace["_privileged_update_check"] = fallback
+assert check() == (True, "A system update is available — authoritative fallback.")
+assert calls == [True], calls
+
+calls.clear()
+namespace["_live_ostree_check"] = lambda _status=None, _emit=None: (
+    None, "The live update check timed out.")
+has_update, message = check()
+assert has_update is False, (has_update, message)
+assert "timed out" in message.lower(), message
+assert calls == [], calls
+
+calls.clear()
+namespace["_live_ostree_check"] = lambda _status=None, _emit=None: (
+    None, "Live update check failed: rpm-ostree transaction in progress")
+namespace["_privileged_update_check"] = lambda _emit=None: (
+    False, "No system update is available — checked just now.")
+assert check() == (False, "No system update is available — checked just now.")
+
+# The reported screenshot: an OCI image answers "No system update" while a
+# real rpm-ostree transaction still has layers to fetch. A plain quiet answer
+# on a container image must reach the authoritative transaction, not return
+# "up to date" just because the base digest matched.
+calls.clear()
+oci_status = {"deployments": [{
+    "booted": True,
+    "origin": "ostree-image-signed:docker://ghcr.io/cerberus9-dev/raptor-os:latest",
+}]}
+namespace["_read_ostree_status"] = lambda: (oci_status, "")
+namespace["_live_ostree_check"] = lambda _status=None, _emit=None: (
+    False, "No system update is available — checked just now.")
+namespace["_privileged_update_check"] = fallback
+assert namespace["_needs_authoritative_check"](oci_status)
+assert check() == (True, "A system update is available — authoritative fallback.")
+assert calls == [True], calls
+
+# A classic, untouched OSTree ref can still trust the cheap check; do not
+# download a transaction on every check for those systems.
+calls.clear()
+classic_status = {"deployments": [{
+    "booted": True,
+    "origin": "fedora:fedora/45/x86_64/silverblue",
+}]}
+namespace["_read_ostree_status"] = lambda: (classic_status, "")
+assert not namespace["_needs_authoritative_check"](classic_status)
+assert check() == (False, "No system update is available — checked just now.")
+assert calls == [], calls
+
+# Layered RPMs are also a case where check-only is not authoritative.
+layered_status = {"deployments": [{
+    "booted": True,
+    "origin": "fedora:fedora/45/x86_64/silverblue",
+    "requested-packages": ["nano"],
+}]}
+assert namespace["_needs_authoritative_check"](layered_status)
+
+# Unknown local state must not turn a quiet live answer into "up to date".
+calls.clear()
+namespace["_read_ostree_status"] = lambda: (None, "the daemon is busy")
+namespace["_live_ostree_check"] = lambda _status=None, _emit=None: (
+    False, "No system update is available — checked just now.")
+namespace["_privileged_update_check"] = fallback
+assert check() == (True, "A system update is available — authoritative fallback.")
+assert calls == [True], calls
+print("Update-check fallback, OCI, unknown-state and offline tests passed.")
+PY
+# The system row must show the booted version from local status, not a guess.
+python3 - "$update_tmp" <<'PY'
+import ast
+import sys
+
+tree = ast.parse(open(sys.argv[1], encoding="utf-8").read())
+function = next(
+    node for node in tree.body
+    if isinstance(node, ast.FunctionDef) and node.name == "_booted_version"
+)
+namespace = {}
+exec(compile(ast.Module(body=[function], type_ignores=[]),
+             "<update-version>", "exec"), namespace)
+version = namespace["_booted_version"]
+assert version({"deployments": [{"booted": True, "version": "42.20251201.0"}]}) == "42.20251201.0"
+assert version({"deployments": [{"booted": True, "base-version": "42.20251101.0"}]}) == "42.20251101.0"
+assert version({"deployments": [{"booted": True, "checksum": "abcdef0123456789ffff"}]}) == "abcdef0123456789"
+assert version({"deployments": [{"booted": False, "version": "99"}]}) == ""
+assert version(None) == ""
+print("Installed deployment version test passed.")
+PY
 grep -Fq 'ROLLBACK_HELPER       = "/usr/lib/raptor/rollback-helper"' "$update_tmp"
 grep -Fq 'def on_rollback_clicked(self, _btn):' "$update_tmp"
 grep -Fq 'def _run_rollback(self):' "$update_tmp"
+# A staged rollback must leave the user with the working reboot action.
+grep -A25 'def _on_rollback_done(self, rc, error):' "$update_tmp" \
+    | grep -Fq 'self._reboot_pending = True'
+grep -A25 'def _on_rollback_done(self, rc, error):' "$update_tmp" \
+    | grep -Fq 'self.update_btn.set_label("Reboot Now")'
+# A check already in flight must not overwrite the rollback's Reboot Now.
+grep -A15 'def _on_rollback_confirmed(self, _dialog, response):' "$update_tmp" \
+    | grep -Fq 'self._rollback_running = True'
+grep -A15 'def _on_rollback_confirmed(self, _dialog, response):' "$update_tmp" \
+    | grep -Fq 'self._check_generation += 1'
+grep -A12 'def _on_check_done(self, ostree_has, ostree_msg, fp_has, fp_msg,' "$update_tmp" \
+    | grep -Fq 'generation != self._check_generation'
 grep -Fq 'GLib.idle_add(self._set_rollback_available, available)' "$update_tmp"
-grep -Fq 'no automatic restart was performed.' "$update_tmp"
+grep -Fq 'Rollback is ready; restart when you are ready.' "$update_tmp"
 rm -f "$update_tmp"
 
 # Name-resolution smoke test (2026-12-01): ast.parse cannot see a NameError.
@@ -1472,17 +1912,15 @@ assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'fn
 assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'audius_collection_search_tests'
 assert_contains files/scripts/raptor-music/crates/raptor-desktop/ui/main.slint 'Albums & playlists'
 assert_contains files/scripts/raptor-music/crates/raptor-desktop/ui/main.slint 'callback collection_selected(int);'
-assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'fn search_apple_music_tracks'
-assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'fn parse_apple_music_collections'
-assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'fn search_apple_music_collections'
-assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'apple_music_collection_search_tests'
-assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'apple_music_collection_links_reject_custom_ports_and_credentials'
+assert_not_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'fn search_apple_music_tracks'
+assert_not_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'fn parse_apple_music_collections'
+assert_not_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'fn search_apple_music_collections'
 assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'collection.provider == "search"'
 assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'collection_provider_label(&item.provider)'
 assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'fn collection_provider_label(provider: &str)'
 assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'collection_rows_name_the_actual_catalog_provider'
-assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'fn search_musicbrainz_artists'
-assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'fn search_musicbrainz_collections'
+assert_not_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'fn search_musicbrainz_artists'
+assert_not_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'fn search_musicbrainz_collections'
 assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'for page in 0..6'
 assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'seen_track_ids.insert(track.id.clone())'
 assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'fn parse_audius_artist_albums'
@@ -1491,40 +1929,26 @@ assert_contains files/scripts/raptor-music/crates/raptor-desktop/ui/main.slint '
 assert_contains files/scripts/raptor-music/crates/raptor-desktop/ui/main.slint 'root.collection_selected(index)'
 assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'sort", "date"'
 assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'seen_ids.insert(track.id.clone())'
-assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'fn parse_musicbrainz_release_groups'
-assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'fn musicbrainz_artist_discography'
-assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'fn musicbrainz_search_page'
-assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'fn merge_musicbrainz_release_group_pages'
-assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'musicbrainz_discography_pages_merge_and_deduplicate_release_groups'
-assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'musicbrainz_discography_is_sorted_newest_first'
-assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'fn apple_music_artist_discography'
-assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'fn apple_music_catalog_pagination_url'
-assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'apple_music_artist_catalog_pagination_stays_on_the_same_artist_endpoint'
+assert_not_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'fn parse_musicbrainz_release_groups'
+assert_not_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'fn musicbrainz_artist_discography'
+assert_not_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'fn musicbrainz_search_page'
+assert_not_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'fn apple_music_artist_discography'
+assert_not_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'fn apple_music_catalog_pagination_url'
 assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'for offset in [0_u32, 30, 60]'
-assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'fn apple_music_catalog_search_pages'
-assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'fn apple_music_search_pagination_url'
-assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'apple_music_search_pagination_accepts_only_catalog_search_urls'
+assert_not_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'fn apple_music_catalog_search_pages'
+assert_not_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'fn apple_music_search_pagination_url'
 assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'artist.provider == "search"'
 assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'Loading releases and tracks'
 assert_not_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'musicbrainz_web_url'
-assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'MusicBrainz asks clients to stay at or below one request per second'
-assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'musicbrainz_artist_results_have_no_external_destination'
 assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'TrackData contains slint::Image which is not Send'
-
-assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'musicbrainz_release_groups_are_metadata_only_collection_rows'
 assert_contains README.md 'MusicBrainz, Apple Music and Jamendo are not playable catalogues'
-assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'fn search_apple_music_artists'
-assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'apple_music_artist_links_reject_non_apple_hosts_and_insecure_schemes'
-
-assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'RAPTOR_APPLE_MUSIC_DEVELOPER_TOKEN'
-assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'fn fetch_apple_music_collection_tracks'
-assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'fn apple_music_collection_tracks_url'
-assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'apple_music_collection_pagination_is_limited_to_exact_album_or_playlist_endpoint'
-assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'fn parse_apple_music_tracks'
-assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'apple_music_preview'
-assert_contains files/scripts/raptor-music/crates/raptor-audio/src/player.rs 'fn download_apple_music_preview'
-assert_contains files/scripts/raptor-music/crates/raptor-audio/src/player.rs 'is_apple_preview_url'
-assert_contains files/scripts/raptor-music/crates/raptor-audio/src/player.rs 'accepts_only_https_apple_preview_hosts'
+assert_not_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'fn search_apple_music_artists'
+assert_not_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'apple_music_preview'
+assert_not_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'fn fetch_apple_music_collection_tracks'
+assert_not_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'fn apple_music_collection_tracks_url'
+assert_not_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'fn parse_apple_music_tracks'
+assert_not_contains files/scripts/raptor-music/crates/raptor-audio/src/player.rs 'fn download_apple_music_preview'
+assert_not_contains files/scripts/raptor-music/crates/raptor-audio/src/player.rs 'is_apple_preview_url'
 assert_not_contains files/scripts/raptor-music/crates/raptor-desktop/ui/main.slint 'Music providers'
 assert_not_contains README.md 'short previews when a developer token is configured'
 echo "Raptor Music provider checks passed."
@@ -1558,7 +1982,7 @@ assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'di
 echo "=== Checking Raptor Music provider authorization foundation ==="
 assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'mod provider_auth;'
 assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/provider_auth.rs 'pub fn create_pkce_pair'
-assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'provider_auth::OAuthProvider::Tidal => "TIDAL"'
+assert_not_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'OAuthProvider::Tidal'
 assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/provider_auth.rs 'pub fn begin_authorization'
 assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/provider_auth.rs 'pub fn exchange_authorization_code'
 assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/provider_auth.rs 'pub fn parse_authorization_callback'
@@ -1571,10 +1995,9 @@ assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/provider_au
 assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/provider_auth.rs 'parse_youtube_playlists'
 assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/provider_auth.rs 'CallbackError::InvalidState'
 assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/provider_auth.rs 'OAuthTokenResponse'
-assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/provider_auth.rs 'RAPTOR_TIDAL_SCOPES'
+assert_not_contains files/scripts/raptor-music/crates/raptor-desktop/src/provider_auth.rs 'RAPTOR_TIDAL_SCOPES'
 assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/provider_auth.rs 'pub fn validate_callback_state'
 assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/provider_auth.rs 'Self::Spotify'
-assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/provider_auth.rs 'Self::Tidal'
 assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/provider_auth.rs 'Self::YoutubeData'
 assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/provider_auth.rs 'code_challenge_method'
 assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/provider_auth.rs 'InvalidCallbackState'
@@ -1691,6 +2114,7 @@ done
 test -f files/system_files/99-raptor-memory.conf
 assert_contains files/system_files/99-raptor-memory.conf "vm.swappiness = 180"
 assert_contains files/system_files/99-raptor-memory.conf "vm.page-cluster = 0"
+assert_contains files/system_files/baloofilerc "Indexing-Enabled=false"
 assert_contains files/system_files/10-raptor-journal-size.conf "SystemMaxUse=200M"
 assert_contains files/system_files/10-raptor-timeouts.conf "DefaultTimeoutStartSec=120s"
 assert_contains files/system_files/10-raptor-timeouts.conf "DefaultTimeoutStopSec=30s"
@@ -1814,8 +2238,7 @@ test ! -e .github/workflows/build-xfce.yml
 test ! -e .github/workflows/cosign.yml
 # Changelog and README carry the Xfce image.
 assert_contains changelog.md "### Raptor OS (Xfce) — the old-PC image"
-assert_contains README.md "### Raptor OS (Xfce)"
-assert_contains README.md "This is the old-PC image."
+assert_contains README.md "The Xfce image is the 4 GB low-memory option"
 assert_contains README.md "Build Raptor OS"
 assert_contains README.md "raptor-os-xfce"
 echo "Raptor OS (Xfce) checks passed."
@@ -1831,11 +2254,12 @@ assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'Pl
 assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'Playback failed: {}'
 
 echo "=== Checking removed catalogue hand-offs ==="
-# MusicBrainz, Apple Music and Jamendo were removed from playable search.
-# Results must stay in the app, and the remaining services must not hand
-# playback off to a browser. MusicBrainz discography metadata may still be
-# shown, but it must not offer an external destination or pretend to play.
-assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'musicbrainz_artist_results_have_no_external_destination'
+# MusicBrainz, Apple Music, Jamendo and TIDAL were deleted from playable
+# search and from the player. Old library rows that still name them are
+# refused in the app, and the remaining services must not hand playback off
+# to a browser.
+assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'fn is_removed_catalogue'
+assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'old_provider_rows_still_deserialize_and_are_refused'
 assert_not_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'musicbrainz_web_url'
 assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'This result has no audio that Raptor Music can play'
 assert_contains files/scripts/raptor-music/crates/raptor-desktop/ui/main.slint 'Start song radio'
