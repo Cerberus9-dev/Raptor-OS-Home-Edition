@@ -1551,6 +1551,7 @@ assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'di
 assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'Could not save Rich Presence settings'
 assert_contains files/scripts/raptor-music/crates/raptor-desktop/ui/main.slint "discord_presence_preview"
 assert_contains files/scripts/raptor-music/crates/raptor-desktop/ui/main.slint 'Text { text: "Discord Rich Presence";'
+assert_not_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'chars().count() < 2'
 assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'fn update_discord_from_database'
 assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'discord_presence_templates_replace_track_placeholders'
 
@@ -1860,6 +1861,8 @@ assert_contains files/scripts/raptor-music/crates/raptor-desktop/ui/main.slint "
 assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'refresh_queue_list(&ui, &db_for_track_menu)'
 
 assert_contains files/scripts/raptor-music/crates/raptor-desktop/ui/main.slint 'Button { text: "Save & test";'
+assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'discord_developer_portal'
+assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'https://discord.com/developers/applications'
 
 echo "=== Checking persistent completed-update history ==="
 assert_contains files/scripts/raptor-update/install.sh 'UPDATE_HISTORY_FILE = os.path.join(UPDATE_HISTORY_DIR, "history.log")'
@@ -1945,3 +1948,393 @@ overlap = entries & protected
 assert not overlap, f"protected packages must not be removed: {sorted(overlap)}"
 assert "podman-compose" in entries, "podman-compose should still be removed"
 PY
+echo "=== Checking Wi-Fi weak links, Bluetooth duplicates and headset audio ==="
+hardware_sh=files/scripts/raptor-hardware-fixes/install.sh
+# Wi-Fi: a known profile is activated by name when the device reconnect does not
+# happen by itself, and 802.11 power save is only dropped while a link is weak.
+assert_contains "$hardware_sh" 'connect_known()'
+assert_contains "$hardware_sh" 'activating the saved profile'
+assert_contains "$hardware_sh" 'connect_known && return 0'
+assert_contains "$hardware_sh" 'level1 "$dev" || connect_known'
+assert_contains "$hardware_sh" 'tune_power_save()'
+assert_contains "$hardware_sh" 'the link has been weak'
+assert_contains "$hardware_sh" 'Wi-Fi power save back on'
+assert_contains "$hardware_sh" 'tune_power_save "$dev"'
+# Bluetooth: duplicate records are pruned, and the friendly adapter alias is
+# re-applied from the minute timer so a controller never keeps showing hci0.
+assert_contains "$hardware_sh" "cat << 'BTPRUNE' > /usr/lib/raptor/bt-prune"
+assert_contains "$hardware_sh" 'removed the duplicate record'
+assert_contains "$hardware_sh" 'has_keys '
+assert_contains "$hardware_sh" 'ExecStart=-/usr/lib/raptor/bt-name'
+assert_contains "$hardware_sh" 'ExecStart=-/usr/lib/raptor/bt-prune'
+assert_contains "$hardware_sh" "cat << 'BTAUDIO' > /usr/lib/raptor/bt-audio-profile"
+assert_contains "$hardware_sh" 'systemctl --global enable raptor-bt-audio-profile.timer'
+# Resume: the pre-suspend sample is taken after NetworkManager has already
+# dropped the link, so the hook falls back to the last time the link was seen;
+# a resume with no record at all only activates a saved network in range.
+assert_contains "$hardware_sh" 'date +%s > "$STATE_DIR/wifi-last-connected"'
+assert_contains "$hardware_sh" 'no pre-suspend record; trying a saved network in range'
+assert_contains "$hardware_sh" 'Count consecutive minutes'
+# Bluetooth resume: the controller gets a bounded wait per step, a controller
+# that answers is never reset, and the USB device is re-enumerated as a last
+# resort. The health check must accept the indented Powered line.
+assert_contains "$hardware_sh" 'wait_healthy()'
+assert_contains "$hardware_sh" 're-enumerating the Bluetooth USB device'
+assert_contains "$hardware_sh" 'recovered at L4'
+assert_contains "$hardware_sh" '^[[:space:]]*Powered: yes$'
+assert_contains "$hardware_sh" 'RAPTOR_BT_SLEEP'
+# Headset audio: a move that does not stick, or a failed A2DP transport, ends in
+# one rate-limited reconnect — the manual workaround.
+assert_contains "$hardware_sh" 'reconnected after'
+assert_contains "$hardware_sh" 'could not be reconnected'
+assert_contains "$hardware_sh" 'def is_capture'
+assert_contains "$hardware_sh" 'L4 could not re-bind the Bluetooth USB device'
+assert_contains "$hardware_sh" 'finished re-binding the Bluetooth USB device'
+assert_contains "$hardware_sh" 'connection.autoconnect'
+assert_contains "$hardware_sh" 'errored_bluez_sink'
+assert_contains "$hardware_sh" 'RAPTOR_BLUETOOTHCTL'
+assert_contains files/system_files/99-raptor-wireplumber-alsa.conf 'monitor.bluez.properties'
+assert_contains files/system_files/99-raptor-wireplumber-alsa.conf 'bluez5.codecs             = [ ldac aac sbc_xq sbc ]'
+assert_contains files/system_files/99-raptor-wireplumber-alsa.conf 'bluez5.enable-hw-volume   = true'
+# The power-save default stays user-controlled: the weak-link handling above is
+# runtime-only and must never turn into a global NetworkManager setting.
+assert_not_contains files/system_files/91-raptor-network.conf 'wifi.powersave=2'
+
+wifi_tmp="$(mktemp --suffix=.sh)"
+bt_recover_tmp="$(mktemp --suffix=.sh)"
+bt_prune_tmp="$(mktemp --suffix=.sh)"
+audio_tmp="$(mktemp --suffix=.py)"
+awk "/^cat << 'WIFI' > \/usr\/lib\/raptor\/wifi-recover$/ { inside=1; next } /^WIFI$/ && inside { exit } inside { print }" "$hardware_sh" > "$wifi_tmp"
+awk "/^cat << 'BT' > \/usr\/lib\/raptor\/bt-recover$/ { inside=1; next } /^BT$/ && inside { exit } inside { print }" "$hardware_sh" > "$bt_recover_tmp"
+awk "/^cat << 'BTPRUNE' > \/usr\/lib\/raptor\/bt-prune$/ { inside=1; next } /^BTPRUNE$/ && inside { exit } inside { print }" "$hardware_sh" > "$bt_prune_tmp"
+awk "/^cat << 'BTAUDIO' > \/usr\/lib\/raptor\/bt-audio-profile$/ { inside=1; next } /^BTAUDIO$/ && inside { exit } inside { print }" "$hardware_sh" > "$audio_tmp"
+test -s "$wifi_tmp"; test -s "$bt_recover_tmp"; test -s "$bt_prune_tmp"; test -s "$audio_tmp"
+bash -n "$wifi_tmp"
+bash -n "$bt_recover_tmp"
+bash -n "$bt_prune_tmp"
+python3 -c 'import ast, sys; ast.parse(open(sys.argv[1], encoding="utf-8").read())' "$audio_tmp"
+
+# Pre-suspend decision: a link that is connected right now, or that the watchdog
+# saw within the last fifteen minutes, is expected after resume; an older link,
+# or no record at all, is not.
+wifi_pre="$(mktemp -d)"
+mkdir -p "$wifi_pre/bin" "$wifi_pre/run"
+cat > "$wifi_pre/bin/nmcli" <<'NMCLI'
+#!/bin/sh
+case "$*" in
+  "general status") printf 'connected\n' ;;
+  "-t -f DEVICE,TYPE device") printf 'wlan0:wifi\n' ;;
+  "-t -g GENERAL.STATE device show wlan0") printf '%s\n' "${FAKE_WIFI_STATE:-30 (disconnected)}" ;;
+esac
+exit 0
+NMCLI
+chmod +x "$wifi_pre/bin/nmcli"
+pre_state() {  # pre_state <fake-state> [marker-epoch]
+    rm -f "$wifi_pre/run/wifi-was-connected" "$wifi_pre/run/wifi-last-connected"
+    if [ -n "${2:-}" ]; then printf '%s\n' "$2" > "$wifi_pre/run/wifi-last-connected"; fi
+    PATH="$wifi_pre/bin:$PATH" FAKE_WIFI_STATE="$1" RAPTOR_STATE_DIR="$wifi_pre/run" \
+        bash "$wifi_tmp" pre >/dev/null 2>&1
+    cat "$wifi_pre/run/wifi-was-connected"
+}
+test "$(pre_state '100 (connected)')" = yes
+test "$(pre_state '30 (disconnected)' "$(date +%s)")" = yes
+test "$(pre_state '30 (disconnected)' "$(( $(date +%s) - 7200 ))")" = no
+test "$(pre_state '30 (disconnected)')" = no
+rm -rf "$wifi_pre"
+
+# Resume decision: with Wi-Fi in use before suspend the device reconnect is
+# attempted; with Wi-Fi off before suspend the radio is left alone.
+wifi_resume="$(mktemp -d)"
+mkdir -p "$wifi_resume/bin" "$wifi_resume/run" "$wifi_resume/state"
+cat > "$wifi_resume/bin/nmcli" <<'NMCLI'
+#!/bin/sh
+case "$*" in
+  "general status") printf 'connected\n' ;;
+  "-t -f DEVICE,TYPE device") printf 'wlan0:wifi\n' ;;
+  "-t -g GENERAL.STATE device show wlan0")
+    if [ -e "$WIFI_STATE/connected" ]; then printf '100 (connected)\n'; else printf '30 (disconnected)\n'; fi ;;
+  "-t -f TYPE connection show") printf '802-11-wireless\n' ;;
+  "radio wifi") printf 'enabled\n' ;;
+  *"device connect wlan0"*) : > "$WIFI_STATE/connected" ;;
+  *"connection up Friends"*) : > "$WIFI_STATE/connected" ;;
+  "-t -f SSID device wifi list") printf 'Friends\n' ;;
+  "-t -f NAME,TYPE connection show") printf 'Friends:802-11-wireless\n' ;;
+  "-g 802-11-wireless.ssid connection show Friends") printf 'Friends\n' ;;
+  "-g connection.autoconnect connection show Friends")
+    cat "$WIFI_STATE/autoconnect" 2>/dev/null || printf 'yes\n' ;;
+esac
+exit 0
+NMCLI
+printf '#!/bin/sh\nprintf "%%s\\n" "$*" >> %s\n' "$wifi_resume/log" > "$wifi_resume/bin/logger"
+chmod +x "$wifi_resume/bin"/*
+wifi_resume_run() {
+    PATH="$wifi_resume/bin:$PATH" WIFI_STATE="$wifi_resume/state" \
+        RAPTOR_STATE_DIR="$wifi_resume/run" RAPTOR_WIFI_SETTLE=0 \
+        bash "$wifi_tmp" resume >/dev/null 2>&1 || true
+}
+printf 'yes\n' > "$wifi_resume/run/wifi-was-connected"
+wifi_resume_run
+grep -Fq 'resume: wlan0 reconnected' "$wifi_resume/log"
+test -e "$wifi_resume/state/connected"
+rm -f "$wifi_resume/state/connected"
+: > "$wifi_resume/log"
+printf 'no\n' > "$wifi_resume/run/wifi-was-connected"
+wifi_resume_run
+grep -Fq 'not touching it' "$wifi_resume/log"
+test ! -e "$wifi_resume/state/connected"
+# No record at all: a saved network that is in range is tried, nothing else.
+rm -f "$wifi_resume/state/connected" "$wifi_resume/run/wifi-was-connected"
+: > "$wifi_resume/log"
+wifi_resume_run
+grep -Fq 'no pre-suspend record' "$wifi_resume/log"
+grep -Fq 'resume: wlan0 reconnected' "$wifi_resume/log"
+test -e "$wifi_resume/state/connected"
+# A profile that is not allowed to come up on its own stays down.
+printf 'no\n' > "$wifi_resume/state/autoconnect"
+rm -f "$wifi_resume/state/connected" "$wifi_resume/run/wifi-was-connected"
+: > "$wifi_resume/log"
+wifi_resume_run
+grep -Fq 'no pre-suspend record' "$wifi_resume/log"
+test ! -e "$wifi_resume/state/connected"
+rm -rf "$wifi_resume"
+
+# Duplicate pruning: an empty record that shares a paired device's name is
+# removed; the record with key material, and an unpaired record with its own
+# name, are kept.
+bt_store="$(mktemp -d)"
+mkdir -p "$bt_store/bin" "$bt_store/AA:BB:CC:DD:EE:FF/11:22:33:44:55:66" \
+         "$bt_store/AA:BB:CC:DD:EE:FF/11:22:33:44:55:77" \
+         "$bt_store/AA:BB:CC:DD:EE:FF/11:22:33:44:55:88"
+printf '[LinkKey]\nKey=abc\nName=Headset\n' > "$bt_store/AA:BB:CC:DD:EE:FF/11:22:33:44:55:66/info"
+printf 'Name=Headset\n' > "$bt_store/AA:BB:CC:DD:EE:FF/11:22:33:44:55:77/info"
+printf '\\nName=Keyboard\n' > "$bt_store/AA:BB:CC:DD:EE:FF/11:22:33:44:55:88/info"
+touch -d '2 hours ago' "$bt_store/AA:BB:CC:DD:EE:FF/11:22:33:44:55:77/info" \
+      "$bt_store/AA:BB:CC:DD:EE:FF/11:22:33:44:55:88/info"
+cat > "$bt_store/bin/bluetoothctl" <<'BTCTL'
+#!/bin/sh
+exit 0
+BTCTL
+chmod +x "$bt_store/bin/bluetoothctl"
+PATH="$bt_store/bin:$PATH" RAPTOR_BT_STORE="$bt_store" bash "$bt_prune_tmp"
+test ! -e "$bt_store/AA:BB:CC:DD:EE:FF/11:22:33:44:55:77"
+test -e "$bt_store/AA:BB:CC:DD:EE:FF/11:22:33:44:55:66/info"
+test -e "$bt_store/AA:BB:CC:DD:EE:FF/11:22:33:44:55:88"
+rm -rf "$bt_store"
+
+# Headset audio: a card stuck on the phone profile is returned to A2DP while
+# media plays, and never while something is capturing from the mic.
+python3 - "$audio_tmp" <<'PY'
+import json
+import os
+import subprocess
+import sys
+import tempfile
+
+script = sys.argv[1]
+
+
+def card(profile="headset-head-unit", api="bluez5",
+         name="bluez_card.AA_BB_CC"):
+    return {
+        "id": 52,
+        "type": "PipeWire:Interface:Device",
+        "info": {
+            "props": {
+                "media.class": "Audio/Device",
+                "device.api": api,
+                "device.name": name,
+                "device.profile.name": profile,
+            },
+            "params": {"EnumProfile": [
+                {"index": 0, "name": "off"},
+                {"index": 1, "name": "a2dp-sink"},
+                {"index": 2, "name": "headset-head-unit"},
+            ]},
+        },
+    }
+
+
+playback = {"id": 40, "type": "PipeWire:Interface:Node",
+            "info": {"state": "running",
+                     "props": {"media.class": "Stream/Output/Audio"}}}
+capture = {"id": 41, "type": "PipeWire:Interface:Node",
+           "info": {"state": "running",
+                    "props": {"media.class": "Stream/Input/Audio"}}}
+
+
+def run(objects, state=None, output=False, connect_ok=True):
+    with tempfile.TemporaryDirectory() as directory:
+        dump = os.path.join(directory, "pw-dump")
+        calls = os.path.join(directory, "wpctl-calls")
+        with open(dump, "w", encoding="utf-8") as handle:
+            handle.write("#!/bin/sh\ncat <<'JSON'\n%s\nJSON\n" % json.dumps(objects))
+        os.chmod(dump, 0o755)
+        wpctl = os.path.join(directory, "wpctl")
+        with open(wpctl, "w", encoding="utf-8") as handle:
+            handle.write("#!/bin/sh\nprintf '%%s\\n' \"$*\" >> %s\n" % calls)
+        os.chmod(wpctl, 0o755)
+        btctl = os.path.join(directory, "bluetoothctl")
+        with open(btctl, "w", encoding="utf-8") as handle:
+            handle.write("#!/bin/sh\nprintf '%%s\\n' \"$*\" >> %s\n" % calls)
+            handle.write("[ \"$1\" = info ] && printf '  Connected: yes\\n'\n")
+            if not connect_ok:
+                handle.write("[ \"$1\" = connect ] && exit 1\n")
+            handle.write("exit 0\n")
+        os.chmod(btctl, 0o755)
+        environment = dict(os.environ, RAPTOR_PW_DUMP=dump, RAPTOR_WPCTL=wpctl,
+                           RAPTOR_BLUETOOTHCTL=btctl,
+                           RAPTOR_STATE_DIR=state or os.path.join(directory, "run"))
+        result = subprocess.run([sys.executable, script], env=environment,
+                                capture_output=True, text=True, timeout=30)
+        assert result.returncode == 0, result.stderr
+        if output:
+            return result.stdout
+        if not os.path.exists(calls):
+            return ""
+        with open(calls, encoding="utf-8") as handle:
+            return handle.read()
+
+
+assert run([playback, card()]) == "set-profile 52 1\n", run([playback, card()])
+assert run([playback, capture, card()]) == ""
+assert run([card()]) == ""
+assert run([playback, card(profile="a2dp-sink")]) == ""
+assert run([playback, card(api="alsa",
+                          name="alsa_card.pci-0000_00_1f.3")]) == ""
+# A bluez card that reports no device.api at all is still handled by name.
+assert run([playback, card(api="")]) == "set-profile 52 1\n"
+
+# Escalation: when the move back to A2DP does not stick, the headset is
+# disconnected and connected once — the workaround a person does by hand — and
+# not again for ten minutes.
+mac = "09:3B:66:44:C5:23"
+broken = card(name="bluez_card.09_3B_66_44_C5_23")
+with tempfile.TemporaryDirectory() as state:
+    assert run([playback, broken], state=state) == "set-profile 52 1\n"
+    calls = run([playback, broken], state=state)
+    assert "set-profile 52 1" in calls, calls
+    assert f"disconnect {mac}" in calls and f"connect {mac}" in calls, calls
+    again = run([playback, broken], state=state)
+    assert "disconnect" not in again, again
+
+# A muted or paused capture still owns the mic: moving the card would leave the
+# next recording without one, and with autoswitch off nothing moves it back.
+paused_capture = {"id": 42, "type": "PipeWire:Interface:Node",
+                  "info": {"state": "idle",
+                           "props": {"media.class": "Stream/Input/Audio"}}}
+assert run([playback, paused_capture, card()]) == ""
+
+# A reconnect that fails is not reported as a repair.
+with tempfile.TemporaryDirectory() as state:
+    run([playback, broken], state=state)
+    out = run([playback, broken], state=state, output=True, connect_ok=False)
+    assert "could not be reconnected" in out, out
+    assert "reconnected after" not in out, out
+
+# A failed A2DP transport is repaired the same way, from the sink node that
+# PipeWire left in error state.
+errored = {"id": 60, "type": "PipeWire:Interface:Node",
+           "info": {"state": "error",
+                    "props": {"media.class": "Audio/Sink",
+                              "node.name": "bluez_output.09_3B_66_44_C5_23.1"}}}
+with tempfile.TemporaryDirectory() as state:
+    assert run([playback, errored], state=state) == ""
+    calls = run([playback, errored], state=state)
+    assert f"disconnect {mac}" in calls and f"connect {mac}" in calls, calls
+    with tempfile.TemporaryDirectory() as other:
+        assert "disconnect" not in run([playback, capture, errored], state=other)
+
+# An errored sink that is not a Bluetooth one is none of its business.
+alsa_error = {"id": 61, "type": "PipeWire:Interface:Node",
+              "info": {"state": "error",
+                       "props": {"media.class": "Audio/Sink",
+                                 "node.name": "alsa_output.pci-0000_00_1f.3.analog-stereo"}}}
+with tempfile.TemporaryDirectory() as state:
+    assert run([playback, alsa_error], state=state) == ""
+    assert "disconnect" not in run([playback, alsa_error], state=state)
+
+print("Bluetooth audio profile recovery tests passed.")
+PY
+
+# Bluetooth resume: the controller is given time to come back, a controller that
+# answers is never reset, and one that does not is recovered by re-enumerating
+# the USB device it sits on — or reported honestly when that cannot work.
+bt_setup() {  # bt_setup <dir> [broken]  ("broken" makes bind unusable)
+    local dir="$1"
+    mkdir -p "$dir/bin" "$dir/run" \
+             "$dir/sys/bus/usb/drivers/usb" "$dir/sys/bus/usb/drivers/btusb" \
+             "$dir/sys/bus/usb/devices/1-14" \
+             "$dir/sys/devices/pci0000:00/0000:00:14.0/usb1/1-14/1-14:1.0"
+    : > "$dir/sys/bus/usb/drivers/usb/unbind"
+    if [ "${2:-}" = broken ]; then
+        mkdir -p "$dir/sys/bus/usb/drivers/usb/bind"
+    else
+        : > "$dir/sys/bus/usb/drivers/usb/bind"
+    fi
+    ln -s ../../../../devices/pci0000:00/0000:00:14.0/usb1/1-14/1-14:1.0 \
+          "$dir/sys/bus/usb/drivers/btusb/1-14:1.0"
+    cat > "$dir/bin/bluetoothctl" <<'BTCTL'
+#!/bin/sh
+case "$1" in
+  show)
+    if [ -f "$FAKE_USB_BIND" ] && [ -s "$FAKE_USB_BIND" ]; then
+      printf 'Controller C8:94:02:4A:4D:4A REDACTED [default]\n\tPowered: yes\n'
+    else
+      printf 'No default controller available\n'
+    fi ;;
+esac
+exit 0
+BTCTL
+    printf '#!/bin/sh\nexit 0\n' > "$dir/bin/systemctl"
+    printf '#!/bin/sh\nexit 0\n' > "$dir/bin/modprobe"
+    printf '#!/bin/sh\nexit 0\n' > "$dir/bin/rfkill"
+    printf '#!/bin/sh\nprintf "%%s\\n" "$*" >> %s\n' "$dir/log" > "$dir/bin/logger"
+    chmod +x "$dir/bin"/*
+    printf 'yes\n' > "$dir/run/bt-was-powered"
+}
+bt_run() {
+    PATH="$1/bin:$PATH" FAKE_USB_BIND="$1/sys/bus/usb/drivers/usb/bind" \
+        RAPTOR_SYSFS="$1/sys" RAPTOR_STATE_DIR="$1/run" RAPTOR_BT_SLEEP=0 \
+        bash "$bt_recover_tmp" resume >/dev/null 2>&1 || true
+}
+
+bt_fake="$(mktemp -d)"
+bt_setup "$bt_fake"
+bt_run "$bt_fake"
+grep -Fq 'recovered at L4' "$bt_fake/log"
+test "$(cat "$bt_fake/sys/bus/usb/drivers/usb/bind")" = 1-14
+# A controller that answers immediately is reported healthy and never reset.
+: > "$bt_fake/log"
+: > "$bt_fake/sys/bus/usb/drivers/usb/unbind"
+bt_run "$bt_fake"
+grep -Fq 'resume: Bluetooth healthy' "$bt_fake/log"
+test -z "$(cat "$bt_fake/sys/bus/usb/drivers/usb/unbind")"
+# A bind that cannot work is reported, not counted as a recovery.
+bt_broken="$(mktemp -d)"
+bt_setup "$bt_broken" broken
+bt_run "$bt_broken"
+grep -Fq 'L4 could not re-bind the Bluetooth USB device' "$bt_broken/log"
+grep -Fq 'still not working' "$bt_broken/log"
+# The detached device is remembered and bound back on the next attempt instead of
+# leaving Bluetooth dead until a reboot.
+rmdir "$bt_broken/sys/bus/usb/drivers/usb/bind"
+: > "$bt_broken/sys/bus/usb/drivers/usb/bind"
+: > "$bt_broken/log"
+bt_run "$bt_broken"
+grep -Fq 'finished re-binding the Bluetooth USB device 1-14' "$bt_broken/log"
+grep -Fq 'recovered at L4' "$bt_broken/log"
+# A record for a device that is no longer there is dropped instead of retried
+# forever.
+bt_stale="$(mktemp -d)"
+bt_setup "$bt_stale" broken
+bt_run "$bt_stale"
+rm -rf "$bt_stale/sys/bus/usb/devices/1-14"
+rm -f "$bt_stale/sys/bus/usb/drivers/btusb/1-14:1.0"
+: > "$bt_stale/log"
+bt_run "$bt_stale"
+grep -Fq 'dropping the record for the missing USB device 1-14' "$bt_stale/log"
+test ! -e "$bt_stale/run/bt-usb-rebind"
+rm -rf "$bt_fake" "$bt_broken" "$bt_stale"
+
+rm -f "$wifi_tmp" "$bt_recover_tmp" "$bt_prune_tmp" "$audio_tmp"
+echo "Wi-Fi weak-link, Bluetooth duplicate and headset audio contracts passed."
