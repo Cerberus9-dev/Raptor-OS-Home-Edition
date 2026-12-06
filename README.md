@@ -297,7 +297,7 @@ Wine is not in the base image. Install **Wine** from Raptor App Picker and reboo
 ### Audio
 - **PipeWire runs a 512-sample default quantum** (about 10.7 ms) for the native graph and for `pipewire-pulse`, which Electron and Chromium apps use. Real-time scheduling is on, with a bounded RT budget.
 - **ALSA buffering depends on the device.** Built-in outputs use a 512-sample period and USB audio a more conservative 1024-sample period, and USB audio doesn't autosuspend. Resampling uses quality 6 generally, and quality 10 for USB audio.
-- **Audio devices suspend after 60 seconds idle** instead of being held awake forever. Bluetooth headsets prefer A2DP, and codec order is LDAC, AAC, SBC-XQ, then SBC.
+- **Audio devices suspend after 60 seconds idle** instead of being held awake forever. Bluetooth headsets expose their microphone (a duplex A2DP profile counts too): the card moves to HSP/HFP only while an app records and returns to A2DP afterwards, and the headset profile is no longer remembered across reconnects. Playback codec order is LDAC, AAC, SBC-XQ, then SBC. `raptor-bt-fix` reports the adapter, device and microphone-profile state, and connects a paired headset with the actual BlueZ reason when it fails.
 - **PipeWire, pipewire-pulse and WirePlumber restart on failure**, with systemd start limits so they can't crash-loop.
 
 ### Network

@@ -99,15 +99,19 @@ assert_contains recipes/recipe.yml "- drkonqi-coredump-processor@.service"
 assert_not_contains files/scripts/raptor-hud/install.sh "AlwaysDirectly"
 assert_not_contains files/scripts/raptor-hud/install.sh "mask --now drkonqi.service"
 assert_contains files/system_files/99-raptor-wireplumber-alsa.conf "resample.quality                = 10"
-# Bluetooth headsets stay on A2DP (2026-12-01): the auto-switch to the
-# low-quality HSP/HFP profile used to get stuck until reconnect. Both sides
-# of the switch must be off — PipeWire's bluez5.autoswitch-profile and
-# WirePlumber's bluetooth.autoswitch-to-headset-profile.
-assert_contains files/system_files/99-raptor-wireplumber-alsa.conf "bluez5.autoswitch-profile = false"
-assert_not_contains files/system_files/99-raptor-wireplumber-alsa.conf "bluez5.autoswitch-profile = true"
+# Bluetooth headsets expose a microphone (2026-12-06): the earlier A2DP-only
+# policy removed the input entirely, so every app reported that the earbuds had
+# no microphone. WirePlumber's demand-driven switch is on again, with its
+# persistent headset state off (that memory is why the switch used to stick)
+# and the headset roles listed explicitly so no drop-in can remove HFP.
+assert_not_contains files/system_files/99-raptor-wireplumber-alsa.conf "bluez5.autoswitch-profile = false"
+assert_contains files/system_files/99-raptor-wireplumber-alsa.conf "bluez5.roles              = [ a2dp_sink a2dp_source bap_sink bap_source hfp_hf hsp_hs hfp_ag ]"
 assert_contains files/system_files/99-raptor-wireplumber-alsa.conf "bluez5.enable-sbc-xq      = true"
 assert_contains files/system_files/99-raptor-wireplumber-alsa.conf "bluez5.enable-msbc        = true"
-assert_contains files/system_files/11-bluetooth-policy.conf "bluetooth.autoswitch-to-headset-profile = false"
+assert_contains files/system_files/11-bluetooth-policy.conf "bluetooth.autoswitch-to-headset-profile = true"
+assert_contains files/system_files/11-bluetooth-policy.conf "bluetooth.autoswitch-switch-timeout = 500"
+assert_contains files/system_files/11-bluetooth-policy.conf "bluetooth.autoswitch-restore-timeout = 4000"
+assert_contains files/system_files/11-bluetooth-policy.conf "bluetooth.use-persistent-storage = false"
 assert_contains recipes/recipe.yml "11-bluetooth-policy.conf"
 assert_contains files/scripts/raptor-gaming/install.sh "org.mozilla.firefox/.mozilla/firefox"
 assert_contains files/scripts/raptor-gaming/install.sh "flatpak run com.brave.Browser"
@@ -2611,6 +2615,22 @@ assert_contains "$hardware_sh" 'finished re-binding the Bluetooth USB device'
 assert_contains "$hardware_sh" 'connection.autoconnect'
 assert_contains "$hardware_sh" 'errored_bluez_sink'
 assert_contains "$hardware_sh" 'RAPTOR_BLUETOOTHCTL'
+# Bluetooth microphone and connection helper (2026-12-06): the desktop does not
+# explain a missing mic profile or a failed connect, so this tool reports what
+# BlueZ and PipeWire actually say and gives the step that fixes each failure.
+assert_contains "$hardware_sh" "cat << 'BTFIX' > /usr/bin/raptor-bt-fix"
+assert_contains "$hardware_sh" 'chmod 0755 /usr/bin/raptor-bt-fix'
+assert_contains "$hardware_sh" 'for wanted in ("headset-head-unit-msbc", "headset-head-unit")'
+assert_contains "$hardware_sh" 'def is_duplex'
+# The tool stays small: diagnose and connect only, with no manual profile or
+# repair flows and no state files of their own.
+assert_not_contains "$hardware_sh" 'def repair'
+assert_not_contains "$hardware_sh" 'def switch_profile'
+assert_not_contains "$hardware_sh" 'def pick_stereo'
+assert_not_contains "$hardware_sh" 'bt-audio-manual'
+assert_not_contains "$hardware_sh" 'bt-audio-capture-seen'
+assert_not_contains "$hardware_sh" 'raptor-bt-fix mic'
+assert_contains "$hardware_sh" 'def explain_failure'
 assert_contains files/system_files/99-raptor-wireplumber-alsa.conf 'monitor.bluez.properties'
 assert_contains files/system_files/99-raptor-wireplumber-alsa.conf 'bluez5.codecs             = [ ldac aac sbc_xq sbc ]'
 assert_contains files/system_files/99-raptor-wireplumber-alsa.conf 'bluez5.enable-hw-volume   = true'
@@ -2622,15 +2642,18 @@ wifi_tmp="$(mktemp --suffix=.sh)"
 bt_recover_tmp="$(mktemp --suffix=.sh)"
 bt_prune_tmp="$(mktemp --suffix=.sh)"
 audio_tmp="$(mktemp --suffix=.py)"
+btfix_tmp="$(mktemp --suffix=.py)"
 awk "/^cat << 'WIFI' > \/usr\/lib\/raptor\/wifi-recover$/ { inside=1; next } /^WIFI$/ && inside { exit } inside { print }" "$hardware_sh" > "$wifi_tmp"
 awk "/^cat << 'BT' > \/usr\/lib\/raptor\/bt-recover$/ { inside=1; next } /^BT$/ && inside { exit } inside { print }" "$hardware_sh" > "$bt_recover_tmp"
 awk "/^cat << 'BTPRUNE' > \/usr\/lib\/raptor\/bt-prune$/ { inside=1; next } /^BTPRUNE$/ && inside { exit } inside { print }" "$hardware_sh" > "$bt_prune_tmp"
 awk "/^cat << 'BTAUDIO' > \/usr\/lib\/raptor\/bt-audio-profile$/ { inside=1; next } /^BTAUDIO$/ && inside { exit } inside { print }" "$hardware_sh" > "$audio_tmp"
-test -s "$wifi_tmp"; test -s "$bt_recover_tmp"; test -s "$bt_prune_tmp"; test -s "$audio_tmp"
+awk "/^cat << 'BTFIX' > \/usr\/bin\/raptor-bt-fix$/ { inside=1; next } /^BTFIX$/ && inside { exit } inside { print }" "$hardware_sh" > "$btfix_tmp"
+test -s "$wifi_tmp"; test -s "$bt_recover_tmp"; test -s "$bt_prune_tmp"; test -s "$audio_tmp"; test -s "$btfix_tmp"
 bash -n "$wifi_tmp"
 bash -n "$bt_recover_tmp"
 bash -n "$bt_prune_tmp"
 python3 -c 'import ast, sys; ast.parse(open(sys.argv[1], encoding="utf-8").read())' "$audio_tmp"
+python3 -c 'import ast, sys; ast.parse(open(sys.argv[1], encoding="utf-8").read())' "$btfix_tmp"
 
 # Pre-suspend decision: a link that is connected right now, or that the watchdog
 # saw within the last fifteen minutes, is expected after resume; an older link,
@@ -2836,7 +2859,7 @@ with tempfile.TemporaryDirectory() as state:
     assert "disconnect" not in again, again
 
 # A muted or paused capture still owns the mic: moving the card would leave the
-# next recording without one, and with autoswitch off nothing moves it back.
+# next recording without one.
 paused_capture = {"id": 42, "type": "PipeWire:Interface:Node",
                   "info": {"state": "idle",
                            "props": {"media.class": "Stream/Input/Audio"}}}
@@ -2872,6 +2895,177 @@ with tempfile.TemporaryDirectory() as state:
     assert "disconnect" not in run([playback, alsa_error], state=state)
 
 print("Bluetooth audio profile recovery tests passed.")
+PY
+
+# Bluetooth microphone and connection helper: a headset that offers HFP gets a
+# microphone profile (mSBC first), stereo goes back to A2DP, a connect is only
+# reported as success when BlueZ says Connected, and a page timeout is named
+# with the headset-side causes instead of being counted as a repair.
+python3 - "$btfix_tmp" <<'PY'
+import json
+import os
+import subprocess
+import sys
+import tempfile
+
+script = sys.argv[1]
+
+with tempfile.TemporaryDirectory() as root:
+    state = os.path.join(root, "state")
+    bindir = os.path.join(root, "bin")
+    os.makedirs(state)
+    os.makedirs(bindir)
+
+    def write(name, text, mode=0o755):
+        path = os.path.join(bindir, name)
+        with open(path, "w", encoding="utf-8") as handle:
+            handle.write(text)
+        os.chmod(path, mode)
+        return path
+
+    write("bluetoothctl", r'''#!/bin/sh
+state="$FAKE_BT_STATE"
+case "$1" in
+  show) printf 'Controller AA:BB:CC:DD:EE:FF Raptor OS Bluetooth [default]\n\tPowered: yes\n' ;;
+  devices) printf 'Device 11:22:33:44:55:66 Earbuds\nDevice 11:22:33:44:55:77 Turtle Beach Stealth\n' ;;
+  info)
+    mac="$2"
+    if [ "$mac" = "11:22:33:44:55:77" ]; then name="Turtle Beach Stealth"; else name=Earbuds; fi
+    printf 'Device %s\n\tName: %s\n\tPaired: yes\n\tTrusted: yes\n' "$mac" "$name"
+    if [ "$(cat "$state/connected" 2>/dev/null)" = "$mac" ]; then
+      printf '\tConnected: yes\n'
+    else
+      printf '\tConnected: no\n'
+    fi ;;
+  connect)
+    if [ -f "$state/fail" ]; then
+      printf 'Failed to connect: org.bluez.Error.Failed %s\n' "$(cat "$state/fail")"
+      exit 1
+    fi
+    printf '%s' "$2" > "$state/connected"
+    printf 'Connection successful\n' ;;
+  disconnect) rm -f "$state/connected" ;;
+  trust|power) : ;;
+esac
+exit 0
+''')
+
+    write("pw-dump", r'''#!/usr/bin/env python3
+import json
+import os
+
+state = os.environ["FAKE_BT_STATE"]
+try:
+    online = open(os.path.join(state, "profile"), encoding="utf-8").read().strip()
+except OSError:
+    online = "a2dp-sink"
+if os.environ.get("FAKE_BT_EMPTY"):
+    print("[]")
+else:
+    profiles = [
+        {"index": 0, "name": "off", "description": "Off",
+         "available": True},
+        {"index": 1, "name": "a2dp-sink",
+         "description": "High Fidelity Playback (A2DP Sink)",
+         "available": True},
+        {"index": 2, "name": "headset-head-unit-msbc",
+         "description": "Headset Head Unit (HSP/HFP, codec mSBC)",
+         "available": True},
+    ]
+    if os.environ.get("FAKE_BT_DUPLEX"):
+        profiles.append({"index": 3, "name": "a2dp-duplex",
+                         "description": "High Fidelity Duplex (A2DP)",
+                         "available": True})
+    print(json.dumps([{
+        "id": 52,
+        "type": "PipeWire:Interface:Device",
+        "info": {
+            "props": {
+                "media.class": "Audio/Device",
+                "device.api": "bluez5",
+                "device.name": "bluez_card.11_22_33_44_55_66",
+                "device.description": "Earbuds",
+                "api.bluez5.address": "11:22:33:44:55:66",
+                "device.profile.name": online,
+            },
+            "params": {"EnumProfile": profiles},
+        },
+    }]))
+''')
+
+    write("lsusb", r'''#!/bin/sh
+if [ -f "$FAKE_BT_STATE/turtlebeach" ]; then
+  printf 'Bus 001 Device 004: ID 24f0:0140 Turtle Beach Stealth 600\n'
+fi
+exit 0
+''')
+    write("rfkill", "#!/bin/sh\nprintf '0: hci0: Bluetooth\\n\\tSoft blocked: no\\n'\n")
+
+    environment = dict(os.environ,
+                       PATH=bindir + os.pathsep + os.environ["PATH"],
+                       FAKE_BT_STATE=state)
+    environment.pop("FAKE_BT_EMPTY", None)
+
+    def call(*arguments, extra=None):
+        env = dict(environment)
+        if extra:
+            env.update(extra)
+        return subprocess.run([sys.executable, script, *arguments], env=env,
+                              capture_output=True, text=True, timeout=30,
+                              stdin=subprocess.DEVNULL)
+
+    # connect is only reported as working when PipeWire has an audio card.
+    result = call("connect", "Earbuds")
+    assert result.returncode == 0, result.stdout
+    assert "Audio card:" in result.stdout, result.stdout
+    # A BlueZ connection without a PipeWire card is not called working audio.
+    os.remove(os.path.join(state, "connected"))
+    result = call("connect", "Earbuds", extra={"FAKE_BT_EMPTY": "1"})
+    assert result.returncode == 1, result.stdout
+    assert "no audio card" in result.stdout, result.stdout
+    # A page timeout is named with the headset-side causes, not as success.
+    with open(os.path.join(state, "fail"), "w", encoding="utf-8") as handle:
+        handle.write("Page Timeout")
+    os.remove(os.path.join(state, "connected"))
+    result = call("connect", "Turtle Beach")
+    assert result.returncode == 1, result.stdout
+    assert "did not connect" in result.stdout, result.stdout
+    assert "connected to another device" in result.stdout, result.stdout
+    os.remove(os.path.join(state, "fail"))
+    # diagnose reports the microphone profile, the adapter name without the
+    # [default] marker, and a Turtle Beach USB device.
+    with open(os.path.join(state, "turtlebeach"), "w", encoding="utf-8"):
+        pass
+    result = call("diagnose")
+    assert result.returncode == 0, result.stderr
+    assert "Raptor OS Bluetooth" in result.stdout, result.stdout
+    assert "[default]" not in result.stdout, result.stdout
+    assert "headset-head-unit-msbc" in result.stdout, result.stdout
+    assert "24f0" in result.stdout, result.stdout
+    assert "transmitter" in result.stdout, result.stdout
+    # An active duplex profile is reported as already microphone-capable.
+    with open(os.path.join(state, "profile"), "w", encoding="utf-8") as handle:
+        handle.write("a2dp-duplex")
+    result = call("diagnose", extra={"FAKE_BT_DUPLEX": "1"})
+    assert result.returncode == 0, result.stderr
+    assert "Microphone: active on the current profile." in result.stdout, result.stdout
+    # No Bluetooth card is reported instead of guessed.
+    result = call("diagnose", extra={"FAKE_BT_EMPTY": "1"})
+    assert result.returncode == 0, result.stderr
+    assert "no Bluetooth audio card" in result.stdout, result.stdout
+    # A dongle-only Turtle Beach is not sent to Bluetooth pairing mode.
+    result = call("connect", "Nonexistent")
+    assert result.returncode == 1, result.stdout
+    assert "use its transmitter" in result.stdout, result.stdout
+    # The manual and repair flows are gone.
+    result = call("mic")
+    assert result.returncode == 2, result.stdout
+    assert "Unknown command" in result.stdout, result.stdout
+    result = call("repair", "Earbuds")
+    assert result.returncode == 2, result.stdout
+    assert "Unknown command" in result.stdout, result.stdout
+
+print("Bluetooth diagnosis and connection helper tests passed.")
 PY
 
 # Bluetooth resume: the controller is given time to come back, a controller that
@@ -2954,5 +3148,5 @@ grep -Fq 'dropping the record for the missing USB device 1-14' "$bt_stale/log"
 test ! -e "$bt_stale/run/bt-usb-rebind"
 rm -rf "$bt_fake" "$bt_broken" "$bt_stale"
 
-rm -f "$wifi_tmp" "$bt_recover_tmp" "$bt_prune_tmp" "$audio_tmp"
+rm -f "$wifi_tmp" "$bt_recover_tmp" "$bt_prune_tmp" "$audio_tmp" "$btfix_tmp"
 echo "Wi-Fi weak-link, Bluetooth duplicate and headset audio contracts passed."
