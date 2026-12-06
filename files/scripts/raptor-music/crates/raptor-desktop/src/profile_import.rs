@@ -455,9 +455,9 @@ mod tests {
     }
 
     #[test]
-    fn parses_apple_library_artists_separately_from_followed_artists() {
+    fn parses_imported_library_artists_separately_from_followed_artists() {
         let json = r#"{ "raptor_music_profile": {
-            "source": "Apple Music",
+            "source": "Imported library",
             "library_artists": [{"source_id":"artist-1","name":"Saved Artist"}]
         }}"#;
         let profile = parse_profile_export(json).unwrap();

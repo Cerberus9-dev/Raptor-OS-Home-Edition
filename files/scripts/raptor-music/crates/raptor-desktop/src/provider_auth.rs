@@ -1,6 +1,10 @@
 //! OAuth and metadata-import helpers for supported music providers.
 //! Authorization does not grant streaming rights; credentials stay out of source control.
 
+use std::io::{Read, Write};
+use std::net::{TcpListener, TcpStream};
+use std::time::{Duration, Instant};
+
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
@@ -16,7 +20,6 @@ pub const SPOTIFY_WEB_CLIENT_ID: &str = "d8a5ed958d274c2e8ee717e6a4b0971d";
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum OAuthProvider {
     Spotify,
-    Tidal,
     YoutubeData,
 }
 
@@ -27,11 +30,15 @@ pub struct PendingAuthorization {
     pub code_verifier: String,
     pub redirect_uri: String,
     pub client_id: String,
+    /// Google's installed-app clients require their client secret on the
+    /// token endpoint even though it is not treated as confidential.
+    pub client_secret: Option<String>,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum AuthorizationError {
     MissingClientId(&'static str),
+    MissingClientSecret(&'static str),
     MissingRedirectUri(&'static str),
     InvalidRedirectUri,
     InvalidCallbackState,
@@ -41,6 +48,7 @@ impl std::fmt::Display for AuthorizationError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::MissingClientId(name) => write!(f, "This provider needs a developer app client ID first — set {name} in the app environment"),
+            Self::MissingClientSecret(name) => write!(f, "Google sign-in also needs its OAuth client secret. Set {name} in the app environment"),
             Self::MissingRedirectUri(name) => write!(f, "Set {name} to the redirect URI registered with the provider"),
             Self::InvalidRedirectUri => write!(f, "The configured redirect URI is invalid"),
             Self::InvalidCallbackState => write!(f, "The authorization response state did not match the request"),
@@ -120,13 +128,6 @@ impl OAuthProvider {
                 "https://accounts.spotify.com/api/token",
                 "user-read-private playlist-read-private playlist-read-collaborative user-library-read user-follow-read user-read-recently-played",
             ),
-            Self::Tidal => (
-                "RAPTOR_TIDAL_CLIENT_ID",
-                "RAPTOR_TIDAL_REDIRECT_URI",
-                "https://login.tidal.com/authorize",
-                "https://auth.tidal.com/v1/oauth2/token",
-                "user.read playlists.read",
-            ),
             Self::YoutubeData => (
                 "RAPTOR_GOOGLE_CLIENT_ID",
                 "RAPTOR_GOOGLE_REDIRECT_URI",
@@ -135,6 +136,18 @@ impl OAuthProvider {
                 "openid email profile https://www.googleapis.com/auth/youtube.readonly",
             ),
         }
+    }
+}
+
+/// Only Google's installed-app client needs a secret on its token endpoint.
+/// Spotify's live sign-in uses the web player session and never runs the
+/// loopback authorization flow.
+fn client_secret_for(provider: OAuthProvider) -> Option<String> {
+    match provider {
+        OAuthProvider::YoutubeData => std::env::var("RAPTOR_GOOGLE_CLIENT_SECRET")
+            .ok()
+            .filter(|value| !value.trim().is_empty()),
+        OAuthProvider::Spotify => None,
     }
 }
 
@@ -148,9 +161,9 @@ pub fn create_pkce_pair() -> (String, String) {
 }
 
 /// Resolves the OAuth client id for a provider. Spotify falls back to the
-/// public web-player client id; TIDAL and YouTube still need a developer
-/// app client id of their own, since neither publishes a reusable public
-/// client the way Spotify does.
+/// public web-player client id; YouTube still needs a developer app client
+/// id of its own, since it does not publish a reusable public client the way
+/// Spotify does.
 fn client_id_for(provider: OAuthProvider, client_env: &'static str) -> Result<String, AuthorizationError> {
     if let Some(id) = std::env::var(client_env).ok()
         .filter(|value| !value.trim().is_empty())
@@ -209,17 +222,17 @@ pub fn begin_authorization(
 ) -> Result<(Url, PendingAuthorization), AuthorizationError> {
     let (client_env, redirect_env, endpoint, _token_endpoint, default_scopes) = provider.settings();
     let client_id = client_id_for(provider, client_env)?;
+    let client_secret = client_secret_for(provider);
+    if provider == OAuthProvider::YoutubeData && client_secret.is_none() {
+        return Err(AuthorizationError::MissingClientSecret("RAPTOR_GOOGLE_CLIENT_SECRET"));
+    }
     let redirect_uri = redirect_uri_for(provider, redirect_env, redirect_override)?;
     let redirect = Url::parse(&redirect_uri).map_err(|_| AuthorizationError::InvalidRedirectUri)?;
     if redirect.scheme() != "http" && redirect.scheme() != "https" {
         return Err(AuthorizationError::InvalidRedirectUri);
     }
 
-    let scopes = if provider == OAuthProvider::Tidal {
-        std::env::var("RAPTOR_TIDAL_SCOPES").unwrap_or_else(|_| default_scopes.to_string())
-    } else {
-        default_scopes.to_string()
-    };
+    let scopes = default_scopes.to_string();
     let (code_verifier, code_challenge) = create_pkce_pair();
     let state = Uuid::new_v4().simple().to_string();
     let mut url = Url::parse(endpoint).expect("provider authorization endpoint is a valid URL");
@@ -246,6 +259,7 @@ pub fn begin_authorization(
         code_verifier,
         redirect_uri,
         client_id,
+        client_secret,
     }))
 }
 
@@ -257,6 +271,64 @@ pub struct OAuthTokenResponse {
     pub refresh_token: Option<String>,
     pub scope: Option<String>,
     pub id_token: Option<String>,
+}
+
+fn authorization_code_form<'a>(
+    pending: &'a PendingAuthorization,
+    authorization_code: &'a str,
+) -> Vec<(&'a str, &'a str)> {
+    let mut form = vec![
+        ("grant_type", "authorization_code"),
+        ("client_id", pending.client_id.as_str()),
+        ("code", authorization_code),
+        ("redirect_uri", pending.redirect_uri.as_str()),
+        ("code_verifier", pending.code_verifier.as_str()),
+    ];
+    if let Some(secret) = pending.client_secret.as_deref() {
+        form.push(("client_secret", secret));
+    }
+    form
+}
+
+fn provider_token_error(action: &str, status: reqwest::StatusCode, body: &str) -> String {
+    let detail = serde_json::from_str::<serde_json::Value>(body)
+        .ok()
+        .and_then(|value| {
+            let error = value.get("error").and_then(|value| value.as_str())?.trim();
+            if error.is_empty() {
+                return None;
+            }
+            let description = value
+                .get("error_description")
+                .and_then(|value| value.as_str())
+                .map(|value| value.split_whitespace().collect::<Vec<_>>().join(" "))
+                .filter(|value| !value.is_empty())
+                .map(|value| value.chars().take(200).collect::<String>());
+            Some(match description {
+                Some(description) => format!("{error}: {description}"),
+                None => error.to_string(),
+            })
+        });
+    match detail {
+        Some(detail) => format!("Provider token {action} returned HTTP {status}: {detail}"),
+        None => format!("Provider token {action} returned HTTP {status}"),
+    }
+}
+
+fn refresh_token_form<'a>(
+    client_id: &'a str,
+    client_secret: Option<&'a str>,
+    refresh_token: &'a str,
+) -> Vec<(&'a str, &'a str)> {
+    let mut form = vec![
+        ("grant_type", "refresh_token"),
+        ("client_id", client_id),
+        ("refresh_token", refresh_token),
+    ];
+    if let Some(secret) = client_secret {
+        form.push(("client_secret", secret));
+    }
+    form
 }
 
 /// Exchanges a provider authorization code using the original PKCE verifier.
@@ -275,18 +347,13 @@ pub fn exchange_authorization_code(
         .build()
         .map_err(|error| format!("Could not create provider connection: {error}"))?;
     let response = client.post(token_endpoint)
-        .form(&[
-            ("grant_type", "authorization_code"),
-            ("client_id", pending.client_id.as_str()),
-            ("code", authorization_code),
-            ("redirect_uri", pending.redirect_uri.as_str()),
-            ("code_verifier", pending.code_verifier.as_str()),
-        ])
+        .form(&authorization_code_form(pending, authorization_code))
         .send()
         .map_err(|error| format!("Provider token exchange failed: {error}"))?;
     let status = response.status();
     if !status.is_success() {
-        return Err(format!("Provider token exchange returned HTTP {status}"));
+        let body = response.text().unwrap_or_default();
+        return Err(provider_token_error("exchange", status, &body));
     }
     response.json::<OAuthTokenResponse>()
         .map_err(|error| format!("Provider returned an unreadable token response: {error}"))
@@ -302,6 +369,10 @@ pub fn refresh_access_token(
 ) -> Result<OAuthTokenResponse, String> {
     if refresh_token.trim().is_empty() {
         return Err("No refresh token is available for this provider account".into());
+    }
+    let secret = client_secret_for(provider);
+    if provider == OAuthProvider::YoutubeData && secret.is_none() {
+        return Err(AuthorizationError::MissingClientSecret("RAPTOR_GOOGLE_CLIENT_SECRET").to_string());
     }
 
     // Refresh grants do not need a redirect URI, PKCE verifier, or a new
@@ -319,16 +390,13 @@ pub fn refresh_access_token(
         .build()
         .map_err(|error| format!("Could not create provider connection: {error}"))?;
     let response = client.post(token_endpoint)
-        .form(&[
-            ("grant_type", "refresh_token"),
-            ("client_id", client_id.as_str()),
-            ("refresh_token", refresh_token),
-        ])
+        .form(&refresh_token_form(&client_id, secret.as_deref(), refresh_token))
         .send()
         .map_err(|error| format!("Provider token refresh failed: {error}"))?;
     let status = response.status();
     if !status.is_success() {
-        return Err(format!("Provider token refresh returned HTTP {status}"));
+        let body = response.text().unwrap_or_default();
+        return Err(provider_token_error("refresh", status, &body));
     }
     response.json::<OAuthTokenResponse>()
         .map_err(|error| format!("Provider returned an unreadable refreshed token response: {error}"))
@@ -487,6 +555,9 @@ fn parse_youtube_playlist_tracks(value: &serde_json::Value) -> Result<Vec<Provid
         .ok_or_else(|| "YouTube playlist-item response did not include an items list".to_string())?;
     Ok(items.iter().filter_map(|item| {
         let snippet = item.get("snippet")?;
+        if item.pointer("/status/privacyStatus").and_then(|v| v.as_str()) == Some("private") {
+            return None;
+        }
         let id = snippet.pointer("/resourceId/videoId")?.as_str()?;
         let title = snippet.get("title")?.as_str()?;
         if title == "Private video" || title == "Deleted video" { return None; }
@@ -502,112 +573,6 @@ fn parse_youtube_playlist_tracks(value: &serde_json::Value) -> Result<Vec<Provid
             external_url: Some(format!("https://www.youtube.com/watch?v={id}")),
         })
     }).collect())
-}
-
-fn tidal_user_id_from_access_token(access_token: &str) -> Result<String, String> {
-    let payload = access_token.split('.').nth(1)
-        .ok_or_else(|| "TIDAL returned a token without a readable user identity claim".to_string())?;
-    let bytes = URL_SAFE_NO_PAD.decode(payload)
-        .map_err(|_| "TIDAL access token did not contain a valid JWT payload".to_string())?;
-    let claims: serde_json::Value = serde_json::from_slice(&bytes)
-        .map_err(|_| "TIDAL access token payload was not valid JSON".to_string())?;
-    claims.get("sub").and_then(|value| value.as_str())
-        .filter(|value| !value.trim().is_empty())
-        .map(str::to_owned)
-        .ok_or_else(|| "TIDAL access token did not include a user subject".to_string())
-}
-
-fn get_tidal_json(url: &str, access_token: &str) -> Result<serde_json::Value, String> {
-    let parsed = Url::parse(url).map_err(|_| "TIDAL API returned an invalid URL".to_string())?;
-    if parsed.scheme() != "https" || parsed.host_str() != Some("openapi.tidal.com") {
-        return Err("TIDAL pagination returned an untrusted API host; import stopped.".into());
-    }
-    let response = reqwest::blocking::Client::builder()
-        .timeout(std::time::Duration::from_secs(20))
-        .build()
-        .map_err(|error| format!("Could not create TIDAL connection: {error}"))?
-        .get(parsed)
-        .header(reqwest::header::ACCEPT, "application/vnd.api+json")
-        .bearer_auth(access_token)
-        .send()
-        .map_err(|error| format!("TIDAL API request failed: {error}"))?;
-    let status = response.status();
-    if !status.is_success() {
-        return Err(format!("TIDAL API returned HTTP {status}; check the app's granted scopes and access tier"));
-    }
-    response.json::<serde_json::Value>()
-        .map_err(|error| format!("TIDAL returned unreadable account data: {error}"))
-}
-
-fn parse_tidal_profile(value: &serde_json::Value, user_id: &str) -> Result<ProviderProfile, String> {
-    let data = value.get("data").ok_or_else(|| "TIDAL user response did not include resource data".to_string())?;
-    let id = data.get("id").and_then(|value| value.as_str()).unwrap_or(user_id);
-    let attributes = data.get("attributes").cloned().unwrap_or_default();
-    let display_name = ["displayName", "username", "name"]
-        .iter()
-        .find_map(|key| attributes.get(*key).and_then(|value| value.as_str()))
-        .filter(|value| !value.trim().is_empty())
-        .unwrap_or(id);
-    Ok(ProviderProfile {
-        provider: "tidal".into(),
-        id: id.into(),
-        display_name: display_name.into(),
-        avatar_url: attributes.get("picture").and_then(|value| value.as_str()).map(str::to_owned),
-    })
-}
-
-fn parse_tidal_playlists(value: &serde_json::Value) -> Result<Vec<ProviderPlaylist>, String> {
-    let data = value.get("data").and_then(|value| value.as_array())
-        .ok_or_else(|| "TIDAL playlist response did not include a data list".to_string())?;
-    Ok(data.iter().filter_map(|item| {
-        let id = item.get("id")?.as_str()?;
-        let attributes = item.get("attributes")?;
-        let name = attributes.get("name").or_else(|| attributes.get("title"))?.as_str()?;
-        Some(ProviderPlaylist {
-            provider: "tidal".into(),
-            id: id.into(),
-            name: name.into(),
-            description: attributes.get("description").and_then(|value| value.as_str())
-                .filter(|value| !value.is_empty()).map(str::to_owned),
-            image_url: attributes.get("imageUrl").and_then(|value| value.as_str()).map(str::to_owned),
-            item_count: attributes.get("numberOfItems").and_then(|value| value.as_u64())
-                .or_else(|| item.pointer("/relationships/items/meta/total").and_then(|value| value.as_u64())),
-        })
-    }).collect())
-}
-
-fn fetch_tidal_profile(access_token: &str) -> Result<ProviderProfile, String> {
-    let user_id = tidal_user_id_from_access_token(access_token)?;
-    let mut url = Url::parse("https://openapi.tidal.com/v2/users")
-        .expect("TIDAL user endpoint is a valid URL");
-    url.path_segments_mut().map_err(|_| "Could not construct TIDAL user URL".to_string())?
-        .push(&user_id);
-    let value = get_tidal_json(url.as_str(), access_token)?;
-    parse_tidal_profile(&value, &user_id)
-}
-
-fn fetch_tidal_playlist_pages(access_token: &str) -> Result<Vec<ProviderPlaylist>, String> {
-    let user_id = tidal_user_id_from_access_token(access_token)?;
-    let mut url = Url::parse("https://openapi.tidal.com/v2/playlists")
-        .expect("TIDAL playlist endpoint is a valid URL");
-    url.query_pairs_mut()
-        .append_pair("filter[owners.id]", &user_id)
-        .append_pair("page[limit]", "50")
-        .append_pair("include", "coverArt,ownerProfiles");
-    let mut playlists = Vec::new();
-    let mut seen = std::collections::HashSet::new();
-    for _ in 0..100 {
-        let value = get_tidal_json(url.as_str(), access_token)?;
-        playlists.extend(parse_tidal_playlists(&value)?);
-        match value.pointer("/links/next").and_then(|value| value.as_str()).filter(|value| !value.is_empty()) {
-            Some(next) if seen.insert(next.to_owned()) => {
-                url = Url::parse(next).map_err(|_| "TIDAL returned an invalid playlist page link".to_string())?;
-            }
-            Some(_) => return Err("TIDAL returned a repeated playlist page link; import stopped safely.".into()),
-            None => return Ok(playlists),
-        }
-    }
-    Err("TIDAL playlist import reached the 5,000-item safety limit.".into())
 }
 
 fn get_provider_json(url: &str, access_token: &str) -> Result<serde_json::Value, String> {
@@ -630,6 +595,153 @@ fn get_provider_json(url: &str, access_token: &str) -> Result<serde_json::Value,
         .map_err(|error| format!("Provider returned unreadable account data: {error}"))
 }
 
+/// Signs in to a Google account for the YouTube playlist import.
+///
+/// Google refuses OAuth inside an embedded web view, so this opens the normal
+/// browser and receives the redirect on a loopback port. It needs a Google
+/// OAuth desktop client: set RAPTOR_GOOGLE_CLIENT_ID and, for installed-app
+/// clients, RAPTOR_GOOGLE_CLIENT_SECRET before connecting.
+///
+/// The authorization page never receives a token or a secret; the code is
+/// exchanged here with the PKCE verifier, and the resulting grant is returned
+/// for the caller to keep in the operating system's credential store.
+pub fn youtube_data_web_login() -> Result<OAuthTokenResponse, String> {
+    let listener = TcpListener::bind(("127.0.0.1", 0))
+        .map_err(|error| format!("Could not start the YouTube sign-in listener: {error}"))?;
+    let port = listener.local_addr()
+        .map_err(|error| format!("Could not read the YouTube sign-in port: {error}"))?
+        .port();
+    let redirect_uri = format!("http://127.0.0.1:{port}/callback");
+    let (url, pending) = begin_authorization(OAuthProvider::YoutubeData, Some(&redirect_uri))
+        .map_err(|error| error.to_string())?;
+    open_external_browser(url.as_str())?;
+    let callback = wait_for_oauth_callback(&listener, port, Duration::from_secs(300), |callback| {
+        parse_authorization_callback(callback, &pending)
+            .map(|_| ())
+            .map_err(|error| error.to_string())
+    })?;
+    let authorization_code = parse_authorization_callback(&callback, &pending)
+        .map_err(|error| error.to_string())?;
+    exchange_authorization_code(&pending, &authorization_code)
+}
+
+/// Opens a URL in the user's browser. Google must see the provider's real
+/// login page, so the app's embedded sign-in helper cannot be used here.
+fn open_external_browser(url: &str) -> Result<(), String> {
+    for (program, args) in [("xdg-open", vec![url]), ("gio", vec!["open", url])] {
+        let Ok(mut child) = std::process::Command::new(program)
+            .args(args)
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+        else {
+            continue;
+        };
+        // xdg-open exits quickly with a failure code when no handler is
+        // registered. A process that is still running has handed the URL to
+        // the desktop and counts as success.
+        std::thread::sleep(Duration::from_millis(300));
+        match child.try_wait() {
+            Ok(Some(status)) if !status.success() => continue,
+            _ => return Ok(()),
+        }
+    }
+    Err("Could not open a browser for the YouTube sign-in. Set a default browser that xdg-open can launch and try again.".into())
+}
+
+/// Waits for the browser to hit the loopback redirect. Browsers may open
+/// speculative connections or request a favicon first, so unrelated requests
+/// are answered and skipped until the callback arrives or the deadline passes.
+fn wait_for_oauth_callback(
+    listener: &TcpListener,
+    port: u16,
+    timeout: Duration,
+    validate: impl Fn(&str) -> Result<(), String>,
+) -> Result<String, String> {
+    listener.set_nonblocking(true)
+        .map_err(|error| format!("Could not wait for the YouTube sign-in: {error}"))?;
+    let deadline = Instant::now() + timeout;
+    loop {
+        match listener.accept() {
+            Ok((mut stream, _)) => {
+                let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
+                let mut request = Vec::new();
+                let mut buffer = [0_u8; 4096];
+                loop {
+                    match stream.read(&mut buffer) {
+                        Ok(0) => break,
+                        Ok(read) => {
+                            request.extend_from_slice(&buffer[..read]);
+                            if request.windows(4).any(|window| window == b"\r\n\r\n")
+                                || request.len() >= 16_384
+                            {
+                                break;
+                            }
+                        }
+                        Err(_) => break,
+                    }
+                }
+                let request = String::from_utf8_lossy(&request);
+                let target = request.lines().next().and_then(|line| {
+                    let mut parts = line.split_whitespace();
+                    match (parts.next(), parts.next()) {
+                        (Some("GET"), Some(target)) => Some(target.to_string()),
+                        _ => None,
+                    }
+                });
+                let Some(target) = target else {
+                    let _ = respond_to_callback(&mut stream, 400, "Bad request.");
+                    continue;
+                };
+                if !target.starts_with("/callback") {
+                    let _ = respond_to_callback(&mut stream, 404, "Not found.");
+                    continue;
+                }
+                let callback = format!("http://127.0.0.1:{port}{target}");
+                match validate(&callback) {
+                    Ok(()) => {
+                        let _ = respond_to_callback(
+                            &mut stream,
+                            200,
+                            "YouTube sign-in received. You can close this window.",
+                        );
+                        return Ok(callback);
+                    }
+                    Err(error) => {
+                        let _ = respond_to_callback(
+                            &mut stream,
+                            400,
+                            "YouTube sign-in did not complete. You can close this window and try again.",
+                        );
+                        return Err(error);
+                    }
+                }
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                if Instant::now() >= deadline {
+                    return Err("YouTube sign-in timed out. Try connecting again.".into());
+                }
+                std::thread::sleep(Duration::from_millis(100));
+            }
+            Err(error) => return Err(format!("The YouTube sign-in listener failed: {error}")),
+        }
+    }
+}
+
+fn respond_to_callback(stream: &mut TcpStream, status: u16, message: &str) -> std::io::Result<()> {
+    let body = format!(
+        "<!doctype html><meta charset=\"utf-8\"><title>Raptor Music</title><p>{message}</p>"
+    );
+    let reason = if status == 200 { "OK" } else { "Error" };
+    write!(
+        stream,
+        "HTTP/1.1 {status} {reason}\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+        body.len()
+    )?;
+    stream.flush()
+}
+
 /// Retrieves basic account identity from providers with documented user APIs.
 
 pub fn fetch_provider_profile(provider: OAuthProvider, access_token: &str) -> Result<ProviderProfile, String> {
@@ -649,7 +761,6 @@ pub fn fetch_provider_profile(provider: OAuthProvider, access_token: &str) -> Re
                 avatar_url: snippet.pointer("/thumbnails/default/url").and_then(|v| v.as_str()).map(str::to_owned),
             })
         }
-        OAuthProvider::Tidal => fetch_tidal_profile(access_token),
     }
 }
 
@@ -708,7 +819,6 @@ pub fn fetch_provider_playlists(provider: OAuthProvider, access_token: &str) -> 
     match provider {
         OAuthProvider::Spotify => fetch_spotify_playlist_pages(access_token),
         OAuthProvider::YoutubeData => fetch_youtube_playlist_pages(access_token),
-        OAuthProvider::Tidal => fetch_tidal_playlist_pages(access_token),
     }
 }
 
@@ -890,7 +1000,7 @@ pub fn fetch_provider_playlist_tracks(
                     .expect("YouTube playlist-item endpoint is valid");
                 {
                     let mut query = url.query_pairs_mut();
-                    query.append_pair("part", "snippet,contentDetails");
+                    query.append_pair("part", "snippet,status");
                     query.append_pair("playlistId", playlist_id);
                     query.append_pair("maxResults", "50");
                     if let Some(token) = page_token.as_deref() {
@@ -907,7 +1017,6 @@ pub fn fetch_provider_playlist_tracks(
             }
             Err("YouTube playlist import reached the 10,000-item safety limit.".into())
         }
-        OAuthProvider::Tidal => Err("TIDAL playlist item metadata import is not implemented yet; the linked account and playlist metadata remain available.".into()),
     }
 }
 
@@ -975,14 +1084,12 @@ mod tests {
             client_id_for(OAuthProvider::Spotify, "RAPTOR_MUSIC_TEST_UNSET_VAR").unwrap(),
             SPOTIFY_WEB_CLIENT_ID
         );
-        assert!(client_id_for(OAuthProvider::Tidal, "RAPTOR_MUSIC_TEST_UNSET_VAR").is_err());
         assert!(client_id_for(OAuthProvider::YoutubeData, "RAPTOR_MUSIC_TEST_UNSET_VAR").is_err());
 
         let redirect = redirect_uri_for(OAuthProvider::Spotify, "RAPTOR_MUSIC_TEST_UNSET_VAR", None)
             .expect("Spotify sign-in must work with no developer setup");
         assert!(redirect.starts_with("http://127.0.0.1:"));
         assert!(redirect.ends_with("/callback"));
-        assert!(redirect_uri_for(OAuthProvider::Tidal, "RAPTOR_MUSIC_TEST_UNSET_VAR", None).is_err());
     }
 
     #[test]
@@ -1021,40 +1128,6 @@ mod tests {
     }
 
     #[test]
-    fn tidal_jwt_subject_and_json_api_resources_are_normalized() {
-        let payload = URL_SAFE_NO_PAD.encode(br#"{"sub":"tidal-user-42"}"#);
-        let token = format!("header.{payload}.signature");
-        assert_eq!(tidal_user_id_from_access_token(&token).unwrap(), "tidal-user-42");
-
-        let profile = parse_tidal_profile(&serde_json::json!({
-            "data": {
-                "id": "tidal-user-42",
-                "type": "users",
-                "attributes": {"username": "independent_listener"}
-            }
-        }), "fallback-user").unwrap();
-        assert_eq!(profile.provider, "tidal");
-        assert_eq!(profile.id, "tidal-user-42");
-        assert_eq!(profile.display_name, "independent_listener");
-
-        let playlists = parse_tidal_playlists(&serde_json::json!({
-            "data": [{
-                "id": "playlist-1",
-                "type": "playlists",
-                "attributes": {
-                    "name": "Night Drive",
-                    "description": "Independent discoveries",
-                    "numberOfItems": 37
-                }
-            }]
-        })).unwrap();
-        assert_eq!(playlists.len(), 1);
-        assert_eq!(playlists[0].provider, "tidal");
-        assert_eq!(playlists[0].name, "Night Drive");
-        assert_eq!(playlists[0].item_count, Some(37));
-    }
-
-    #[test]
     fn youtube_playlist_metadata_is_not_mislabeled_as_music_catalog() {
         let playlists = parse_youtube_playlists(&serde_json::json!({
             "items": [{
@@ -1078,6 +1151,7 @@ mod tests {
             code_verifier: "verifier".into(),
             redirect_uri: "http://127.0.0.1/callback".into(),
             client_id: "client".into(),
+            client_secret: None,
         };
         let callback = "http://127.0.0.1/callback?code=auth-code&state=expected-state";
         assert_eq!(parse_authorization_callback(callback, &pending).unwrap(), "auth-code");
@@ -1103,6 +1177,7 @@ mod tests {
             code_verifier: "verifier".into(),
             redirect_uri: "http://127.0.0.1/callback".into(),
             client_id: "client".into(),
+            client_secret: None,
         };
         assert_eq!(
             parse_authorization_callback("http://127.0.0.1/callback?state=expected-state", &pending),
@@ -1235,6 +1310,19 @@ mod tests {
     }
 
     #[test]
+    fn private_youtube_playlist_items_are_not_imported_as_playable() {
+        let tracks = parse_youtube_playlist_tracks(&serde_json::json!({
+            "items": [
+                {"snippet": {"title": "Private video", "resourceId": {"videoId": "private-1"}}},
+                {"snippet": {"title": "Hidden gem", "resourceId": {"videoId": "unlisted-1"}, "thumbnails": {"default": {"url": "https://example.test/thumb.jpg"}}}, "status": {"privacyStatus": "unlisted"}},
+                {"snippet": {"title": "Members only", "resourceId": {"videoId": "private-2"}}, "status": {"privacyStatus": "private"}}
+            ]
+        })).unwrap();
+        assert_eq!(tracks.len(), 1);
+        assert_eq!(tracks[0].title, "Hidden gem");
+    }
+
+    #[test]
     fn youtube_playlist_items_are_video_references_not_music_streams() {
         let tracks = parse_youtube_playlist_tracks(&serde_json::json!({
             "items": [{
@@ -1251,6 +1339,116 @@ mod tests {
         assert_eq!(tracks[0].artist, "Independent Channel");
         assert_eq!(tracks[0].external_url.as_deref(), Some("https://www.youtube.com/watch?v=video-123"));
         assert_eq!(tracks[0].duration_secs, None);
+    }
+
+    #[test]
+    fn token_errors_include_the_provider_reason_without_echoing_tokens() {
+        let error = provider_token_error(
+            "exchange",
+            reqwest::StatusCode::BAD_REQUEST,
+            r#"{"error":"invalid_request","error_description":"client_secret is missing.","access_token":"secret-token"}"#,
+        );
+        assert!(error.contains("invalid_request"), "{error}");
+        assert!(error.contains("client_secret is missing"), "{error}");
+        assert!(!error.contains("secret-token"), "{error}");
+
+        let short = provider_token_error("refresh", reqwest::StatusCode::UNAUTHORIZED, "");
+        assert_eq!(short, "Provider token refresh returned HTTP 401 Unauthorized");
+    }
+
+    #[test]
+    fn a_missing_google_client_secret_is_named_in_the_error() {
+        let error = AuthorizationError::MissingClientSecret("RAPTOR_GOOGLE_CLIENT_SECRET")
+            .to_string();
+        assert!(error.contains("RAPTOR_GOOGLE_CLIENT_SECRET"), "{error}");
+    }
+
+    #[test]
+    fn google_token_forms_include_the_configured_client_secret() {
+        let pending = PendingAuthorization {
+            provider: OAuthProvider::YoutubeData,
+            state: "state".into(),
+            code_verifier: "verifier".into(),
+            redirect_uri: "http://127.0.0.1:9/callback".into(),
+            client_id: "client".into(),
+            client_secret: Some("secret".into()),
+        };
+        let form = authorization_code_form(&pending, "code");
+        assert!(form.contains(&("client_secret", "secret")));
+        assert!(form.contains(&("grant_type", "authorization_code")));
+        assert!(form.contains(&("code_verifier", "verifier")));
+
+        let without_secret = PendingAuthorization { client_secret: None, ..pending };
+        assert!(!authorization_code_form(&without_secret, "code")
+            .iter()
+            .any(|(key, _)| *key == "client_secret"));
+
+        assert!(refresh_token_form("client", Some("secret"), "refresh")
+            .contains(&("client_secret", "secret")));
+        assert!(!refresh_token_form("client", None, "refresh")
+            .iter()
+            .any(|(key, _)| *key == "client_secret"));
+    }
+
+    #[test]
+    fn oauth_callback_listener_skips_other_paths_and_returns_the_callback() {
+        let listener = TcpListener::bind(("127.0.0.1", 0)).expect("callback listener");
+        let port = listener.local_addr().expect("listener address").port();
+        let browser = std::thread::spawn(move || {
+            for target in ["/favicon.ico", "/callback?code=auth-code&state=expected-state"] {
+                let mut stream = std::net::TcpStream::connect(("127.0.0.1", port))
+                    .expect("connect to callback listener");
+                write!(stream, "GET {target} HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n")
+                    .expect("write request");
+                let mut response = String::new();
+                stream.read_to_string(&mut response).expect("read response");
+                let expected = if target.starts_with("/callback") { " 200 " } else { " 404 " };
+                assert!(response.starts_with(&format!("HTTP/1.1{expected}")), "{response}");
+            }
+        });
+        let callback = wait_for_oauth_callback(&listener, port, Duration::from_secs(2), |_| Ok(()))
+            .expect("callback");
+        assert_eq!(
+            callback,
+            format!("http://127.0.0.1:{port}/callback?code=auth-code&state=expected-state")
+        );
+        browser.join().expect("browser thread");
+    }
+
+    #[test]
+    fn oauth_callback_listener_times_out_with_a_clear_error() {
+        let listener = TcpListener::bind(("127.0.0.1", 0)).expect("callback listener");
+        let port = listener.local_addr().expect("listener address").port();
+        let error = wait_for_oauth_callback(&listener, port, Duration::from_millis(150), |_| Ok(()))
+            .expect_err("timeout");
+        assert!(error.contains("timed out"), "{error}");
+    }
+
+    #[test]
+    fn oauth_callback_listener_rejects_a_mismatched_callback_before_success() {
+        let listener = TcpListener::bind(("127.0.0.1", 0)).expect("callback listener");
+        let port = listener.local_addr().expect("listener address").port();
+        let browser = std::thread::spawn(move || {
+            let mut stream = std::net::TcpStream::connect(("127.0.0.1", port))
+                .expect("connect to callback listener");
+            write!(
+                stream,
+                "GET /callback?code=wrong&state=wrong HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n"
+            )
+            .expect("write request");
+            let mut response = String::new();
+            stream.read_to_string(&mut response).expect("read response");
+            assert!(response.starts_with("HTTP/1.1 400"), "{response}");
+        });
+        let error = wait_for_oauth_callback(
+            &listener,
+            port,
+            Duration::from_secs(2),
+            |_| Err("the sign-in state did not match".into()),
+        )
+        .expect_err("mismatched callback");
+        assert!(error.contains("state"), "{error}");
+        browser.join().expect("browser thread");
     }
 
     #[test]

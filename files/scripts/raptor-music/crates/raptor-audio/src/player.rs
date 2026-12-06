@@ -3,12 +3,12 @@ use crate::decoder::AudioDecoder;
 use crate::ringbuf::{make_spsc, push_frames, pop_frames};
 use crate::resample::LinearResampler;
 use crate::channel::convert_channels;
-use crossbeam_channel::{unbounded, Receiver, Sender, TryRecvError};
+use crossbeam_channel::{unbounded, Receiver, RecvTimeoutError, Sender, TryRecvError};
 use std::sync::{Arc, Mutex};
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 use std::thread;
 use std::io::{Read, Write};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use std::path::{Path, PathBuf};
 use std::collections::{HashMap, HashSet};
 use std::hash::{Hash, Hasher};
@@ -25,6 +25,16 @@ pub enum PlayerCommand {
 }
 
 const MAX_TONE_DB: f32 = 12.0;
+
+/// A remote track is allowed to take this long to resolve and download before
+/// the worker ends the attempt with a visible error. The actual resolver has
+/// its own shorter HTTP/yt-dlp deadlines; this is the outer guarantee that a
+/// malformed or stalled source can never leave the session in Loading forever.
+// The loader now includes provider resolution, the HTTP range probe, and a
+// possible full-download fallback. Keep the outer bound generous enough that
+// a 30-second probe does not consume most of the download budget, while the
+// command loop still paces and cancels it every 25 ms.
+const LOAD_TIMEOUT: Duration = Duration::from_secs(120);
 
 /// One RBJ biquad. Coefficients are normalised by a0 when they are set, so
 /// the sample loop only needs two denominator coefficients.
@@ -484,6 +494,12 @@ fn download_podcast_audio(enclosure_url: &str) -> Result<tempfile::NamedTempFile
     download_direct_audio_url(enclosure_url, "podcast-audio-", &suffix)
 }
 
+/// The native player can still fetch these providers. Old library rows for
+/// the removed catalogues must not start a background download.
+fn is_streamable_provider(provider_id: &str) -> bool {
+    matches!(provider_id, "audius" | "youtube" | "soundcloud" | "bandcamp" | "podcast")
+}
+
 /// Download one remote track through the provider-specific resolver. Kept in
 /// one place so playback and prefetch cannot drift apart.
 fn download_remote_audio(source: &PlaybackSource) -> Result<tempfile::NamedTempFile, String> {
@@ -492,8 +508,6 @@ fn download_remote_audio(source: &PlaybackSource) -> Result<tempfile::NamedTempF
     };
     match provider_id.as_str() {
         "audius" => download_audius_track(provider_track_id),
-        "jamendo" => download_jamendo_track(provider_track_id),
-        "apple_music_preview" => download_apple_music_preview(provider_track_id),
         "youtube" => download_youtube_audio(provider_track_id),
         "soundcloud" => download_soundcloud_audio(provider_track_id),
         "bandcamp" => download_bandcamp_audio(provider_track_id),
@@ -507,6 +521,64 @@ struct ProgressiveAudio {
     url: String,
     extension: &'static str,
     allowed_hosts: &'static [&'static str],
+}
+
+/// The result of the blocking part of remote playback. The loader also opens
+/// the decoder, including the HTTP range probe, so the audio worker never
+/// performs network I/O. `AudioDecoder` is `Send` (asserted in its tests), so
+/// the prepared value can cross the loader channel; a skipped load still
+/// abandons the result without touching the active session.
+enum PreparedRemoteAudio {
+    Stream(AudioDecoder),
+    File {
+        file: tempfile::NamedTempFile,
+        decoder: AudioDecoder,
+    },
+}
+
+/// Resolve and download a remote source away from the command loop. The
+/// cancellation flag is checked before each expensive stage so a skipped
+/// track does not begin a new download after the listener has moved on. A
+/// blocking resolver or stream probe already in progress cannot be
+/// interrupted, but the worker no longer waits for it and the result is
+/// discarded.
+fn prepare_remote_audio(
+    source: &PlaybackSource,
+    force_full_buffer: bool,
+    cancelled: &AtomicBool,
+) -> Result<PreparedRemoteAudio, String> {
+    if cancelled.load(Ordering::Acquire) {
+        return Err("Playback was cancelled".into());
+    }
+    if !force_full_buffer {
+        if let Some(audio) = progressive_audio_for(source) {
+            if cancelled.load(Ordering::Acquire) {
+                return Err("Playback was cancelled".into());
+            }
+            // Probe and open the range stream here, not on the audio worker.
+            // A slow CDN or a server that ignores Range used to hold the
+            // command loop until the stream timeout, delaying Stop, Pause,
+            // Seek and a newer Play. If the direct stream is unusable, fall
+            // through to the complete-download path in this same thread.
+            match AudioDecoder::new_http_stream(
+                &audio.url,
+                audio.extension,
+                audio.allowed_hosts,
+            ) {
+                Ok(decoder) => return Ok(PreparedRemoteAudio::Stream(decoder)),
+                Err(_) => {}
+            }
+        }
+    }
+    if cancelled.load(Ordering::Acquire) {
+        return Err("Playback was cancelled".into());
+    }
+    let file = download_remote_audio(source)?;
+    if cancelled.load(Ordering::Acquire) {
+        return Err("Playback was cancelled".into());
+    }
+    let decoder = AudioDecoder::new(file.path())?;
+    Ok(PreparedRemoteAudio::File { file, decoder })
 }
 
 fn progressive_audio_for(source: &PlaybackSource) -> Option<ProgressiveAudio> {
@@ -567,16 +639,6 @@ fn progressive_audio_for(source: &PlaybackSource) -> Option<ProgressiveAudio> {
                 ),
                 extension: "mp3",
                 allowed_hosts: &[],
-            }
-        }
-        "apple_music_preview" => {
-            if !is_apple_preview_url(provider_track_id) {
-                return None;
-            }
-            ProgressiveAudio {
-                url: provider_track_id.to_string(),
-                extension: "m4a",
-                allowed_hosts: &["audio-ssl.itunes.apple.com", "audio.itunes.apple.com"],
             }
         }
         "podcast" => {
@@ -706,135 +768,149 @@ fn persist_prefetched(
     Some(path)
 }
 
-fn is_jamendo_stream_url(value: &str) -> bool {
-    let Ok(url) = reqwest::Url::parse(value) else { return false; };
-    let Some(host) = url.host_str() else { return false; };
-    url.scheme() == "https"
-        && (host == "storage.jamendo.com" || host.ends_with(".storage.jamendo.com"))
-        && url.username().is_empty()
-        && url.password().is_none()
-        && url.port_or_known_default() == Some(443)
+/// One track's playback state, owned by the audio worker. A queued command
+/// changes these fields in place, so the main loop, the buffer-fill loops and
+/// the end-of-track drain share one meaning for stop, pause, resume, seek and
+/// play.
+struct Session {
+    source: PlaybackSource,
+    track_id: Uuid,
+    queue_entry_id: Uuid,
+    token: Uuid,
+    start_offset_secs: f64,
+    preserve_paused: bool,
+    force_full_buffer: bool,
+    remote_file: Option<tempfile::NamedTempFile>,
 }
 
-fn download_jamendo_track(track_id: &str) -> Result<tempfile::NamedTempFile, String> {
-    const MAX_STREAM_BYTES: u64 = 256 * 1024 * 1024;
-    if track_id.is_empty() || !track_id.chars().all(|ch| ch.is_ascii_digit()) {
-        return Err("Jamendo returned an invalid track identifier".into());
-    }
-    let client_id = std::env::var("RAPTOR_JAMENDO_CLIENT_ID")
-        .map_err(|_| "Jamendo streaming is not configured · set RAPTOR_JAMENDO_CLIENT_ID".to_string())?;
-    let client_id = client_id.trim();
-    if client_id.is_empty() {
-        return Err("Jamendo client ID is empty".into());
-    }
-
-    let client = crate::public_http_client_builder()
-        .user_agent("RaptorMusic/0.2.18")
-        .connect_timeout(Duration::from_secs(10))
-        .timeout(Duration::from_secs(90))
-        .redirect(reqwest::redirect::Policy::limited(5))
-        .build()
-        .map_err(|error| format!("Could not initialize Jamendo playback: {error}"))?;
-    let response = client.get("https://api.jamendo.com/v3.0/tracks/file/")
-        .query(&[
-            ("client_id", client_id),
-            ("id", track_id),
-            ("action", "stream"),
-            ("audioformat", "mp32"),
-        ])
-        .send()
-        .and_then(|response| response.error_for_status())
-        .map_err(|error| format!("Jamendo could not provide this stream: {error}"))?;
-
-    if !is_jamendo_stream_url(response.url().as_str()) {
-        return Err("Jamendo redirected playback to an unsupported host".into());
-    }
-    if response.content_length().is_some_and(|length| length > MAX_STREAM_BYTES) {
-        return Err("This track is larger than Raptor Music's 256 MiB stream limit".into());
-    }
-
-    let cache_root = std::env::var_os("XDG_CACHE_HOME")
-        .map(PathBuf::from)
-        .or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".cache")))
-        .unwrap_or_else(std::env::temp_dir);
-    let stream_dir = cache_root.join("raptor-music").join("streams");
-    let temp_dir = if std::fs::create_dir_all(&stream_dir).is_ok() {
-        stream_dir
-    } else {
-        std::env::temp_dir()
-    };
-    let mut temp = tempfile::Builder::new()
-        .prefix("jamendo-stream-")
-        .suffix(".mp3")
-        .tempfile_in(temp_dir)
-        .map_err(|error| format!("Could not create the Jamendo stream buffer: {error}"))?;
-    let mut limited = response.take(MAX_STREAM_BYTES + 1);
-    let copied = std::io::copy(&mut limited, &mut temp)
-        .map_err(|error| format!("Jamendo stream download failed: {error}"))?;
-    if copied == 0 || copied > MAX_STREAM_BYTES {
-        return Err("Jamendo returned an empty or oversized audio stream".into());
-    }
-    temp.flush()
-        .map_err(|error| format!("Could not finish buffering the Jamendo track: {error}"))?;
-    Ok(temp)
+#[derive(Debug, PartialEq, Eq)]
+enum CommandOutcome {
+    /// Nothing to do, or a pause or resume that was applied in place.
+    Continue,
+    /// Rebuild the output stream and start decoding at the new position.
+    Restart,
+    /// The session is over; drop the stream and leave the play loop.
+    Ended,
 }
 
-fn is_apple_preview_url(value: &str) -> bool {
-    let Ok(url) = reqwest::Url::parse(value) else { return false; };
-    url.scheme() == "https"
-        && matches!(url.host_str(), Some("audio-ssl.itunes.apple.com" | "audio.itunes.apple.com"))
-        && url.username().is_empty()
-        && url.password().is_none()
+/// Why the command loop stopped waiting for a remote loader.
+enum LoadWait {
+    Ready(Result<PreparedRemoteAudio, String>),
+    Timeout,
+    Ended,
+    Restart,
+    CommandChannelClosed,
 }
 
-fn download_apple_music_preview(preview_url: &str) -> Result<tempfile::NamedTempFile, String> {
-    const MAX_PREVIEW_BYTES: u64 = 32 * 1024 * 1024;
-    if !is_apple_preview_url(preview_url) {
-        return Err("Apple Music returned an unsupported preview URL".into());
+/// Apply one command to the session. The caller decides what a restart or an
+/// ended session means for its own loop, so every decode path reacts the same
+/// way without repeating the command handling. This never touches the output
+/// stream or its ring buffer, so the caller drops the stream after the command
+/// returns.
+fn apply_player_command(
+    session: &mut Session,
+    command: PlayerCommand,
+    state: &Mutex<PlayerState>,
+    event_tx: &Sender<PlayerEvent>,
+    is_paused: &AtomicBool,
+) -> CommandOutcome {
+    let token = session.token;
+    match command {
+        PlayerCommand::Stop { session_token } if session_token == token => {
+            *state.lock().unwrap() = PlayerState::Idle;
+            let _ = event_tx.send(PlayerEvent::Stopped { session_token });
+            let _ = event_tx.send(PlayerEvent::SessionTerminated { session_token });
+            session.remote_file = None;
+            CommandOutcome::Ended
+        }
+        PlayerCommand::Pause { session_token } if session_token == token => {
+            is_paused.store(true, Ordering::Release);
+            *state.lock().unwrap() = PlayerState::Paused;
+            let _ = event_tx.send(PlayerEvent::Paused { session_token });
+            CommandOutcome::Continue
+        }
+        PlayerCommand::Resume { session_token } if session_token == token => {
+            is_paused.store(false, Ordering::Release);
+            *state.lock().unwrap() = PlayerState::Playing;
+            let _ = event_tx.send(PlayerEvent::Resumed { session_token });
+            CommandOutcome::Continue
+        }
+        PlayerCommand::Play { source, track_id, queue_entry_id, session_token } => {
+            let _ = event_tx.send(PlayerEvent::SessionTerminated { session_token: token });
+            session.source = source;
+            session.track_id = track_id;
+            session.queue_entry_id = queue_entry_id;
+            session.token = session_token;
+            session.start_offset_secs = 0.0;
+            session.preserve_paused = false;
+            session.force_full_buffer = false;
+            session.remote_file = None;
+            is_paused.store(false, Ordering::Release);
+            CommandOutcome::Restart
+        }
+        PlayerCommand::Seek { position_secs, session_token } if session_token == token => {
+            session.start_offset_secs = position_secs;
+            session.preserve_paused = is_paused.load(Ordering::Acquire);
+            CommandOutcome::Restart
+        }
+        _ => CommandOutcome::Continue,
     }
+}
 
-    let client = crate::public_http_client_builder()
-        .user_agent("RaptorMusic/0.2.18")
-        .connect_timeout(Duration::from_secs(8))
-        .timeout(Duration::from_secs(45))
-        .build()
-        .map_err(|error| format!("Could not initialize Apple Music preview: {error}"))?;
-    let response = client.get(preview_url).send()
-        .and_then(|response| response.error_for_status())
-        .map_err(|error| format!("Apple Music preview is unavailable: {error}"))?;
-
-    // Check the final URL too: do not let redirects turn a catalog preview
-    // into an arbitrary remote download.
-    if !is_apple_preview_url(response.url().as_str()) {
-        return Err("Apple Music preview redirected to an unsupported host".into());
+/// Wait for a loader result without blocking transport commands. This is the
+/// whole point of running resolution/download/stream probe on another thread:
+/// a Stop, Pause, Seek or newer Play is applied while the loader is still
+/// blocked, and the loader result is then discarded by the caller.
+fn wait_for_remote_loader(
+    session: &mut Session,
+    rx: &Receiver<PlayerCommand>,
+    load_rx: &Receiver<Result<PreparedRemoteAudio, String>>,
+    state: &Mutex<PlayerState>,
+    event_tx: &Sender<PlayerEvent>,
+    is_paused: &AtomicBool,
+    cancelled: &AtomicBool,
+    timeout: Duration,
+) -> LoadWait {
+    let started = Instant::now();
+    loop {
+        if started.elapsed() > timeout {
+            cancelled.store(true, Ordering::Release);
+            return LoadWait::Timeout;
+        }
+        match rx.try_recv() {
+            Ok(command) => match apply_player_command(
+                session,
+                command,
+                state,
+                event_tx,
+                is_paused,
+            ) {
+                CommandOutcome::Ended => {
+                    cancelled.store(true, Ordering::Release);
+                    return LoadWait::Ended;
+                }
+                CommandOutcome::Restart => {
+                    cancelled.store(true, Ordering::Release);
+                    return LoadWait::Restart;
+                }
+                CommandOutcome::Continue => {}
+            },
+            Err(TryRecvError::Empty) => {}
+            Err(TryRecvError::Disconnected) => {
+                cancelled.store(true, Ordering::Release);
+                return LoadWait::CommandChannelClosed;
+            }
+        }
+        match load_rx.recv_timeout(Duration::from_millis(25)) {
+            Ok(result) => return LoadWait::Ready(result),
+            Err(RecvTimeoutError::Timeout) => {}
+            Err(RecvTimeoutError::Disconnected) => {
+                return LoadWait::Ready(Err(
+                    "The audio loader stopped unexpectedly".to_string(),
+                ));
+            }
+        }
     }
-    if response.content_length().is_some_and(|length| length > MAX_PREVIEW_BYTES) {
-        return Err("Apple Music preview exceeded the 32 MiB limit".into());
-    }
-
-    let cache_root = std::env::var_os("XDG_CACHE_HOME")
-        .map(PathBuf::from)
-        .or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".cache")))
-        .unwrap_or_else(std::env::temp_dir);
-    let stream_dir = cache_root.join("raptor-music").join("previews");
-    let temp_dir = if std::fs::create_dir_all(&stream_dir).is_ok() {
-        stream_dir
-    } else {
-        std::env::temp_dir()
-    };
-    let mut temp = tempfile::Builder::new()
-        .prefix("apple-preview-")
-        .suffix(".m4a")
-        .tempfile_in(temp_dir)
-        .map_err(|error| format!("Could not create Apple Music preview buffer: {error}"))?;
-    let mut limited = response.take(MAX_PREVIEW_BYTES + 1);
-    let copied = std::io::copy(&mut limited, &mut temp)
-        .map_err(|error| format!("Apple Music preview download failed: {error}"))?;
-    if copied == 0 || copied > MAX_PREVIEW_BYTES {
-        return Err("Apple Music returned an empty or oversized preview".into());
-    }
-    temp.flush().map_err(|error| format!("Could not finish Apple Music preview: {error}"))?;
-    Ok(temp)
 }
 
 pub struct AudioPlayer {
@@ -953,6 +1029,10 @@ impl AudioPlayer {
     /// episodes are deliberately left out: they are often far larger than a
     /// song, and a background download could compete with the current episode.
     pub fn prefetch(&self, source: PlaybackSource) {
+        let PlaybackSource::RemoteStream { provider_id, .. } = &source else { return };
+        if !is_streamable_provider(provider_id) {
+            return;
+        }
         let Some(key) = remote_source_key(&source) else { return };
         if key.starts_with("podcast\u{1f}") {
             return;
@@ -1046,56 +1126,33 @@ impl AudioPlayer {
     ) {
         let host = cpal::default_host();
         let is_paused_shared = Arc::new(AtomicBool::new(false));
-        let mut active_session_token: Option<Uuid> = None;
-        let mut preserve_paused = false;
-        let mut remote_audio_file: Option<tempfile::NamedTempFile> = None;
-        let mut force_full_buffer = false;
 
         while let Ok(cmd) = rx.recv() {
-            let (mut active_source, mut active_track_id, mut active_queue_entry_id, mut session_token, mut start_offset_secs) = match cmd {
-                PlayerCommand::Play { source, track_id, queue_entry_id, session_token } => {
-                    remote_audio_file = None;
-                    force_full_buffer = false;
-                    active_session_token = Some(session_token);
-                    is_paused_shared.store(false, Ordering::Release);
-                    preserve_paused = false;
-                    (source, track_id, queue_entry_id, session_token, 0.0_f64)
-                }
-                PlayerCommand::Stop { session_token } => {
-                    if Some(session_token) == active_session_token {
-                        *state.lock().unwrap() = PlayerState::Idle;
-                        let _ = event_tx.send(PlayerEvent::Stopped { session_token });
-                        let _ = event_tx.send(PlayerEvent::SessionTerminated { session_token });
-                        active_session_token = None;
-                    }
-                    continue;
-                }
-                PlayerCommand::Pause { session_token } => {
-                    if Some(session_token) == active_session_token {
-                        is_paused_shared.store(true, Ordering::Release);
-                        *state.lock().unwrap() = PlayerState::Paused;
-                        let _ = event_tx.send(PlayerEvent::Paused { session_token });
-                    }
-                    continue;
-                }
-                PlayerCommand::Resume { session_token } => {
-                    if Some(session_token) == active_session_token {
-                        is_paused_shared.store(false, Ordering::Release);
-                        *state.lock().unwrap() = PlayerState::Playing;
-                        let _ = event_tx.send(PlayerEvent::Resumed { session_token });
-                    }
-                    continue;
-                }
-                PlayerCommand::Seek { .. } => continue,
+            let PlayerCommand::Play { source, track_id, queue_entry_id, session_token: initial_token } = cmd else {
+                // A playing track's own loop consumes the queue. A stop,
+                // pause, resume or seek that arrives after its session ended
+                // has nothing to act on.
+                continue;
+            };
+            is_paused_shared.store(false, Ordering::Release);
+            let mut session = Session {
+                source,
+                track_id,
+                queue_entry_id,
+                token: initial_token,
+                start_offset_secs: 0.0,
+                preserve_paused: false,
+                force_full_buffer: false,
+                remote_file: None,
             };
 
             'play_session: loop {
-                preserve_paused = is_paused_shared.load(Ordering::Acquire);
-                if !preserve_paused {
+                session.preserve_paused = is_paused_shared.load(Ordering::Acquire);
+                if !session.preserve_paused {
                     *state.lock().unwrap() = PlayerState::Loading;
                 }
-                is_paused_shared.store(preserve_paused, Ordering::Release);
-                *position_secs.lock().unwrap() = start_offset_secs.max(0.0).floor() as u64;
+                is_paused_shared.store(session.preserve_paused, Ordering::Release);
+                *position_secs.lock().unwrap() = session.start_offset_secs.max(0.0).floor() as u64;
                 *duration_secs.lock().unwrap() = None;
 
                 let device = match host.default_output_device() {
@@ -1103,12 +1160,11 @@ impl AudioPlayer {
                     None => {
                         *state.lock().unwrap() = PlayerState::Error;
                         let _ = event_tx.send(PlayerEvent::PlaybackFailed {
-                            session_token,
+                            session_token: session.token,
                             error_message: "No default audio output device available".into(),
                         });
-                        let _ = event_tx.send(PlayerEvent::SessionTerminated { session_token });
-                        active_session_token = None;
-                        remote_audio_file = None;
+                        let _ = event_tx.send(PlayerEvent::SessionTerminated { session_token: session.token });
+                        session.remote_file = None;
                         break 'play_session;
                     }
                 };
@@ -1116,7 +1172,7 @@ impl AudioPlayer {
                 // A queue transition usually starts from a file warmed by
                 // `prefetch`, so it opens immediately instead of downloading
                 // the same audio a second time.
-                let prefetched_path = remote_source_key(&active_source)
+                let prefetched_path = remote_source_key(&session.source)
                     .and_then(|key| {
                         prefetch_cache.lock().unwrap().get(&key).cloned()
                             .or_else(|| cached_prefetch_path(&key))
@@ -1130,7 +1186,7 @@ impl AudioPlayer {
                 // is stale or corrupt, remove it and fetch the track again
                 // rather than failing playback on a bad local file.
                 if let Some(path) = prefetched_path {
-                    remote_audio_file = None;
+                    session.remote_file = None;
                     match AudioDecoder::new(&path) {
                         Ok(dec) => decoder = Some(dec),
                         Err(_) => {
@@ -1140,102 +1196,104 @@ impl AudioPlayer {
                 }
 
                 if decoder.is_none() {
-                    match &active_source {
+                    match &session.source {
                         PlaybackSource::LocalFile { path } => {
-                            remote_audio_file = None;
+                            session.remote_file = None;
                             match AudioDecoder::new(path) {
                                 Ok(dec) => decoder = Some(dec),
                                 Err(error) => {
                                     *state.lock().unwrap() = PlayerState::Error;
                                     let _ = event_tx.send(PlayerEvent::PlaybackFailed {
-                                        session_token,
+                                        session_token: session.token,
                                         error_message: error,
                                     });
-                                    let _ = event_tx.send(PlayerEvent::SessionTerminated { session_token });
-                                    active_session_token = None;
-                                    remote_audio_file = None;
+                                    let _ = event_tx.send(PlayerEvent::SessionTerminated { session_token: session.token });
+                                    session.remote_file = None;
                                     break 'play_session;
                                 }
                             }
                         }
                         PlaybackSource::RemoteStream { .. } => {
-                            // First try a range stream so the decoder can start
-                            // after a one-byte probe instead of a complete
-                            // download. Any probe or read failure falls back
-                            // to the complete file below.
-                            if !force_full_buffer {
-                                if let Some(audio) = progressive_audio_for(&active_source) {
-                                    match AudioDecoder::new_http_stream(
-                                        &audio.url,
-                                        audio.extension,
-                                        audio.allowed_hosts,
-                                    ) {
-                                        Ok(dec) => {
-                                            using_stream = true;
-                                            decoder = Some(dec);
-                                        }
-                                        Err(_) => {
-                                            // The full download path has its own
-                                            // yt-dlp retry and security checks.
-                                        }
-                                    }
-                                }
-                            }
+                            // Remote resolution, download and stream probing
+                            // can take tens of seconds. Run them on a helper
+                            // thread so this loop keeps consuming Stop, Pause,
+                            // Seek and newer Play commands instead of freezing
+                            // behind yt-dlp, a slow CDN or a range probe. The
+                            // helper returns an opened decoder or a completed
+                            // file; the worker never performs network I/O.
+                            // Drop any temp file or prefetched file from the
+                            // previous attempt before the loader replaces the
+                            // decoder. A seek/restart inside the same session
+                            // must not keep the old file alive while a new
+                            // progressive stream is opened.
+                            session.remote_file = None;
+                            let source = session.source.clone();
+                            let force_full_buffer = session.force_full_buffer;
+                            let cancelled = Arc::new(AtomicBool::new(false));
+                            let worker_cancelled = Arc::clone(&cancelled);
+                            let (load_tx, load_rx) = unbounded::<Result<PreparedRemoteAudio, String>>();
+                            thread::spawn(move || {
+                                let result = prepare_remote_audio(
+                                    &source,
+                                    force_full_buffer,
+                                    &worker_cancelled,
+                                );
+                                let _ = load_tx.send(result);
+                            });
 
-                            if decoder.is_none() {
-                                if remote_audio_file.is_none() {
-                                    match download_remote_audio(&active_source) {
-                                        Ok(file) => remote_audio_file = Some(file),
-                                        Err(error) => {
-                                            *state.lock().unwrap() = PlayerState::Error;
-                                            let _ = event_tx.send(PlayerEvent::PlaybackFailed {
-                                                session_token,
-                                                error_message: error,
-                                            });
-                                            let _ = event_tx.send(PlayerEvent::SessionTerminated { session_token });
-                                            active_session_token = None;
-                                            remote_audio_file = None;
-                                            break 'play_session;
-                                        }
-                                    }
+                            let loaded = match wait_for_remote_loader(
+                                &mut session,
+                                &rx,
+                                &load_rx,
+                                &state,
+                                &event_tx,
+                                &is_paused_shared,
+                                &cancelled,
+                                LOAD_TIMEOUT,
+                            ) {
+                                LoadWait::Ready(result) => result,
+                                LoadWait::Timeout => Err(
+                                    "This track took too long to resolve. Check your connection or try another source."
+                                        .to_string(),
+                                ),
+                                LoadWait::Ended => break 'play_session,
+                                LoadWait::Restart => continue 'play_session,
+                                LoadWait::CommandChannelClosed => return,
+                            };
+
+                            match loaded {
+                                Ok(PreparedRemoteAudio::Stream(dec)) => {
+                                    // The loader already opened the range
+                                    // stream, so playback can start before the
+                                    // complete file arrives and transport
+                                    // commands were never blocked by the probe.
+                                    using_stream = true;
+                                    decoder = Some(dec);
                                 }
-                                let Some(file) = remote_audio_file.as_ref() else {
+                                Ok(PreparedRemoteAudio::File { file, decoder: dec }) => {
+                                    session.remote_file = Some(file);
+                                    decoder = Some(dec);
+                                }
+                                Err(error) => {
                                     *state.lock().unwrap() = PlayerState::Error;
                                     let _ = event_tx.send(PlayerEvent::PlaybackFailed {
-                                        session_token,
-                                        error_message: "Online audio buffer was not created".into(),
+                                        session_token: session.token,
+                                        error_message: error,
                                     });
-                                    let _ = event_tx.send(PlayerEvent::SessionTerminated { session_token });
-                                    active_session_token = None;
-                                    remote_audio_file = None;
+                                    let _ = event_tx.send(PlayerEvent::SessionTerminated { session_token: session.token });
+                                    session.remote_file = None;
                                     break 'play_session;
-                                };
-                                let path = file.path().to_path_buf();
-                                match AudioDecoder::new(&path) {
-                                    Ok(dec) => decoder = Some(dec),
-                                    Err(error) => {
-                                        *state.lock().unwrap() = PlayerState::Error;
-                                        let _ = event_tx.send(PlayerEvent::PlaybackFailed {
-                                            session_token,
-                                            error_message: error,
-                                        });
-                                        let _ = event_tx.send(PlayerEvent::SessionTerminated { session_token });
-                                        active_session_token = None;
-                                        remote_audio_file = None;
-                                        break 'play_session;
-                                    }
                                 }
                             }
                         }
                         PlaybackSource::Unknown { raw_type } => {
                             *state.lock().unwrap() = PlayerState::Error;
                             let _ = event_tx.send(PlayerEvent::PlaybackFailed {
-                                session_token,
+                                session_token: session.token,
                                 error_message: format!("Unsupported playback source: {raw_type}"),
                             });
-                            let _ = event_tx.send(PlayerEvent::SessionTerminated { session_token });
-                            active_session_token = None;
-                            remote_audio_file = None;
+                            let _ = event_tx.send(PlayerEvent::SessionTerminated { session_token: session.token });
+                            session.remote_file = None;
                             break 'play_session;
                         }
                     }
@@ -1246,12 +1304,11 @@ impl AudioPlayer {
                     None => {
                         *state.lock().unwrap() = PlayerState::Error;
                         let _ = event_tx.send(PlayerEvent::PlaybackFailed {
-                            session_token,
+                            session_token: session.token,
                             error_message: "No playable audio was prepared".into(),
                         });
-                        let _ = event_tx.send(PlayerEvent::SessionTerminated { session_token });
-                        active_session_token = None;
-                        remote_audio_file = None;
+                        let _ = event_tx.send(PlayerEvent::SessionTerminated { session_token: session.token });
+                        session.remote_file = None;
                         break 'play_session;
                     }
                 };
@@ -1265,8 +1322,8 @@ impl AudioPlayer {
                 // this, seeking into a long podcast would also decode the
                 // whole prefix before resuming audio.
                 let mut effective_start = 0.0;
-                if start_offset_secs > 0.5 {
-                    match decoder.seek_to_secs(start_offset_secs) {
+                if session.start_offset_secs > 0.5 {
+                    match decoder.seek_to_secs(session.start_offset_secs) {
                         Ok(actual) => effective_start = actual,
                         Err(error) if error.contains("no seek index") => {
                             // The demuxer has no index and never moved from
@@ -1281,19 +1338,18 @@ impl AudioPlayer {
                             match decoder.seek_to_secs(0.0) {
                                 Ok(actual) => effective_start = actual,
                                 Err(_) if using_stream => {
-                                    force_full_buffer = true;
+                                    session.force_full_buffer = true;
                                     *state.lock().unwrap() = PlayerState::Loading;
                                     continue 'play_session;
                                 }
                                 Err(error) => {
                                     *state.lock().unwrap() = PlayerState::Error;
                                     let _ = event_tx.send(PlayerEvent::PlaybackFailed {
-                                        session_token,
+                                        session_token: session.token,
                                         error_message: format!("Could not seek in this audio: {error}"),
                                     });
-                                    let _ = event_tx.send(PlayerEvent::SessionTerminated { session_token });
-                                    active_session_token = None;
-                                    remote_audio_file = None;
+                                    let _ = event_tx.send(PlayerEvent::SessionTerminated { session_token: session.token });
+                                    session.remote_file = None;
                                     break 'play_session;
                                 }
                             }
@@ -1305,10 +1361,9 @@ impl AudioPlayer {
                     Ok(c) => c,
                     Err(e) => {
                         *state.lock().unwrap() = PlayerState::Error;
-                        let _ = event_tx.send(PlayerEvent::PlaybackFailed { session_token, error_message: e.to_string() });
-                        let _ = event_tx.send(PlayerEvent::SessionTerminated { session_token });
-                        active_session_token = None;
-                        remote_audio_file = None;
+                        let _ = event_tx.send(PlayerEvent::PlaybackFailed { session_token: session.token, error_message: e.to_string() });
+                        let _ = event_tx.send(PlayerEvent::SessionTerminated { session_token: session.token });
+                        session.remote_file = None;
                         break 'play_session;
                     }
                 };
@@ -1318,17 +1373,16 @@ impl AudioPlayer {
                 let decoder_sample_rate = decoder.sample_rate();
                 let decoder_channels = decoder.channels();
                 let mut frames_to_skip =
-                    ((start_offset_secs - effective_start).max(0.0) * decoder_sample_rate as f64)
+                    ((session.start_offset_secs - effective_start).max(0.0) * decoder_sample_rate as f64)
                         .round() as u64;
 
                 let mut resampler = match LinearResampler::new(decoder_channels, decoder_sample_rate, target_sample_rate) {
                     Ok(r) => r,
                     Err(e) => {
                         *state.lock().unwrap() = PlayerState::Error;
-                        let _ = event_tx.send(PlayerEvent::PlaybackFailed { session_token, error_message: e });
-                        let _ = event_tx.send(PlayerEvent::SessionTerminated { session_token });
-                        active_session_token = None;
-                        remote_audio_file = None;
+                        let _ = event_tx.send(PlayerEvent::PlaybackFailed { session_token: session.token, error_message: e });
+                        let _ = event_tx.send(PlayerEvent::SessionTerminated { session_token: session.token });
+                        session.remote_file = None;
                         break 'play_session;
                     }
                 };
@@ -1342,7 +1396,7 @@ impl AudioPlayer {
                 };
 
                 let consumed_base_frames =
-                    (start_offset_secs.max(0.0) * target_sample_rate as f64).round() as u64;
+                    (session.start_offset_secs.max(0.0) * target_sample_rate as f64).round() as u64;
                 let consumed_fractional_accumulator = Arc::new(AtomicU64::new(consumed_base_frames));
                 let samples_written = Arc::new(AtomicUsize::new(0));
                 let samples_read = Arc::new(AtomicUsize::new(0));
@@ -1456,10 +1510,9 @@ impl AudioPlayer {
                     }
                     _ => {
                         *state.lock().unwrap() = PlayerState::Error;
-                        let _ = event_tx.send(PlayerEvent::PlaybackFailed { session_token, error_message: "Unsupported sample format".into() });
-                        let _ = event_tx.send(PlayerEvent::SessionTerminated { session_token });
-                        active_session_token = None;
-                        remote_audio_file = None;
+                        let _ = event_tx.send(PlayerEvent::PlaybackFailed { session_token: session.token, error_message: "Unsupported sample format".into() });
+                        let _ = event_tx.send(PlayerEvent::SessionTerminated { session_token: session.token });
+                        session.remote_file = None;
                         break 'play_session;
                     }
                 };
@@ -1468,10 +1521,9 @@ impl AudioPlayer {
                     Ok(s) => s,
                     Err(e) => {
                         *state.lock().unwrap() = PlayerState::Error;
-                        let _ = event_tx.send(PlayerEvent::PlaybackFailed { session_token, error_message: e.to_string() });
-                        let _ = event_tx.send(PlayerEvent::SessionTerminated { session_token });
-                        active_session_token = None;
-                        remote_audio_file = None;
+                        let _ = event_tx.send(PlayerEvent::PlaybackFailed { session_token: session.token, error_message: e.to_string() });
+                        let _ = event_tx.send(PlayerEvent::SessionTerminated { session_token: session.token });
+                        session.remote_file = None;
                         break 'play_session;
                     }
                 };
@@ -1482,18 +1534,22 @@ impl AudioPlayer {
                 // arrives, without adding a hard-coded startup delay.
                 let mut output_started = false;
 
-                if preserve_paused {
+                // A Pause pressed while the source was still resolving must
+                // survive into the just-built output stream. Preserve it from
+                // the shared pause flag rather than the stale session value.
+                session.preserve_paused = is_paused_shared.load(Ordering::Acquire);
+                if session.preserve_paused {
                     *state.lock().unwrap() = PlayerState::Paused;
                 } else {
                     *state.lock().unwrap() = PlayerState::Playing;
                 }
                 let _ = event_tx.send(PlayerEvent::SessionStarted {
-                    session_token,
-                    track_id: active_track_id,
-                    queue_entry_id: active_queue_entry_id,
+                    session_token: session.token,
+                    track_id: session.track_id,
+                    queue_entry_id: session.queue_entry_id,
                 });
-                if preserve_paused {
-                    let _ = event_tx.send(PlayerEvent::Paused { session_token });
+                if session.preserve_paused {
+                    let _ = event_tx.send(PlayerEvent::Paused { session_token: session.token });
                 }
 
                 let mut eof_reached = false;
@@ -1502,62 +1558,30 @@ impl AudioPlayer {
                     if let Ok(_err) = err_rx.try_recv() {
                         drop(stream);
                         *state.lock().unwrap() = PlayerState::Error;
-                        let _ = event_tx.send(PlayerEvent::PlaybackFailed { session_token, error_message: "Output stream error".into() });
-                        let _ = event_tx.send(PlayerEvent::SessionTerminated { session_token });
-                        active_session_token = None;
-                        remote_audio_file = None;
+                        let _ = event_tx.send(PlayerEvent::PlaybackFailed { session_token: session.token, error_message: "Output stream error".into() });
+                        let _ = event_tx.send(PlayerEvent::SessionTerminated { session_token: session.token });
+                        session.remote_file = None;
                         break 'play_session;
                     }
 
                     match rx.try_recv() {
-                        Ok(PlayerCommand::Stop { session_token: cmd_token }) => {
-                            if cmd_token == session_token {
+                        Ok(command) => match apply_player_command(
+                            &mut session,
+                            command,
+                            &state,
+                            &event_tx,
+                            &is_paused_shared,
+                        ) {
+                            CommandOutcome::Ended => {
                                 drop(stream);
-                                *state.lock().unwrap() = PlayerState::Idle;
-                                let _ = event_tx.send(PlayerEvent::Stopped { session_token });
-                                let _ = event_tx.send(PlayerEvent::SessionTerminated { session_token });
-                                active_session_token = None;
-                                remote_audio_file = None;
                                 break 'play_session;
                             }
-                        }
-                        Ok(PlayerCommand::Pause { session_token: cmd_token }) => {
-                            if cmd_token == session_token {
-                                is_paused_shared.store(true, Ordering::Release);
-                                *state.lock().unwrap() = PlayerState::Paused;
-                                let _ = event_tx.send(PlayerEvent::Paused { session_token });
-                            }
-                        }
-                        Ok(PlayerCommand::Resume { session_token: cmd_token }) => {
-                            if cmd_token == session_token {
-                                is_paused_shared.store(false, Ordering::Release);
-                                *state.lock().unwrap() = PlayerState::Playing;
-                                let _ = event_tx.send(PlayerEvent::Resumed { session_token });
-                            }
-                        }
-                        Ok(PlayerCommand::Play { source, track_id, queue_entry_id, session_token: new_token }) => {
-                            drop(stream);
-                            let _ = event_tx.send(PlayerEvent::SessionTerminated { session_token });
-                            remote_audio_file = None;
-                            force_full_buffer = false;
-                            active_source = source;
-                            active_track_id = track_id;
-                            active_queue_entry_id = queue_entry_id;
-                            active_session_token = Some(new_token);
-                            session_token = new_token;
-                            start_offset_secs = 0.0;
-                            preserve_paused = false;
-                            is_paused_shared.store(false, Ordering::Release);
-                            continue 'play_session;
-                        }
-                        Ok(PlayerCommand::Seek { position_secs, session_token: cmd_token }) => {
-                            if cmd_token == session_token {
+                            CommandOutcome::Restart => {
                                 drop(stream);
-                                start_offset_secs = position_secs;
-                                preserve_paused = is_paused_shared.load(Ordering::Acquire);
                                 continue 'play_session;
                             }
-                        }
+                            CommandOutcome::Continue => {}
+                        },
                         Err(TryRecvError::Empty) => {}
                         Err(TryRecvError::Disconnected) => {
                             drop(stream);
@@ -1593,20 +1617,18 @@ impl AudioPlayer {
                                 let mut resampled = Vec::new();
                                 if let Err(e) = resampler.process(raw_samples, &mut resampled) {
                                     *state.lock().unwrap() = PlayerState::Error;
-                                    let _ = event_tx.send(PlayerEvent::PlaybackFailed { session_token, error_message: e });
-                                    let _ = event_tx.send(PlayerEvent::SessionTerminated { session_token });
-                                    active_session_token = None;
-                                    remote_audio_file = None;
+                                    let _ = event_tx.send(PlayerEvent::PlaybackFailed { session_token: session.token, error_message: e });
+                                    let _ = event_tx.send(PlayerEvent::SessionTerminated { session_token: session.token });
+                                    session.remote_file = None;
                                     break 'play_session;
                                 }
 
                                 let mut mapped = Vec::new();
                                 if let Err(e) = convert_channels(&resampled, decoder_channels, target_channels, &mut mapped) {
                                     *state.lock().unwrap() = PlayerState::Error;
-                                    let _ = event_tx.send(PlayerEvent::PlaybackFailed { session_token, error_message: e });
-                                    let _ = event_tx.send(PlayerEvent::SessionTerminated { session_token });
-                                    active_session_token = None;
-                                    remote_audio_file = None;
+                                    let _ = event_tx.send(PlayerEvent::PlaybackFailed { session_token: session.token, error_message: e });
+                                    let _ = event_tx.send(PlayerEvent::SessionTerminated { session_token: session.token });
+                                    session.remote_file = None;
                                     break 'play_session;
                                 }
 
@@ -1627,62 +1649,28 @@ impl AudioPlayer {
                                     if let Ok(_err) = err_rx.try_recv() {
                                         drop(stream);
                                         *state.lock().unwrap() = PlayerState::Error;
-                                        let _ = event_tx.send(PlayerEvent::PlaybackFailed { session_token, error_message: "Output stream error".into() });
-                                        let _ = event_tx.send(PlayerEvent::SessionTerminated { session_token });
-                                        active_session_token = None;
-                                        remote_audio_file = None;
+                                        let _ = event_tx.send(PlayerEvent::PlaybackFailed { session_token: session.token, error_message: "Output stream error".into() });
+                                        let _ = event_tx.send(PlayerEvent::SessionTerminated { session_token: session.token });
+                                        session.remote_file = None;
                                         break 'play_session;
                                     }
-                                    if let Ok(cmd) = rx.try_recv() {
-                                        match cmd {
-                                            PlayerCommand::Stop { session_token: cmd_token } => {
-                                                if cmd_token == session_token {
-                                                    drop(stream);
-                                                    *state.lock().unwrap() = PlayerState::Idle;
-                                                    let _ = event_tx.send(PlayerEvent::Stopped { session_token });
-                                                    let _ = event_tx.send(PlayerEvent::SessionTerminated { session_token });
-                                                    active_session_token = None;
-                                                    remote_audio_file = None;
-                                                    break 'play_session;
-                                                }
-                                            }
-                                            PlayerCommand::Pause { session_token: cmd_token } => {
-                                                if cmd_token == session_token {
-                                                    is_paused_shared.store(true, Ordering::Release);
-                                                    *state.lock().unwrap() = PlayerState::Paused;
-                                                    let _ = event_tx.send(PlayerEvent::Paused { session_token });
-                                                }
-                                            }
-                                            PlayerCommand::Resume { session_token: cmd_token } => {
-                                                if cmd_token == session_token {
-                                                    is_paused_shared.store(false, Ordering::Release);
-                                                    *state.lock().unwrap() = PlayerState::Playing;
-                                                    let _ = event_tx.send(PlayerEvent::Resumed { session_token });
-                                                }
-                                            }
-                                            PlayerCommand::Play { source, track_id, queue_entry_id, session_token: new_token } => {
+                                    if let Ok(command) = rx.try_recv() {
+                                        match apply_player_command(
+                                            &mut session,
+                                            command,
+                                            &state,
+                                            &event_tx,
+                                            &is_paused_shared,
+                                        ) {
+                                            CommandOutcome::Ended => {
                                                 drop(stream);
-                                                let _ = event_tx.send(PlayerEvent::SessionTerminated { session_token });
-                                                remote_audio_file = None;
-                                                force_full_buffer = false;
-                                                active_source = source;
-                                                active_track_id = track_id;
-                                                active_queue_entry_id = queue_entry_id;
-                                                active_session_token = Some(new_token);
-                                                session_token = new_token;
-                                                start_offset_secs = 0.0;
-                                                preserve_paused = false;
-                                                is_paused_shared.store(false, Ordering::Release);
+                                                break 'play_session;
+                                            }
+                                            CommandOutcome::Restart => {
+                                                drop(stream);
                                                 continue 'play_session;
                                             }
-                                            PlayerCommand::Seek { position_secs, session_token: cmd_token } => {
-                                                if cmd_token == session_token {
-                                                    drop(stream);
-                                                    start_offset_secs = position_secs;
-                                                    preserve_paused = is_paused_shared.load(Ordering::Acquire);
-                                                    continue 'play_session;
-                                                }
-                                            }
+                                            CommandOutcome::Continue => {}
                                         }
                                     }
 
@@ -1698,12 +1686,11 @@ impl AudioPlayer {
                                     if let Err(error) = stream.play() {
                                         *state.lock().unwrap() = PlayerState::Error;
                                         let _ = event_tx.send(PlayerEvent::PlaybackFailed {
-                                            session_token,
+                                            session_token: session.token,
                                             error_message: error.to_string(),
                                         });
-                                        let _ = event_tx.send(PlayerEvent::SessionTerminated { session_token });
-                                        active_session_token = None;
-                                        remote_audio_file = None;
+                                        let _ = event_tx.send(PlayerEvent::SessionTerminated { session_token: session.token });
+                                        session.remote_file = None;
                                         break 'play_session;
                                     }
                                     output_started = true;
@@ -1732,63 +1719,28 @@ impl AudioPlayer {
                                             if let Ok(_err) = err_rx.try_recv() {
                                                 drop(stream);
                                                 *state.lock().unwrap() = PlayerState::Error;
-                                                let _ = event_tx.send(PlayerEvent::PlaybackFailed { session_token, error_message: "Output stream error".into() });
-                                                let _ = event_tx.send(PlayerEvent::SessionTerminated { session_token });
-                                                active_session_token = None;
-                                                remote_audio_file = None;
+                                                let _ = event_tx.send(PlayerEvent::PlaybackFailed { session_token: session.token, error_message: "Output stream error".into() });
+                                                let _ = event_tx.send(PlayerEvent::SessionTerminated { session_token: session.token });
+                                                session.remote_file = None;
                                                 break 'play_session;
                                             }
-                                            if let Ok(cmd) = rx.try_recv() {
-                                                match cmd {
-                                                    PlayerCommand::Stop { session_token: cmd_token } => {
-                                                        if cmd_token == session_token {
-                                                            drop(stream);
-                                                            *state.lock().unwrap() = PlayerState::Idle;
-                                                            let _ = event_tx.send(PlayerEvent::Stopped { session_token });
-                                                            let _ = event_tx.send(PlayerEvent::SessionTerminated { session_token });
-                                                            active_session_token = None;
-                                                            remote_audio_file = None;
-                                                            break 'play_session;
-                                                        }
-                                                    }
-                                                    PlayerCommand::Play { source, track_id, queue_entry_id, session_token: new_token } => {
+                                            if let Ok(command) = rx.try_recv() {
+                                                match apply_player_command(
+                                                    &mut session,
+                                                    command,
+                                                    &state,
+                                                    &event_tx,
+                                                    &is_paused_shared,
+                                                ) {
+                                                    CommandOutcome::Ended => {
                                                         drop(stream);
-                                                        let _ = event_tx.send(PlayerEvent::SessionTerminated { session_token });
-                                                        remote_audio_file = None;
-                                                        force_full_buffer = false;
-                                                        active_source = source;
-                                                        active_track_id = track_id;
-                                                        active_queue_entry_id = queue_entry_id;
-                                                        active_session_token = Some(new_token);
-                                                        session_token = new_token;
-                                                        start_offset_secs = 0.0;
-                                                        preserve_paused = false;
-                                                        is_paused_shared.store(false, Ordering::Release);
+                                                        break 'play_session;
+                                                    }
+                                                    CommandOutcome::Restart => {
+                                                        drop(stream);
                                                         continue 'play_session;
                                                     }
-                                                    PlayerCommand::Seek { position_secs, session_token: cmd_token } => {
-                                                        if cmd_token == session_token {
-                                                            drop(stream);
-                                                            start_offset_secs = position_secs;
-                                                            preserve_paused = is_paused_shared.load(Ordering::Acquire);
-                                                            continue 'play_session;
-                                                        }
-                                                    }
-                                                    PlayerCommand::Pause { session_token: cmd_token } => {
-                                                        if cmd_token == session_token {
-                                                            is_paused_shared.store(true, Ordering::Release);
-                                                            *state.lock().unwrap() = PlayerState::Paused;
-                                                            let _ = event_tx.send(PlayerEvent::Paused { session_token });
-                                                        }
-                                                    }
-                                                    PlayerCommand::Resume { session_token: cmd_token } => {
-                                                        if cmd_token == session_token {
-                                                            is_paused_shared.store(false, Ordering::Release);
-                                                            *state.lock().unwrap() = PlayerState::Playing;
-                                                            let _ = event_tx.send(PlayerEvent::Resumed { session_token });
-                                                        }
-                                                    }
-                                                    _ => {}
+                                                    CommandOutcome::Continue => {}
                                                 }
                                             }
                                             if is_paused_shared.load(Ordering::Acquire) {
@@ -1807,12 +1759,11 @@ impl AudioPlayer {
                                             if let Err(error) = stream.play() {
                                                 *state.lock().unwrap() = PlayerState::Error;
                                                 let _ = event_tx.send(PlayerEvent::PlaybackFailed {
-                                                    session_token,
+                                                    session_token: session.token,
                                                     error_message: error.to_string(),
                                                 });
-                                                let _ = event_tx.send(PlayerEvent::SessionTerminated { session_token });
-                                                active_session_token = None;
-                                                remote_audio_file = None;
+                                                let _ = event_tx.send(PlayerEvent::SessionTerminated { session_token: session.token });
+                                                session.remote_file = None;
                                                 break 'play_session;
                                             }
                                             output_started = true;
@@ -1821,10 +1772,9 @@ impl AudioPlayer {
                                     Err(e) => {
                                         drop(stream);
                                         *state.lock().unwrap() = PlayerState::Error;
-                                        let _ = event_tx.send(PlayerEvent::PlaybackFailed { session_token, error_message: e });
-                                        let _ = event_tx.send(PlayerEvent::SessionTerminated { session_token });
-                                        active_session_token = None;
-                                        remote_audio_file = None;
+                                        let _ = event_tx.send(PlayerEvent::PlaybackFailed { session_token: session.token, error_message: e });
+                                        let _ = event_tx.send(PlayerEvent::SessionTerminated { session_token: session.token });
+                                        session.remote_file = None;
                                         break 'play_session;
                                     }
                                 }
@@ -1838,17 +1788,16 @@ impl AudioPlayer {
                                     // retry from the complete file. The flag
                                     // prevents another stream attempt and a
                                     // second failure uses the normal error path.
-                                    force_full_buffer = true;
-                                    start_offset_secs =
+                                    session.force_full_buffer = true;
+                                    session.start_offset_secs =
                                         *position_secs.lock().unwrap() as f64;
                                     *state.lock().unwrap() = PlayerState::Loading;
                                     continue 'play_session;
                                 }
                                 *state.lock().unwrap() = PlayerState::Error;
-                                let _ = event_tx.send(PlayerEvent::PlaybackFailed { session_token, error_message: error });
-                                let _ = event_tx.send(PlayerEvent::SessionTerminated { session_token });
-                                active_session_token = None;
-                                remote_audio_file = None;
+                                let _ = event_tx.send(PlayerEvent::PlaybackFailed { session_token: session.token, error_message: error });
+                                let _ = event_tx.send(PlayerEvent::SessionTerminated { session_token: session.token });
+                                session.remote_file = None;
                                 break 'play_session;
                             }
                         }
@@ -1856,62 +1805,28 @@ impl AudioPlayer {
                         if let Ok(_err) = err_rx.try_recv() {
                             drop(stream);
                             *state.lock().unwrap() = PlayerState::Error;
-                            let _ = event_tx.send(PlayerEvent::PlaybackFailed { session_token, error_message: "Output stream error".into() });
-                            let _ = event_tx.send(PlayerEvent::SessionTerminated { session_token });
-                            active_session_token = None;
-                            remote_audio_file = None;
+                            let _ = event_tx.send(PlayerEvent::PlaybackFailed { session_token: session.token, error_message: "Output stream error".into() });
+                            let _ = event_tx.send(PlayerEvent::SessionTerminated { session_token: session.token });
+                            session.remote_file = None;
                             break 'play_session;
                         }
-                        if let Ok(cmd) = rx.try_recv() {
-                            match cmd {
-                                PlayerCommand::Stop { session_token: cmd_token } => {
-                                    if cmd_token == session_token {
-                                        drop(stream);
-                                        *state.lock().unwrap() = PlayerState::Idle;
-                                        let _ = event_tx.send(PlayerEvent::Stopped { session_token });
-                                        let _ = event_tx.send(PlayerEvent::SessionTerminated { session_token });
-                                        active_session_token = None;
-                                        remote_audio_file = None;
-                                        break 'play_session;
-                                    }
-                                }
-                                PlayerCommand::Play { source, track_id, queue_entry_id, session_token: new_token } => {
+                        if let Ok(command) = rx.try_recv() {
+                            match apply_player_command(
+                                &mut session,
+                                command,
+                                &state,
+                                &event_tx,
+                                &is_paused_shared,
+                            ) {
+                                CommandOutcome::Ended => {
                                     drop(stream);
-                                    let _ = event_tx.send(PlayerEvent::SessionTerminated { session_token });
-                                    remote_audio_file = None;
-                                    force_full_buffer = false;
-                                    active_source = source;
-                                    active_track_id = track_id;
-                                    active_queue_entry_id = queue_entry_id;
-                                    active_session_token = Some(new_token);
-                                    session_token = new_token;
-                                    start_offset_secs = 0.0;
-                                    preserve_paused = false;
-                                    is_paused_shared.store(false, Ordering::Release);
+                                    break 'play_session;
+                                }
+                                CommandOutcome::Restart => {
+                                    drop(stream);
                                     continue 'play_session;
                                 }
-                                PlayerCommand::Seek { position_secs, session_token: cmd_token } => {
-                                    if cmd_token == session_token {
-                                        drop(stream);
-                                        start_offset_secs = position_secs;
-                                        preserve_paused = is_paused_shared.load(Ordering::Acquire);
-                                        continue 'play_session;
-                                    }
-                                }
-                                PlayerCommand::Pause { session_token: cmd_token } => {
-                                    if cmd_token == session_token {
-                                        is_paused_shared.store(true, Ordering::Release);
-                                        *state.lock().unwrap() = PlayerState::Paused;
-                                        let _ = event_tx.send(PlayerEvent::Paused { session_token });
-                                    }
-                                }
-                                PlayerCommand::Resume { session_token: cmd_token } => {
-                                    if cmd_token == session_token {
-                                        is_paused_shared.store(false, Ordering::Release);
-                                        *state.lock().unwrap() = PlayerState::Playing;
-                                        let _ = event_tx.send(PlayerEvent::Resumed { session_token });
-                                    }
-                                }
+                                CommandOutcome::Continue => {}
                             }
                         }
 
@@ -1919,12 +1834,11 @@ impl AudioPlayer {
                         let read = samples_read.load(Ordering::Relaxed);
                         if read >= written {
                             thread::sleep(std::time::Duration::from_millis(60));
-                            let _ = event_tx.send(PlayerEvent::NaturalEof { session_token, queue_entry_id: active_queue_entry_id });
-                            let _ = event_tx.send(PlayerEvent::SessionTerminated { session_token });
+                            let _ = event_tx.send(PlayerEvent::NaturalEof { session_token: session.token, queue_entry_id: session.queue_entry_id });
+                            let _ = event_tx.send(PlayerEvent::SessionTerminated { session_token: session.token });
                             drop(stream);
                             *state.lock().unwrap() = PlayerState::Idle;
-                            active_session_token = None;
-                            remote_audio_file = None;
+                            session.remote_file = None;
                             break 'play_session;
                         }
                         thread::sleep(std::time::Duration::from_millis(15));
@@ -1936,41 +1850,18 @@ impl AudioPlayer {
 }
 
 #[cfg(test)]
-mod jamendo_stream_url_tests {
-    use super::is_jamendo_stream_url;
-
-    #[test]
-    fn accepts_only_https_jamendo_storage_hosts() {
-        assert!(is_jamendo_stream_url("https://prod-1.storage.jamendo.com/track.mp3"));
-        assert!(is_jamendo_stream_url("https://storage.jamendo.com/track.mp3"));
-        assert!(!is_jamendo_stream_url("http://prod-1.storage.jamendo.com/track.mp3"));
-        assert!(!is_jamendo_stream_url("https://storage.jamendo.com.evil.example/track.mp3"));
-        assert!(!is_jamendo_stream_url("https://example.com/track.mp3"));
-        assert!(!is_jamendo_stream_url("https://user@prod-1.storage.jamendo.com/track.mp3"));
-        assert!(!is_jamendo_stream_url("https://prod-1.storage.jamendo.com:8443/track.mp3"));
-    }
-}
-
-#[cfg(test)]
-mod apple_preview_url_tests {
-    use super::is_apple_preview_url;
-
-    #[test]
-    fn accepts_only_https_apple_preview_hosts() {
-        assert!(is_apple_preview_url("https://audio-ssl.itunes.apple.com/preview.m4a"));
-        assert!(is_apple_preview_url("https://audio.itunes.apple.com/preview.m4a"));
-        assert!(!is_apple_preview_url("http://audio-ssl.itunes.apple.com/preview.m4a"));
-        assert!(!is_apple_preview_url("https://example.com/preview.m4a"));
-        assert!(!is_apple_preview_url("https://audio-ssl.itunes.apple.com.evil.example/preview.m4a"));
-        assert!(!is_apple_preview_url("https://user@audio-ssl.itunes.apple.com/preview.m4a"));
-    }
-}
-
-#[cfg(test)]
 mod tests {
     use super::*;
     use raptor_core::models::PlaybackSource;
     use std::path::PathBuf;
+
+    #[test]
+    fn only_supported_remote_providers_are_prefetched() {
+        assert!(is_streamable_provider("youtube"));
+        assert!(is_streamable_provider("audius"));
+        assert!(!is_streamable_provider("jamendo"));
+        assert!(!is_streamable_provider("apple_music_preview"));
+    }
 
     #[test]
     fn test_player_lifecycle_and_session_validation() {
@@ -2105,5 +1996,225 @@ mod podcast_hls_tests {
             Ok(_) => panic!("an HLS podcast enclosure must be refused"),
         };
         assert!(message.contains("HLS"), "unexpected error: {message}");
+    }
+}
+
+#[cfg(test)]
+mod command_tests {
+    use super::*;
+    use crossbeam_channel::unbounded;
+    use raptor_core::models::{PlaybackSource, PlayerEvent, PlayerState};
+    use std::path::PathBuf;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::Mutex;
+
+    fn session(token: Uuid) -> Session {
+        Session {
+            source: PlaybackSource::LocalFile { path: PathBuf::from("/music/track.flac") },
+            track_id: Uuid::new_v4(),
+            queue_entry_id: Uuid::new_v4(),
+            token,
+            start_offset_secs: 0.0,
+            preserve_paused: false,
+            force_full_buffer: false,
+            remote_file: None,
+        }
+    }
+
+    fn apply(
+        session: &mut Session,
+        command: PlayerCommand,
+        state: &Mutex<PlayerState>,
+        paused: &AtomicBool,
+    ) -> (CommandOutcome, Vec<PlayerEvent>) {
+        let (event_tx, event_rx) = unbounded();
+        let outcome = apply_player_command(session, command, state, &event_tx, paused);
+        (outcome, event_rx.try_iter().collect())
+    }
+
+    #[test]
+    fn a_stop_queued_during_a_blocked_load_is_consumed_immediately() {
+        let token = Uuid::new_v4();
+        let mut current = session(token);
+        let state = Mutex::new(PlayerState::Playing);
+        let paused = AtomicBool::new(false);
+        let (event_tx, _event_rx) = unbounded();
+        let (command_tx, command_rx) = unbounded();
+        // Keep the sender alive so the loader channel looks connected but
+        // never produces a result; only the Stop can end the wait.
+        let (_load_tx, load_rx) = unbounded();
+        command_tx
+            .send(PlayerCommand::Stop { session_token: token })
+            .unwrap();
+        let cancelled = AtomicBool::new(false);
+        let started = Instant::now();
+
+        let outcome = wait_for_remote_loader(
+            &mut current,
+            &command_rx,
+            &load_rx,
+            &state,
+            &event_tx,
+            &paused,
+            &cancelled,
+            Duration::from_secs(5),
+        );
+
+        assert!(matches!(outcome, LoadWait::Ended));
+        assert!(started.elapsed() < Duration::from_secs(1));
+        assert!(cancelled.load(Ordering::Acquire));
+    }
+
+    #[test]
+    fn a_cancelled_remote_load_never_contacts_a_provider() {
+        let source = PlaybackSource::RemoteStream {
+            provider_id: "youtube".into(),
+            provider_track_id: "dQw4w9WgXcQ".into(),
+        };
+        let cancelled = AtomicBool::new(true);
+        match prepare_remote_audio(&source, false, &cancelled) {
+            Err(message) => assert!(message.contains("cancelled"), "unexpected error: {message}"),
+            Ok(_) => panic!("a cancelled load must not start provider resolution"),
+        }
+    }
+
+    #[test]
+    fn stop_ends_only_the_session_it_names() {
+        let token = Uuid::new_v4();
+        let mut current = session(token);
+        let state = Mutex::new(PlayerState::Playing);
+        let paused = AtomicBool::new(false);
+
+        let (outcome, events) = apply(
+            &mut current,
+            PlayerCommand::Stop { session_token: Uuid::new_v4() },
+            &state,
+            &paused,
+        );
+        assert_eq!(outcome, CommandOutcome::Continue);
+        assert!(events.is_empty());
+        assert_eq!(*state.lock().unwrap(), PlayerState::Playing);
+
+        let (outcome, events) = apply(
+            &mut current,
+            PlayerCommand::Stop { session_token: token },
+            &state,
+            &paused,
+        );
+        assert_eq!(outcome, CommandOutcome::Ended);
+        assert_eq!(*state.lock().unwrap(), PlayerState::Idle);
+        assert_eq!(events, vec![
+            PlayerEvent::Stopped { session_token: token },
+            PlayerEvent::SessionTerminated { session_token: token },
+        ]);
+    }
+
+    #[test]
+    fn pause_and_resume_follow_the_named_token() {
+        let token = Uuid::new_v4();
+        let mut current = session(token);
+        let state = Mutex::new(PlayerState::Playing);
+        let paused = AtomicBool::new(false);
+
+        let (outcome, events) = apply(
+            &mut current,
+            PlayerCommand::Pause { session_token: token },
+            &state,
+            &paused,
+        );
+        assert_eq!(outcome, CommandOutcome::Continue);
+        assert!(paused.load(Ordering::Acquire));
+        assert_eq!(*state.lock().unwrap(), PlayerState::Paused);
+        assert_eq!(events, vec![PlayerEvent::Paused { session_token: token }]);
+
+        let (outcome, events) = apply(
+            &mut current,
+            PlayerCommand::Resume { session_token: token },
+            &state,
+            &paused,
+        );
+        assert_eq!(outcome, CommandOutcome::Continue);
+        assert!(!paused.load(Ordering::Acquire));
+        assert_eq!(*state.lock().unwrap(), PlayerState::Playing);
+        assert_eq!(events, vec![PlayerEvent::Resumed { session_token: token }]);
+
+        let (outcome, events) = apply(
+            &mut current,
+            PlayerCommand::Pause { session_token: Uuid::new_v4() },
+            &state,
+            &paused,
+        );
+        assert_eq!(outcome, CommandOutcome::Continue);
+        assert!(events.is_empty());
+        assert_eq!(*state.lock().unwrap(), PlayerState::Playing);
+    }
+
+    #[test]
+    fn seek_restarts_at_the_position_and_keeps_paused_state() {
+        let token = Uuid::new_v4();
+        let mut current = session(token);
+        let state = Mutex::new(PlayerState::Paused);
+        let paused = AtomicBool::new(true);
+
+        let (outcome, events) = apply(
+            &mut current,
+            PlayerCommand::Seek { position_secs: 42.5, session_token: token },
+            &state,
+            &paused,
+        );
+        assert_eq!(outcome, CommandOutcome::Restart);
+        assert_eq!(current.start_offset_secs, 42.5);
+        assert!(current.preserve_paused);
+        assert!(events.is_empty());
+
+        let (outcome, events) = apply(
+            &mut current,
+            PlayerCommand::Seek { position_secs: 5.0, session_token: Uuid::new_v4() },
+            &state,
+            &paused,
+        );
+        assert_eq!(outcome, CommandOutcome::Continue);
+        assert_eq!(current.start_offset_secs, 42.5);
+        assert!(events.is_empty());
+    }
+
+    #[test]
+    fn play_takes_over_and_resets_transient_state() {
+        let old_token = Uuid::new_v4();
+        let new_token = Uuid::new_v4();
+        let mut current = session(old_token);
+        current.start_offset_secs = 90.0;
+        current.preserve_paused = true;
+        current.force_full_buffer = true;
+        let state = Mutex::new(PlayerState::Paused);
+        let paused = AtomicBool::new(true);
+        let new_track = Uuid::new_v4();
+        let new_entry = Uuid::new_v4();
+        let source = PlaybackSource::RemoteStream {
+            provider_id: "youtube".into(),
+            provider_track_id: "video-id".into(),
+        };
+
+        let (outcome, events) = apply(
+            &mut current,
+            PlayerCommand::Play {
+                source: source.clone(),
+                track_id: new_track,
+                queue_entry_id: new_entry,
+                session_token: new_token,
+            },
+            &state,
+            &paused,
+        );
+        assert_eq!(outcome, CommandOutcome::Restart);
+        assert_eq!(current.token, new_token);
+        assert_eq!(current.track_id, new_track);
+        assert_eq!(current.queue_entry_id, new_entry);
+        assert_eq!(current.source, source);
+        assert_eq!(current.start_offset_secs, 0.0);
+        assert!(!current.preserve_paused);
+        assert!(!current.force_full_buffer);
+        assert!(!paused.load(Ordering::Acquire));
+        assert_eq!(events, vec![PlayerEvent::SessionTerminated { session_token: old_token }]);
     }
 }

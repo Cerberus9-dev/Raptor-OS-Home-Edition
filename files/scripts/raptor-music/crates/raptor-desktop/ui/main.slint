@@ -428,8 +428,10 @@ export component MainWindow inherits Window {
     callback save_discord_presence_clicked();
     callback reset_discord_presence_clicked();
     callback connect_spotify_clicked();
+    callback connect_youtube_clicked();
     callback connect_youtube_music_clicked();
     callback disconnect_youtube_music_clicked();
+    callback disconnect_youtube_clicked();
     callback disconnect_spotify_clicked();
     callback play_clicked();
     callback volume_changed(float);
@@ -1458,7 +1460,7 @@ export component MainWindow inherits Window {
                             Rectangle { height: 1px; background: #283228; }
                             Text { text: "Music services"; color: #f2f6ec; font-size: 18px; font-weight: 700; }
                             Text { text: root.provider_connection_status; color: #9daa9c; font-size: 11px; wrap: word-wrap; }
-                            Text { text: "Spotify opens its official web player here. YouTube search and playback work without an account; connecting YouTube Music also imports your playlists and liked songs."; color: #8f9c8e; font-size: 10px; wrap: word-wrap; }
+                            Text { text: "Spotify opens its official web player here. YouTube search and playback work without an account; connecting YouTube Music imports your playlists and liked songs with no developer project."; color: #8f9c8e; font-size: 10px; wrap: word-wrap; }
                             HorizontalLayout {
                                 spacing: 8px;
                                 Button { text: "Connect Spotify"; primary: true; clicked => { root.connect_spotify_clicked(); } }
@@ -1468,6 +1470,12 @@ export component MainWindow inherits Window {
                                 spacing: 8px;
                                 Button { text: "Disconnect Spotify"; clicked => { root.disconnect_spotify_clicked(); } }
                                 Button { text: "Disconnect YouTube Music"; clicked => { root.disconnect_youtube_music_clicked(); } }
+                            }
+                            Text { text: "Connecting YouTube imports your YouTube playlists as playable video tracks. It opens your browser and needs a Google OAuth desktop client in RAPTOR_GOOGLE_CLIENT_ID and RAPTOR_GOOGLE_CLIENT_SECRET, with the YouTube Data API enabled for that project."; color: #8f9c8e; font-size: 10px; wrap: word-wrap; }
+                            HorizontalLayout {
+                                spacing: 8px;
+                                Button { text: "Connect YouTube"; primary: true; clicked => { root.connect_youtube_clicked(); } }
+                                Button { text: "Disconnect YouTube"; clicked => { root.disconnect_youtube_clicked(); } }
                             }
 
                             Rectangle { height: 1px; background: #283228; }
@@ -1536,7 +1544,7 @@ export component MainWindow inherits Window {
                                 Button { text: "Refresh"; clicked => { root.refresh_imported_profiles_clicked(); } }
                             }
                             Text {
-                                text: "Bring the music you already follow into Raptor Music. Spotify opens its official web player in a private window; YouTube Music imports playlists and liked songs. YouTube search and playback need no account at all.";
+                                text: "Bring the music you already follow into Raptor Music. Spotify opens its official web player in a private window; YouTube Music imports playlists and liked songs; YouTube imports playlists as playable video tracks through your browser. YouTube search and playback need no account at all.";
                                 color: #9daa9c;
                                 font-size: 11px;
                                 wrap: word-wrap;
@@ -1553,6 +1561,11 @@ export component MainWindow inherits Window {
                                     spacing: 8px;
                                     Button { text: "Disconnect Spotify"; horizontal-stretch: 1; clicked => { root.disconnect_spotify_clicked(); } }
                                     Button { text: "Disconnect YouTube Music"; horizontal-stretch: 1; clicked => { root.disconnect_youtube_music_clicked(); } }
+                                }
+                                HorizontalLayout {
+                                    spacing: 8px;
+                                    Button { text: "Connect YouTube"; primary: true; horizontal-stretch: 1; clicked => { root.connect_youtube_clicked(); } }
+                                    Button { text: "Disconnect YouTube"; horizontal-stretch: 1; clicked => { root.disconnect_youtube_clicked(); } }
                                 }
                             }
                             for p[index] in root.imported_profile_list : Rectangle {

@@ -339,16 +339,19 @@
      else if (!strcmp(argv[i], "--queue") && i+1<argc) g_queue = atoi(argv[++i]);
      else if (!strcmp(argv[i], "--fake-ttl") && i+1<argc) g_fake_ttl = atoi(argv[++i]);
      else if (!strcmp(argv[i], "--fake-repeats") && i+1<argc) g_fake_repeats = atoi(argv[++i]);
-@@ -287,6 +299,30 @@
+@@ -285,6 +297,31 @@
+   if (g_fallback_file[0] && engine_load_fallback(&g_cfg, g_fallback_file) != 0) {
+     g_cfg.fallback_kind = 0;
      engine_printf("{\"type\":\"fallback\",\"ok\":0,\"why\":\"file unusable\"}\n");
-   }
- 
++  }
++
 +  /* Raptor: the window's own check (Settings: "Check game UDP"), a process of
 +   * its own: one association and one test datagram through it, then exit. It
 +   * needs no elevation and leaves nothing running. */
 +  if (g_udp_check) {
 +    udprelay_probe_result pr;
 +    memset(&pr, 0, sizeof(pr));
++    pr.direct = -1;   /* not known unless a probe actually runs */
 +    int state;
 +    if (g_cfg.upstream_kind == 0) {
 +      state = UDP_PROBE_UNSUPPORTED;
@@ -361,16 +364,14 @@
 +      state = udprelay_probe(g_cfg.upstream_host, g_cfg.upstream_port,
 +                             g_cfg.upstream_user, g_cfg.upstream_pass, &pr);
 +    }
-+    printf("{\"type\":\"udp_check\",\"state\":%d,\"why\":\"%s\"}\n", state, pr.why);
++    printf("{\"type\":\"udp_check\",\"state\":%d,\"why\":\"%s\",\"direct\":%d}\n", state, pr.why, pr.direct);
 +    fflush(stdout);
 +    plat_cleanup();
 +    return 0;
-+  }
-+
+   }
+
  #if defined(SHROUDLY_RAW)
-   /* Advanced (packet-layer) mode: run the per-OS fake-packet backend instead of
-    * the userspace proxy. It runs elevated; supervise.c handles stopping. Only
-@@ -304,10 +340,18 @@
+@@ -304,10 +341,18 @@
      rc.fake_pattern = (uint8_t)g_fake_pat;
      rc.quic_block = g_quic_block;
      rc.udp_fake = g_udp_fake;
@@ -434,7 +435,7 @@
  #include "rawscope.h"
  #include "dnsgate.h"
 +#include "udprelay.h"
- 
+
  static int g_raw_fd = -1;
  static raw_config g_cfg;
 @@ -102,6 +103,7 @@
@@ -442,8 +443,8 @@
  static int g_alert_watch = 0;     /* 1: the inbound TLS alert rule is in place */
  static int g_gate = 0;            /* 1: DNS questions go to the gate (dnsgate.h) */
 +static int g_udp_relay = 0;       /* 1: game UDP goes through the proxy (udprelay.h) */
- 
- 
+
+
  /* Run a firewall tool quietly. Returns its exit status, or -1. */
 @@ -124,7 +126,9 @@
  static void build_udp_ports(void) {
@@ -456,16 +457,34 @@
      const char *i2 = UDP_PORTS_IPT;
      const char *n2 = UDP_PORTS_NFT;
      if (ipt[0]) { char t[128]; snprintf(t, sizeof(t), "%s,%s", ipt, i2); snprintf(ipt, sizeof(ipt), "%s", t); }
-@@ -155,7 +159,7 @@
-  * fallback returns 127 (never 0) when no UDP feature is on, so a "-D" drain
-  * loop stops at once. */
- enum { UDPR_QUIC = 0, UDPR_DISCOVERY, UDPR_STUN, UDPR_PORTS };
+@@ -148,31 +152,40 @@
+ }
+
+ /* The UDP counterparts of the TCP rule, over the same NFQUEUE, our own marked
+- * fakes excluded. UDPR_QUIC, UDPR_DISCOVERY and UDPR_STUN each queue one kind
+- * of datagram, tested by the u32 match; UDPR_PORTS is the fallback without
+- * u32: every datagram to the enabled features' ports. The tested ones are the
+- * same whatever is on, so leftovers of any earlier run can be removed; the
+- * fallback returns 127 (never 0) when no UDP feature is on, so a "-D" drain
+- * loop stops at once. */
+-enum { UDPR_QUIC = 0, UDPR_DISCOVERY, UDPR_STUN, UDPR_PORTS };
 -static int iptables_udp_rule(const char *op, int which) {
++ * fakes excluded. UDPR_QUIC, UDPR_DISCOVERY, UDPR_STUN, UDPR_GAME443 and
++ * UDPR_ACK443 each queue one kind of datagram, tested by the u32 match;
++ * UDPR_PORTS is the fallback without u32: every datagram to the enabled
++ * features' ports. The tested ones are the same whatever is on, so leftovers
++ * of any earlier run can be removed; the fallback returns 127 (never 0) when
++ * no UDP feature is on, so a "-D" drain loop stops at once. */
++enum { UDPR_QUIC = 0, UDPR_DISCOVERY, UDPR_STUN, UDPR_GAME443, UDPR_ACK443, UDPR_PORTS };
 +static int iptables_udp_rule_pos(const char *op, int which, int pos) {
    const char *ports, *u32 = NULL;
    switch (which) {
      case UDPR_QUIC:      ports = "443";         u32 = UDP_U32_QUIC_LONG; break;
-@@ -165,14 +169,21 @@
+     case UDPR_DISCOVERY: ports = UDP_PORTS_IPT; u32 = UDP_U32_DISCOVERY; break;
+     case UDPR_STUN:      ports = UDP_PORTS_IPT; u32 = UDP_U32_STUN;      break;
++    case UDPR_GAME443:   ports = "443";         u32 = UDP_U32_GAME443;   break;
++    case UDPR_ACK443:    ports = "443";         u32 = UDP_U32_ACK443;    break;
+     default:
        if (!g_udp_ports[0]) return 127;
        ports = g_udp_ports;
    }
@@ -490,10 +509,10 @@
    if (u32) { argv[n++] = "-m"; argv[n++] = "u32"; argv[n++] = "--u32"; argv[n++] = (char *)u32; }
    char *tail[] = { "-m", "mark", "!", "--mark", mark, "-j", "NFQUEUE", "--queue-num", q, "--queue-bypass" };
    for (size_t i = 0; i < sizeof(tail) / sizeof(tail[0]); i++) argv[n++] = tail[i];
-@@ -180,22 +191,51 @@
+@@ -180,22 +193,60 @@
    return run_quiet(argv);
  }
- 
+
 +static int iptables_udp_rule(const char *op, int which) {
 +  return iptables_udp_rule_pos(op, which, 0);
 +}
@@ -502,7 +521,7 @@
  static void iptables_udp_drain(int which) {
    for (int i = 0; i < 8 && iptables_udp_rule("-D", which) == 0; i++) {}
  }
- 
+
  /* The UDP rules for the features that are on: the tested ones when the
 - * kernel has u32, else the ports alone. Best effort: TCP works without any. */
 -static void iptables_udp_install(void) {
@@ -516,6 +535,17 @@
    if (g_quic_block) ok = iptables_udp_rule("-I", UDPR_QUIC) == 0;
    if (ok && g_udp_fake) ok = iptables_udp_rule("-I", UDPR_DISCOVERY) == 0 && iptables_udp_rule("-I", UDPR_STUN) == 0;
 -  if (ok) { g_udp_match = 1; return; }
+-  for (int k = UDPR_QUIC; k <= UDPR_STUN; k++) iptables_udp_drain(k);
+-  iptables_udp_rule("-I", UDPR_PORTS);
++  /* Raptor: UDP 443 is game traffic when it is not QUIC (a RakNet server can
++   * listen there). The payload test keeps browser QUIC in the kernel; a
++   * kernel that refuses it leaves 443 out, as it was before. */
++  int game443 = 0;
++  if (ok && (g_udp_fake || g_udp_relay)) {
++    game443 = iptables_udp_rule("-I", UDPR_GAME443) == 0;
++    /* A RakNet ACK shares QUIC's fixed bit; this nibble rule queues it too. */
++    if (game443) game443 += iptables_udp_rule("-I", UDPR_ACK443) == 0;
++  }
 +  if (ok) {
 +    /* Raptor: game UDP (Roblox and the like) is not STUN-shaped, so no
 +     * payload test matches it and it would never reach the loop. Put the
@@ -526,7 +556,7 @@
 +      /* Games and apps mode queues the whole range; Advanced does too once a
 +       * proxy's relay is carrying it, so the game's datagrams reach the loop
 +       * instead of going straight out unused. */
-+      int tested = (g_quic_block ? 1 : 0) + (g_udp_fake ? 2 : 0);
++      int tested = (g_quic_block ? 1 : 0) + (g_udp_fake ? 2 : 0) + game443;
 +      if (iptables_udp_rule_pos("-I", UDPR_PORTS, tested + 1) == 0) {
 +        g_udp_match = 1;
 +        return 1;
@@ -541,13 +571,12 @@
 +  }
 +  /* No u32, or the catch-all after the tested rules was refused. Drain any
 +   * partial set and queue the ports alone: game UDP matters more here. */
-   for (int k = UDPR_QUIC; k <= UDPR_STUN; k++) iptables_udp_drain(k);
--  iptables_udp_rule("-I", UDPR_PORTS);
++  for (int k = UDPR_QUIC; k <= UDPR_ACK443; k++) iptables_udp_drain(k);
 +  return iptables_udp_rule("-I", UDPR_PORTS) == 0;
  }
- 
+
  /* INBOUND rule: queue inbound tcp from 80/443 whose flags match `flags`/`mask`
-@@ -264,6 +304,20 @@
+@@ -264,6 +315,20 @@
  static int install_rule(void) {
    build_udp_ports();
    ipt_clean_all();
@@ -568,7 +597,7 @@
    if (ipt_out("-I") == 0) {
      g_rule = RULE_IPTABLES;
      if (g_cfg.tlsrec)   ipt_in_all443("-I");      /* every inbound 443 segment, for ack translation */
-@@ -282,10 +336,12 @@
+@@ -282,10 +347,12 @@
    nft("delete table ip shroudly");
    if (nft("add table ip shroudly") != 0) return -1;
    if (nft("add chain ip shroudly out { type filter hook output priority -150 ; }") != 0) { nft("delete table ip shroudly"); return -1; }
@@ -585,11 +614,23 @@
    if (g_cfg.dns_gate > 0) {
      snprintf(rule, sizeof(rule),
        "add rule ip shroudly out udp dport 53 ip daddr != 127.0.0.0/8 meta mark and 0x%x == 0 queue num %d bypass",
-@@ -314,14 +370,34 @@
+@@ -314,13 +381,45 @@
          SHROUDLY_FWMARK, g_queue_num);
        ok = ok && nft(rule) == 0;
      }
 -    if (ok) g_udp_match = 1;
++    if (ok && (g_udp_fake || g_udp_relay)) {
++      /* Raptor: game UDP on 443 (not QUIC) is queued by its own payload
++       * test, so browser QUIC never has to come through user space. */
++      snprintf(rule, sizeof(rule),
++        "add rule ip shroudly out udp dport 443 " UDP_NFT_GAME443 " meta mark and 0x%x == 0 queue num %d bypass",
++        SHROUDLY_FWMARK, g_queue_num);
++      nft(rule);   /* best effort: without it, game UDP on 443 is not queued */
++      snprintf(rule, sizeof(rule),
++        "add rule ip shroudly out udp dport 443 " UDP_NFT_ACK443 " meta mark and 0x%x == 0 queue num %d bypass",
++        SHROUDLY_FWMARK, g_queue_num);
++      nft(rule);   /* the RakNet ACK nibble, QUIC Initials sorted out by the loop */
++    }
 +    if (ok) {
 +      g_udp_match = 1;
 +      /* Raptor: as with iptables above, queue the rest of the UDP on these
@@ -610,19 +651,19 @@
          "add rule ip shroudly out udp dport { %s } meta mark and 0x%x == 0 queue num %d bypass",
          g_udp_nft, SHROUDLY_FWMARK, g_queue_num);
 -      nft(rule);
+-    }
 +      if (nft(rule) != 0) { nft("delete table ip shroudly"); return -1; }
-     }
-   }
++    }
++  }
 +  if (g_cfg.udp_only) {
 +    /* Raptor: UDP only (see the iptables branch above): no input chain, no
 +     * TCP rules. The UDP queue rules and the DNS gate are already in. */
 +    g_rule = RULE_NFT;
 +    return 0;
-+  }
+   }
    if (nft("add chain ip shroudly in { type filter hook input priority -150 ; }") != 0) {
      if (g_cfg.drop_rst || g_cfg.autottl || g_cfg.tlsrec) { nft("delete table ip shroudly"); return -1; }
-   } else if (g_cfg.tlsrec) {
-@@ -514,6 +590,91 @@
+@@ -514,6 +613,92 @@
   * server (the measured one when this address answered a TCP handshake lately,
   * else the fixed one). They carry SHROUDLY_FWMARK (SO_MARK on g_raw_fd), so
   * the NFQUEUE rule skips them. */
@@ -667,6 +708,7 @@
 +    int n = udp_build_reply(pkt, (int)sizeof(pkt), rip, e->cip,
 +                            htons(rport), htons(e->cport), payload, len);
 +    if (n > 0) {
++      /* raw_send's port is what goes into sockaddr_in, so network order. */
 +      raw_send(pkt, n, e->cip, e->cport);
 +      rawscope_count(RAWSCOPE_UDP_REPLIES);
 +    }
@@ -714,10 +756,24 @@
  static void send_udp_decoys(const struct iphdr *ip, const struct udphdr *udp, int plen) {
    if (g_raw_fd < 0 || plen <= 0 || plen > 1400) return;
    uint8_t buf[1600];
-@@ -714,6 +875,26 @@
+@@ -705,13 +890,35 @@
+
+     /* (1) QUIC: drop the Initial so the browser falls back to TCP (which the
+      * proxy handles). Everything else on 443, and any QUIC to a local
+-     * address, is accepted unchanged. */
+-    if (g_quic_block && dport_h == 443) {
+-      if (plen > 0 && quic_is_initial(up, plen)) {
++     * address, is accepted unchanged. This runs even with the QUIC block off:
++     * 443 is queued for game UDP there, and a QUIC datagram must never be
++     * relayed or decoyed as if it were a game's. */
++    if (dport_h == 443 && udp_is_quic_payload(up, plen)) {
++      if (g_quic_block && plen > 0 && quic_is_initial(up, plen)) {
+         if (!local) { rawscope_count(RAWSCOPE_QUIC_DROPPED); return NF_DROP; }
+         rawscope_count(RAWSCOPE_SKIPPED);
+       }
        return NF_ACCEPT;
-     }
- 
++    }
++
 +    /* (0) Raptor: the network's proxy carries game UDP (udprelay.h). The
 +     * datagram is handed to its SOCKS5 UDP relay instead of going straight
 +     * out — on a network where only the proxy gets out, that is the
@@ -736,15 +792,15 @@
 +        return NF_DROP;
 +      }
 +      nat_forget(ip->saddr, ntohs(udp->source), ip->daddr, dport_h);
-+    }
-+
-     /* (2) Discord voice / STUN: decoys ahead of the first datagrams of a flow,
-      * never toward a local address; the real datagram is always accepted
-      * unchanged. */
-@@ -722,6 +903,17 @@
-       else if (udp_flow_note(&g_flows, ip->saddr, udp->source, ip->daddr, udp->dest, (uint32_t)now_ms()))
-         send_udp_decoys(ip, udp, plen);
      }
+
+     /* (2) Discord voice / STUN: decoys ahead of the first datagrams of a flow,
+@@ -720,6 +927,17 @@
+     if (g_udp_fake && discord_voice_port(dport_h) && plen > 0 && udp_is_discord_voice(up, plen)) {
+       if (local) rawscope_count(RAWSCOPE_SKIPPED);
+       else if (udp_flow_note(&g_flows, ip->saddr, udp->source, ip->daddr, udp->dest, (uint32_t)now_ms()))
++        send_udp_decoys(ip, udp, plen);
++    }
 +    /* (3) Raptor: other UDP on the queued ports (games: Roblox and the like).
 +     * No payload test identifies a game flow, so without this the datagram
 +     * would be accepted with nothing sent ahead of it, and a censor that
@@ -754,15 +810,13 @@
 +     * accepted unchanged. */
 +    else if (g_udp_fake && plen > 0 && !local) {
 +      if (udp_flow_note(&g_flows, ip->saddr, udp->source, ip->daddr, udp->dest, (uint32_t)now_ms()))
-+        send_udp_decoys(ip, udp, plen);
-+    }
+         send_udp_decoys(ip, udp, plen);
+     }
      return NF_ACCEPT;
-   }
- 
-@@ -748,6 +940,10 @@
+@@ -748,6 +966,10 @@
    rawscope_touch_reset();
    rawscope_nodecoy_reset();
- 
+
 +  mutex_init(&g_nat_lock);
 +  memset(g_nat, 0, sizeof(g_nat));
 +  g_udp_relay = 0;
@@ -770,10 +824,10 @@
    g_raw_fd = socket(AF_INET, SOCK_RAW, IPPROTO_RAW);
    if (g_raw_fd < 0) { perror("raw socket"); return -1; }
    int one = 1;
-@@ -759,10 +955,36 @@
+@@ -759,10 +981,36 @@
      perror("SO_MARK"); close(g_raw_fd); g_raw_fd = -1; return -1;
    }
- 
+
 +  /* Raptor: game UDP through the proxy the userspace engine also uses
 +   * (--upstream-file: the user's own server, or the proxy this network set).
 +   * Started before the rules, so they can queue the game's ports when — and
@@ -807,8 +861,8 @@
 +    g_udp_relay = 0;
      return -1;
    }
- 
-@@ -772,8 +994,9 @@
+
+@@ -772,8 +1020,9 @@
    int fd = g_nfq;
    /* A whole packet (up to the 64 KB copied) and its headers, at once. */
    static uint8_t buf[65536 + 4096] __attribute__((aligned));
@@ -820,8 +874,8 @@
    fflush(stdout);
    while (g_run) {
      int rv = recv(fd, buf, sizeof(buf), 0);
-@@ -787,6 +1010,8 @@
- 
+@@ -787,6 +1036,8 @@
+
  void raw_linux_stop(void) {
    g_run = 0;
 +  udprelay_stop();                 /* its thread sends through g_raw_fd */
@@ -881,20 +935,45 @@
   * Returns its length, or 0 when it does not fit cap. */
 --- a/core/src/udpdpi.c
 +++ b/core/src/udpdpi.c
-@@ -42,7 +42,7 @@
+@@ -19,6 +19,25 @@
+   return 0;
  }
- 
+
++int udp_is_quic_payload(const uint8_t *p, int len) {
++  if (!p || len < 1 || (p[0] & 0x40) == 0) return 0;  /* RakNet: fixed bit clear */
++  if ((p[0] & 0x80) == 0) return 1;                    /* short header: 1-RTT QUIC */
++  if (len < 5) return 1;                               /* long header, too short to judge */
++  uint32_t ver = ((uint32_t)p[1] << 24) | ((uint32_t)p[2] << 16) |
++                 ((uint32_t)p[3] << 8) | (uint32_t)p[4];
++  if (ver == 0x00000000u || ver == 0x00000001u || ver == 0x6b3343cfu ||
++      (ver & 0xffffff00u) == 0xff000000u) return 1;
++  /* An ACK/NAK is 3 + 12 bytes per record; a 100-record one is 1203 bytes and
++   * must not become QUIC by the padding rule below. */
++  if ((p[0] == 0xa0 || p[0] == 0xc0) && len >= 3) {
++    unsigned count = ((unsigned)p[1] << 8) | p[2];
++    if ((unsigned)len == 3u + 12u * count) return 0;
++  }
++  /* A QUIC Initial is padded to at least 1200 bytes; a RakNet ACK is tiny. */
++  if (len >= 1200) return 1;
++  return 0;                                            /* RakNet ACK 0xC0 */
++}
++
+ /* ── Discord voice / STUN ────────────────────────────────────────────────── */
+ int discord_is_ip_discovery(const uint8_t *p, int len) {
+   /* type 0x0001, length 0x0046 (70), 70 + 4 == 74 total. Exact match. */
+@@ -42,7 +61,7 @@
+ }
+
  int discord_voice_port(uint16_t dport_host) {
 -  if (dport_host >= 50000) return 1;            /* 50000-65535 media range */
 +  if (dport_host >= 49152) return 1;            /* 49152-65535 media and game range (Raptor: games use the full ephemeral range) */
    if (dport_host == 3478) return 1;             /* STUN */
    if (dport_host >= 19302 && dport_host <= 19309) return 1; /* Google STUN */
    return 0;
-@@ -184,4 +184,42 @@
-   put16(u + 6, udpck);
- 
+@@ -185,3 +204,41 @@
+
    return total;
-+}
+ }
 +
 +/* ── Reply datagram builder ──────────────────────────────────────────────── */
 +int udp_build_reply(uint8_t *buf, int cap, uint32_t saddr, uint32_t daddr,
@@ -932,19 +1011,35 @@
 +  put16(u + 6, udpck);
 +
 +  return total;
- }
++}
 --- a/core/src/udpdpi.h
 +++ b/core/src/udpdpi.h
-@@ -39,7 +39,7 @@
+@@ -24,6 +24,15 @@
+  * short-header packets and any non-QUIC datagram. Needs >= 5 bytes. */
+ int quic_is_initial(const uint8_t *p, int len);
+
++/* True if a UDP payload that the 443 pre-filter let through is QUIC rather
++ * than a game's RakNet. QUIC always has the fixed bit (0x40) set, a short
++ * header is 1-RTT QUIC, and a long header carries a real QUIC version. A
++ * RakNet ACK starts 0xC0 exactly like a v1 Initial, but its bytes 1-4 are the
++ * record count and range, never a version; a padded Initial (>= 1200 bytes)
++ * of a version this build does not know is still QUIC. RakNet data, NAK and
++ * connection requests have the fixed bit clear and are never QUIC. */
++int udp_is_quic_payload(const uint8_t *p, int len);
++
+ /* ── Discord voice / STUN ──────────────────────────────────────────────────
+  * Discord's 74-byte IP-discovery request: type 0x0001, length 0x0046 (= 70),
+  * total 74 bytes. Exact match only. */
+@@ -39,7 +48,7 @@
  int udp_is_discord_voice(const uint8_t *p, int len);
- 
+
  /* True if `dport_host` (host byte order) is a port Discord voice / STUN uses:
 - * the media range 50000-65535, or STUN on 3478 or 19302-19309. */
 + * the media range 49152-65535 (Raptor: the full ephemeral range, games included), or STUN on 3478 or 19302-19309. */
  int discord_voice_port(uint16_t dport_host);
- 
+
  /* ── Kernel pre-filters ────────────────────────────────────────────────────
-@@ -59,8 +59,10 @@
+@@ -59,8 +68,10 @@
   * payload starts 00 01 00 46; a STUN Binding request starts 00 01 and carries
   * the magic cookie 21 12 a4 42 at payload offset 4. */
  #define UDP_DISCOVERY_LEN 74
@@ -954,13 +1049,31 @@
 + * games use (Roblox and the like) is queued, not just Discord's media range. */
 +#define UDP_PORTS_IPT     "3478,19302:19309,49152:65535"   /* iptables multiport */
 +#define UDP_PORTS_NFT     "3478, 19302-19309, 49152-65535" /* nft set */
- 
+
  /* iptables u32 (payload at IP header length + 8). */
  #define UDP_U32_QUIC_LONG "0>>22&0x3C@8>>24&0x80=0x80"
-@@ -126,4 +128,17 @@
+@@ -71,6 +82,17 @@
+ #define UDP_NFT_QUIC_LONG "@th,64,8 & 0x80 == 0x80"
+ #define UDP_NFT_DISCOVERY "udp length 82 @th,64,32 0x00010046"
+ #define UDP_NFT_STUN      "@th,64,16 0x0001 @th,96,32 0x2112a442"
++
++/* Raptor: a game server on UDP 443 (RakNet there, not QUIC). RakNet data,
++ * NAK and connection requests have the fixed bit 0x40 clear, so they are
++ * queued by the first rule. A RakNet ACK starts 0xC0, which shares QUIC's
++ * fixed bit; the second rule queues that nibble and the packet loop keeps a
++ * real QUIC Initial on its own path by its version (udp_is_quic_payload), so
++ * a game's ACK reaches the relay instead of dying on the direct path. */
++#define UDP_U32_GAME443   "0>>22&0x3C@8>>16&0x40=0x0"
++#define UDP_NFT_GAME443   "@th,64,8 & 0x40 == 0x0"
++#define UDP_U32_ACK443    "0>>22&0x3C@8>>16&0xF0=0xC0"
++#define UDP_NFT_ACK443    "@th,64,8 & 0xF0 == 0xC0"
+
+ enum { UDP_PREFILTER_PORTS = 0, UDP_PREFILTER_PAYLOAD = 1 };
+
+@@ -126,4 +148,17 @@
                      uint16_t sport, uint16_t dport, int payload_len,
                      int ttl, uint16_t ip_id, uint32_t rng_seed);
- 
+
 +/* ── Reply datagram builder ────────────────────────────────────────────────
 + * Build a complete IPv4 + UDP datagram into `buf` (capacity `cap`) from
 + * `saddr`:`sport` to `daddr`:`dport`, carrying `payload` as it is: what a
@@ -977,7 +1090,7 @@
  #endif
 --- /dev/null
 +++ b/core/src/udprelay.c
-@@ -0,0 +1,627 @@
+@@ -0,0 +1,677 @@
 +/* Before anything else: platform.h asks for the BSD/POSIX names (addrinfo,
 + * getaddrinfo) through _GNU_SOURCE, which only counts before the first system
 + * header. */
@@ -1520,6 +1633,42 @@
 +  return n;
 +}
 +
++/* Whether this network lets a plain UDP datagram out at all, without the
++ * proxy: the same DNS question, sent directly to two public resolvers. 1 when
++ * an answer came back, 0 when neither did, -1 when no socket could be opened.
++ * Only the window's check uses it, and only when the proxy could not carry
++ * UDP: on a network that blocks UDP outright there is then no path for a game
++ * at all, and the window says that instead of leaving the player to guess. It
++ * is not part of the running engine, so it never delays protection. */
++static int probe_direct_udp(void) {
++  uint8_t query[40];
++  uint16_t id = (uint16_t)(now_ms() & 0xffff);
++  int qlen = build_dns_query(query, id);
++  static const uint32_t resolvers[2] = { 0x08080808u /* 8.8.8.8 */, 0x01010101u /* 1.1.1.1 */ };
++  int opened = 0;
++  for (int i = 0; i < 2; i++) {
++    sock_t s = socket(AF_INET, SOCK_DGRAM, 0);
++    if (s == SOCK_INVALID) continue;
++    opened = 1;
++    struct sockaddr_in dst;
++    memset(&dst, 0, sizeof(dst));
++    dst.sin_family = AF_INET;
++    dst.sin_port = htons(53);
++    dst.sin_addr.s_addr = htonl(resolvers[i]);
++    sock_set_timeouts(s, 1500);
++    int answered = 0;
++    if (sendto(s, (const char *)query, qlen, 0,
++               (const struct sockaddr *)&dst, (int)sizeof(dst)) == qlen) {
++      uint8_t in[512];
++      int n = (int)recv(s, (char *)in, sizeof(in), 0);
++      if (n >= 12 && (((in[0] << 8) | in[1]) == id) && (in[2] & 0x80)) answered = 1;
++    }
++    sock_close(s);
++    if (answered) return 1;
++  }
++  return opened ? 0 : -1;
++}
++
 +/* One datagram through the proxy's UDP relay, and the wait for its answer. 1
 + * when one came back with our id and the answer bit set. */
 +static int probe_datagram(sock_t udp, const struct sockaddr_in *dst,
@@ -1540,9 +1689,9 @@
 +  return (((p[0] << 8) | p[1]) == id) && (p[2] & 0x80);
 +}
 +
-+int udprelay_probe(const char *host, uint16_t port,
-+                   const char *user, const char *pass,
-+                   udprelay_probe_result *out) {
++static int udprelay_probe_once(const char *host, uint16_t port,
++                               const char *user, const char *pass,
++                               udprelay_probe_result *out) {
 +  if (out) out->why[0] = 0;
 +  if (!host || !host[0] || !port) {
 +    if (out) snprintf(out->why, sizeof(out->why), "no proxy is set");
@@ -1605,9 +1754,23 @@
 +  if (out) snprintf(out->why, sizeof(out->why), "the proxy accepted a UDP relay, but no test answer came back");
 +  return UDP_PROBE_NO_REPLY;
 +}
++
++/* The public check: how far the proxy got, and — only when it could not carry
++ * UDP — what the network itself does with a plain datagram. That is the case
++ * where the answer decides whether a game has any path out: a school or
++ * company network that blocks UDP as well leaves none, and saying so is more
++ * use than "it may or may not get through". */
++int udprelay_probe(const char *host, uint16_t port,
++                   const char *user, const char *pass,
++                   udprelay_probe_result *out) {
++  if (out) { memset(out, 0, sizeof(*out)); out->direct = -1; }
++  int state = udprelay_probe_once(host, port, user, pass, out);
++  if (out && state != UDP_PROBE_OK) out->direct = probe_direct_udp();
++  return state;
++}
 --- /dev/null
 +++ b/core/src/udprelay.h
-@@ -0,0 +1,114 @@
+@@ -0,0 +1,118 @@
 +#ifndef SHROUDLY_UDPRELAY_H
 +#define SHROUDLY_UDPRELAY_H
 +
@@ -1715,6 +1878,10 @@
 +
 +typedef struct {
 +  char why[200];
++  /* What this network does with a plain UDP datagram, without the proxy (the
++   * check's own direct probe): 1 it gets out, 0 it did not, -1 not known (the
++   * proxy carried UDP, or no socket could be opened). */
++  int direct;
 +} udprelay_probe_result;
 +
 +int udprelay_probe(const char *host, uint16_t port,
@@ -1766,7 +1933,54 @@
    CHECK(rawscope_stats_json(line, 10) == 0 && line[0] == 0);  /* too small: nothing */
 --- a/core/test/test_udpdpi.c
 +++ b/core/test/test_udpdpi.c
-@@ -133,7 +133,9 @@
+@@ -18,6 +18,46 @@
+ }
+
+ /* ── QUIC Initial ──────────────────────────────────────────────────────── */
++static void test_quic_vs_raknet(void) {
++  /* A v1 Initial with a real version and a short header are QUIC; the game
++   * path must leave both alone. */
++  uint8_t initial[1250] = { 0xc0, 0x00, 0x00, 0x00, 0x01 };
++  CHECK(udp_is_quic_payload(initial, sizeof(initial)) == 1);
++  uint8_t short_header[8] = { 0x44, 0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77 };
++  CHECK(udp_is_quic_payload(short_header, sizeof(short_header)) == 1);
++  /* v2 Retry: 0xC0 first byte, v2 version — web traffic, not a game ACK. */
++  uint8_t v2_retry[16] = { 0xc0, 0x6b, 0x33, 0x43, 0xcf, 0x01, 0x02, 0x03 };
++  CHECK(udp_is_quic_payload(v2_retry, sizeof(v2_retry)) == 1);
++  /* An unknown-version Initial is padded past 1200 bytes, so still QUIC. */
++  uint8_t future[1250] = { 0xc7, 0xaa, 0xbb, 0xcc, 0xdd };
++  CHECK(udp_is_quic_payload(future, sizeof(future)) == 1);
++  /* Version Negotiation (version 0) is QUIC too, never a game ACK. */
++  uint8_t vn[16] = { 0xc0, 0, 0, 0, 0, 0, 0, 0, 0 };
++  CHECK(udp_is_quic_payload(vn, sizeof(vn)) == 1);
++
++  /* RakNet ACK 0xC0: count 1, range start 0x00000001... bytes 1-4 are
++   * 00 01 00 00, not a version. The old fixed-bit test sent this direct. */
++  uint8_t ack[19] = { 0xc0, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
++                      0x00, 0x00, 0x00, 0x00, 0x00, 0x01, 0x00, 0x02, 0x00, 0x03 };
++  CHECK(udp_is_quic_payload(ack, sizeof(ack)) == 0);
++  /* NAK (0xA0), a data datagram (0x84) and a connection request (0x05): game. */
++  uint8_t nak[19] = { 0xa0, 0x00, 0x01 };
++  CHECK(udp_is_quic_payload(nak, sizeof(nak)) == 0);
++  uint8_t data[8] = { 0x84, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00 };
++  CHECK(udp_is_quic_payload(data, sizeof(data)) == 0);
++  uint8_t request[8] = { 0x05, 0x01, 0x02, 0x03, 0x04 };
++  CHECK(udp_is_quic_payload(request, sizeof(request)) == 0);
++  /* Short or absent buffers are game (the loop has nothing to QUIC-test). */
++  CHECK(udp_is_quic_payload(NULL, 10) == 0);
++  CHECK(udp_is_quic_payload(data, 0) == 0);
++  /* A padded 100-record ACK is 3 + 12*100 = 1203 bytes, not a 1200-byte
++   * Initial: the record-count check keeps it on the game path. */
++  uint8_t big_ack[1203];
++  memset(big_ack, 0, sizeof(big_ack));
++  big_ack[0] = 0xc0; big_ack[1] = 0x00; big_ack[2] = 0x64;
++  CHECK(udp_is_quic_payload(big_ack, sizeof(big_ack)) == 0);
++}
++
+ static void test_quic(void) {
+   /* v1: long header (0xc0 = long+fixed+Initial), version 0x00000001 */
+   uint8_t v1[64] = { 0xc0, 0x00, 0x00, 0x00, 0x01, 0x08, 0, 0, 0, 0, 0, 0, 0, 0 };
+@@ -133,7 +173,9 @@
  static void test_ports(void) {
    CHECK(discord_voice_port(50000) == 1);
    CHECK(discord_voice_port(65535) == 1);
@@ -1777,10 +1991,10 @@
    CHECK(discord_voice_port(3478) == 1);
    CHECK(discord_voice_port(3479) == 0);
    CHECK(discord_voice_port(19302) == 1);
-@@ -375,6 +377,46 @@
+@@ -375,13 +417,55 @@
    CHECK(0x21 == 33 && 0x12 == 18 && 0xa4 == 164 && 0x42 == 66 && 0x46 == 70 && UDP_DISCOVERY_LEN == 74);
  }
- 
+
 +/* The reply builder: a datagram from the game server to the program's socket,
 + * carrying the proxy's answer (udprelay.h sends these). Valid checksums, the
 + * ordinary TTL, and the payload exactly as given. */
@@ -1822,9 +2036,10 @@
 +}
 +
  int main(void) {
++  test_quic_vs_raknet();
    test_quic();
    test_discord();
-@@ -382,6 +424,7 @@
+   test_stun();
    test_ports();
    test_flow();
    test_builder();
@@ -2341,10 +2556,12 @@
    if (o.quicBlock === false) args.push('--no-quic-block');
    if (o.udpFake === false) args.push('--no-udp-fake');
    if (Number(o.fakeRepeats) > 0) args.push('--fake-repeats', String(Math.floor(Number(o.fakeRepeats))));
-@@ -204,6 +214,36 @@
+@@ -202,6 +212,36 @@
+     if (/^[a-z0-9.-]{4,253}$/i.test(String(n))) args.push('--decoy-name', String(n));
+   }
    return args;
- }
- 
++}
++
 +/* Raptor: a school or company proxy already set on this network is the only
 + * way out. Do not force its QUIC to TCP or send its DNS to our forwarder. */
 +function networkOptions(priorProxy, quicBlock, dohPort) {
@@ -2373,15 +2590,13 @@
 + * sites; Advanced mode keeps them, this mode does not. */
 +function appUdpOptions(udpFake) {
 +  return { quicBlock: false, udpFake: udpFake !== false };
-+}
-+
+ }
+
  /* One argument as Windows reads it back (CommandLineToArgvW, the C runtime):
-  * left alone when it has no space, tab or quote; otherwise quoted, with the
-  * backslashes before a quote doubled and the quote escaped, and backslashes
-@@ -247,6 +287,68 @@
+@@ -247,6 +287,81 @@
    return ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-EncodedCommand', encoded];
  }
- 
+
 +/* The check's own last line (core/src/udprelay.h, --udp-check): what it found,
 + * and a few words for the window. Anything else it printed is ignored; a
 + * check that said nothing is a failed one, not "no UDP". Pure, so it can be
@@ -2395,20 +2610,33 @@
 +      if (!m || m.type !== 'udp_check') continue;
 +      const state = Number(m.state);
 +      if (![1, 2, 3, 4].includes(state)) continue;
-+      return { state, why: String(m.why || '') };
++      const direct = Number(m.direct);
++      return { state, why: String(m.why || ''), direct: direct === 1 ? 1 : direct === 0 ? 0 : -1 };
 +    } catch {}
 +  }
-+  return { state: 0, why: 'the check did not answer' };
++  return { state: 0, why: 'the check did not answer', direct: -1 };
 +}
 +
 +/* The one-off check's states (core/src/udprelay.h: 1 OK, 2 no reply, 3 not a
 + * SOCKS5 proxy or it refused UDP, 4 not reachable) as the window says them.
 + * Pure, so the mapping can be tested without starting anything. */
 +const PROBE_KINDS = { 1: 'ok', 2: 'partial', 3: 'no', 4: 'retry' };
-+function probeCheckResult(state, why) {
++/* What a network that will not carry game UDP through its proxy still does
++ * with a plain datagram (core/src/udprelay.c, the check's own direct probe):
++ * 1 it gets out, 0 it did not, -1 not known. Only the two known cases add a
++ * sentence, so a probe that could not run never claims the network blocks
++ * anything. The window shows this in the reason it already renders, so no
++ * locale has to grow a key for a situation most networks never see. */
++function directUdpNote(direct) {
++  if (Number(direct) === 1) return '; a plain DNS query to a public resolver got an answer, so this network does carry some UDP';
++  if (Number(direct) === 0) return '; a plain DNS query to a public resolver also got no answer, which points at this network blocking UDP';
++  return '';
++}
++function probeCheckResult(state, why, direct) {
 +  const kind = PROBE_KINDS[Number(state)];
-+  if (!kind) return { ok: false, code: 'failed', why: String(why || ''), live: false };
-+  return { ok: true, kind, why: String(why || ''), live: false };
++  const known = Number(direct) === 1 ? 1 : Number(direct) === 0 ? 0 : -1;
++  if (!kind) return { ok: false, code: 'failed', why: String(why || '') + directUdpNote(known), live: false, direct: known };
++  return { ok: true, kind, why: String(why || '') + directUdpNote(known), live: false, direct: known };
 +}
 +
 +/* The running relay's own states are a different set (core/src/udprelay.h:
@@ -2447,7 +2675,7 @@
  /* A program that could not be started at all (ENOENT...) or ran out of
   * time says so in stderr: "PowerShell exited with -1" alone told nobody why. */
  function run(cmd, args, timeout) {
-@@ -265,6 +367,7 @@
+@@ -265,6 +380,7 @@
      this.log = log || (() => {});
      this.platform = process.platform;
      this.active = false;
@@ -2455,7 +2683,7 @@
      this.dir = null;
      this.statusFile = null;
      this.child = null;      // pkexec / direct child on Linux; none on Windows
-@@ -273,6 +376,14 @@
+@@ -273,6 +389,14 @@
      this.alive = alive;     // the tests bring their own
      this.aliveCheckMs = ALIVE_CHECK_MS;
      this.monitor = null;
@@ -2470,7 +2698,7 @@
      // An installed Shroudly: Advanced mode's files are always part of it
      // where it has Advanced mode (release.yml builds them for Windows x64
      // and Linux), so one gone was taken, most likely by an antivirus.
-@@ -337,6 +448,8 @@
+@@ -337,6 +461,8 @@
      try { text = fs.readFileSync(this.statusFile, 'utf8'); } catch { return { ready: null, stopped: false, errors: [] }; }
      let ready = null;
      let stopped = false;
@@ -2479,7 +2707,7 @@
      const errors = [];
      // The last error that carries Windows' own code (core/src/raw_windows.c):
      // what SecurityBlock.classifyWinDivert reads.
-@@ -347,6 +460,8 @@
+@@ -347,6 +473,8 @@
        try {
          const m = JSON.parse(line);
          if (m.type === 'raw_ready') ready = m;
@@ -2488,7 +2716,7 @@
          else if (m.type === 'stopped') stopped = true;
          else if (m.type === 'error') {
            if (m.msg) errors.push(m.msg);
-@@ -354,7 +469,38 @@
+@@ -354,7 +482,38 @@
          }
        } catch { errors.push(line); }
      }
@@ -2526,12 +2754,12 @@
 +    if (parsed.state) return parsed;
 +    return { state: 0, why: r.stderr.trim() || parsed.why };
    }
- 
+
    /* The engine ended before it was ready: why, as an AdvError. A WinDivert
-@@ -499,6 +645,14 @@
+@@ -499,6 +658,14 @@
      return this._starting;
    }
- 
+
 +  /* Raptor: Games and apps mode — the packet engine for UDP only. Same binary
 +   * and elevation as Advanced mode, but the engine installs no TCP rules. */
 +  startUdpOnly(fakeTtl, opts) {
@@ -2543,16 +2771,16 @@
    async _start(fakeTtl, opts) {
      if (this.active) return { success: true, alreadyActive: true };
      const code = this.reasonCode();
-@@ -515,7 +669,7 @@
+@@ -515,7 +682,7 @@
      this.statusFile = path.join(this.dir, 'status.log');
      const args = buildArgs({
        ttl, statusFile: this.statusFile, parentPid: process.pid, platform: this.platform,
 -      queueNum: QUEUE_NUM, quicBlock: o.quicBlock, udpFake: o.udpFake, fakeRepeats: o.fakeRepeats, dnsGate: o.dnsGate, decoyNames: o.decoyNames, opts: o,
 +      queueNum: QUEUE_NUM, quicBlock: o.quicBlock, udpFake: o.udpFake, fakeRepeats: o.fakeRepeats, dnsGate: o.dnsGate, decoyNames: o.decoyNames, udpOnly: o.udpOnly, upstreamFile: o.upstreamFile, opts: o,
      });
- 
+
      this.log('info', 'Advanced mode: asking for administrator permission');
-@@ -524,7 +678,12 @@
+@@ -524,7 +691,12 @@
        else await this._launchLinux(advBinaryPath(), args);
        const ready = await this._waitReady();
        this.active = true;
@@ -2566,7 +2794,7 @@
        // The engine takes only the first datagrams of a call where the
        // system's packet filter can look inside them (udpdpi.h); where it
        // cannot, every datagram on the voice ports passes through the engine.
-@@ -532,11 +691,26 @@
+@@ -532,11 +704,26 @@
          this.log('info', 'Advanced mode: the packet filter here cannot look inside UDP datagrams, so calls on the voice ports pass through the engine');
        }
        if (o.dropRst && o.autottl) this.log('info', 'Advanced mode also drops injected resets and measures the decoy TTL');
@@ -2580,7 +2808,7 @@
 +        const needApps = this.mode === 'udp-only' ? '' : ' Roblox itself needs Games and apps mode on a network like this one — its web traffic cannot go through a proxy in Advanced mode.';
 +        if (this.udpProxy === 1) this.log('success', "Game UDP is going through your proxy (its SOCKS5 UDP relay)");
 +        else if (this.udpProxy === 3) this.log('warning', `Your proxy is not carrying game UDP right now (${ready.udp_why || 'it closed the association'}); it is asked again every few seconds, and game traffic goes straight out until it answers.${needApps}`);
-+        else this.log('warning', `Your proxy does not carry game UDP (${ready.udp_why || 'only a SOCKS5 proxy with UDP can'}), so game traffic goes straight out. If it has a SOCKS5 address of its own, put that in Settings → Your own server (socks5://host:port) and turn protection off and on again.${needApps}`);
++        else this.log('warning', `Your proxy does not carry game UDP (${ready.udp_why || 'only a SOCKS5 proxy with UDP can'}), so game traffic goes straight out. If it has a SOCKS5 address of its own, put that in Settings → Your own server (socks5://host:port) and turn protection off and on again. Settings → Check game UDP also says whether this network lets plain UDP out at all, which is the other half of whether a game can join here.${needApps}`);
 +      } else {
 +        this.udpProxy = 0;
 +      }
@@ -2593,7 +2821,7 @@
        await this._requestStop();
        this._removeDir();
        throw e;
-@@ -554,6 +728,22 @@
+@@ -554,6 +741,22 @@
        const look = !!this.pid && Date.now() - looked >= this.aliveCheckMs;
        if (look) looked = Date.now();
        const gone = look && !s.stopped && this.childExit === null && !this.alive(this.pid);
@@ -2616,7 +2844,7 @@
        if (s.stopped || this.childExit !== null || gone) {
          this.active = false;
          clearInterval(this.monitor);
-@@ -595,9 +785,12 @@
+@@ -595,9 +798,12 @@
    async stop() {
      clearInterval(this.monitor);
      await this._requestStop();
@@ -2629,9 +2857,9 @@
 +    this.log('success', wasUdpOnly ? 'Games and apps UDP engine stopped' : 'Advanced mode stopped');
      return { success: true };
    }
- 
-@@ -610,6 +803,9 @@
- 
+
+@@ -610,6 +816,9 @@
+
  module.exports = AdvancedMode;
  module.exports.buildArgs = buildArgs;
 +module.exports.appUdpOptions = appUdpOptions;
@@ -2640,12 +2868,13 @@
  module.exports.winQuoteArg = winQuoteArg;
  /* The TCP options' own name for the same argv (fakeTtl, opts). */
  module.exports.buildAdvancedArgs = ({ fakeTtl, opts, ...rest }) => buildArgs({ ...rest, ttl: fakeTtl, opts });
-@@ -617,3 +813,7 @@
+@@ -617,3 +826,8 @@
  module.exports.AdvError = AdvError;
  module.exports.launcherArgs = launcherArgs;
  module.exports.workBase = workBase;
 +module.exports.parseUdpCheck = parseUdpCheck;
 +module.exports.probeCheckResult = probeCheckResult;
++module.exports.directUdpNote = directUdpNote;
 +module.exports.relayCheckResult = relayCheckResult;
 +module.exports.liveGameUdp = liveGameUdp;
 --- a/electron/engine-manager.js
@@ -3009,7 +3238,7 @@
 -  notify('Shroudly', s.notifyLogsCopyFailed);
 +  notify('Raptor Shroudly', s.notifyLogsCopyFailed);
  }
- 
+
  /* From the tray: saved, the file shown in the file manager and named in a
   * notification. */
  function traySaveLogs(s) {
@@ -3019,7 +3248,7 @@
 +  if (r.ok) notify('Raptor Shroudly', String(s.notifyLogsSaved || '').replace('{file}', r.name).replace('{folder}', r.folder));
 +  else notify('Raptor Shroudly', s.notifyLogsSaveFailed);
  }
- 
+
  /* ── tray + status ───────────────────────────────────────────────────────── */
 @@ -532,7 +537,7 @@
      { label: s.trayQuit, click: () => { app.isQuitting = true; shutdownAndQuit(); } },
@@ -3038,7 +3267,7 @@
 +    notify('Raptor Shroudly', trayWanted() ? (process.platform === 'darwin' ? tr().trayMinimizedMac : tr().trayMinimized) : tr().trayHiddenRunning);
    }
  }
- 
+
 @@ -796,7 +801,7 @@
        spellcheck: false,
      },
@@ -3153,7 +3382,7 @@
    startedUp = true;
 @@ -1701,12 +1730,97 @@
  ipcMain.handle('dpi:stop', async () => safeStop({ user: true }));
- 
+
  /* Advanced (packet-layer) mode — for filters that follow whole connections. */
 +/* Raptor: game-UDP results are mapped in advanced-mode.js (probeCheckResult and
 + * relayCheckResult): the one-off check and the running relay have different
@@ -3239,7 +3468,7 @@
 +  try {
 +    const r = await advanced.probeGameUdp(file);
 +    if (!r || !r.state) return { ok: false, code: 'failed', why: (r && r.why) || '' };
-+    return AdvancedMode.probeCheckResult(r.state, r.why);
++    return AdvancedMode.probeCheckResult(r.state, r.why, r.direct);
 +  } catch (e) {
 +    return { ok: false, code: 'failed', why: e.message };
 +  } finally {
@@ -3281,7 +3510,7 @@
 @@ -2362,14 +2489,72 @@
    return run;
  }
- 
+
 +/* Raptor: Games and apps mode also runs the packet engine for UDP only, so
 + * strict-UDP games (Roblox and the like) get decoys even though the proxy
 + * only handles HTTPS. The full Advanced engine already covers UDP, so this
@@ -3444,7 +3673,7 @@
    if (!STUDIO_LINES.includes(id)) autoLatest = n;
    toWindow('auto:notice', n);
 @@ -2850,17 +3076,36 @@
- 
+
  /* Advanced mode, started from the window or by the autopilot. */
  async function startAdvanced() {
 +  // Raptor: Games and apps mode's UDP engine is stopped below so the full
@@ -5728,20 +5957,21 @@
  const fs = require('fs');
  const os = require('os');
 -const { ROOT, suite } = require('./helpers');
+-
+-const { buildArgs, buildAdvancedArgs, winQuoteArg, launcherArgs } = require(path.join(ROOT, 'electron', 'advanced-mode.js'));
 +const net = require('net');
 +const dgram = require('dgram');
 +const { spawn } = require('child_process');
 +const { ROOT, enginePath, suite } = require('./helpers');
- 
--const { buildArgs, buildAdvancedArgs, winQuoteArg, launcherArgs } = require(path.join(ROOT, 'electron', 'advanced-mode.js'));
++
 +const { buildArgs, buildAdvancedArgs, winQuoteArg, launcherArgs, appUdpOptions, networkOptions, handoffFromAppUdp, parseUdpCheck, probeCheckResult, relayCheckResult, liveGameUdp } = require(path.join(ROOT, 'electron', 'advanced-mode.js'));
  const t = suite('advanced');
- 
+
  /* The new packet-layer flags must reach the privileged engine as argv, with the
 @@ -77,6 +80,23 @@
  const lin = buildArgs({ ...ubase, platform: 'linux' });
  t.ok(lin.includes('--queue'), 'linux: --queue present');
- 
+
 +// Games and apps mode: UDP only, and no network-wide browser/DNS changes.
 +const udpOnly = buildArgs({ ...ubase, platform: 'linux', udpOnly: true, quicBlock: false });
 +t.ok(udpOnly.includes('--udp-only'), 'udpOnly -> --udp-only');
@@ -5762,10 +5992,11 @@
  // turning QUIC off adds only its flag
  const noQuic = buildArgs({ ...ubase, platform: 'linux', quicBlock: false });
  t.ok(noQuic.includes('--no-quic-block'), 'quicBlock:false -> --no-quic-block');
-@@ -98,6 +118,49 @@
+@@ -97,6 +117,63 @@
+ const gate = buildArgs({ ...ubase, platform: 'win32', dnsGate: 53123 });
  t.ok(gate[gate.indexOf('--dns-gate') + 1] === '53123', 'the forwarder port -> --dns-gate <port>');
  t.ok(['0', 'x', '70000', -1].every((p) => !buildArgs({ ...ubase, platform: 'linux', dnsGate: p }).includes('--dns-gate')), 'no port, or not a port: no DNS gate');
- 
++
 +// Raptor: the one-off check the window offers (core/src/udprelay.h). Its last
 +// line is read as it is written; noise around it is ignored, and a check that
 +// said nothing is a failed check, never "no UDP".
@@ -5784,6 +6015,20 @@
 +t.ok(probeCheckResult(1, '').kind === 'ok' && probeCheckResult(2, '').kind === 'partial'
 +  && probeCheckResult(3, '').kind === 'no' && probeCheckResult(4, '').kind === 'retry'
 +  && probeCheckResult(9, '').ok === false, 'the one-off check: 1 ok, 2 no reply, 3 refused, 4 unreachable');
++// Raptor: when the proxy cannot carry game UDP, the check also says what the
++// network itself does with a plain datagram (a school that blocks UDP leaves
++// a game no path at all). A probe that could not run adds nothing.
++const refusedBlocked = probeCheckResult(3, 'an HTTP proxy carries only TCP', 0);
++t.ok(refusedBlocked.kind === 'no' && /also got no answer/.test(refusedBlocked.why),
++  'proxy cannot carry UDP and the network blocks it too: both said');
++const refusedOpen = probeCheckResult(3, 'an HTTP proxy carries only TCP', 1);
++t.ok(/does carry some UDP/.test(refusedOpen.why) && !/also got no answer/.test(refusedOpen.why),
++  'the same refusal on a network that still lets plain UDP out: said, without claiming a game joins');
++t.ok(probeCheckResult(3, 'an HTTP proxy carries only TCP', -1).why === 'an HTTP proxy carries only TCP',
++  'no direct verdict: the reason is not padded with a guess');
++t.ok(parseUdpCheck('{"type":"udp_check","state":3,"why":"x","direct":0}').direct === 0
++  && parseUdpCheck('{"type":"udp_check","state":1,"why":""}').direct === -1
++  && parseUdpCheck('').direct === -1, 'the direct verdict is read with the check, and unknown when absent');
 +const relayOnly = relayCheckResult(1, '', 0, 0);
 +t.ok(relayOnly.kind === 'relay_idle' && relayOnly.ok === true, 'the relay accepted, no datagram through it yet: not a Yes, and said as "idle"');
 +t.ok(relayCheckResult(1, '', 5, 0).kind === 'relay_noreply', 'datagrams went through and none came back: not a Yes, and said as "no reply"');
@@ -5808,14 +6053,15 @@
 +t.ok(argval(up, '--upstream-file') === '/home/u/.local/share/shroudly/own-server.txt', 'the proxy file -> --upstream-file <path>');
 +t.ok(buildAdvancedArgs({ ...base, platform: 'linux', upstreamFile: '/tmp/up.txt' }).includes('--upstream-file'), 'the same file through the other name of the same argv');
 +t.ok(buildArgs({ ...ubase, platform: 'win32', udpOnly: true, upstreamFile: 'C:\\up.txt' }).includes('--upstream-file'), 'Games and apps mode gets it too (Windows argv is quoted by the launcher)');
-+
+
  // fake-repeats passed through when set, floored, ignored when not positive
  const rep = buildArgs({ ...ubase, platform: 'win32', fakeRepeats: 8 });
- t.ok(rep.join(' ').includes('--fake-repeats 8'), 'fakeRepeats:8 -> --fake-repeats 8');
-@@ -254,6 +317,66 @@
+@@ -252,6 +329,66 @@
+     const { e } = await failOf(am);
+     t.ok(e && e.code === 'security_blocked' && e.info.kind === 'missing' && e.info.certain === true && e.info.file === 'WinDivert64.sys',
        'ended, and a file of it gone too: certain, naming the file');
-   }
-   {
++  }
++  {
 +    // The proxy's UDP relay state the engine writes (core/src/udprelay.h): kept
 +    // so the monitor can say the moment game traffic stops going through it.
 +    const am = fresh('udp');
@@ -5874,12 +6120,10 @@
 +    const updater = fs.readFileSync(path.join(ROOT, 'electron', 'advanced-mode.js'), 'utf8');
 +    t.ok(/this\.networkProxy = o\.viaNetwork/.test(updater) && /this\.networkProxy = null/.test(updater),
 +      'the mode remembers the network proxy only while it runs');
-+  }
-+  {
+   }
+   {
      const am = fresh('ready-then-gone');
-     am.pid = 424242;
-     am.alive = () => false;
-@@ -425,5 +548,103 @@
+@@ -425,5 +562,103 @@
      'and /tmp where it is mounted noexec, not set, missing, or off Linux');
      fs.rmSync(run, { recursive: true, force: true });
    }

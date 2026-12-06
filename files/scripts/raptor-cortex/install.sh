@@ -274,11 +274,33 @@ case "$ACTION" in
                 loaded=1
             fi
         done
-        # Report failure instead of claiming success when none of the drivers
-        # can bind. The boot-only acpi_enforce_resources=lax argument still
-        # requires a reboot on boards that need it.
-        [ "$loaded" -eq 1 ] || exit 3
-        exit 0
+        # Let udev create the hwmon nodes, then only report success when a
+        # fan input actually appeared. A module can load and still bind no
+        # sensor; the old code called that success and left the user with an
+        # empty Cooling group. The boot-only acpi_enforce_resources=lax
+        # argument still requires a reboot on boards that need it.
+        sleep 1
+        # A GPU hwmon fan is not the motherboard sensor this action is for.
+        board_fan=0
+        for hw in /sys/class/hwmon/hwmon*; do
+            [ -d "$hw" ] || continue
+            hw_name=$(cat "$hw/name" 2>/dev/null || true)
+            case "$hw_name" in
+                amdgpu|radeon|nvidia|nouveau|i915|xe) continue ;;
+            esac
+            if compgen -G "$hw/fan*_input" >/dev/null; then
+                board_fan=1
+                break
+            fi
+        done
+        if [ "$board_fan" -eq 1 ]; then
+            exit 0
+        fi
+        if [ "$loaded" -eq 1 ]; then
+            echo "Sensor driver(s) loaded but no fan input appeared; a reboot may be required." >&2
+            exit 4
+        fi
+        exit 3
         ;;
     # ── RAM optimization flags ─────────────────────────────────────────────
     0|1|2|3|4|5|6|7|8)
@@ -1672,6 +1694,7 @@ def get_fan_info_detailed(hwmon_root="/sys/class/hwmon",
         "hwmon_fans": 0,
         "hwmon_pwm": 0,
         "fan_inputs_seen": 0,
+        "fan_inputs_zero": 0,
         "fan_inputs_unreadable": 0,
         "thermal_devices": 0,
         "thermal_fans": 0,
@@ -1684,6 +1707,16 @@ def get_fan_info_detailed(hwmon_root="/sys/class/hwmon",
             for name in ("nct6775", "nct6683", "it87", "asus_ec_sensors",
                          "dell_smm_hwmon")),
     }
+    def _is_zero(value):
+        """True for a tachometer, PWM or percent reading that is exactly zero.
+
+        A zero tachometer row proves only that the sensor reported zero. It
+        must not be treated as a live reading, because that would skip the
+        lm-sensors and NVIDIA fallbacks that can still find a real value.
+        """
+        return bool(re.match(r"^\s*0(?:\.0+)?\s*(?:RPM|%)", str(value),
+                             re.IGNORECASE))
+
     try:
         hwmons = sorted(os.listdir(hwmon_root))
     except OSError:
@@ -1733,6 +1766,8 @@ def get_fan_info_detailed(hwmon_root="/sys/class/hwmon",
             readings.append({"name": name, "value": value, "kind": "rpm",
                              "source": f"hwmon · {chip}"})
             diag["hwmon_fans"] += 1
+            if rpm == 0:
+                diag["fan_inputs_zero"] += 1
             rpm_indices.add(idx)
 
         # Some GPU and embedded-controller drivers expose PWM duty but no
@@ -1764,7 +1799,7 @@ def get_fan_info_detailed(hwmon_root="/sys/class/hwmon",
 
     # A live NVIDIA fan reading from hwmon is trusted; a stopped one is
     # not — ask the driver directly before giving up on the GPU fan.
-    nvidia_live = any("nvidia" in n.lower() and t != "Stopped / idle"
+    nvidia_live = any("nvidia" in n.lower() and not _is_zero(t)
                       for n, t in fans)
     if not nvidia_live and diag["nvidia_smi_found"]:
         try:
@@ -1789,11 +1824,10 @@ def get_fan_info_detailed(hwmon_root="/sys/class/hwmon",
                     # The driver disagrees with hwmon's stopped reading;
                     # keep the live value and drop the stale one.
                     fans = [(n, t) for n, t in fans
-                            if not ("nvidia" in n.lower()
-                                   and t == "Stopped / idle")]
+                            if not ("nvidia" in n.lower() and _is_zero(t))]
                     readings = [row for row in readings
                                 if not ("nvidia" in row["name"].lower()
-                                        and row["value"] == "Stopped / idle")]
+                                        and _is_zero(row["value"]))]
         except (OSError, subprocess.TimeoutExpired, ValueError):
             pass
 
@@ -1817,7 +1851,9 @@ def get_fan_info_detailed(hwmon_root="/sys/class/hwmon",
     # If hwmon only exposed PWM duty or an NVIDIA percentage, still ask
     # lm-sensors for a real tachometer instead of treating the first answer
     # as the complete fan list.
-    if not fans or not any(row.get("kind") == "rpm" for row in readings):
+    if not fans or not any(
+            row.get("kind") == "rpm" and not _is_zero(row.get("value"))
+            for row in readings):
         sensors_fans, sensors_found = _get_sensors_fan_info()
         diag["sensors_found"] = sensors_found
         # lm-sensors reads the same chips hwmon does. Do not add a second row
@@ -1832,6 +1868,8 @@ def get_fan_info_detailed(hwmon_root="/sys/class/hwmon",
 
     diag["readings"] = readings
     diag["fan_count"] = len(fans)
+    diag["live_fan_count"] = sum(
+        1 for row in readings if not _is_zero(row.get("value")))
     # Recount after the NVIDIA fallback may have removed a stale hwmon row.
     diag["hwmon_fans"] = sum(
         1 for row in readings
@@ -1873,8 +1911,12 @@ def describe_fan_absence(diag):
     checked = [f"{diag.get('hwmon_chips', 0)} hwmon chip(s)"]
     checked.append(f"{diag.get('thermal_devices', 0)} thermal cooling device(s)")
     checked.append("the ThinkPad fan file" if diag.get("ibm_fan") else "the ThinkPad fan file (not present)")
+    zero = diag.get("fan_inputs_zero", 0)
     unreadable = diag.get("fan_inputs_unreadable", 0)
     missing = []
+    if zero:
+        missing.append(
+            f"{zero} fan input(s) report 0 RPM (stopped, unconnected or no tachometer)")
     if unreadable:
         missing.append(
             f"{unreadable} fan input(s) exist but their value could not be read "
@@ -2609,9 +2651,9 @@ class RaptorCortexWindow(Adw.ApplicationWindow):
         self.fan_refresh_row.add_suffix(fan_refresh_btn)
         self.fan_group.add(self.fan_refresh_row)
 
-        self.fan_load_row = Adw.ActionRow(title="Fan sensors are not visible")
+        self.fan_load_row = Adw.ActionRow(title="Motherboard fan sensors")
         self.fan_load_row.set_subtitle(
-            "Try loading the motherboard sensor drivers now; no fan setting is changed")
+            "No live motherboard fan input; load the sensor drivers to check again")
         fan_load_btn = Gtk.Button(label="Load sensors")
         fan_load_btn.add_css_class("flat")
         fan_load_btn.set_valign(Gtk.Align.CENTER)
@@ -3707,11 +3749,19 @@ class RaptorCortexWindow(Adw.ApplicationWindow):
         if self._destroyed:
             return
         if returncode == 0:
+            message = "Sensor drivers loaded; reading fans again."
             self.fan_load_row.set_subtitle(
                 "Sensor drivers loaded. Reading fans again; a second Refresh may be needed.")
         else:
+            message = "Fan sensors still did not appear; a reboot may be needed."
             self.fan_load_row.set_subtitle(
-                "No sensor driver could be loaded. Some boards only expose fans after a reboot with acpi_enforce_resources=lax.")
+                "Fan sensors still did not appear. Some boards only expose fans after a reboot with acpi_enforce_resources=lax.")
+        # The next sensor refresh rewrites the row subtitle, so show the result
+        # in a toast as well instead of letting it disappear immediately.
+        if getattr(self, "_toast_overlay", None) is not None:
+            toast = Adw.Toast.new(message)
+            toast.set_timeout(5)
+            self._toast_overlay.add_toast(toast)
         self._refresh_fans()
         return False
 
@@ -3732,6 +3782,22 @@ class RaptorCortexWindow(Adw.ApplicationWindow):
         readings = sorted(
             readings, key=lambda row: order.get(str(row.get("kind")), 4)
         )
+
+        def _is_zero(value):
+            return bool(re.match(r"^\s*0(?:\.0+)?\s*(?:RPM|%)", str(value),
+                                 re.IGNORECASE))
+
+        live = [row for row in readings if not _is_zero(row.get("value"))]
+
+        def _board_hwmon(row):
+            source = str(row.get("source", "")).lower()
+            return (source.startswith("hwmon")
+                    and not any(token in source for token in (
+                        "amdgpu", "radeon", "nvidia", "nouveau", "i915", "xe")))
+
+        hwmon_live = any(
+            _board_hwmon(row) and not _is_zero(row.get("value"))
+            for row in readings)
         if not hasattr(self, "fan_group"):
             return
         seen = set()
@@ -3761,7 +3827,7 @@ class RaptorCortexWindow(Adw.ApplicationWindow):
                 self._fan_actions.pop(key, None)
                 self._fan_rows.pop(key, None)
 
-        if fans:
+        if live:
             # Lead with the reading itself (for example "1420 RPM") instead
             # of a bare count, so the group answers the question at a glance.
             self.fan_summary_label.set_text(
@@ -3773,11 +3839,34 @@ class RaptorCortexWindow(Adw.ApplicationWindow):
                 "Sources: " + (", ".join(sources) if sources else "system sensors")
                 + f". Motherboard fan driver {driver}. "
                 + "Read-only; fan curves stay with firmware.")
+        elif readings:
+            # A sensor that exists and reports zero is a different state from
+            # a board with no sensor. Keep the honest zero reading, explain
+            # what it can mean, and keep the driver-load action available.
+            self.fan_summary_label.set_text(summarize_fan_glance(readings))
+            zero = diag.get("fan_inputs_zero", 0)
+            if zero:
+                detail = (
+                    f"{zero} fan input(s) report 0 RPM. The fan may be stopped, "
+                    "the tachometer may not be wired, or the driver has no live "
+                    "reading. Try Load sensors; fan curves stay with firmware.")
+            else:
+                detail = (
+                    "Fan sensors are present but report no live value. "
+                    "Try Load sensors; fan curves stay with firmware.")
+            self.fan_detail_label.set_text(detail)
         else:
             self.fan_summary_label.set_text("No readable fan sensor")
             self.fan_detail_label.set_text(describe_fan_absence(diag))
         if hasattr(self, "fan_load_row"):
-            self.fan_load_row.set_visible(not fans)
+            # This row is specifically for the motherboard Super I/O driver.
+            # Keep it available when a GPU fan is readable but the board's
+            # fans are not, and when the only board readings are 0 RPM.
+            self.fan_load_row.set_visible(not hwmon_live)
+            if not hwmon_live:
+                self.fan_load_row.set_subtitle(
+                    "No live motherboard fan input. Try loading the sensor "
+                    "drivers; no fan setting is changed.")
 
     def _refresh_glance_labels(self):
         """Compose the compact overview rows from the latest worker results."""

@@ -27,6 +27,18 @@ cat << 'EOF' > /usr/share/polkit-1/actions/io.github.cerberus9dev.raptorupdate.p
     <annotate key="org.freedesktop.policykit.exec.allow_gui">true</annotate>
   </action>
 
+  <action id="io.github.cerberus9dev.raptorupdate.check">
+    <description>Resolve the Raptor OS update transaction</description>
+    <message>Authentication required to check for system updates</message>
+    <defaults>
+      <allow_any>auth_admin</allow_any>
+      <allow_inactive>auth_admin</allow_inactive>
+      <allow_active>yes</allow_active>
+    </defaults>
+    <annotate key="org.freedesktop.policykit.exec.path">/usr/lib/raptor/check-helper</annotate>
+    <annotate key="org.freedesktop.policykit.exec.allow_gui">true</annotate>
+  </action>
+
   <action id="io.github.cerberus9dev.raptorupdate.flatpak">
     <description>Update Flatpak applications</description>
     <message>Authentication required to update Flatpak applications</message>
@@ -83,52 +95,62 @@ mkdir -p /usr/lib/raptor
 
 cat << 'EOF' > /usr/lib/raptor/update-helper
 #!/bin/bash
-# Raptor OS — rpm-ostree update helper with retry and stuck-download recovery.
+# Raptor OS — system update helper.
 # Called by the Update Manager GUI via pkexec/sudo.
 # All output goes to stdout for the GUI to stream.
+#
+# This is the plain terminal command. There is deliberately no network probe,
+# retry loop or wrapper timeout around it: rpm-ostree already resumes layer
+# downloads, and a wrapper that decides the connection is down can block an
+# update rpm-ostree itself would have completed.
+set -uo pipefail
 
-# Overridable so the retry path can be exercised in seconds instead of the
-# 7+ real-world minutes it represents; the defaults are the shipped values.
-# Note: these only take effect when the helper runs directly. sudo -n strips
-# the environment, so the GUI forwards RAPTOR_UPDATE_* explicitly on its
-# sudo command line (see run_privileged); the pkexec path cannot carry them.
-set -euo pipefail
-MAX_ATTEMPTS="${RAPTOR_UPDATE_MAX_ATTEMPTS:-8}"
-LAYER_TIMEOUT="${RAPTOR_UPDATE_LAYER_TIMEOUT:-900}"  # 15 min per attempt — generous for a ~1 GB layer on slow links
-BACKOFF="${RAPTOR_UPDATE_BACKOFF:-15}"              # seconds; grows linearly each attempt (15, 30, 45, … capped at 90)
-NET_WAIT="${RAPTOR_UPDATE_NET_WAIT:-15}"            # seconds to wait when offline
-
-# The retry knobs feed arithmetic and seq(1) below, so a stray non-numeric
-# value must fail loudly here instead of producing weird behaviour mid-update.
-for _raptor_var in MAX_ATTEMPTS LAYER_TIMEOUT BACKOFF NET_WAIT; do
-    _raptor_val="${!_raptor_var}"
-    case "$_raptor_val" in
-        ''|*[!0-9]*)
-            echo "Invalid ${_raptor_var}=${_raptor_val}: must be a positive integer." >&2
-            exit 1
-            ;;
-    esac
-done
-# Fail fast with a clear message if a tool the helper depends on is missing,
-# instead of burning all 8 attempts sleeping on a check that can never pass.
-for _raptor_cmd in curl rpm-ostree; do
-    command -v "$_raptor_cmd" >/dev/null 2>&1 || {
-        echo "Missing required command: ${_raptor_cmd}" >&2
-        exit 1
-    }
-done
-
-check_network() {
-    # Quick probe — Raptor OS images live on ghcr.io (Bazzite OCI registry).
-    curl -sf --connect-timeout 5 https://ghcr.io/ >/dev/null 2>&1
+command -v rpm-ostree >/dev/null 2>&1 || {
+    echo "rpm-ostree is not installed on this system." >&2
+    exit 1
 }
 
+# 0: a deployment is staged and waiting for a reboot; 1: nothing is staged;
+# 2: the state could not be read. rpm-ostree still answers "No upgrade
+# available." when an earlier run staged something, so callers must check.
+has_staged_deployment() {
+    command -v python3 >/dev/null 2>&1 || return 2
+    local status_json rc
+    status_json="$(timeout 20 rpm-ostree status --json 2>/dev/null)" || return 2
+    printf '%s' "$status_json" | python3 -c '
+import json
+import sys
+
+try:
+    deployments = json.load(sys.stdin).get("deployments", [])
+except Exception:
+    sys.exit(2)
+if any(item.get("staged") is True for item in deployments):
+    sys.exit(0)
+# Some rpm-ostree builds do not set `staged` on the new deployment. A
+# non-booted first deployment is still the next boot, unless it is a pinned
+# rollback. Do not report a successful update as failed on those builds.
+booted = next((item for item in deployments if item.get("booted") is True), None)
+first = deployments[0] if deployments else None
+if (deployments and booted is not None and booted is not first
+        and not (isinstance(first, dict) and first.get("pinned") is True)):
+    sys.exit(0)
+sys.exit(1)
+' 2>/dev/null
+    rc=$?
+    case "$rc" in
+        0) return 0 ;;
+        1) return 1 ;;
+        *) return 2 ;;
+    esac
+}
+
+# Keep the Wi-Fi radio awake for the large image transfer, then put each
+# interface back the way it was. A failed update must not leave a laptop in
+# a different power state.
 declare -A WIFI_POWER_STATE=()
 
 keep_wifi_awake() {
-    # Temporarily disable Wi-Fi power save for the large image transfer, but
-    # remember each interface's prior setting so updates never leave the
-    # laptop in a different battery state afterward.
     command -v iw >/dev/null 2>&1 || return 0
     local d state
     for d in $(iw dev 2>/dev/null | awk '$1=="Interface"{print $2}'); do
@@ -149,7 +171,6 @@ restore_wifi_power_save() {
         iw dev "$d" set power_save "${WIFI_POWER_STATE[$d]}" 2>/dev/null || true
     done
 }
-trap restore_wifi_power_save EXIT
 
 # Record exactly what the deployment that was just staged changed. The GUI
 # reads this after the reboot to show a one-time "What's new" popup, and the
@@ -291,60 +312,153 @@ raptor_write_whats_new() {
     return 0
 }
 
-busy=0
-# A third-party repo that now 404s aborts the whole rpm-ostree transaction
-# before the image is even fetched. Repair it once up front so the retry loop
-# is spent on real download problems, not on a dead vendor URL.
+# A third-party repo that 404s aborts the whole transaction before the image
+# is fetched. Repair it once up front; this is a fast no-op when every repo
+# loads, and the update below still runs even if the repair cannot help.
 if [ -x /usr/lib/raptor/repo-repair-helper ]; then
     /usr/lib/raptor/repo-repair-helper || true
 fi
-for attempt in $(seq 1 $MAX_ATTEMPTS); do
-    echo "── Attempt ${attempt}/${MAX_ATTEMPTS} ──"
 
-    if ! check_network; then
-        echo "Network unreachable — waiting ${NET_WAIT} s…"
-        sleep "${NET_WAIT}"
-        continue
+# Run exactly what the terminal runs. Keeping the output lets the helper
+# recognize rpm-ostree's own "nothing to do" answers, which it reports with a
+# success exit code.
+out="$(mktemp)"
+trap 'rm -f "$out"; restore_wifi_power_save' EXIT
+keep_wifi_awake
+rpm-ostree update 2>&1 | tee "$out"
+rc=${PIPESTATUS[0]}
+if [ "$rc" -ne 0 ]; then
+    exit "$rc"
+fi
+
+# A real update always stages a deployment. Do not trust exit 0 alone: a
+# no-op on a container image can print "No change." or nothing at all.
+no_change_text=0
+if grep -qiE "No upgrade available|No update[s]? available|No change|already up to date" "$out"; then
+    no_change_text=1
+fi
+empty_output=0
+if ! grep -q '[^[:space:]]' "$out"; then
+    empty_output=1
+fi
+has_staged_deployment
+staged=$?
+if [ "$staged" -eq 0 ]; then
+    raptor_write_whats_new || true
+    echo "✓ System update applied — reboot to finish."
+    exit 0
+fi
+if [ "$staged" -eq 1 ]; then
+    if [ "$no_change_text" -eq 1 ] || [ "$empty_output" -eq 1 ]; then
+        echo "No system update is available — nothing to install."
+        exit 77
     fi
+    echo "rpm-ostree exited successfully but staged no deployment; check the output above." >&2
+    exit 1
+fi
+# The staged state could not be read. An explicit no-op answer is still
+# trustworthy; otherwise assume a deployment was staged rather than hide it.
+if [ "$no_change_text" -eq 1 ]; then
+    echo "No system update is available — nothing to install."
+    exit 77
+fi
+raptor_write_whats_new || true
+echo "✓ System update applied — reboot to finish."
+exit 0
+EOF
+chmod +x /usr/lib/raptor/update-helper
 
-    keep_wifi_awake
+cat << 'EOF' > /usr/lib/raptor/check-helper
+#!/bin/bash
+# Raptor OS — authoritative update check for container-native images.
+#
+# `rpm-ostree upgrade --check` (and --preview) can answer "no upgrade" on
+# an OCI/bootc image while a real upgrade resolves a newer published image.
+# That is an upstream limitation, not a local repo problem. This helper runs
+# the same transaction the terminal runs, but with --download-only so it can
+# never create a deployment, change the boot default, or reboot. The layers
+# it downloads are reused by the update helper when the user installs.
+#
+# `upgrade` spells the no-update exit flag `--upgrade-unchanged-exit-77`;
+# `--unchanged-exit-77` is the `deploy` spelling. Passing the wrong one makes
+# rpm-ostree reject the entire check, which is worse than the false negative
+# this helper exists to avoid. Detect the flags this build actually supports.
+set -uo pipefail
+
+command -v rpm-ostree >/dev/null 2>&1 || {
+    echo "rpm-ostree is not installed on this system." >&2
+    exit 1
+}
+
+UPGRADE_MODE="download-only"
+UPGRADE_FLAGS=(upgrade --download-only)
+upgrade_help="$(rpm-ostree upgrade --help 2>&1 || true)"
+if grep -q -- '--download-only' <<<"$upgrade_help" \
+    && grep -qE -- '--(upgrade-)?unchanged-exit-77' <<<"$upgrade_help"; then
+    if grep -q -- '--upgrade-unchanged-exit-77' <<<"$upgrade_help"; then
+        UPGRADE_FLAGS+=(--upgrade-unchanged-exit-77)
+    else
+        # Some older builds accepted the deploy spelling on upgrade too.
+        UPGRADE_FLAGS+=(--unchanged-exit-77)
+    fi
+elif grep -q -- '--preview' <<<"$upgrade_help"; then
+    # Very old rpm-ostree predates the tristate upgrade flag. --preview still
+    # resolves metadata without creating a deployment, but it is trustworthy
+    # only when it prints a real package difference.
+    UPGRADE_MODE="preview"
+    UPGRADE_FLAGS=(upgrade --preview)
+else
+    echo "This rpm-ostree build exposes neither --download-only with a no-update exit code nor --preview; refusing to guess whether an update exists." >&2
+    exit 1
+fi
+
+MAX_ATTEMPTS="${RAPTOR_CHECK_MAX_ATTEMPTS:-2}"
+ATTEMPT_TIMEOUT="${RAPTOR_CHECK_ATTEMPT_TIMEOUT:-900}"
+RETRY_SLEEP="${RAPTOR_CHECK_RETRY_SLEEP:-5}"
+
+for attempt in $(seq 1 "$MAX_ATTEMPTS"); do
     out="$(mktemp)"
-    timeout "${LAYER_TIMEOUT}" rpm-ostree upgrade 2>&1 | tee "$out"
+    trap 'rm -f "$out"' EXIT
+    timeout "$ATTEMPT_TIMEOUT" rpm-ostree "${UPGRADE_FLAGS[@]}" 2>&1 | tee "$out"
     rc=${PIPESTATUS[0]}
-    # rpm-ostree owns its transaction lock. Never delete lock files or cancel a
-    # transaction that may belong to PackageKit, Discover, the automatic checker,
-    # or another legitimate updater. Wait and retry; if it stays busy, fail with
-    # an explicit message rather than interrupting another process.
-    if [ "$rc" -ne 0 ] && grep -qiE 'transaction.*in progress' "$out"; then
-        rm -f "$out"
-        busy=$((busy + 1))
-        echo "Another rpm-ostree operation is active (waited $((busy * 30)) s). Leaving it untouched; retrying..."
-        sleep 30
-        continue
+
+    if [ "$rc" -eq 77 ]; then
+        echo "No upgrade available."
+        exit 0
     fi
-    busy=0
-    rm -f "$out"
     if [ "$rc" -eq 0 ]; then
-        raptor_write_whats_new || true
-        echo "✓ System update applied — reboot to finish."
+        if grep -qiE "No upgrade available|No update[s]? available|No change|already up to date" "$out"; then
+            echo "No upgrade available."
+            exit 0
+        fi
+        if [ "$UPGRADE_MODE" = "preview" ] \
+            && ! grep -qiE "Upgrading|Upgraded|Added|Removed|Downgraded|Diff:" "$out"; then
+            echo "The rpm-ostree preview showed no package difference, so this build cannot confirm whether an update is available." >&2
+            exit 1
+        fi
+        echo "AvailableUpdate:"
+        echo "A system update is available — rpm-ostree resolved a newer image. No deployment was created."
         exit 0
     fi
 
     if [ "$rc" -eq 124 ]; then
-        echo "Timed out after ${LAYER_TIMEOUT} s -- retrying..."
+        echo "Update resolution timed out after ${ATTEMPT_TIMEOUT} seconds." >&2
     else
-        echo "Failed (exit ${rc}) -- retrying (layers already downloaded are kept)..."
+        echo "Update resolution failed (exit ${rc})." >&2
     fi
+    tail -n 12 "$out" >&2 || true
 
-    wait_s=$((attempt * BACKOFF))
-    [ "$wait_s" -gt 90 ] && wait_s=90   # 15, 30, 45, 60, 75, 90, 90, ...
-    sleep "$wait_s"
+    if [ "$attempt" -lt "$MAX_ATTEMPTS" ]; then
+        rm -f "$out"
+        echo "Retrying update resolution in ${RETRY_SLEEP} seconds…" >&2
+        sleep "$RETRY_SLEEP"
+    fi
 done
 
-echo "Update failed after ${MAX_ATTEMPTS} attempts. Check your connection."
+echo "Could not resolve the system update transaction. No deployment was changed." >&2
 exit 1
 EOF
-chmod +x /usr/lib/raptor/update-helper
+chmod +x /usr/lib/raptor/check-helper
 
 cat << 'EOF' > /usr/lib/raptor/flatpak-update-helper
 #!/bin/bash
@@ -513,6 +627,7 @@ chmod +x /usr/lib/raptor/repo-repair-helper
 mkdir -p /etc/sudoers.d
 cat << 'EOF' > /etc/sudoers.d/raptor-update
 %wheel ALL=(root) NOPASSWD: /usr/lib/raptor/update-helper
+%wheel ALL=(root) NOPASSWD: /usr/lib/raptor/check-helper
 %wheel ALL=(root) NOPASSWD: /usr/lib/raptor/flatpak-update-helper
 %wheel ALL=(root) NOPASSWD: /usr/lib/raptor/reboot-helper
 %wheel ALL=(root) NOPASSWD: /usr/lib/raptor/rollback-helper
@@ -609,25 +724,30 @@ import shutil
 import time
 
 UPDATE_HELPER         = "/usr/lib/raptor/update-helper"
+CHECK_HELPER          = "/usr/lib/raptor/check-helper"
 FLATPAK_UPDATE_HELPER = "/usr/lib/raptor/flatpak-update-helper"
 REBOOT_HELPER         = "/usr/lib/raptor/reboot-helper"
 ROLLBACK_HELPER       = "/usr/lib/raptor/rollback-helper"
 REPO_REPAIR_HELPER    = "/usr/lib/raptor/repo-repair-helper"
 UPDATE_ACTION         = "io.github.cerberus9dev.raptorupdate.update"
+CHECK_ACTION          = "io.github.cerberus9dev.raptorupdate.check"
 FLATPAK_ACTION        = "io.github.cerberus9dev.raptorupdate.flatpak"
 REBOOT_ACTION         = "io.github.cerberus9dev.raptorupdate.reboot"
 ROLLBACK_ACTION       = "io.github.cerberus9dev.raptorupdate.rollback"
 REPAIR_ACTION         = "io.github.cerberus9dev.raptorupdate.repair"
 # NOPASSWD rules that let the helpers run without a polkit agent.
 SUDOERS_FILE          = "/etc/sudoers.d/raptor-update"
-# Wall-clock budget for the whole privileged update. Eight 15-minute layer
-# attempts plus linear backoff fit inside this bound; a wedged helper can no
-# longer hang the GUI forever, and the helper output is streamed live meanwhile.
+# Wall-clock budget for the whole privileged update. A large layer on a slow
+# link can legitimately take a long time; the output is streamed live, and
+# this bound only exists so a wedged helper cannot hang the GUI forever.
 REBOOT_COUNTDOWN_SECS = 30
 # Wall-clock budget for the live update check (rpm-ostree upgrade --check).
 # Metadata only — a manifest fetch, seconds on a normal connection — so a
 # slow or dead remote cannot stall the check forever.
 LIVE_CHECK_SECS = 60
+# The authoritative fallback resolves the real transaction with --download-only.
+# Two 15-minute attempts plus the retry sleep fit inside this bound.
+CHECK_TIMEOUT = 1860
 # Keep a bounded local record of completed and failed update transactions.
 UPDATE_STATE_HOME = os.environ.get("XDG_STATE_HOME") or os.path.expanduser("~/.local/state")
 UPDATE_HISTORY_DIR = os.path.join(UPDATE_STATE_HOME, "raptor-update")
@@ -926,6 +1046,26 @@ def _read_ostree_status():
         return None, f"Could not read local rpm-ostree state: {exc}"
 
 
+def _booted_version(status):
+    """The version string of the running deployment, or a short checksum."""
+    if not isinstance(status, dict):
+        return ""
+    deployments = status.get("deployments") or []
+    booted = next(
+        (item for item in deployments if item.get("booted") is True),
+        None,
+    )
+    if not isinstance(booted, dict):
+        return ""
+    version = booted.get("version") or booted.get("base-version")
+    if isinstance(version, str) and version.strip():
+        return version.strip()
+    checksum = booted.get("checksum")
+    if isinstance(checksum, str) and checksum.strip():
+        return checksum.strip()[:16]
+    return ""
+
+
 def _local_update_signal(status=None):
     """Inspect one already-read status document; never perform a network check here."""
     if status is None:
@@ -933,19 +1073,29 @@ def _local_update_signal(status=None):
         if status is None:
             return False, error
 
-    cached_update = status.get("cached-update")
-    if isinstance(cached_update, dict) and cached_update.get("ref-has-new-commit"):
-        return True, "A system update is available."
-
     deployments = status.get("deployments", [])
     booted = next(
         (item for item in deployments if item.get("booted") is True),
         None,
     )
-    # A staged update sits above the booted deployment in the list, so the
-    # booted one is no longer first. Never assume deployments[0] is booted.
-    if deployments and booted is not None and booted is not deployments[0]:
+    # Check a staged deployment before the cached-update flag. When an update
+    # has already been downloaded, the only useful action is the reboot; the
+    # cached flag may still say "new commit" and hide that distinction.
+    if any(item.get("staged") is True
+           for item in deployments if item.get("booted") is not True):
         return True, "System update downloaded — reboot to apply it."
+    # Some rpm-ostree builds do not set `staged` on the newly deployed entry.
+    # A staged update sits above the booted deployment, so the booted one is no
+    # longer first. A pinned rollback can also sit first, so do not call that
+    # an update. Never assume deployments[0] is booted.
+    first = deployments[0] if deployments else None
+    if (deployments and booted is not None and booted is not deployments[0]
+            and not (isinstance(first, dict) and first.get("pinned") is True)):
+        return True, "System update downloaded — reboot to apply it."
+
+    cached_update = status.get("cached-update")
+    if isinstance(cached_update, dict) and cached_update.get("ref-has-new-commit"):
+        return True, "A system update is available."
 
     return False, "No update signal in the saved system state."
 
@@ -964,7 +1114,7 @@ def _container_image_ref(origin):
                    "ostree-unverified-image:registry:",
                    "ostree-unverified-registry:"):
         if origin.startswith(prefix):
-            reference = origin[len(prefix):]
+            reference = origin[len(prefix):].strip()
             break
     else:
         return None
@@ -983,13 +1133,29 @@ def _container_image_ref(origin):
 
 
 def _booted_image_digests(deployment):
-    """Image digests rpm-ostree recorded for the booted deployment."""
+    """Image digests rpm-ostree recorded for the booted deployment.
+
+    rpm-ostree has shipped builds that leave whitespace around the
+    container-image-reference-digest value, so normalise it before comparing
+    it with a registry response. A digest-pinned reference is also a valid
+    local source of truth; an unpinned tag is handled by the registry call.
+    """
     meta = deployment.get("base-commit-meta") or {}
     candidates = [deployment.get("container-image-reference-digest")]
+    reference = deployment.get("container-image-reference") or ""
+    if isinstance(reference, str) and "@sha256:" in reference:
+        candidates.append(reference.rsplit("@", 1)[1])
     if isinstance(meta, dict):
         candidates.append(meta.get("ostree.manifest-digest"))
-    return {value for value in candidates
-            if isinstance(value, str) and value.startswith("sha256:")}
+        candidates.append(meta.get("ostree.manifest.digest"))
+    digests = set()
+    for value in candidates:
+        if not isinstance(value, str):
+            continue
+        value = value.strip()
+        if value.startswith("sha256:") and len(value) == 71:
+            digests.add(value)
+    return digests
 
 
 def _registry_tag_digests(registry, repository, tag):
@@ -1103,8 +1269,93 @@ def _registry_has_newer_image(status):
     return True, ""
 
 
+def _privileged_update_check(emit=None):
+    """Resolve the real rpm-ostree transaction when the cheap check is blind.
+
+    The unprivileged check and the registry digest comparison are cheap, but
+    they can both be inconclusive: rpm-ostree can omit the local image digest,
+    the registry can be unreachable, or a build can report "no upgrade" for an
+    OCI image that a real upgrade resolves. Running the same transaction with
+    --download-only is authoritative and still cannot stage a deployment.
+    It downloads only what the subsequent update would need, so a successful
+    check is not wasted work.
+    """
+    if not _have("rpm-ostree"):
+        return None, "Could not check for updates: rpm-ostree is not installed."
+    if not (_have("sudo") or _have("pkexec")):
+        return None, "Could not get administrator rights to resolve the update."
+    if emit is not None:
+        emit("The cheap check could not confirm the image state; resolving the "
+             "real rpm-ostree transaction (download only, no deployment).\n")
+    try:
+        proc = run_privileged(CHECK_HELPER, action_id=CHECK_ACTION)
+    except RuntimeError as exc:
+        return None, f"Could not start the authoritative update check: {exc}"
+
+    lines = []
+
+    def _capture(line):
+        lines.append(line)
+        if emit is not None:
+            emit(line)
+
+    try:
+        rc = stream_process(proc, _capture, timeout=CHECK_TIMEOUT)
+    except Exception as exc:
+        return None, f"The authoritative update check failed: {exc}"
+
+    output = ANSI_ESCAPE.sub("", "".join(lines))
+    if "AvailableUpdate:" in output:
+        # The real transaction prints the pending version when it knows it.
+        # Include it instead of making the user open a terminal to see what
+        # the update actually is.
+        version = re.search(r"^\s*Version:\s*(\S+)", output, re.I | re.M)
+        commit = re.search(r"^\s*Commit:\s*([0-9a-fA-F]{6,64})", output, re.I | re.M)
+        detail = ""
+        if version:
+            detail += f" (version {version.group(1)})"
+        elif commit:
+            detail += f" (commit {commit.group(1)[:12]})"
+        return True, ("A system update is available" + detail
+                      + " — rpm-ostree resolved a newer image.")
+    if re.search(r"No update[s]? available|No upgrade available", output, re.I):
+        return False, "No system update is available — checked just now."
+    if rc == 0:
+        return None, "The authoritative update check finished without a verdict."
+    return None, f"The authoritative update check failed (exit {rc})."
+
+
+def _looks_like_connectivity_failure(message):
+    """Whether a failed live check is clearly a network problem.
+
+    The authoritative fallback downloads the real update transaction, which
+    is useful when `rpm-ostree --check` is inconclusive but useless when the
+    machine is offline. Without this distinction an offline check could wait
+    through two long download attempts before telling the user it failed.
+    """
+    text = (message or "").lower()
+    return any(marker in text for marker in (
+        "offline",
+        "network",
+        "no route to host",
+        "could not resolve",
+        "temporary failure in name resolution",
+        "name or service not known",
+        "connection refused",
+        "connection reset",
+        "connection timed out",
+        "timed out",
+        "timeout",
+        "failed to download",
+        "could not download",
+        "http error",
+        "tls",
+        "dns",
+    ))
+
+
 def _quiet_update_verdict(status, emit=None):
-    """Confirm a quiet check-only answer against the registry tag itself."""
+    """Confirm a quiet check-only answer, falling back to the real transaction."""
     newer, reason = _registry_has_newer_image(status)
     if newer:
         if emit is not None:
@@ -1112,8 +1363,15 @@ def _quiet_update_verdict(status, emit=None):
                  "rpm-ostree's check-only answer missed it.\n")
         return True, ("A system update is available — the published image is "
                       "newer than this one.")
-    if reason and emit is not None:
-        emit(f"Registry cross-check skipped: {reason}\n")
+    if reason:
+        # The registry comparison is the cheap way to catch the OCI false
+        # negative. If it cannot answer (missing local digest, registry
+        # unreachable), do not turn that blind spot into "up to date". The
+        # caller can resolve the real transaction before showing a verdict.
+        if emit is not None:
+            emit(f"Registry cross-check could not confirm the image state: {reason}\n")
+        return False, ("Could not verify whether a system update is available: "
+                       f"{reason}.")
     return False, "No system update is available — checked just now."
 
 
@@ -1147,7 +1405,7 @@ def _live_ostree_check(status=None, emit=None):
         except subprocess.TimeoutExpired:
             return None, "The live update check timed out."
         except FileNotFoundError:
-            return None, "rpm-ostree is not installed on this system."
+            return None, "Could not check for updates: rpm-ostree is not installed."
         except Exception as exc:
             return None, f"Live update check failed: {exc}"
 
@@ -1210,6 +1468,40 @@ def _repair_broken_repositories(emit=None):
     return rc == 0
 
 
+def _needs_authoritative_check(status):
+    """Whether a check-only "no update" can be a false negative here.
+
+    OCI/bootc images and deployments with layered or overridden packages are
+    the cases where `rpm-ostree upgrade --check` is known to miss work that an
+    ordinary `rpm-ostree update` resolves. A classic, untouched OSTree ref is
+    safe to answer with the cheap check. Raptor OS itself is an OCI image, so
+    its normal check takes the authoritative path.
+    """
+    if not isinstance(status, dict):
+        return False
+    deployments = status.get("deployments") or []
+    booted = next(
+        (item for item in deployments if item.get("booted") is True),
+        None,
+    )
+    if not isinstance(booted, dict):
+        return False
+    if _container_image_ref(booted.get("origin") or "") is not None:
+        return True
+    # These are the keys rpm-ostree uses for client-side package changes. A
+    # non-empty list means an upgrade has more to resolve than the base ref.
+    for key in (
+        "requested-packages", "requested-local-packages",
+        "requested-local-fileoverride-packages", "packages",
+        "base-removals", "requested-base-removals",
+        "base-local-replacements", "requested-base-local-replacements",
+    ):
+        value = booted.get(key)
+        if isinstance(value, list) and value:
+            return True
+    return False
+
+
 def check_for_updates(emit=None):
     """Check for a system update: saved state first, live check when it is silent.
 
@@ -1230,8 +1522,10 @@ def check_for_updates(emit=None):
 
     A check-only answer is not the last word on container images: rpm-ostree
     can report no update while an ordinary upgrade finds the newer published
-    image. So a quiet answer is confirmed against the registry tag digest,
-    the same ground truth the terminal command resolves.
+    image. A quiet answer is first confirmed against the registry tag digest;
+    for OCI or layered deployments it is then resolved with the real
+    download-only transaction, because a matching base digest does not prove
+    that every pending image layer or layered package is present.
     """
     status, error = _read_ostree_status()
     if status is None:
@@ -1266,12 +1560,42 @@ def check_for_updates(emit=None):
     if live_has is None:
         if emit is not None:
             emit(f"Live check could not run: {live_msg}\n")
+        # The metadata check can also fail while the real transaction would
+        # resolve cleanly (a busy daemon, a transient registry error). Do not
+        # report that as "up to date"; let the authoritative fallback decide.
+        # A clearly offline/failed-network check is different: downloading the
+        # full transaction cannot succeed and would only make the user wait.
+        if not _looks_like_connectivity_failure(live_msg):
+            checked, checked_msg = _privileged_update_check(emit)
+            if checked is not None:
+                return checked, checked_msg
         msg = live_msg.rstrip()
         if not msg.endswith("."):
             msg += "."
         if status is not None:
             return False, msg + " The last saved state showed no update — try checking again."
         return False, msg + " Try checking again."
+    if live_has is False and live_msg.startswith("Could not verify"):
+        # The cheap registry comparison was inconclusive. Resolve the real
+        # transaction before telling the user there is nothing to install.
+        checked, checked_msg = _privileged_update_check(emit)
+        if checked is not None:
+            return checked, checked_msg
+        return False, checked_msg
+    if live_has is False and (status is None or _needs_authoritative_check(status)):
+        # The registry comparison said the base image digest has not moved,
+        # but the terminal can still pull new OCI layers or layered RPMs. A
+        # check-only answer is not proof; resolve the real transaction with
+        # --download-only (no deployment is created). This is the case in the
+        # reported screenshot: the GUI said "no update" while rpm-ostree was
+        # downloading layers. If the local status could not be read, the
+        # deployment type is unknown, so verify rather than guess. On failure,
+        # say the check could not verify the state rather than falling back to
+        # a false "up to date".
+        checked, checked_msg = _privileged_update_check(emit)
+        if checked is not None:
+            return checked, checked_msg
+        return False, checked_msg
     if emit is not None:
         emit(f"Live check finished: {live_msg}\n")
     return live_has, live_msg
@@ -1439,26 +1763,19 @@ def run_privileged(helper_path, action_id=None):
     Its refusal check also looked at stderr after merging stderr into stdout, so it could
     never see a refusal.
 
-    `action_id` selects the polkit action for the pkexec fallback. The RAPTOR_UPDATE_*
-    retry knobs are forwarded on the sudo command line because sudo -n strips the
-    environment (the pkexec path cannot carry them — polkit sanitises it).
+    `action_id` selects the polkit action for the pkexec fallback.
     """
     import io
-    # Retry knobs the helper reads from its environment; sudo -n would
-    # otherwise strip them before the helper ever sees them.
-    env_overrides = [
-        f"{key}={value}" for key, value in os.environ.items()
-        if key.startswith("RAPTOR_UPDATE_")
-    ]
     launchers = []
     if _have("sudo"):
-        launchers.append(["sudo", "-n"] + env_overrides)
+        launchers.append(["sudo", "-n"])
     if _have("pkexec"):
         launchers.append(
             ["pkexec"] + (["--action", action_id] if action_id else [])
         )
-    refusals = ("a password is required", "may not run sudo", "not in the sudoers",
-                "is not allowed to", "no tty present", "a terminal is required")
+    refusals = ("a password is required", "no password was provided",
+                "may not run sudo", "not in the sudoers", "is not allowed to",
+                "no tty present", "a terminal is required")
     last_error = ""
     for launcher in launchers:
         try:
@@ -1476,25 +1793,17 @@ def run_privileged(helper_path, action_id=None):
             proc.wait(timeout=0.5)
         except subprocess.TimeoutExpired:
             return proc                      # still running after 0.5 s: it was accepted
-        # It exited almost immediately. A fast exit with a zero status is a
-        # helper that genuinely finished at once; a non-zero status is a
-        # privilege failure (sudo refused, pkexec auth cancelled, or the
-        # launcher itself broke) — never hand a dead process back as if it
-        # were running. Refusals fall through to the next launcher; anything
-        # else is raised with the output attached so the cause stays visible.
+        # It exited almost immediately. A refusal falls through to the next
+        # launcher; anything else is a helper that really ran and finished.
+        # Hand it back with its output and exit status, so callers report the
+        # real result (the update helper uses 77 for "nothing to stage")
+        # instead of an invented permission error.
         out = proc.stdout.read() if proc.stdout else ""
-        if proc.returncode == 0:
-            proc.stdout = io.StringIO(out)
-            return proc
         if any(r in out.lower() for r in refusals):
             last_error = out.strip()
             continue
-        last_error = out.strip() or f"{launcher[0]} exited with status {proc.returncode}"
-        if launcher is launchers[-1]:
-            raise RuntimeError(
-                f"Cannot obtain administrator rights to run {helper_path}: {last_error}"
-            )
-        continue
+        proc.stdout = io.StringIO(out)
+        return proc
     raise RuntimeError(
         "Could not get administrator permission to run "
         f"{helper_path}. {last_error or 'No way to ask for permission is available on this system.'} "
@@ -1611,12 +1920,17 @@ class RaptorUpdateWindow(Adw.ApplicationWindow):
         self.set_title("Raptor Update Manager")
         self.set_default_size(700, 640)
         self._update_running    = False
+        self._rollback_running  = False
         self._ostree_has_update = False
         self._flatpak_has_update = False
         self._reboot_cancelled  = False
         # True once a system update is staged and waiting for a reboot.
         # The update button then reboots instead of re-running the update.
         self._reboot_pending    = False
+        # Every check carries a generation. A check that was already running
+        # when the user staged a rollback must not overwrite the rollback's
+        # Reboot Now action with an older "Update" result.
+        self._check_generation  = 0
         self._update_log_capture = ""
         # Set on close-request. Worker threads keep running to completion,
         # but their idle_add callbacks must not touch widgets after the
@@ -1626,7 +1940,9 @@ class RaptorUpdateWindow(Adw.ApplicationWindow):
         self.connect("close-request", self._on_close_request)
         self._build_ui()
         self._validate_installation()
-        threading.Thread(target=self._do_check,       daemon=True).start()
+        self._check_generation += 1
+        threading.Thread(target=self._do_check, args=(self._check_generation,),
+                         daemon=True).start()
         threading.Thread(target=self._check_rollback_available, daemon=True).start()
         # Let the window present first; the popup itself never blocks startup.
         GLib.timeout_add(1200, self._startup_whats_new)
@@ -1643,7 +1959,7 @@ class RaptorUpdateWindow(Adw.ApplicationWindow):
         A missing helper is shown in a sticky banner row (not the status
         row, which the update check overwrites) and logged to the console."""
         missing = []
-        for helper in (UPDATE_HELPER, FLATPAK_UPDATE_HELPER, REBOOT_HELPER, ROLLBACK_HELPER):
+        for helper in (UPDATE_HELPER, CHECK_HELPER, FLATPAK_UPDATE_HELPER, REBOOT_HELPER, ROLLBACK_HELPER):
             if not os.path.exists(helper):
                 missing.append(f"Missing: {helper}")
         # NOTE: do not os.path.exists(SUDOERS_FILE) here. /etc/sudoers.d is mode 0750
@@ -1905,6 +2221,16 @@ class RaptorUpdateWindow(Adw.ApplicationWindow):
     def _on_rollback_confirmed(self, _dialog, response):
         if response != "rollback":
             return
+        if self._update_running or self._rollback_running:
+            return
+        self._rollback_running = True
+        # Invalidate a check that started before this rollback. Its result
+        # must not re-enable Update or replace the rollback's Reboot Now.
+        self._check_generation += 1
+        # That stale result will be ignored, so stop its spinners here; no
+        # callback will stop them for us.
+        self.check_spinner.stop()
+        self.flatpak_spinner.stop()
         self.rollback_btn.set_sensitive(False)
         self.check_btn.set_sensitive(False)
         self.update_btn.set_sensitive(False)
@@ -1928,22 +2254,32 @@ class RaptorUpdateWindow(Adw.ApplicationWindow):
     def _on_rollback_done(self, rc, error):
         if self._destroyed:
             return
+        self._rollback_running = False
         self.update_spinner.stop()
+        self.check_spinner.stop()
+        self.flatpak_spinner.stop()
         self.check_btn.set_sensitive(True)
         if rc == 0:
             self._append_console("\nRollback staged successfully. Restart when ready to boot the previous deployment.\n")
             self._set_status(
                 "Previous system selected. Restart to complete rollback.",
                 "emblem-ok-symbolic", "success")
-            self.subtitle.set_text("Rollback is ready; no automatic restart was performed.")
+            self.subtitle.set_text("Rollback is ready; restart when you are ready.")
             self.rollback_btn.set_sensitive(False)
+            # A successful rollback is a staged deployment just like an
+            # update. Reuse the existing Reboot Now + countdown/cancel flow
+            # instead of leaving the user with no next action.
+            self._reboot_pending = True
+            self.update_btn.set_label("Reboot Now")
+            self.update_btn.set_sensitive(True)
+            self.cancel_reboot_btn.set_visible(False)
         else:
             self._append_console(f"\nRollback failed: {error or f'exit {rc}'}.\n")
             self._set_status(
                 "Rollback could not be staged. The current system was left in place.",
                 "dialog-warning-symbolic", "warning")
             self.rollback_btn.set_sensitive(True)
-            self.update_btn.set_sensitive(self._ostree_has_update or self._flatpak_has_update)
+            self.update_btn.set_sensitive(True)
 
     # ── Update History panel ─────────────────────────────────────────────────
 
@@ -1993,6 +2329,9 @@ class RaptorUpdateWindow(Adw.ApplicationWindow):
     # ── Update check ──────────────────────────────────────────────────────────
 
     def on_check_clicked(self, btn):
+        if self._update_running or self._rollback_running:
+            return
+        self._check_generation += 1
         self.check_btn.set_sensitive(False)
         self.update_btn.set_sensitive(False)
         self.check_spinner.start()
@@ -2003,15 +2342,21 @@ class RaptorUpdateWindow(Adw.ApplicationWindow):
                              "Checking…", "emblem-synchronizing-symbolic", "accent")
         self.subtitle.set_text("Checking for updates…")
         GLib.idle_add(self._clear_console)
-        threading.Thread(target=self._do_check, daemon=True).start()
+        threading.Thread(target=self._do_check, args=(self._check_generation,),
+                         daemon=True).start()
 
-    def _do_check(self):
+    def _do_check(self, generation):
         def _emit(line):
             GLib.idle_add(self._append_console, line)
         GLib.idle_add(self._append_console, "── Checking for updates ──\n")
-        # The system check (saved state, then a live metadata-only check
-        # when the saved state is silent) and Flatpak's independent remote
-        # checks run alongside each other rather than serially.
+        # Read the local deployment once for the installed-version row. This
+        # is a local JSON read, not a network request; doing it before the
+        # pool keeps it out of the check workers' critical path.
+        status_snapshot, _status_error = _read_ostree_status()
+        installed_version = _booted_version(status_snapshot)
+        # The system check (saved state, then a live check when the saved
+        # state is silent) and Flatpak's independent remote checks run
+        # alongside each other rather than serially.
         try:
             with ThreadPoolExecutor(max_workers=2) as pool:
                 ostree_future = pool.submit(check_for_updates, _emit)
@@ -2024,41 +2369,69 @@ class RaptorUpdateWindow(Adw.ApplicationWindow):
             GLib.idle_add(
                 self._on_check_done, False,
                 f"Could not complete the update check: {exc}",
-                False, "Could not check Flatpak apps.")
+                False, "Could not check Flatpak apps.", installed_version,
+                generation)
             return
-        GLib.idle_add(self._on_check_done, ostree_has, ostree_msg, fp_has, fp_msg)
+        GLib.idle_add(self._on_check_done, ostree_has, ostree_msg,
+                      fp_has, fp_msg, installed_version, generation)
 
-    def _on_check_done(self, ostree_has, ostree_msg, fp_has, fp_msg):
+    def _on_check_done(self, ostree_has, ostree_msg, fp_has, fp_msg,
+                       installed_version="", generation=None):
         if self._destroyed:
+            return
+        if generation is not None and generation != self._check_generation:
+            return
+        if self._rollback_running:
+            # The rollback owns the buttons and status until it completes.
             return
         self._refresh_history_view()
         self._ostree_has_update  = ostree_has
         self._flatpak_has_update = fp_has
+        # A deployment staged by an earlier run is not something to install
+        # again; the only useful action is the reboot. check_for_updates says
+        # so explicitly when the saved state already has a staged deployment.
+        # Recompute this on every check: a deployment can disappear (rollback,
+        # cleanup or a reboot) while the window stays open, and a stale True
+        # would make the Update button reboot instead of checking again.
+        ostree_failed = (not ostree_has and any(
+            marker in (ostree_msg or "").lower()
+            for marker in ("could not", "timed out", "error:", "not found", "failed")
+        ))
+        reported_pending = bool(
+            ostree_has and "reboot" in (ostree_msg or "").lower()
+        )
+        # A failed check is not evidence that a known staged deployment
+        # vanished. Keep Reboot Now so the user can still finish the update
+        # or rollback; only a successful check may clear it.
+        if not ostree_failed:
+            self._reboot_pending = reported_pending
         any_update = ostree_has or fp_has
 
         self.check_spinner.stop()
         self.flatpak_spinner.stop()
         self.check_btn.set_sensitive(True)
 
-        ostree_failed = (not ostree_has and any(
-            marker in (ostree_msg or "").lower()
-            for marker in ("could not", "timed out", "error:", "not found", "failed")
-        ))
         fp_failed = (not fp_has and any(
             marker in (fp_msg or "").lower()
             for marker in ("could not", "timed out", "error:", "failed")
         ))
 
         # System row: a failed refresh is not the same as "up to date".
+        # Include the booted deployment version so the user can see what is
+        # installed without opening a terminal; never invent one if the local
+        # status did not provide it.
+        system_status = ostree_msg
+        if installed_version:
+            system_status = f"{ostree_msg} · Installed: {installed_version}"
         if ostree_has:
             self._set_row_status(self.status_row, self.status_icon,
-                                 ostree_msg, "software-update-available-symbolic", "accent")
+                                 system_status, "software-update-available-symbolic", "accent")
         elif ostree_failed:
             self._set_row_status(self.status_row, self.status_icon,
-                                 ostree_msg, "dialog-warning-symbolic", "warning")
+                                 system_status, "dialog-warning-symbolic", "warning")
         else:
             self._set_row_status(self.status_row, self.status_icon,
-                                 ostree_msg, "emblem-ok-symbolic", "success")
+                                 system_status, "emblem-ok-symbolic", "success")
 
         # Flatpak row
         if fp_msg:
@@ -2076,19 +2449,27 @@ class RaptorUpdateWindow(Adw.ApplicationWindow):
                                  "dialog-information-symbolic", "accent")
 
         # Header banner
-        if any_update:
+        if self._reboot_pending:
+            self.subtitle.set_text("System change staged — reboot to apply it.")
+            self.banner_icon.set_from_icon_name("software-update-available-symbolic")
+        elif any_update:
             self.subtitle.set_text("Updates are ready to install.")
             self.banner_icon.set_from_icon_name("software-update-available-symbolic")
-            self.update_btn.set_label(
-                "Update & Reboot" if ostree_has else "Update Flatpaks")
         elif ostree_failed or fp_failed:
             self.subtitle.set_text("Could not complete the update check.")
             self.banner_icon.set_from_icon_name("dialog-warning-symbolic")
         else:
-            self.subtitle.set_text("Everything is up to date.")
+            self.subtitle.set_text(
+                "No update was found. Update still runs rpm-ostree update.")
             self.banner_icon.set_from_icon_name("emblem-ok-symbolic")
 
-        self.update_btn.set_sensitive(any_update)
+        # The check is a convenience, not a gate. On container images the
+        # check-only answer can miss a newer published image, so Update always
+        # runs the real command the terminal would run. Reset the label even
+        # when nothing was found: the button starts as Update & Reboot.
+        self.update_btn.set_sensitive(True)
+        self.update_btn.set_label(
+            "Update & Reboot" if ostree_has else "Update")
         self.whats_new_btn.set_sensitive(True)
         if self._reboot_pending:
             # An update is already staged and waiting for a reboot; the
@@ -2327,7 +2708,7 @@ class RaptorUpdateWindow(Adw.ApplicationWindow):
     # ── Update + reboot ───────────────────────────────────────────────────────
 
     def on_update_clicked(self, btn):
-        if self._update_running:
+        if self._update_running or self._rollback_running:
             return
         if self._reboot_pending:
             # The update is already staged; this button just reboots.
@@ -2335,15 +2716,16 @@ class RaptorUpdateWindow(Adw.ApplicationWindow):
             self.check_btn.set_sensitive(False)
             self.update_spinner.start()
             self._set_status(
-                "Restarting to apply the update.",
+                "Restarting to apply the staged deployment.",
                 "emblem-ok-symbolic", "success")
-            self.subtitle.set_text("Restarting to apply the update.")
+            self.subtitle.set_text("Restarting to apply the staged deployment.")
             self._start_reboot_countdown()
             return
         # A successful system update reboots automatically once rpm-ostree
         # has staged the deployment, so confirm first — same pattern as
-        # the rollback dialog below. A Flatpak-only update needs no reboot,
-        # so say so instead of promising one that will never come.
+        # the rollback dialog below. The action always runs the system
+        # command too, so the dialog says the reboot depends on whether a
+        # deployment was staged.
         if self._ostree_has_update:
             heading = "Install Update and Reboot?"
             body = (
@@ -2353,12 +2735,12 @@ class RaptorUpdateWindow(Adw.ApplicationWindow):
             )
             go_label = "Update & Reboot"
         else:
-            heading = "Update Flatpak Apps?"
+            heading = "Update System and Apps?"
             body = (
-                "Your Flatpak apps will be updated now. "
-                "No reboot is needed for app updates. Continue?"
+                "This runs rpm-ostree update and updates any Flatpak apps. "
+                "The computer restarts only if a system update is staged. Continue?"
             )
-            go_label = "Update Apps"
+            go_label = "Update"
         try:
             dialog = Adw.AlertDialog(heading=heading, body=body)
             dialog.add_response("cancel", "Cancel")
@@ -2493,13 +2875,10 @@ class RaptorUpdateWindow(Adw.ApplicationWindow):
                               "dialog-warning-symbolic", "warning")
 
         # ── Step 2: rpm-ostree (reboot needed) ───────────────────────────────
-        if not self._ostree_has_update:
-            if fp_rc == 0:
-                GLib.idle_add(self._on_flatpak_only_success)
-            else:
-                GLib.idle_add(self._on_flatpak_only_error, fp_rc)
-            return
-
+        # Always run the real command. The check is a convenience, not a gate:
+        # on container images the check-only path can miss a newer published
+        # image, and Update must do the same thing the terminal does.
+        flatpaks_updated = self._flatpak_has_update
         GLib.idle_add(self._append_log, "── Applying system update ──\n")
         try:
             proc = run_privileged(UPDATE_HELPER, action_id=UPDATE_ACTION)
@@ -2508,8 +2887,8 @@ class RaptorUpdateWindow(Adw.ApplicationWindow):
             GLib.idle_add(self._on_update_error, -1, str(e))
             return
         try:
-            # Eight 15-minute download attempts plus linear backoff fit
-            # inside this bound; a wedged helper can no longer hang the GUI.
+            # A wedged helper can no longer hang the GUI; the output is
+            # streamed while the update runs.
             rc = stream_process(
                 proc,
                 lambda line: GLib.idle_add(self._append_log, ANSI_ESCAPE.sub("", line)),
@@ -2521,6 +2900,14 @@ class RaptorUpdateWindow(Adw.ApplicationWindow):
             return
         if rc == 0:
             GLib.idle_add(self._on_update_success)
+        elif rc == 77:
+            # rpm-ostree had nothing to stage, so there is no reboot to offer.
+            if fp_rc != 0:
+                GLib.idle_add(self._on_flatpak_only_error, fp_rc)
+            elif flatpaks_updated:
+                GLib.idle_add(self._on_flatpak_only_success)
+            else:
+                GLib.idle_add(self._on_nothing_to_update)
         else:
             GLib.idle_add(self._on_update_error, rc)
 
@@ -2528,8 +2915,10 @@ class RaptorUpdateWindow(Adw.ApplicationWindow):
         if self._destroyed:
             return
         self._update_running = False
+        self._ostree_has_update = False
         self._flatpak_has_update = False
         self.update_spinner.stop()
+        self.update_btn.set_label("Update")
         self._record_update_history(
             "Flatpak update completed",
             "✓ Flatpak update completed.",
@@ -2538,6 +2927,7 @@ class RaptorUpdateWindow(Adw.ApplicationWindow):
         self._set_status("Flatpak apps updated. No reboot required.",
                          "emblem-ok-symbolic", "success")
         self.subtitle.set_text("Apps updated successfully.")
+        self.banner_icon.set_from_icon_name("emblem-ok-symbolic")
         self.update_btn.set_sensitive(False)
         self.check_btn.set_sensitive(True)
 
@@ -2545,7 +2935,9 @@ class RaptorUpdateWindow(Adw.ApplicationWindow):
         if self._destroyed:
             return
         self._update_running = False
+        self._ostree_has_update = False
         self.update_spinner.stop()
+        self.update_btn.set_label("Update")
         self._record_update_history(
             f"Flatpak update failed (exit {rc})",
             f"✗ Flatpak update failed (exit {rc}).",
@@ -2554,7 +2946,25 @@ class RaptorUpdateWindow(Adw.ApplicationWindow):
         self._set_status("Flatpak update failed. Check the console and retry.",
                          "dialog-warning-symbolic", "warning")
         self.subtitle.set_text("Flatpak update did not complete.")
-        self.update_btn.set_sensitive(self._flatpak_has_update)
+        self.banner_icon.set_from_icon_name("dialog-warning-symbolic")
+        self.update_btn.set_sensitive(True)
+        self.check_btn.set_sensitive(True)
+
+    def _on_nothing_to_update(self):
+        if self._destroyed:
+            return
+        self._update_running = False
+        self._ostree_has_update = False
+        self._flatpak_has_update = False
+        self.update_spinner.stop()
+        self._append_log(
+            "\nEverything is up to date — rpm-ostree found nothing to install.\n")
+        self._set_status("Everything is up to date. No reboot is needed.",
+                         "emblem-ok-symbolic", "success")
+        self.subtitle.set_text("No system update was available.")
+        self.banner_icon.set_from_icon_name("emblem-ok-symbolic")
+        self.update_btn.set_label("Update")
+        self.update_btn.set_sensitive(True)
         self.check_btn.set_sensitive(True)
 
     def _on_update_success(self):
@@ -2631,7 +3041,7 @@ class RaptorUpdateWindow(Adw.ApplicationWindow):
     def _do_reboot(self):
         if self._reboot_cancelled:
             GLib.idle_add(self._append_log,
-                          "\nReboot cancelled — the update is staged; reboot whenever you're ready.\n")
+                          "\nReboot cancelled — the system change is staged; reboot whenever you're ready.\n")
             return
         try:
             proc = run_privileged(REBOOT_HELPER, action_id=REBOOT_ACTION)
@@ -2664,9 +3074,9 @@ class RaptorUpdateWindow(Adw.ApplicationWindow):
         self.update_btn.set_label("Retry Reboot")
         self.update_btn.set_sensitive(True)
         self._set_status(
-            "The update is staged, but the reboot did not start. Try again, or restart when ready.",
+            "The system change is staged, but the reboot did not start. Try again, or restart when ready.",
             "dialog-warning-symbolic", "warning")
-        self.subtitle.set_text("Update staged; the reboot did not start.")
+        self.subtitle.set_text("System change staged; the reboot did not start.")
         self._append_log(f"\nReboot error: {detail}\n")
 
     def on_cancel_reboot(self, btn):
@@ -2677,9 +3087,9 @@ class RaptorUpdateWindow(Adw.ApplicationWindow):
         self._update_running = False
         self.update_spinner.stop()
         self._set_status(
-            "Reboot cancelled — the update is staged. Reboot whenever you're ready.",
+            "Reboot cancelled — the system change is staged. Reboot whenever you're ready.",
             "emblem-ok-symbolic", "success")
-        self.subtitle.set_text("Update staged; restart when ready.")
+        self.subtitle.set_text("System change staged; restart when ready.")
         self.update_btn.set_label("Reboot Now")
         self.update_btn.set_sensitive(True)
         self.check_btn.set_sensitive(True)
@@ -2828,6 +3238,7 @@ RAPTOR_EXPECTED_PAYLOAD="
 /usr/bin/raptor-update-whats-new
 /etc/xdg/autostart/raptor-update-whats-new.desktop
 /usr/lib/raptor/update-helper
+/usr/lib/raptor/check-helper
 /usr/lib/raptor/flatpak-update-helper
 /usr/lib/raptor/reboot-helper
 /usr/lib/raptor/rollback-helper
@@ -2848,6 +3259,7 @@ for raptor_shell in \
     /usr/bin/raptor-update-launcher \
     /usr/bin/raptor-update-whats-new \
     /usr/lib/raptor/update-helper \
+    /usr/lib/raptor/check-helper \
     /usr/lib/raptor/flatpak-update-helper \
     /usr/lib/raptor/reboot-helper \
     /usr/lib/raptor/rollback-helper \
