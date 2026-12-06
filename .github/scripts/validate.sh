@@ -676,9 +676,10 @@ tree = ast.parse(open(sys.argv[1], encoding="utf-8").read())
 wanted = {
     node.name: node for node in ast.walk(tree)
     if isinstance(node, ast.FunctionDef)
-    and node.name in {"_sanitize_crop", "_sanitize_crops", "_clamp_crop", "_crop_source_rect", "_smart_layout", "load_config", "save_config", "remember_applied", "_migrate_saved_conversion", "_lockscreen_points_at_applied"}
+    and node.name in {"_sanitize_crop", "_sanitize_crops", "_clamp_crop", "_crop_source_rect", "_smart_layout", "_scale_pixbuf_high_quality", "_cover_pixbuf", "_soft_backdrop", "_smart_frame", "load_config", "save_config", "remember_applied", "_migrate_saved_conversion", "_lockscreen_points_at_applied", "_crop_key", "_own_legacy_crop", "load_crop", "save_crop", "clear_crop"}
 }
-base = {"FILL_MODE_VERSION": 2, "CONVERT_MODE_VERSION": 3,
+base = {"FILL_MODE_VERSION": 2, "CONVERT_MODE_VERSION": 5,
+        "DEFAULT_CONVERT_MODE": "smart",
         "math": math, "CROP_MIN_ZOOM": 1.0, "CROP_MAX_ZOOM": 5.0,
         "DEFAULT_CROP": {"zoom": 1.0, "cx": 0.5, "cy": 0.5},
         "FILL_MODES": [("Fill", 2), ("Fit", 1), ("Stretch", 0), ("Center", 6), ("Tile", 3)],
@@ -688,7 +689,7 @@ base = {"FILL_MODE_VERSION": 2, "CONVERT_MODE_VERSION": 3,
         "is_xfce_session": lambda: False}
 with tempfile.TemporaryDirectory() as tmp:
     scope = dict(base, CONFIG_FILE=pathlib.Path(tmp) / "settings.json")
-    for name in ("_sanitize_crop", "_sanitize_crops", "_clamp_crop", "_crop_source_rect", "save_config", "load_config", "remember_applied", "_smart_layout", "_migrate_saved_conversion", "_lockscreen_points_at_applied"):
+    for name in ("_sanitize_crop", "_sanitize_crops", "_clamp_crop", "_crop_source_rect", "save_config", "load_config", "remember_applied", "_smart_layout", "_migrate_saved_conversion", "_lockscreen_points_at_applied", "_crop_key", "_own_legacy_crop", "load_crop", "save_crop", "clear_crop"):
         exec(compile(ast.Module(body=[wanted[name]], type_ignores=[]), "<wallpaper>", "exec"), scope)
     # Crop geometry must stay inside the source, preserve the screen aspect
     # ratio, and clamp drags at every supported zoom. This is the math the
@@ -714,12 +715,145 @@ with tempfile.TemporaryDirectory() as tmp:
         2400, 2400, (1920, 1080),
     )
     assert 0.0 <= edge["cx"] <= 1.0 and 0.0 <= edge["cy"] <= 1.0
+    # Per-target framing: one source can be framed one way on the desktop and
+    # another on the lock screen, and the old one-crop-per-image entry is
+    # inherited by both without coming back after a clear.
+    save_crop = scope["save_crop"]
+    load_crop = scope["load_crop"]
+    clear_crop = scope["clear_crop"]
+    source = pathlib.Path(tmp) / "art.png"
+    source.write_bytes(b"png")
+    assert save_crop(source, {"zoom": 2.0, "cx": 0.25, "cy": 0.5}, "desktop")
+    assert save_crop(source, {"zoom": 1.5, "cx": 0.75, "cy": 0.5}, "lock")
+    assert load_crop(source, "desktop")["zoom"] == 2.0
+    assert load_crop(source, "lock")["zoom"] == 1.5
+    assert clear_crop(source, "lock")
+    assert load_crop(source, "lock") is None
+    assert load_crop(source, "desktop")["zoom"] == 2.0
+    legacy = os.path.abspath(os.fspath(source))
+    stored = scope["load_config"]()
+    stored["crops"] = {legacy: {"zoom": 1.25, "cx": 0.5, "cy": 0.5}}
+    assert scope["save_config"](stored)
+    assert load_crop(source, "lock")["zoom"] == 1.25
+    assert save_crop(source, {"zoom": 3.0, "cx": 0.5, "cy": 0.5}, "desktop")
+    assert load_crop(source, "desktop")["zoom"] == 3.0
+    assert load_crop(source, "lock")["zoom"] == 1.25
+    assert clear_crop(source, "lock")
+    assert load_crop(source, "lock") is None
     layout = scope["_smart_layout"]
     # The whole artwork is scaled up to fill a matching screen: no 100% cap and
     # no dark border for the screenshots this was reported with.
     assert layout(1600, 900, 1920, 1080) == (1920, 1080, 0, 0)
     assert layout(1200, 1200, 1920, 1080) == (1080, 1080, 420, 0)
     assert layout(4000, 3000, 1920, 1080) == (1440, 1080, 240, 0)
+
+    # The frame renderer itself, with a recording stand-in for GdkPixbuf.
+    # This is the code every "Whole artwork" desktop and lock screen runs:
+    # the complete artwork is enlarged once into the frame (never cropped,
+    # stretched, tiled or regenerated), and the space beside it is the same
+    # artwork blurred and darkened. The fake records the real calls so the
+    # assertions hold without a display or GDK installed.
+    # Every stand-in shares one log, so the scrim's fill is recorded too.
+    frame_ops = []
+
+    class FakePixbuf:
+        def __init__(self, width, height):
+            self.width = max(1, int(width))
+            self.height = max(1, int(height))
+            self.ops = frame_ops
+
+        def get_width(self):
+            return self.width
+
+        def get_height(self):
+            return self.height
+
+        def scale_simple(self, width, height, interp):
+            self.ops.append(
+                ("scale", (self.width, self.height), (width, height), int(interp))
+            )
+            return FakePixbuf(width, height)
+
+        def new_subpixbuf(self, x, y, width, height):
+            self.ops.append(("subpixbuf", (x, y, width, height)))
+            return FakePixbuf(width, height)
+
+        def fill(self, value):
+            self.ops.append(("fill", value))
+
+        def composite(self, dest, dest_x, dest_y, dest_width, dest_height,
+                      offset_x, offset_y, scale_x, scale_y, interp, alpha):
+            self.ops.append((
+                "composite", (dest_x, dest_y, dest_width, dest_height),
+                (dest.width, dest.height), int(interp), alpha,
+            ))
+
+    class FakePixbufModule:
+        Pixbuf = FakePixbuf
+
+        class Colorspace:
+            RGB = 0
+
+        class InterpType:
+            NEAREST = 0
+            BILINEAR = 1
+            HYPER = 2
+
+    FakePixbuf.new = staticmethod(lambda *args: FakePixbuf(args[3], args[4]))
+    frame_scope = dict(scope, GdkPixbuf=FakePixbufModule)
+    for name in ("_scale_pixbuf_high_quality", "_cover_pixbuf", "_soft_backdrop",
+                 "_smart_layout", "_smart_frame"):
+        exec(compile(ast.Module(body=[wanted[name]], type_ignores=[]),
+                     "<wallpaper>", "exec"), frame_scope)
+
+    def render_whole_art(source_width, source_height, screen=(1920, 1080)):
+        frame_ops.clear()
+        art = FakePixbuf(source_width, source_height)
+        frame = frame_scope["_smart_frame"](art, *screen)
+        assert (art.width, art.height) == (source_width, source_height), "the source must not be modified"
+        recorded = list(frame_ops)
+        composites = [op for op in recorded if op[0] == "composite"]
+        assert composites, "the artwork was never composited"
+        # The scrim and the artwork; nothing else may be drawn over the frame.
+        assert len(composites) == 2, composites
+        return frame, composites[1], recorded
+
+    # A 16:9 painting fills a 16:9 screen exactly, at full resolution.
+    frame, art, ops = render_whole_art(1600, 900)
+    assert (frame.width, frame.height) == (1920, 1080)
+    assert art[1] == (0, 0, 1920, 1080), art
+    assert art[2] == (1920, 1080), art
+    # The scrim is the documented 60% dark, not a black bar or a tinted fill.
+    assert [op[1] for op in ops if op[0] == "fill"] == [0x080c1199], ops
+
+    # A square painting keeps every edge: full height, centred, and the art
+    # itself is 1080x1080 inside a 1920x1080 frame.
+    frame, art, _ops = render_whole_art(1200, 1200)
+    assert art[1] == (420, 0, 1080, 1080), art
+    assert art[2] == (1080, 1080), art
+
+    # A portrait painting keeps its full height and every edge too.
+    frame, art, _ops = render_whole_art(900, 1600)
+    assert art[1][1] == 0 and art[1][3] == 1080, art
+    assert 650 <= art[1][0] <= 660, art
+    assert abs(art[1][2] / art[1][3] - 900 / 1600) <= 0.01, art
+
+    # An ultrawide painting fills the width and is completed top and bottom.
+    frame, art, _ops = render_whole_art(3440, 1440)
+    assert art[1][0] == 0 and art[1][2] == 1920, art
+    assert 800 <= art[1][3] <= 810, art
+    assert abs(art[1][2] / art[1][3] - 3440 / 1440) <= 0.01, art
+
+    # 4K: a 4:3 photo is enlarged to 2160 tall, not left small or cropped.
+    frame, art, _ops = render_whole_art(4000, 3000, (3840, 2160))
+    assert (frame.width, frame.height) == (3840, 2160)
+    assert art[1] == (480, 0, 2880, 2160), art
+
+    # Deterministic: same file, same screen, byte-identical call sequence.
+    first = render_whole_art(1600, 900)[2]
+    second = render_whole_art(1600, 900)[2]
+    assert first == second, "the renderer must not be random"
+    assert {op[0] for op in first} <= {"scale", "subpixbuf", "fill", "composite"}
     # A v2.0 config needs its FillMode numbers translated, and that save must
     # carry convert_mode_version 1 forward so the applied PNG is rebuilt.
     scope["CONFIG_FILE"].write_text(json.dumps({
@@ -731,7 +865,7 @@ with tempfile.TemporaryDirectory() as tmp:
     assert written["convert_mode_version"] == 1, written
     # A normal save without that field means the current renderer.
     scope["save_config"]({"image": "/tmp/old-art.png", "fill_mode": 2, "convert_mode": "smart"})
-    assert json.loads(scope["CONFIG_FILE"].read_text(encoding="utf-8"))["convert_mode_version"] == 3
+    assert json.loads(scope["CONFIG_FILE"].read_text(encoding="utf-8"))["convert_mode_version"] == 5
     # The lock screen is rebuilt only while it still points at Raptor's file.
     scope["APPLIED_DIR"] = pathlib.Path(tmp) / "raptor-wallpaper"
     scope["APPLIED_DIR"].mkdir()
@@ -785,6 +919,7 @@ with tempfile.TemporaryDirectory() as tmp:
     scope["_lockscreen_points_at_applied"] = lambda: True
     paper = type("Paper", (), {})()
     paper._cfg = json.loads(scope["CONFIG_FILE"].read_text(encoding="utf-8"))
+    paper._set_convert_mode = lambda mode: setattr(paper, "_convert_mode", mode)
     paper._fill_mode = 1
     paper._convert_mode = "smart"
     paper._lock_fill_mode = 0
@@ -796,8 +931,35 @@ with tempfile.TemporaryDirectory() as tmp:
         ("lock", str(lock_b), 0, "stretch"),
     ], calls
     migrated = json.loads(scope["CONFIG_FILE"].read_text(encoding="utf-8"))
-    assert migrated["convert_mode_version"] == 3, migrated
+    assert migrated["convert_mode_version"] == 5, migrated
     assert migrated["image"] == str(desktop_a) and migrated["lock_image"] == str(lock_b), migrated
+
+    # Upgrading from the crop default: a target with no saved framing switches
+    # to Whole artwork, while a crop the user actually positioned is kept.
+    for keep_crop, expected in ((False, "smart"), (True, "crop")):
+        crops = (
+            {os.path.abspath(str(desktop_a)): {"zoom": 2.0, "cx": 0.5, "cy": 0.5}}
+            if keep_crop else {}
+        )
+        scope["CONFIG_FILE"].write_text(json.dumps({
+            "image": str(desktop_a), "fill_mode": 1, "fill_mode_version": 2,
+            "convert_mode": "crop", "convert_mode_version": 4, "crops": crops,
+        }), encoding="utf-8")
+        calls.clear()
+        paper = type("Paper", (), {})()
+        paper._cfg = json.loads(scope["CONFIG_FILE"].read_text(encoding="utf-8"))
+        paper._set_convert_mode = lambda mode, p=paper: setattr(p, "_convert_mode", mode)
+        paper._fill_mode = 1
+        paper._convert_mode = "crop"
+        paper._lock_fill_mode = 1
+        paper._lock_convert_mode = "smart"
+        paper._screen_size = (1920, 1080)
+        scope["_migrate_saved_conversion"](paper)
+        desktop_calls = [call for call in calls if call[0] == "desktop"]
+        assert desktop_calls == [("desktop", str(desktop_a), 1, expected)], calls
+        upgraded = json.loads(scope["CONFIG_FILE"].read_text(encoding="utf-8"))
+        assert upgraded["convert_mode"] == expected, upgraded
+        assert upgraded["convert_mode_version"] == 5, upgraded
 PY
 grep -Fq 'os.fsync(stream.fileno())' "$wallpaper_tmp"
 grep -Fq 'CONFIG_FILE.replace(backup)' "$wallpaper_tmp"
@@ -806,8 +968,22 @@ grep -Fq 'Search wallpapers' "$wallpaper_tmp"
 grep -Fq 'load_picture_async(self.preview,' "$wallpaper_tmp"
 grep -Fq 'selected_path = self._selected_path' "$wallpaper_tmp"
 grep -Fq 'Choose a supported image file' "$wallpaper_tmp"
-grep -Fq 'CONVERT_MODE_VERSION = 3' "$wallpaper_tmp"
-grep -Fq 'Whole artwork — keep every edge' "$wallpaper_tmp"
+grep -Fq 'CONVERT_MODE_VERSION = 5' "$wallpaper_tmp"
+grep -Fq 'DEFAULT_CONVERT_MODE = "smart"' "$wallpaper_tmp"
+grep -Fq 'Whole artwork — scale to fit' "$wallpaper_tmp"
+grep -Fq 'def _soft_backdrop' "$wallpaper_tmp"
+grep -Fq 'def _smart_frame' "$wallpaper_tmp"
+grep -Fq 'def _crop_key' "$wallpaper_tmp"
+grep -Fq 'load_crop(source, target)' "$wallpaper_tmp"
+grep -Fq 'load_crop(path, target)' "$wallpaper_tmp"
+grep -Fq '"convert_mode": DEFAULT_CONVERT_MODE' "$wallpaper_tmp"
+grep -Fq 'Wallpapers in use' "$wallpaper_tmp"
+grep -Fq 'def _make_current_card' "$wallpaper_tmp"
+grep -Fq 'def _refresh_current' "$wallpaper_tmp"
+grep -Fq 'def _edit_current' "$wallpaper_tmp"
+grep -Fq 'self._crop_target = target' "$wallpaper_tmp"
+grep -Fq 'def _sync_fill_row' "$wallpaper_tmp"
+grep -Fq 'def _set_convert_mode' "$wallpaper_tmp"
 grep -Fq '("FillMode", str(lock_fill))' "$wallpaper_tmp"
 grep -Fq 'def _smart_layout' "$wallpaper_tmp"
 grep -Fq 'def _migrate_saved_conversion' "$wallpaper_tmp"
@@ -947,6 +1123,24 @@ assert_contains files/scripts/shroudly-raptor/raptor-shroudly.patch 'http://127.
 assert_contains files/scripts/shroudly-raptor/raptor-shroudly.patch 'network-local-unknown'
 assert_contains files/scripts/shroudly-raptor/raptor-shroudly.patch '_isLegacySocks'
 assert_contains files/scripts/shroudly-raptor/raptor-shroudly.patch '10808'
+# Raptor Shroudly school Wi-Fi (2026-12-06): a network that names an HTTP
+# proxy but blocks UDP cannot carry Roblox's game traffic. Game UDP to 443 is
+# carried when it is RakNet rather than QUIC, the SOCKS5 reply port is compared
+# in network order, and the check adds an honest plain-UDP verdict so a proxy
+# that refuses UDP is not mistaken for the only problem.
+assert_contains files/scripts/shroudly-raptor/raptor-shroudly.patch 'probe_direct_udp'
+assert_contains files/scripts/shroudly-raptor/raptor-shroudly.patch 'udprelay_probe_once'
+assert_contains files/scripts/shroudly-raptor/raptor-shroudly.patch 'udp_is_quic_payload'
+assert_contains files/scripts/shroudly-raptor/raptor-shroudly.patch 'UDPR_GAME443'
+assert_contains files/scripts/shroudly-raptor/raptor-shroudly.patch 'UDP_U32_GAME443'
+assert_contains files/scripts/shroudly-raptor/raptor-shroudly.patch 'UDP_NFT_GAME443'
+assert_contains files/scripts/shroudly-raptor/raptor-shroudly.patch 'UDPR_ACK443'
+assert_contains files/scripts/shroudly-raptor/raptor-shroudly.patch 'UDP_U32_ACK443'
+assert_contains files/scripts/shroudly-raptor/raptor-shroudly.patch 'UDP_NFT_ACK443'
+assert_contains files/scripts/shroudly-raptor/raptor-shroudly.patch 'udp_is_quic_payload'
+assert_contains files/scripts/shroudly-raptor/raptor-shroudly.patch 'directUdpNote'
+assert_contains files/scripts/shroudly-raptor/raptor-shroudly.patch 'a plain DNS query to a public resolver got an answer'
+assert_contains files/scripts/shroudly-raptor/raptor-shroudly.patch 'Check game UDP also says whether this network lets plain UDP out'
 assert_contains files/scripts/raptor-cortex/install.sh 'gamemode-desktop-start'
 assert_contains files/scripts/raptor-cortex/install.sh 'gamemode-desktop-end'
 assert_contains files/scripts/raptor-hardware-fixes/install.sh 'Raptor Proton'
