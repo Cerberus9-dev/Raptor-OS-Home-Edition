@@ -198,22 +198,22 @@ fn normalized_provider_tracks_round_trip_through_the_persistent_library_queue() 
 }
 
 #[test]
-fn apple_music_library_refresh_updates_the_existing_connected_profile() {
-    let path = db_path("apple_music_refresh");
+fn library_refresh_updates_the_existing_connected_profile() {
+    let path = db_path("profile_refresh");
     {
         let db = LibraryDatabase::new(&path).unwrap();
         let first = db.save_imported_profile(
-            "apple_music", Some("Apple Music Library"), Some("connected-account"),
+            "imported_profile", Some("Imported library"), Some("connected-account"),
             r#"{"saved_tracks":[{"title":"First"}]}"#,
         ).unwrap();
         let refreshed = db.save_imported_profile(
-            "apple_music", Some("Apple Music Library"), Some("connected-account"),
+            "imported_profile", Some("Imported library"), Some("connected-account"),
             r#"{"saved_tracks":[{"title":"Second"}]}"#,
         ).unwrap();
 
         assert_eq!(first, refreshed);
         let profiles = db.get_imported_profiles().unwrap();
-        assert_eq!(profiles.iter().filter(|profile| profile.provider == "apple_music").count(), 1);
+        assert_eq!(profiles.iter().filter(|profile| profile.provider == "imported_profile").count(), 1);
         assert_eq!(
             db.get_imported_profile_payload(first).unwrap().as_deref(),
             Some(r#"{"saved_tracks":[{"title":"Second"}]}"#),

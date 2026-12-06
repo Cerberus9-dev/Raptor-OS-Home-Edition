@@ -268,6 +268,12 @@ mod tests {
     }
 
     #[test]
+    fn audio_decoder_can_be_prepared_on_the_loader_thread() {
+        fn assert_send<T: Send>() {}
+        assert_send::<AudioDecoder>();
+    }
+
+    #[test]
     fn local_file_seek_moves_to_the_requested_position() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("seek-test.wav");
