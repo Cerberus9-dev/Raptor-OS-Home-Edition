@@ -14,6 +14,7 @@ set -euo pipefail
 #   raptor-hardware.timer                         every minute: Wi-Fi watchdog,
 #                                                 mute LEDs, adapter name and
 #                                                 duplicate Bluetooth records
+#   /usr/bin/raptor-bt-fix                        diagnose and connect
 #   btusb enable_autosuspend=0                    USB Bluetooth never autosuspends
 #
 # Recovery never overrides the user (Wi-Fi/Bluetooth turned off on purpose stays
@@ -659,13 +660,13 @@ LEDS
 chmod +x /usr/lib/raptor/leds-sync
 
 # ── Bluetooth audio: keep a headset on A2DP while media plays ───────────────
-# WirePlumber is told never to switch a headset to the phone (HSP/HFP) profile
-# on its own, because that switch used to stick and leave music sounding like a
-# phone call until the headset was reconnected. The other half of that failure
-# is the trip back: once something has moved the card to the phone profile,
-# nothing moves it back. This does only that, and only while it is safe — media
-# is playing through the card and nothing is recording, so no call or app is
-# using the headset mic. Otherwise the profile is left exactly as chosen.
+# WirePlumber switches a headset to HSP/HFP while an app records and restores
+# A2DP when it stops. That restore is the half that can stick and leave music
+# sounding like a phone call. While media plays and nothing holds the mic, this
+# moves a card that is still on the phone profile back to A2DP, and repairs a
+# dead A2DP transport the same way. A card the user chose by hand while nothing
+# records is left exactly as chosen. The switch itself is WirePlumber's
+# (11-bluetooth-policy.conf).
 cat << 'BTAUDIO' > /usr/lib/raptor/bt-audio-profile
 #!/usr/bin/env python3
 """Return a Bluetooth card to A2DP while media plays, and repair a dead transport."""
@@ -691,7 +692,7 @@ def dump_objects():
     try:
         result = subprocess.run([PW_DUMP], check=False,
                                 capture_output=True, text=True, timeout=20)
-    except Exception:
+    except (OSError, subprocess.SubprocessError):
         return []
     if result.returncode != 0:
         return []
@@ -720,9 +721,9 @@ def is_capture(obj):
     """Any input stream that is not broken: a paused or muted one still owns the mic.
 
     Only a running stream counted before, so a muted Discord or a push-to-talk
-    key that was not held let the card move to A2DP; with the automatic profile
-    switch off nothing moves it back, so the next thing that tried to record had
-    a dead microphone. Leaving a card on the phone profile is the lesser problem.
+    key that was not held let the card move to A2DP, and the next thing that
+    tried to record had a dead microphone. Leaving a card on the headset profile
+    is the lesser problem.
     """
     return (obj.get("type") == "PipeWire:Interface:Node"
             and props(obj).get("media.class") == "Stream/Input/Audio"
@@ -743,6 +744,7 @@ def a2dp_index(obj):
     params = (obj.get("info") or {}).get("params") or {}
     profiles = params.get("EnumProfile") or params.get("Profile") or []
     fallback = None
+    duplex = None
     for profile in profiles:
         if not isinstance(profile, dict):
             continue
@@ -751,13 +753,15 @@ def a2dp_index(obj):
             return profile.get("index")
         if name.startswith("a2dp-sink") and fallback is None:
             fallback = profile.get("index")
-    return fallback
+        if name.startswith("a2dp-duplex") and duplex is None:
+            duplex = profile.get("index")
+    return fallback if fallback is not None else duplex
 
 
 def mac_of(value):
     """bluez_card.09_3B_... or bluez_output.09_3B_....1 -> 09:3B:..."""
     text = str(value or "")
-    if text.startswith("bluez_card.") or text.startswith("bluez_output."):
+    if text.startswith(("bluez_card.", "bluez_output.")):
         text = text.split(".", 1)[1]
     mac = text.split(".")[0].replace("_", ":")
     return mac if MAC_RE.match(mac) else None
@@ -795,9 +799,10 @@ def connected_now(mac):
     try:
         result = subprocess.run([BLUETOOTHCTL, "info", mac], check=False,
                                 capture_output=True, text=True, timeout=15)
-    except Exception:
+    except (OSError, subprocess.SubprocessError):
         return False
-    return bool(re.search(r"^\s*Connected: yes$", result.stdout or "", re.M))
+    return bool(re.search(r"^\s*Connected: yes$", result.stdout or "",
+                          re.MULTILINE))
 
 
 def reconnect(mac, reason):
@@ -814,7 +819,7 @@ def reconnect(mac, reason):
         time.sleep(1)
         result = subprocess.run([BLUETOOTHCTL, "connect", mac], check=False,
                                 capture_output=True, text=True, timeout=30)
-    except Exception:
+    except (OSError, subprocess.SubprocessError):
         result = None
     # A zero exit status is not proof: bluetoothctl has versions that print a
     # failure and still exit 0. Ask BlueZ whether the device is connected before
@@ -873,12 +878,13 @@ def main():
         try:
             subprocess.run([WPCTL, "set-profile", str(obj.get("id")), str(index)],
                            check=False, capture_output=True, text=True, timeout=10)
-        except Exception:
-            continue
-        print(f"Bluetooth card {card}: {active} -> a2dp-sink while media plays",
-              flush=True)
-        if mac:
-            problems[mac] = "the phone profile kept coming back"
+        except (OSError, subprocess.SubprocessError):
+            pass
+        else:
+            print(f"Bluetooth card {card}: {active} -> a2dp-sink while media plays",
+                  flush=True)
+            if mac:
+                problems[mac] = "the phone profile kept coming back"
     for obj in objects:
         if not errored_bluez_sink(obj):
             continue
@@ -924,6 +930,438 @@ AccuracySec=5s
 WantedBy=timers.target
 BTAUDIOTIMER
 systemctl --global enable raptor-bt-audio-profile.timer 2>/dev/null || true
+
+# ── Bluetooth audio: diagnose and connect ───────────────────────────────────
+# The automatic profile switch is WirePlumber's (11-bluetooth-policy.conf);
+# this helper covers what the desktop does not explain: a headset that offers
+# no microphone profile, or a device that will not connect. It reports what
+# BlueZ and PipeWire actually say instead of guessing, and it only connects a
+# device it was asked to.
+cat << 'BTFIX' > /usr/bin/raptor-bt-fix
+#!/usr/bin/env python3
+"""Raptor OS Bluetooth audio check.
+
+  raptor-bt-fix                   adapter, devices, audio card and microphone
+  raptor-bt-fix connect <device>  connect a known headset, with the real reason
+                                  when BlueZ cannot
+
+The microphone switch itself is WirePlumber's (11-bluetooth-policy.conf); this
+only reports what BlueZ and PipeWire say and connects a device that is already
+paired or can be paired.
+"""
+
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import time
+
+BLUETOOTHCTL = os.environ.get("RAPTOR_BLUETOOTHCTL", "bluetoothctl")
+PW_DUMP = os.environ.get("RAPTOR_PW_DUMP", "pw-dump")
+LSUSB = os.environ.get("RAPTOR_LSUSB", "lsusb")
+MAC_RE = re.compile(r"^(?:[0-9A-Fa-f]{2}:){5}[0-9A-Fa-f]{2}$")
+DEVICE_RE = re.compile(
+    r"^Device\s+((?:[0-9A-Fa-f]{2}:){5}[0-9A-Fa-f]{2})\s+(.*)$", re.MULTILINE)
+
+
+class AmbiguousDevice(Exception):
+    """More than one known device matches the name that was given."""
+
+    def __init__(self, matches):
+        super().__init__("more than one device matches")
+        self.matches = matches
+
+
+def run(argv, timeout=15):
+    try:
+        return subprocess.run(argv, check=False, capture_output=True,
+                              text=True, timeout=timeout)
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+
+
+def output(result):
+    if result is None:
+        return ""
+    return (result.stdout or "") + (result.stderr or "")
+
+
+def normalize_mac(text):
+    value = (text or "").strip()
+    if MAC_RE.match(value):
+        return value.upper()
+    if re.fullmatch(r"[0-9A-Fa-f]{12}", value):
+        return ":".join(value[i:i + 2] for i in range(0, 12, 2)).upper()
+    return None
+
+
+def list_devices():
+    result = run([BLUETOOTHCTL, "devices"], timeout=8)
+    devices = []
+    for mac, name in DEVICE_RE.findall(output(result)):
+        devices.append({"mac": mac.upper(), "name": name.strip() or mac.upper()})
+    return devices
+
+
+def device_info(mac):
+    result = run([BLUETOOTHCTL, "info", mac], timeout=12)
+    values = {}
+    for line in output(result).splitlines():
+        match = re.match(r"\s*([A-Za-z][A-Za-z ]*?):\s*(.*)$", line)
+        if match:
+            values[match.group(1).strip().lower()] = match.group(2).strip()
+    return values
+
+
+def adapter():
+    result = run([BLUETOOTHCTL, "show"], timeout=8)
+    text = output(result)
+    if "Controller " not in text:
+        return None
+    match = re.search(r"^Controller\s+\S+\s+(.+)$", text, re.MULTILINE)
+    name = match.group(1).strip() if match else ""
+    name = re.sub(r"\s*\[[^\]]*\]\s*$", "", name).strip() or "Bluetooth adapter"
+    return {
+        "text": text,
+        "name": name,
+        "powered": bool(re.search(r"^\s*Powered:\s*yes$", text, re.MULTILINE)),
+    }
+
+
+def find_device(query):
+    known = list_devices()
+    mac = normalize_mac(query)
+    if mac:
+        for device in known:
+            if device["mac"] == mac:
+                return device
+        return {"mac": mac, "name": mac}
+    folded = query.casefold()
+    exact = [device for device in known
+             if device["name"].casefold() == folded]
+    partial = [device for device in known
+               if folded in device["name"].casefold()]
+    matches = exact or partial
+    if not matches:
+        return None
+    if len(matches) > 1:
+        raise AmbiguousDevice(matches)
+    return matches[0]
+
+
+def mac_of(values, name):
+    for candidate in (values.get("api.bluez5.address"), name):
+        text = str(candidate or "")
+        if text.startswith("bluez_card."):
+            text = text.split(".", 1)[1]
+        mac = normalize_mac(text.split(".")[0].replace("_", ":"))
+        if mac:
+            return mac
+    return None
+
+
+def bluez_cards():
+    """Bluetooth audio cards, or None when the PipeWire session is unreadable."""
+    result = run([PW_DUMP], timeout=20)
+    if result is None or result.returncode != 0:
+        return None
+    try:
+        document = json.loads(result.stdout or "[]")
+    except ValueError:
+        return None
+    if not isinstance(document, list):
+        return None
+    cards = []
+    for obj in document:
+        if obj.get("type") != "PipeWire:Interface:Device":
+            continue
+        info = obj.get("info") or {}
+        values = info.get("props") or {}
+        if values.get("media.class") != "Audio/Device":
+            continue
+        name = str(values.get("device.name") or "")
+        if values.get("device.api") != "bluez5" and not name.startswith("bluez_card."):
+            continue
+        profiles = []
+        params = info.get("params") or {}
+        for profile in params.get("EnumProfile") or params.get("Profile") or []:
+            if not isinstance(profile, dict):
+                continue
+            profiles.append({
+                "index": profile.get("index"),
+                "name": str(profile.get("name") or ""),
+                "description": str(profile.get("description") or ""),
+                "available": profile.get("available", True)
+                not in (False, "no", 0),
+            })
+        cards.append({
+            "id": obj.get("id"),
+            "name": name,
+            "mac": mac_of(values, name),
+            "description": str(values.get("device.description")
+                               or values.get("api.bluez5.alias")
+                               or name),
+            "active": str(values.get("device.profile.name") or ""),
+            "profiles": profiles,
+        })
+    return cards
+
+
+def available_profiles(card):
+    return [profile for profile in card["profiles"]
+            if profile["name"] and profile["available"]]
+
+
+def is_duplex(name):
+    """A2DP and LE Audio duplex profiles carry a microphone, not just playback."""
+    return "duplex" in name and name.startswith(("a2dp", "bap"))
+
+
+def pick_mic(card):
+    profiles = available_profiles(card)
+    for profile in profiles:
+        if profile["name"] == card["active"] and is_duplex(profile["name"]):
+            return profile            # already has a microphone; leave it alone
+    for profile in profiles:
+        if profile["name"] == "a2dp-duplex":
+            return profile
+    for profile in profiles:
+        if is_duplex(profile["name"]):
+            return profile
+    for wanted in ("headset-head-unit-msbc", "headset-head-unit"):
+        for profile in profiles:
+            if profile["name"] == wanted:
+                return profile
+    for profile in profiles:
+        if profile["name"].startswith("headset-head-unit"):
+            return profile
+    return None
+
+
+def turtle_usb():
+    result = run([LSUSB], timeout=8)
+    return [line.strip() for line in output(result).splitlines()
+            if "24f0" in line.casefold()]
+
+
+def turtle_note():
+    lines = turtle_usb()
+    if not lines:
+        return False
+    print("A Turtle Beach USB device is present:")
+    for line in lines:
+        print(f"  {line}")
+    print("  Most Turtle Beach Stealth headsets connect to a PC through their "
+          "2.4 GHz transmitter, not Bluetooth. Use the transmitter for PC "
+          "audio; the headset's Bluetooth mode is for a phone.")
+    return True
+
+
+def explain_failure(reason):
+    text = reason.casefold()
+    if "br-connection-profile-unavailable" in text:
+        print("  BlueZ reached the headset but no audio profile was available. "
+              "Restart the audio session and try again:")
+        print("    systemctl --user restart wireplumber pipewire pipewire-pulse")
+    elif ("page timeout" in text or "host timeout" in text
+          or "connection timeout" in text):
+        print("  The headset did not answer. It is usually off, out of range, "
+              "still connected to another device (a phone is the common one), "
+              "or switched to its 2.4 GHz transmitter.")
+    elif ("authentication" in text or "key-missing" in text
+          or "key missing" in text):
+        print("  The saved pairing keys no longer match. Remove the device in "
+              "the Bluetooth applet, put the headset in pairing mode, and pair "
+              "it again.")
+    elif "no default controller" in text or "not available" in text:
+        print("  The Bluetooth adapter is not available. Turn Bluetooth off "
+              "and on again, or reboot if it stays missing.")
+    elif "in progress" in text or "busy" in text:
+        print("  Another connection attempt is still running. Wait a few "
+              "seconds and try again.")
+    else:
+        print("  Put the headset in pairing mode and try again. If it is "
+              "already paired, remove it in the Bluetooth applet and pair it "
+              "fresh.")
+
+
+def audio_ready(mac):
+    """Say what PipeWire actually created; a BlueZ connection is not audio."""
+    cards = None
+    for _ in range(10):
+        cards = bluez_cards()
+        if cards is None or any(card["mac"] == mac for card in cards):
+            break
+        time.sleep(0.5)
+    if cards is None:
+        print("Bluetooth connected. The audio session could not be read; run "
+              "`raptor-bt-fix diagnose`.")
+        return 0
+    card = next((card for card in cards if card["mac"] == mac), None)
+    if card is None:
+        print("Bluetooth connected, but PipeWire has no audio card for it yet.")
+        print("  Run `raptor-bt-fix diagnose`; if the card stays missing, "
+              "restart the audio session:")
+        print("    systemctl --user restart wireplumber pipewire pipewire-pulse")
+        return 1
+    print(f"Audio card: {card['description']} on "
+          f"{card['active'] or 'an unknown profile'}.")
+    print("The microphone is used when an app records.")
+    return 0
+
+
+def connect(query):
+    try:
+        found = find_device(query)
+    except AmbiguousDevice as ambiguous:
+        print(f"More than one Bluetooth device matches {query!r}:")
+        for device in ambiguous.matches:
+            print(f"  {device['name']} ({device['mac']})")
+        print("Use the MAC address to choose one.")
+        return 2
+    if found is None:
+        print(f"{query!r} is not known to Bluetooth.")
+        if turtle_note():
+            print("If this model does support Bluetooth, put it in pairing "
+                  "mode and pair it from the applet; otherwise use its "
+                  "transmitter for PC audio.")
+        else:
+            print("Put the headset in pairing mode and pair it from the "
+                  "Bluetooth applet first, then run this command again.")
+        return 1
+    mac, name = found["mac"], found["name"]
+    info = device_info(mac)
+    if info.get("connected") == "yes":
+        print(f"{name} ({mac}) is already connected.")
+        return audio_ready(mac)
+    state = adapter()
+    if state is None:
+        print("Bluetooth is off or no adapter is present. Turn Bluetooth on "
+              "and try again.")
+        return 1
+    if not state["powered"]:
+        run([BLUETOOTHCTL, "power", "on"], timeout=10)
+        time.sleep(1)
+    if info.get("paired") != "yes":
+        print(f"{name} is not paired yet; trying to pair it now.")
+        result = run([BLUETOOTHCTL, "pair", mac], timeout=30)
+        if result is not None and result.returncode != 0:
+            line = output(result).strip()
+            if line:
+                print(f"  BlueZ said: {line.splitlines()[-1]}")
+        info = device_info(mac)
+        if info.get("paired") != "yes":
+            print("Pairing did not finish. Put the headset in pairing mode "
+                  "(usually hold its Bluetooth button until it says pairing) "
+                  "and pair it from the Bluetooth applet.")
+            return 1
+    run([BLUETOOTHCTL, "trust", mac], timeout=10)
+    reason = ""
+    for attempt in range(2):
+        result = run([BLUETOOTHCTL, "connect", mac], timeout=30)
+        reason = output(result).strip()
+        for _ in range(12):
+            if device_info(mac).get("connected") == "yes":
+                print(f"{name} ({mac}) is connected.")
+                return audio_ready(mac)
+            time.sleep(0.5)
+        if attempt == 0:
+            run([BLUETOOTHCTL, "disconnect", mac], timeout=10)
+            time.sleep(1)
+    print(f"{name} ({mac}) did not connect.")
+    if reason:
+        print(f"  BlueZ said: {reason.splitlines()[-1]}")
+    explain_failure(reason)
+    print("  Run `raptor-bt-fix diagnose` and include that output if it still "
+          "fails.")
+    return 1
+
+
+def diagnose():
+    print("Raptor OS Bluetooth check")
+    state = adapter()
+    if state is None:
+        print("Adapter: no Bluetooth controller is available.")
+    else:
+        print(f"Adapter: {state['name']} "
+              f"({'powered on' if state['powered'] else 'powered off'})")
+        if re.search(r"^\s*Discovering:\s*yes", state["text"], re.MULTILINE):
+            print("  A scan is running.")
+    rfkill_path = shutil.which("rfkill")
+    if rfkill_path:
+        result = run([rfkill_path, "list", "bluetooth"], timeout=8)
+        for line in output(result).splitlines():
+            if "blocked" in line.casefold():
+                print(f"  rfkill: {line.strip()}")
+    devices = list_devices()
+    print(f"Known devices: {len(devices)}")
+    for device in devices[:12]:
+        values = device_info(device["mac"])
+        flags = [key for key in ("paired", "trusted", "connected")
+                 if values.get(key) == "yes"]
+        print(f"  {device['name']} ({device['mac']}): "
+              f"{', '.join(flags) or 'not connected'}")
+    cards = bluez_cards()
+    if cards is None:
+        print("Audio: the PipeWire session could not be read "
+              "(is the desktop running?).")
+    elif not cards:
+        print("Audio: no Bluetooth audio card is connected.")
+    for card in cards or []:
+        print(f"Audio: {card['description']} ({card['name']})")
+        print(f"  Active profile: {card['active'] or 'unknown'}")
+        mic = pick_mic(card)
+        if mic:
+            print(f"  Microphone profile: {mic['name']}")
+        else:
+            print("  Microphone profile: none offered by this headset")
+        for profile in available_profiles(card):
+            print(f"    {profile['name']}: {profile['description']}")
+    turtle_note()
+    print()
+    if cards:
+        microphones = [(card, pick_mic(card)) for card in cards]
+        microphones = [(card, profile) for card, profile in microphones
+                       if profile is not None]
+        if not microphones:
+            print("Microphone: the connected headset offers no microphone "
+                  "profile over Bluetooth.")
+        elif any(profile["name"] == card["active"]
+                 for card, profile in microphones):
+            print("Microphone: active on the current profile.")
+        else:
+            print("Microphone: available. Raptor switches to it while an app "
+                  "records.")
+    return 0
+
+
+def main(argv):
+    command = argv[1] if len(argv) > 1 else "diagnose"
+    args = argv[2:]
+    if command in ("diagnose", "status"):
+        return diagnose()
+    if command == "connect":
+        if not args:
+            print("Usage: raptor-bt-fix connect <name or MAC>")
+            print("Known devices:")
+            for device in list_devices():
+                print(f"  {device['name']} ({device['mac']})")
+            return 2
+        return connect(" ".join(args))
+    if command in ("help", "-h", "--help"):
+        print(__doc__.strip())
+        return 0
+    print(f"Unknown command: {command}")
+    print(__doc__.strip())
+    return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv))
+BTFIX
+chmod 0755 /usr/bin/raptor-bt-fix
 
 # ── Single suspend/resume hook ───────────────────────────────────────────────
 # Touchpad: many laptops (HP EliteBook 8xx among them) have an I2C-HID touchpad
