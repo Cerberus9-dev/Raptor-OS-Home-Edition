@@ -1346,7 +1346,7 @@ def diagnose():
 def main(argv):
     command = argv[1] if len(argv) > 1 else "diagnose"
     args = argv[2:]
-    if command in ("diagnose", "status"):
+    if command == "diagnose":
         return diagnose()
     if command == "connect":
         if not args:
