@@ -880,13 +880,17 @@ def main():
                 [WPCTL, "set-profile", str(obj.get("id")), str(index)],
                 check=False, capture_output=True, text=True, timeout=10)
         except (OSError, subprocess.SubprocessError):
-            continue
-        if switched.returncode != 0:
-            continue
-        print(f"Bluetooth card {card}: {active} -> a2dp-sink while media plays",
-              flush=True)
+            switched = None
+        if switched is not None and switched.returncode == 0:
+            print(f"Bluetooth card {card}: {active} -> a2dp-sink while media plays",
+                  flush=True)
+            reason = "the phone profile kept coming back"
+        else:
+            print(f"Bluetooth card {card}: could not switch {active} to "
+                  "a2dp-sink", flush=True)
+            reason = "the profile switch failed"
         if mac:
-            problems[mac] = "the phone profile kept coming back"
+            problems[mac] = reason
     for obj in objects:
         if not errored_bluez_sink(obj):
             continue

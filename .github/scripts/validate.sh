@@ -2803,7 +2803,7 @@ capture = {"id": 41, "type": "PipeWire:Interface:Node",
                     "props": {"media.class": "Stream/Input/Audio"}}}
 
 
-def run(objects, state=None, output=False, connect_ok=True):
+def run(objects, state=None, output=False, connect_ok=True, wpctl_fail=False):
     with tempfile.TemporaryDirectory() as directory:
         dump = os.path.join(directory, "pw-dump")
         calls = os.path.join(directory, "wpctl-calls")
@@ -2813,6 +2813,7 @@ def run(objects, state=None, output=False, connect_ok=True):
         wpctl = os.path.join(directory, "wpctl")
         with open(wpctl, "w", encoding="utf-8") as handle:
             handle.write("#!/bin/sh\nprintf '%%s\\n' \"$*\" >> %s\n" % calls)
+            handle.write("exit 1\n" if wpctl_fail else "exit 0\n")
         os.chmod(wpctl, 0o755)
         btctl = os.path.join(directory, "bluetoothctl")
         with open(btctl, "w", encoding="utf-8") as handle:
@@ -2864,6 +2865,17 @@ paused_capture = {"id": 42, "type": "PipeWire:Interface:Node",
                   "info": {"state": "idle",
                            "props": {"media.class": "Stream/Input/Audio"}}}
 assert run([playback, paused_capture, card()]) == ""
+
+# A refused switch is named and still counted, so the two-strike reconnect runs.
+with tempfile.TemporaryDirectory() as state:
+    out = run([playback, broken], state=state, output=True, wpctl_fail=True)
+    assert "could not switch headset-head-unit to a2dp-sink" in out, out
+    assert "-> a2dp-sink" not in out, out
+    with open(os.path.join(state, "bt-audio-tries-" + mac),
+              encoding="utf-8") as handle:
+        assert handle.read().strip() == "1", "the failed switch did not arm the repair"
+    calls = run([playback, broken], state=state, wpctl_fail=True)
+    assert f"disconnect {mac}" in calls and f"connect {mac}" in calls, calls
 
 # A reconnect that fails is not reported as a repair.
 with tempfile.TemporaryDirectory() as state:
