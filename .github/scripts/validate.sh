@@ -1158,6 +1158,7 @@ assert_contains files/scripts/shroudly-raptor/raptor-shroudly.patch 'The last wa
 assert_contains files/scripts/shroudly-raptor/raptor-shroudly.patch 'onSiteBlocked(host, torOff)'
 assert_contains files/scripts/shroudly-raptor/raptor-shroudly.patch 'tr().lastResort'
 assert_contains files/scripts/shroudly-raptor/raptor-shroudly.patch 'is not used while a proxy or your own server carries the site'
+assert_contains files/scripts/shroudly-raptor/raptor-shroudly.patch 'off until the user turns it on): Tor'
 assert_contains files/scripts/raptor-cortex/install.sh 'gamemode-desktop-start'
 assert_contains files/scripts/raptor-cortex/install.sh 'gamemode-desktop-end'
 assert_contains files/scripts/raptor-hardware-fixes/install.sh 'Raptor Proton'
