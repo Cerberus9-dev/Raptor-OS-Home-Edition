@@ -31,14 +31,14 @@ What gets written in what:
 
 Naming:
 
-- User-facing name: `Raptor <Name>`
+- Name in the app menu: `Raptor <Name>`
 - Binary: `raptor-<name>`
 - Desktop file: `raptor-<name>.desktop`
 - Install script: `files/scripts/<name>/install.sh`
 
 #### Shroudly
 
-Raptor Shroudly is a **ported version of upstream Shroudly**, **ported and updated for compatibility by Cerberus**. The upstream Electron app by umutxyp / Codeshare Technology Ltd is the engine and the UI, and it stays as it is: it comes from the pinned submodule and it's credited. My changes (the footer credit, the Advanced engine build, game UDP handling) are a patch applied at build time. The packaged Electron payload ships in the image and the build verifies it.
+Raptor Shroudly is a **ported version of upstream Shroudly**, updated for compatibility by Cerberus. My changes are a patch applied at build time. See [Raptor Shroudly](#raptor-shroudly) for the credit, the packaging and what the two modes do.
 
 ### Rolling back
 
@@ -248,7 +248,9 @@ The first-boot chooser offers the official Discord client, Vesktop, Equibop and 
 
 ## Raptor Shroudly
 
-Raptor Shroudly is a ported version of Shroudly, ported and updated for compatibility by Cerberus. The upstream Shroudly desktop app by **umutxyp / Codeshare Technology Ltd** ships in the image as the functional core, engine and UI, with the original project credited. Raptor's own changes are a patch applied at build time, and upstream isn't claimed as Raptor's work. It routes supported apps' traffic through the Shroudly engine: Games and apps mode covers Roblox (through Sober) and other Flatpak programs, running the packet engine for UDP only on Linux so game and voice traffic get decoy handling while normal web traffic stays on the proxy. Advanced mode adds packet-layer handling for game UDP.
+Raptor Shroudly is a ported version of Shroudly, updated for compatibility by Cerberus. The upstream Electron app by **umutxyp / Codeshare Technology Ltd** is the engine and the UI. It ships in the image from the pinned submodule, and the original project keeps the credit. My changes are a patch applied at build time: the footer credit, the Advanced engine build, and game UDP handling. The packaged Electron payload ships in the image, and the build verifies it. I don't claim upstream's work as mine.
+
+It routes the traffic of the apps it supports through the Shroudly engine. Games and apps mode covers Roblox (through Sober) and other Flatpak programs. On Linux it runs the packet engine for UDP only, so games and voice get decoy handling while normal web traffic stays on the proxy. Advanced mode adds packet-layer handling for game UDP.
 
 ---
 
