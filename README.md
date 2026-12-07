@@ -40,8 +40,6 @@ Naming:
 
 Raptor Shroudly is a **ported version of upstream Shroudly**, **ported and updated for compatibility by Cerberus**. The upstream Electron app by umutxyp / Codeshare Technology Ltd is the engine and the UI, and it stays as it is: it comes from the pinned submodule and it's credited. My changes (the footer credit, the Advanced engine build, game UDP handling) are a patch applied at build time. The packaged Electron payload ships in the image and the build verifies it.
 
-The Rust/Slint dashboard in `files/scripts/shroudly-raptor/crates/shroudly-raptor` is where the native Raptor layer is heading. It doesn't route any traffic yet, and it's a separate thing from upstream.
-
 ### Rolling back
 
 Raptor Update Manager can roll back to the previous OSTree deployment when one exists. It won't roll back Flatpaks, your files, or everything in your home directory.
@@ -250,7 +248,7 @@ The first-boot chooser offers the official Discord client, Vesktop, Equibop and 
 
 ## Raptor Shroudly
 
-Raptor Shroudly is a ported version of Shroudly, ported and updated for compatibility by Cerberus. The upstream Shroudly desktop app by **umutxyp / Codeshare Technology Ltd** ships in the image as the functional core, engine and UI, with the original project credited. Raptor's own changes are a patch applied at build time, and upstream isn't claimed as Raptor's work. It routes supported apps' traffic through the Shroudly engine: Games and apps mode covers Roblox (through Sober) and other Flatpak programs, running the packet engine for UDP only on Linux so game and voice traffic get decoy handling while normal web traffic stays on the proxy. Advanced mode adds packet-layer handling for game UDP. The separate Rust/Slint dashboard is the future native layer and isn't the shipped app.
+Raptor Shroudly is a ported version of Shroudly, ported and updated for compatibility by Cerberus. The upstream Shroudly desktop app by **umutxyp / Codeshare Technology Ltd** ships in the image as the functional core, engine and UI, with the original project credited. Raptor's own changes are a patch applied at build time, and upstream isn't claimed as Raptor's work. It routes supported apps' traffic through the Shroudly engine: Games and apps mode covers Roblox (through Sober) and other Flatpak programs, running the packet engine for UDP only on Linux so game and voice traffic get decoy handling while normal web traffic stays on the proxy. Advanced mode adds packet-layer handling for game UDP.
 
 ---
 
