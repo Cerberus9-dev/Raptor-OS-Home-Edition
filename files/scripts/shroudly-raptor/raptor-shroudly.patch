@@ -3033,7 +3033,7 @@
      // DNS goes where everything else goes: through the engine and the
      // server, never straight out to a resolver (issue #67).
      if (this.doh && this.doh.setThroughEngine) this.doh.setThroughEngine(!!p);
-@@ -497,29 +609,58 @@
+@@ -497,29 +609,63 @@
      fs.writeFileSync(file, `${line}\n`, { mode: 0o600 });
      try { fs.chmodSync(file, 0o600); } catch {}
      this._upstreamFile = file;
@@ -3072,7 +3072,13 @@
 +      this.onSiteBlocked(host, torOff); return;
 +    }
      if (this._blockedHold.has(host)) return;
-     const t = setTimeout(() => { this._blockedHold.delete(host); if (this.active) this.onSiteBlocked(host); }, BLOCKED_HOLD_MS);
+-    const t = setTimeout(() => { this._blockedHold.delete(host); if (this.active) this.onSiteBlocked(host); }, BLOCKED_HOLD_MS);
++    const t = setTimeout(() => {
++      this._blockedHold.delete(host);
++      if (!this.active) return;
++      // The switch may have been turned on or off during the hold.
++      this.onSiteBlocked(host, !this._upstreamFile && this.store.get('torLastResort', false) !== true);
++    }, BLOCKED_HOLD_MS);
      if (t.unref) t.unref();
      this._blockedHold.set(host, t);
    }
@@ -3100,7 +3106,7 @@
      try { this._torFile = await this.tor.prepare(); }
      catch (e) { this.log('warning', `The last way out could not be set up: ${e.message}`); }
    }
-@@ -527,6 +668,8 @@
+@@ -527,6 +673,8 @@
    _removeUpstream() {
      if (this._upstreamFile) { try { fs.unlinkSync(this._upstreamFile); } catch {} }
      this._upstreamFile = null;
@@ -3109,7 +3115,7 @@
      this._setAdvice({ ownServerOn: null });
    }
  
-@@ -547,7 +690,7 @@
+@@ -547,7 +695,7 @@
    _watchExit() {
      clearTimeout(this._exitTimer);
      this._setAdvice({ ownServerExit: null });
@@ -3118,7 +3124,7 @@
      const look = async () => {
        if (!this.active || !this._upstreamFile) return;
        let r = null;
-@@ -567,6 +710,10 @@
+@@ -567,6 +715,10 @@
     * the window until a minute and a half passes without it. */
    _onOwnServerDown(why) {
      if (!this.active || !this._upstreamFile) return;
@@ -3129,7 +3135,7 @@
      const server = this._ownServerShown || '';
      if (this.logGate.allow('own-server-down', `${server} ${why}`)) {
        this.log('warning', `Your own server (${server}) could not be used: ${OwnServer.WHY_TEXT[why] || why}`);
-@@ -586,6 +733,17 @@
+@@ -586,6 +738,17 @@
      return OwnServer.test(p, { trace: true });
    }
  
@@ -3147,7 +3153,7 @@
    /* While another VPN or bypass tool is running, look again every half
     * minute, so the warning goes away by itself once the user quits it. */
    _watchConflicts() {
-@@ -594,7 +752,7 @@
+@@ -594,7 +757,7 @@
      this._conflictTimer = setInterval(async () => {
        if (!this.active) { clearInterval(this._conflictTimer); return; }
        let tools = [];
@@ -3156,7 +3162,7 @@
        this._setAdvice({ conflicts: tools });
        if (!tools.length) {
          clearInterval(this._conflictTimer);
-@@ -660,15 +818,28 @@
+@@ -660,15 +823,28 @@
      // network lets nothing out any other way, and the engine cannot pass
      // traffic on to it. Not "no internet" then: Stop puts that proxy back.
      let own = null;
@@ -3188,7 +3194,7 @@
      else if (national) { this._logNational(national); this._rememberCountry(national.country); }
      else this.log('warning', 'This network has no internet right now: nothing connects, not even directly; Shroudly carries on when it is back');
      clearInterval(this._offlineTimer);
-@@ -890,6 +1061,11 @@
+@@ -890,6 +1066,11 @@
      this._clearOffline({ quiet: true });
      this._describeEnvironment();
      this.expectingStop = false;
@@ -3200,7 +3206,7 @@
  
      // Start the local DoH forwarder so the engine gets real encrypted DNS.
      // If it can't start, the engine falls back to public UDP resolvers.
-@@ -901,7 +1077,7 @@
+@@ -901,7 +1082,7 @@
      try { await this._prepareUpstream(); }
      catch (e) {
        await this._cleanup();
@@ -3209,7 +3215,7 @@
      }
      let ready = await this._spawn(bin, this._args(cfg));
      // Something took the port between our check and the engine binding it:
-@@ -1055,7 +1231,8 @@
+@@ -1055,7 +1236,8 @@
  
    async _describeEnvironment() {
      let d;
@@ -3219,7 +3225,7 @@
  
      const net = `${d.iface.name} (${d.iface.kind})`;
      const dnsList = d.dnsServers.length ? d.dnsServers.join(', ') : 'unknown';
-@@ -1445,6 +1622,12 @@
+@@ -1445,6 +1627,12 @@
     * answers before login among them) is dropped and its resolvers are asked
     * again, instead of being kept for their TTL (doh.c, DNS-CLEAR). */
    networkChanged() {
@@ -3232,7 +3238,7 @@
      return this.active ? this._command('DNS-CLEAR') : false;
    }
  
-@@ -1695,12 +1878,14 @@
+@@ -1695,12 +1883,14 @@
          try { this.dohPort = await this.doh.start(this.lastDohPort); this.lastDohPort = this.dohPort; } catch { this.dohPort = 0; }
        }
        this._setAdvice({ ownServerDown: null });
@@ -7067,6 +7073,17 @@
    ]);
    const localDns = await localDnsOwner(servers).catch(() => null);
    return {
+--- a/electron/tor-route.js
++++ b/electron/tor-route.js
+@@ -2,7 +2,7 @@
+ 
+ /*
+  * The last way out (Settings → Connection, "When nothing else works: the Tor
+- * network"; on unless the user turns it off): Tor, reached through
++ * network"; off until the user turns it on): Tor, reached through
+  * Snowflake, for a connection that nothing else got through. The engine
+  * tries every technique first; only a site that none of them opened, or
+  * whose addresses do not answer at all, goes through Tor
 --- a/tests/net/diagnostics.test.js
 +++ b/tests/net/diagnostics.test.js
 @@ -37,6 +37,56 @@
