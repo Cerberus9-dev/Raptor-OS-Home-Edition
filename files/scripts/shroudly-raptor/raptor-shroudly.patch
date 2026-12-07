@@ -3023,7 +3023,7 @@
      // DNS goes where everything else goes: through the engine and the
      // server, never straight out to a resolver (issue #67).
      if (this.doh && this.doh.setThroughEngine) this.doh.setThroughEngine(!!p);
-@@ -497,9 +606,18 @@
+@@ -497,29 +606,49 @@
      fs.writeFileSync(file, `${line}\n`, { mode: 0o600 });
      try { fs.chmodSync(file, 0o600); } catch {}
      this._upstreamFile = file;
@@ -3045,7 +3045,24 @@
    }
  
    /* A site no technique opened, told to the app (a notification); held a
-@@ -513,13 +631,14 @@
+    * moment where the last way out may carry it instead (its "fallback"
+    * line cancels it). */
+   _tellBlocked(host) {
+-    if (!this._torFile || !this.tor || this.tor.status().state !== 'ready') { this.onSiteBlocked(host); return; }
++    if (!this._torFile || !this.tor || this.tor.status().state !== 'ready') {
++      // The last way out is off (the default) or could not start, so "no
++      // method opened it" would leave out the one method left. Say once a
++      // session where the switch is, and only when nothing else carries the
++      // site for the user.
++      if (!this._saidTorOff && !this._upstreamFile && this.store.get('torLastResort', false) !== true) {
++        this._saidTorOff = true;
++        this.log('info', 'The last way out (Tor) is off in Settings → Connection. If a site will not open with any other method, turn it on there.');
++      }
++      this.onSiteBlocked(host); return;
++    }
+     if (this._blockedHold.has(host)) return;
+     const t = setTimeout(() => { this._blockedHold.delete(host); if (this.active) this.onSiteBlocked(host); }, BLOCKED_HOLD_MS);
+     if (t.unref) t.unref();
      this._blockedHold.set(host, t);
    }
  
@@ -3064,7 +3081,7 @@
      try { this._torFile = await this.tor.prepare(); }
      catch (e) { this.log('warning', `The last way out could not be set up: ${e.message}`); }
    }
-@@ -527,6 +646,8 @@
+@@ -527,6 +656,8 @@
    _removeUpstream() {
      if (this._upstreamFile) { try { fs.unlinkSync(this._upstreamFile); } catch {} }
      this._upstreamFile = null;
@@ -3073,7 +3090,7 @@
      this._setAdvice({ ownServerOn: null });
    }
  
-@@ -547,7 +668,7 @@
+@@ -547,7 +678,7 @@
    _watchExit() {
      clearTimeout(this._exitTimer);
      this._setAdvice({ ownServerExit: null });
@@ -3082,7 +3099,7 @@
      const look = async () => {
        if (!this.active || !this._upstreamFile) return;
        let r = null;
-@@ -567,6 +688,10 @@
+@@ -567,6 +698,10 @@
     * the window until a minute and a half passes without it. */
    _onOwnServerDown(why) {
      if (!this.active || !this._upstreamFile) return;
@@ -3093,21 +3110,25 @@
      const server = this._ownServerShown || '';
      if (this.logGate.allow('own-server-down', `${server} ${why}`)) {
        this.log('warning', `Your own server (${server}) could not be used: ${OwnServer.WHY_TEXT[why] || why}`);
-@@ -586,6 +711,13 @@
+@@ -586,6 +721,17 @@
      return OwnServer.test(p, { trace: true });
    }
  
 +  /* The bypass tools and VPNs running now. Shroudly's own Tor (the last way
 +   * out) is not another tool: counting it told the user to quit Tor while
 +   * Shroudly was the one running it. */
++  _ownTor() {
++    return this.tor && this.tor.proc ? 1 : 0;
++  }
++
 +  _runningTools() {
-+    return diagnostics.runningTools({ ownTor: this.tor && this.tor.proc ? 1 : 0 });
++    return diagnostics.runningTools({ ownTor: this._ownTor() });
 +  }
 +
    /* While another VPN or bypass tool is running, look again every half
     * minute, so the warning goes away by itself once the user quits it. */
    _watchConflicts() {
-@@ -594,7 +726,7 @@
+@@ -594,7 +740,7 @@
      this._conflictTimer = setInterval(async () => {
        if (!this.active) { clearInterval(this._conflictTimer); return; }
        let tools = [];
@@ -3116,7 +3137,7 @@
        this._setAdvice({ conflicts: tools });
        if (!tools.length) {
          clearInterval(this._conflictTimer);
-@@ -660,15 +792,28 @@
+@@ -660,15 +806,28 @@
      // network lets nothing out any other way, and the engine cannot pass
      // traffic on to it. Not "no internet" then: Stop puts that proxy back.
      let own = null;
@@ -3148,7 +3169,7 @@
      else if (national) { this._logNational(national); this._rememberCountry(national.country); }
      else this.log('warning', 'This network has no internet right now: nothing connects, not even directly; Shroudly carries on when it is back');
      clearInterval(this._offlineTimer);
-@@ -890,6 +1035,11 @@
+@@ -890,6 +1049,11 @@
      this._clearOffline({ quiet: true });
      this._describeEnvironment();
      this.expectingStop = false;
@@ -3160,7 +3181,7 @@
  
      // Start the local DoH forwarder so the engine gets real encrypted DNS.
      // If it can't start, the engine falls back to public UDP resolvers.
-@@ -901,7 +1051,7 @@
+@@ -901,7 +1065,7 @@
      try { await this._prepareUpstream(); }
      catch (e) {
        await this._cleanup();
@@ -3169,17 +3190,17 @@
      }
      let ready = await this._spawn(bin, this._args(cfg));
      // Something took the port between our check and the engine binding it:
-@@ -1055,7 +1205,8 @@
+@@ -1055,7 +1219,8 @@
  
    async _describeEnvironment() {
      let d;
 -    try { d = await diagnostics.collect(); } catch { return; }
 +    // Shroudly's own Tor (the last way out) is not another tool.
-+    try { d = await diagnostics.collect({ ownTor: this.tor && this.tor.proc ? 1 : 0 }); } catch { return; }
++    try { d = await diagnostics.collect({ ownTor: this._ownTor() }); } catch { return; }
  
      const net = `${d.iface.name} (${d.iface.kind})`;
      const dnsList = d.dnsServers.length ? d.dnsServers.join(', ') : 'unknown';
-@@ -1445,6 +1596,12 @@
+@@ -1445,6 +1610,12 @@
     * answers before login among them) is dropped and its resolvers are asked
     * again, instead of being kept for their TTL (doh.c, DNS-CLEAR). */
    networkChanged() {
@@ -3192,7 +3213,7 @@
      return this.active ? this._command('DNS-CLEAR') : false;
    }
  
-@@ -1695,12 +1852,14 @@
+@@ -1695,12 +1866,14 @@
          try { this.dohPort = await this.doh.start(this.lastDohPort); this.lastDohPort = this.dohPort; } catch { this.dohPort = 0; }
        }
        this._setAdvice({ ownServerDown: null });
@@ -7007,7 +7028,7 @@
    return {
 --- a/tests/net/diagnostics.test.js
 +++ b/tests/net/diagnostics.test.js
-@@ -37,6 +37,33 @@
+@@ -37,6 +37,50 @@
      r = await D.runningTools({ probe: { processes: `"chrome.exe","1"\n${p}`, interfaces: ETH, route: 'Ethernet' } });
      t.ok(r.join() === 'Tor', `Tor itself is still recognised (${p})`);
    }
@@ -7037,6 +7058,23 @@
 +    const server = mk(true);
 +    await EM.prototype._prepareTor.call(server, true);
 +    t.ok(server._torFile === null && server.tor.stopped === 1 && server.tor.prepared === 0, "the user's own server still carries everything");
++  }
++  // A site every technique failed says once where the last way out's switch
++  // is, so "it would not open" is not the end of the story when Tor is off.
++  {
++    const EM = require(path.join(ROOT, 'electron', 'engine-manager.js'));
++    const blocked = []; const logs = [];
++    const em = {
++      _torFile: null, tor: null, _upstreamFile: null, active: true,
++      store: { get: () => false },
++      log: (lvl, m) => logs.push(m),
++      onSiteBlocked: (h) => blocked.push(h),
++    };
++    EM.prototype._tellBlocked.call(em, 'one.example');
++    EM.prototype._tellBlocked.call(em, 'two.example');
++    t.ok(blocked.length === 2 && logs.length === 1 && /Settings/.test(logs[0]), 'a blocked site names the last way out switch once a session');
++    EM.prototype._tellBlocked.call({ ...em, _saidTorOff: false, _upstreamFile: '/tmp/upstream.txt' }, 'three.example');
++    t.ok(logs.length === 1, 'nothing points at Tor while an upstream carries the site');
 +  }
    r = await D.runningTools({ probe: { processes: '"Clash of Clans.exe","1"\n"ClashRoyale.exe","2"\n"NVXRayHelper.exe","3"', interfaces: ETH, route: 'Ethernet' } });
    t.ok(r.length === 0, 'games and tools that only contain "clash" or "xray" are not proxy clients');

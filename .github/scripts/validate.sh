@@ -1150,10 +1150,11 @@ assert_contains files/scripts/shroudly-raptor/raptor-shroudly.patch 'Check game 
 # another bypass tool. Before this, one site that needed Tor made every later
 # start log "Also running: Tor" and told the user to quit the Tor that
 # Shroudly had started itself.
-assert_contains files/scripts/shroudly-raptor/raptor-shroudly.patch 'ownTor'
-assert_contains files/scripts/shroudly-raptor/raptor-shroudly.patch 'otherTor'
+assert_contains files/scripts/shroudly-raptor/raptor-shroudly.patch "if (c.name === 'Tor' && ownTor > 0 && !otherTor(out, ownTor)) continue;"
+assert_contains files/scripts/shroudly-raptor/raptor-shroudly.patch 'ownTor: this._ownTor()'
 assert_contains files/scripts/shroudly-raptor/raptor-shroudly.patch "torLastResort', false) !== true"
 assert_contains files/scripts/shroudly-raptor/raptor-shroudly.patch 'checked={settings.torLastResort === true}'
+assert_contains files/scripts/shroudly-raptor/raptor-shroudly.patch 'The last way out (Tor) is off in Settings'
 assert_contains files/scripts/raptor-cortex/install.sh 'gamemode-desktop-start'
 assert_contains files/scripts/raptor-cortex/install.sh 'gamemode-desktop-end'
 assert_contains files/scripts/raptor-hardware-fixes/install.sh 'Raptor Proton'
