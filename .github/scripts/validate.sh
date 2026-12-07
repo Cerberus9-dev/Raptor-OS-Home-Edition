@@ -2819,7 +2819,7 @@ capture = {"id": 41, "type": "PipeWire:Interface:Node",
                     "props": {"media.class": "Stream/Input/Audio"}}}
 
 
-def run(objects, state=None, output=False, connect_ok=True):
+def run(objects, state=None, output=False, connect_ok=True, wpctl_fail=False):
     with tempfile.TemporaryDirectory() as directory:
         dump = os.path.join(directory, "pw-dump")
         calls = os.path.join(directory, "wpctl-calls")
@@ -2829,6 +2829,7 @@ def run(objects, state=None, output=False, connect_ok=True):
         wpctl = os.path.join(directory, "wpctl")
         with open(wpctl, "w", encoding="utf-8") as handle:
             handle.write("#!/bin/sh\nprintf '%%s\\n' \"$*\" >> %s\n" % calls)
+            handle.write("exit 1\n" if wpctl_fail else "exit 0\n")
         os.chmod(wpctl, 0o755)
         btctl = os.path.join(directory, "bluetoothctl")
         with open(btctl, "w", encoding="utf-8") as handle:
@@ -2880,6 +2881,17 @@ paused_capture = {"id": 42, "type": "PipeWire:Interface:Node",
                   "info": {"state": "idle",
                            "props": {"media.class": "Stream/Input/Audio"}}}
 assert run([playback, paused_capture, card()]) == ""
+
+# A refused switch is named and still counted, so the two-strike reconnect runs.
+with tempfile.TemporaryDirectory() as state:
+    out = run([playback, broken], state=state, output=True, wpctl_fail=True)
+    assert "could not switch headset-head-unit to a2dp-sink" in out, out
+    assert "-> a2dp-sink" not in out, out
+    with open(os.path.join(state, "bt-audio-tries-" + mac),
+              encoding="utf-8") as handle:
+        assert handle.read().strip() == "1", "the failed switch did not arm the repair"
+    calls = run([playback, broken], state=state, wpctl_fail=True)
+    assert f"disconnect {mac}" in calls and f"connect {mac}" in calls, calls
 
 # A reconnect that fails is not reported as a repair.
 with tempfile.TemporaryDirectory() as state:
@@ -2947,13 +2959,19 @@ case "$1" in
   info)
     mac="$2"
     if [ "$mac" = "11:22:33:44:55:77" ]; then name="Turtle Beach Stealth"; else name=Earbuds; fi
-    printf 'Device %s\n\tName: %s\n\tPaired: yes\n\tTrusted: yes\n' "$mac" "$name"
+    paired=no
+    if [ "$(cat "$state/paired" 2>/dev/null)" = "$mac" ]; then paired=yes; fi
+    printf 'Device %s\n\tName: %s\n\tPaired: %s\n\tTrusted: yes\n' "$mac" "$name" "$paired"
     if [ "$(cat "$state/connected" 2>/dev/null)" = "$mac" ]; then
       printf '\tConnected: yes\n'
     else
       printf '\tConnected: no\n'
     fi ;;
+  pair)
+    printf '%s' "$2" > "$state/paired"
+    printf 'Pairing successful\n' ;;
   connect)
+    printf '%s\n' "$2" >> "$state/connect-calls"
     if [ -f "$state/fail" ]; then
       printf 'Failed to connect: org.bluez.Error.Failed %s\n' "$(cat "$state/fail")"
       exit 1
@@ -3030,6 +3048,9 @@ exit 0
                               capture_output=True, text=True, timeout=30,
                               stdin=subprocess.DEVNULL)
 
+    with open(os.path.join(state, "paired"), "w", encoding="utf-8") as handle:
+        handle.write("11:22:33:44:55:66")
+
     # connect is only reported as working when PipeWire has an audio card.
     result = call("connect", "Earbuds")
     assert result.returncode == 0, result.stdout
@@ -3039,14 +3060,26 @@ exit 0
     result = call("connect", "Earbuds", extra={"FAKE_BT_EMPTY": "1"})
     assert result.returncode == 1, result.stdout
     assert "no audio card" in result.stdout, result.stdout
+    # An unpaired device is paired first, then connected.
+    os.remove(os.path.join(state, "paired"))
+    os.remove(os.path.join(state, "connected"))
+    result = call("connect", "Earbuds")
+    assert result.returncode == 0, result.stdout
+    assert "is not paired yet" in result.stdout, result.stdout
+    assert "Audio card:" in result.stdout, result.stdout
+    assert os.path.exists(os.path.join(state, "paired")), "pair was not called"
     # A page timeout is named with the headset-side causes, not as success.
     with open(os.path.join(state, "fail"), "w", encoding="utf-8") as handle:
         handle.write("Page Timeout")
     os.remove(os.path.join(state, "connected"))
+    with open(os.path.join(state, "connect-calls"), "w", encoding="utf-8"):
+        pass
     result = call("connect", "Turtle Beach")
     assert result.returncode == 1, result.stdout
     assert "did not connect" in result.stdout, result.stdout
     assert "connected to another device" in result.stdout, result.stdout
+    with open(os.path.join(state, "connect-calls"), encoding="utf-8") as handle:
+        assert len(handle.read().split()) == 2, "connect should be attempted twice"
     os.remove(os.path.join(state, "fail"))
     # diagnose reports the microphone profile, the adapter name without the
     # [default] marker, and a Turtle Beach USB device.
