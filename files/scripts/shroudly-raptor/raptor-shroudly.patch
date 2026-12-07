@@ -3061,7 +3061,7 @@ index 032b8d4b..afcd1220 100644
      if (routeIf === undefined) routeIf = probe.route !== undefined ? probe.route : await defaultRoute();
      (tunnelUp(c, routeIf, ifs) ? active : idle).add(c.name);
 diff --git a/electron/engine-manager.js b/electron/engine-manager.js
-index c7bc1697..4600a3a3 100644
+index c7bc1697..91d45772 100644
 --- a/electron/engine-manager.js
 +++ b/electron/engine-manager.js
 @@ -232,6 +232,9 @@ class EngineManager {
@@ -3074,6 +3074,22 @@ index c7bc1697..4600a3a3 100644
      // The same line about the same host, at most every half hour; shared
      // with Games and apps and the Discord relay (main.js).
      this.logGate = hooks.logGate || new LogGate();
+@@ -532,13 +535,13 @@ class EngineManager {
+    * or it could not be set up). */
+   torFor() {
+     if (!this.tor || this.ownServer()) return null;
+-    if (this.store.get('torLastResort', true) === false) return 'off';
++    if (this.store.get('torLastResort', false) !== true) return 'off';
+     if (!this.active || !this._torFile) return null;
+     return this.store.get('torApproved', false) === true ? 'carries' : 'asks';
+   }
+ 
+   torOffByUser() {
+-    return !!this.tor && this.store.get('torLastResort', true) === false && !this.ownServer();
++    return !!this.tor && this.store.get('torLastResort', false) !== true && !this.ownServer();
+   }
+ 
+   /* The user's own server (Settings, "Your own server"), as stored and
 @@ -548,11 +551,120 @@ class EngineManager {
      return p.ok ? p : null;
    }
@@ -3427,6 +3443,15 @@ index c7bc1697..4600a3a3 100644
  
      const net = `${d.iface.name} (${d.iface.kind})`;
      const dnsList = d.dnsServers.length ? d.dnsServers.join(', ') : 'unknown';
+@@ -1555,7 +1733,7 @@ class EngineManager {
+         // asked (a notification and a card in the window), never Tor by itself.
+         if (!msg.ok) {
+           // Not for an engine being stopped: a late line must not start Tor.
+-          if (!this.active || !this.tor || !this._torFile || msg.why === 'file unusable' || this.store.get('torLastResort', true) === false) break;
++          if (!this.active || !this.tor || !this._torFile || msg.why === 'file unusable' || this.store.get('torLastResort', false) !== true) break;
+           this._torWanted(msg.host || '');
+           break;
+         }
 @@ -1650,6 +1828,10 @@ class EngineManager {
  
    networkChanged() {
@@ -3520,7 +3545,7 @@ index 68f817cd..934fe7fd 100644
  module.exports.setArgs = setArgs;
  module.exports.unsetArgs = unsetArgs;
 diff --git a/electron/main.js b/electron/main.js
-index 44c71a59..91a4768b 100644
+index 44c71a59..d4b702b4 100644
 --- a/electron/main.js
 +++ b/electron/main.js
 @@ -209,8 +209,13 @@ let appEnv = null;
@@ -3589,6 +3614,24 @@ index 44c71a59..91a4768b 100644
  }
  
  /* ── tray + status ───────────────────────────────────────────────────────── */
+@@ -671,7 +676,7 @@ function answerTor(yes) {
+     addLog('info', `The last way out: allowed by the user${host ? ` (for ${host})` : ''}; Tor starts and stays allowed`);
+     // Asked again with it off (askTorAgain): on, and the engine started
+     // again with it; Tor itself starts when a site needs it.
+-    if (store.get('torLastResort', true) === false) { store.set('torLastResort', true); scheduleEngineRestart(); }
++    if (store.get('torLastResort', false) !== true) { store.set('torLastResort', true); scheduleEngineRestart(); }
+     else if (engine && engine.isActive() && engine.tor) engine.tor.need();
+   } else {
+     store.set('torApproved', false);
+@@ -723,7 +728,7 @@ function getJson(url, timeout) {
+ const REPORT_TOR_WAIT_MS = 150000;
+ async function torForReport(waitMs = REPORT_TOR_WAIT_MS) {
+   const tor = engine && engine.isActive() ? engine.tor : null;
+-  if (!tor || store.get('torLastResort', true) === false) return null;
++  if (!tor || store.get('torLastResort', false) !== true) return null;
+   if (tor.state === 'ready') return () => {};
+   const allowed = store.get('torApproved', false) === true;
+   addLog('info', `Report: not through the usual way; starting Tor to send it${allowed ? '' : ' (for the report alone)'}`);
 @@ -845,7 +850,7 @@ function rebuildTrayMenu(active = trayActive) {
      { label: s.trayQuit, click: () => { app.isQuitting = true; shutdownAndQuit(); } },
    ]);
@@ -3634,15 +3677,7 @@ index 44c71a59..91a4768b 100644
      syncPresence();
      if (user) advancedProtection.started().catch(() => {});
      // Whether this network blocks what the installed apps need, before they
-@@ -1398,6 +1403,7 @@ async function safeStop({ user = false } = {}) {
-     await advancedProtection.stopped({ user });
-     await engine.stop({ user });
-     broadcastStatus(false);
-+
-     syncPresence();
-     return { success: true };
-   } catch (e) {
-@@ -1453,7 +1459,7 @@ function setAutoStart(enable, exe = launcherPath()) {
+@@ -1453,7 +1458,7 @@ function setAutoStart(enable, exe = launcherPath()) {
        const q = (a) => `"${String(a).replace(/(["`$\\])/g, '\\$1')}"`;
        fs.mkdirSync(dir, { recursive: true });
        fs.writeFileSync(file,
@@ -3651,7 +3686,7 @@ index 44c71a59..91a4768b 100644
      } else if (fs.existsSync(file)) {
        fs.unlinkSync(file);
      }
-@@ -1494,7 +1500,7 @@ function windowsStartupOff() {
+@@ -1494,7 +1499,7 @@ function windowsStartupOff() {
  function setAppMenu() {
    if (process.platform !== 'darwin') { Menu.setApplicationMenu(null); return; }
    const s = tr();
@@ -3660,7 +3695,7 @@ index 44c71a59..91a4768b 100644
      { role: 'about', label: s.menuAbout }, { type: 'separator' },
      { role: 'hide', label: s.menuHide }, { role: 'hideOthers', label: s.menuHideOthers }, { role: 'unhide', label: s.menuShowAll },
      { type: 'separator' }, { role: 'quit', label: s.quitApp },
-@@ -1626,6 +1632,21 @@ app.whenReady().then(async () => {
+@@ -1626,6 +1631,21 @@ app.whenReady().then(async () => {
        // user's language once main-i18n.js has these strings; system-proxy.js
        // falls back to English.
        adminPrompt: (kind) => tr()[kind === 'restore' ? 'proxyAdminPromptRestore' : 'proxyAdminPrompt'],
@@ -3682,7 +3717,7 @@ index 44c71a59..91a4768b 100644
      },
      onProbe: (p) => { onProbeResult(p).catch(() => toWindow('dpi:probe-result', p)); },
      // What the window should say about this network: another VPN running,
-@@ -1698,7 +1719,7 @@ app.whenReady().then(async () => {
+@@ -1698,7 +1718,7 @@ app.whenReady().then(async () => {
      // A site that defeated every technique. Told once per site, and at most
      // once every few minutes, so a page full of blocked resources cannot turn
      // into a stream of notifications.
@@ -3691,7 +3726,7 @@ index 44c71a59..91a4768b 100644
        // The autopilot first: its line about Advanced mode reaches the window
        // before the site does. The window shows its own offer only when the
        // autopilot does not ask (declined earlier, turned off by hand, asked
-@@ -1726,7 +1747,11 @@ app.whenReady().then(async () => {
+@@ -1726,7 +1746,11 @@ app.whenReady().then(async () => {
        const advOn = !!(advanced && advanced.active);
        const advCan = !!(advanced && advanced.available());
        const body = advOn ? tr().notifySiteBlockedBodyAdvancedOn : advCan ? tr().notifySiteBlockedBody : tr().notifySiteBlockedBodyNoAdvanced;
@@ -3700,11 +3735,11 @@ index 44c71a59..91a4768b 100644
 +      // name it with the setting's own (already translated) label rather than
 +      // claiming there is nothing left.
 +      const text = body.replace('{host}', host) + (torOff ? ` ${tr().lastResort}.` : '');
-+      notifyAuto(text, 'Raptor Shroudly');
++      notifyAuto(text, tr().notifySiteBlockedTitle);
        // Waits in the window for the next time it is opened (a click on the
        // notification opens it); it never takes the screen from a game.
        toWindow('dpi:site-blocked', { host, asked });
-@@ -1760,7 +1785,16 @@ app.whenReady().then(async () => {
+@@ -1760,7 +1784,16 @@ app.whenReady().then(async () => {
    }
    advanced = new AdvancedMode(addLog);
    // The backend ended by itself: the window must not keep saying it is on.
@@ -3722,7 +3757,7 @@ index 44c71a59..91a4768b 100644
    // Ended from outside while it ran, its files gone with it.
    advanced.onSecurityBlock = (info) => securityBlocked(info);
    // Protection as the user left it (see safeStart and below). Recovery needs
-@@ -1799,10 +1833,7 @@ app.whenReady().then(async () => {
+@@ -1799,10 +1832,7 @@ app.whenReady().then(async () => {
      // install that asks for a password (a Linux package) or an
      // administrator's permission (Windows, installed for everyone), which
      // only the button starts.
@@ -3734,7 +3769,7 @@ index 44c71a59..91a4768b 100644
      // macOS, Applications not this account's to change: what the password
      // dialog says it is for.
      adminPrompt: (version) => tr().updAdminPrompt.replace('{version}', version),
-@@ -1944,7 +1975,7 @@ app.whenReady().then(async () => {
+@@ -1944,7 +1974,7 @@ app.whenReady().then(async () => {
        && !(engine.advice.security && engine.advice.security.part === 'engine'),
      start: () => safeStart(),
      log: addLog,
@@ -3743,7 +3778,7 @@ index 44c71a59..91a4768b 100644
    });
    keeper.begin();
    startedUp = true;
-@@ -2110,12 +2141,97 @@ ipcMain.handle('dpi:start', async () => safeStart({ user: true }));
+@@ -2110,12 +2140,97 @@ ipcMain.handle('dpi:start', async () => safeStart({ user: true }));
  ipcMain.handle('dpi:stop', async () => safeStop({ user: true }));
  
  /* Advanced (packet-layer) mode — for filters that follow whole connections. */
@@ -3841,7 +3876,7 @@ index 44c71a59..91a4768b 100644
  ipcMain.handle('advanced:start', async () => {
    // Advanced mode is part of protection. Asked for with protection off (a
    // notice left from before a Stop), protection starts first, as wanted from
-@@ -2136,7 +2252,7 @@ ipcMain.handle('advanced:start', async () => {
+@@ -2136,7 +2251,7 @@ ipcMain.handle('advanced:start', async () => {
  ipcMain.handle('advanced:stop', async () => {
    advancedProtection.offByHand();
    if (autopilot) autopilot.userSet('advancedMode', false);
@@ -3850,7 +3885,7 @@ index 44c71a59..91a4768b 100644
    catch (e) { return { success: false, error: e.message }; }
  });
  ipcMain.handle('app:placement', () => ({ move: outsideApplications() }));
-@@ -2219,6 +2335,20 @@ ipcMain.handle('dpi:status', () => ({
+@@ -2219,6 +2334,20 @@ ipcMain.handle('dpi:status', () => ({
    lastResort: (engine && engine.isActive() && engine.tor && engine.tor.status().state !== 'off') ? engine.tor.status() : null,
    // A site needs Tor and the user has not said yes yet (askTor): its name.
    torAsk: (engine && engine.isActive() && torAsk) ? (torAsk.host || '') : null,
@@ -3871,7 +3906,7 @@ index 44c71a59..91a4768b 100644
    // The user's own server is not carrying connections: { server, why }.
    ownServerDown: (engine && engine.isActive() && engine.advice && engine.advice.ownServerDown) || null,
    // ...and while it does, the address sites see through it: { server, ip }.
-@@ -2633,7 +2763,7 @@ function tellAppUsers() {
+@@ -2633,7 +2762,7 @@ function tellAppUsers() {
    if (!alive.length) return;
    const apps = alive.slice(0, 4).join(', ') + (alive.length > 4 ? ', …' : '');
    addLog('info', `Games and apps: ${alive.join(', ')} still use Shroudly's address until restarted`);
@@ -3880,7 +3915,7 @@ index 44c71a59..91a4768b 100644
  }
  
  /* The network can be beaten; a service that turns the user away itself (by
-@@ -2822,15 +2952,73 @@ function applyAppMode(on) {
+@@ -2822,15 +2951,73 @@ function applyAppMode(on) {
    return run;
  }
  
@@ -3955,7 +3990,7 @@ index 44c71a59..91a4768b 100644
      appState.foreign = false;
      appState.studioReopenAt = 0;
      appState.studioReopenId = null;
-@@ -2858,7 +3046,13 @@ async function applyAppModeNow(on) {
+@@ -2858,7 +3045,13 @@ async function applyAppModeNow(on) {
      // Linux: the session's environment reaches no sandboxed program, so the
      // Flatpak ones are pointed at Shroudly through their own override.
      let done = [];
@@ -3970,7 +4005,7 @@ index 44c71a59..91a4768b 100644
        addLog('error', `Games and apps: ${e.message}`);
        appProxy.stop();
        appState.failed = true;
-@@ -2866,14 +3060,45 @@ async function applyAppModeNow(on) {
+@@ -2866,14 +3059,45 @@ async function applyAppModeNow(on) {
        return { success: false, code: 'edit_failed' };
      }
      if (!done.length) {
@@ -4019,7 +4054,7 @@ index 44c71a59..91a4768b 100644
      addLog('success', `Games and apps mode on: ${done.join(', ')} go through Shroudly`);
      sendAppState();
      return { success: true };
-@@ -2895,6 +3120,7 @@ async function applyAppModeNow(on) {
+@@ -2895,6 +3119,7 @@ async function applyAppModeNow(on) {
    }
    appState.foreign = false;
    store.set('appMode', true);
@@ -4027,7 +4062,7 @@ index 44c71a59..91a4768b 100644
    announceLater();
    // Another program's proxy for programs that points at nothing any more
    // (app-env.js _gone): set over, and said once.
-@@ -2927,6 +3153,9 @@ ipcMain.handle('apps:status', async (e, opts) => {
+@@ -2927,6 +3152,9 @@ ipcMain.handle('apps:status', async (e, opts) => {
      available: appModeSupported(),
      mode: store.get('appMode') ?? null,  // true, false, or null (never set)
      storeEdition: storeEditionCache === true,
@@ -4037,7 +4072,7 @@ index 44c71a59..91a4768b 100644
      platform: process.platform,
      ...appState,
    };
-@@ -2965,7 +3194,7 @@ const WINDOW_ONLY = [
+@@ -2965,7 +3193,7 @@ const WINDOW_ONLY = [
  ];
  function autoTell(id, params = {}) {
    const text = String(tr()[id] || '').replace(/\{(\w+)\}/g, (m, k) => (params[k] != null ? String(params[k]) : m));
@@ -4046,7 +4081,7 @@ index 44c71a59..91a4768b 100644
    const n = { id, params, at: Date.now() };
    if (!STUDIO_LINES.includes(id)) autoLatest = n;
    toWindow('auto:notice', n);
-@@ -3333,17 +3562,36 @@ if (process.platform === 'win32') {
+@@ -3333,17 +3561,36 @@ if (process.platform === 'win32') {
  
  /* Advanced mode, started from the window or by the autopilot. */
  async function startAdvanced() {
@@ -4088,7 +4123,7 @@ index 44c71a59..91a4768b 100644
        // Split the ClientHello's TLS record for networks that reassemble the TCP
        // stream before they inspect (Türkiye's Superonline, #48). OPT-IN, not a
        // default: Advanced mode's broadened capture would otherwise also catch
-@@ -3356,14 +3604,27 @@ async function startAdvanced() {
+@@ -3356,14 +3603,27 @@ async function startAdvanced() {
        // Decoys carry the names of large sites in the user's country (a network
        // that lets only allowed sites through keeps those open).
        decoyNames: engine ? engine.decoyNames() : [],
@@ -4116,7 +4151,7 @@ index 44c71a59..91a4768b 100644
      // Running: an antivirus block told earlier is over.
      advancedBlocked = false;
      if (engine && engine.advice.security && engine.advice.security.part === 'advanced') engine._setAdvice({ security: null });
-@@ -3376,6 +3637,9 @@ async function startAdvanced() {
+@@ -3376,6 +3636,9 @@ async function startAdvanced() {
      advancedState(true);
      return r || { success: true };
    } catch (e) {
@@ -4126,6 +4161,33 @@ index 44c71a59..91a4768b 100644
      // An antivirus that removed its files or refused it: told as that, in
      // its own line (securityBlocked).
      const blocked = (e.code === 'security_blocked' || e.code === 'files_missing') && e.info;
+@@ -3499,7 +3762,7 @@ function serviceWorks(family, host, rows) {
+  * said names it, instead of "only a VPN" or nothing at all (an Iran report:
+  * Tor turned off, YouTube and Instagram dead, not a word said). */
+ function torOffHere() {
+-  return store.get('torLastResort', true) === false && !store.get('ownServer') && !torUnsupported();
++  return store.get('torLastResort', false) !== true && !store.get('ownServer') && !torUnsupported();
+ }
+ 
+ /* A site no technique opens (still blocked after them all) while Tor is
+@@ -3896,7 +4159,7 @@ ipcMain.handle('conns:tor', (e, host, on) => {
+       store.set('torApproved', true);
+       addLog('info', `The last way out: allowed by the user (sending ${String(host)} through Tor); Tor starts when it is needed`);
+     }
+-    if (store.get('torLastResort', true) === false) { store.set('torLastResort', true); scheduleEngineRestart(); }
++    if (store.get('torLastResort', false) !== true) { store.set('torLastResort', true); scheduleEngineRestart(); }
+     else if (engine.isActive() && engine.tor) engine.tor.need();
+   }
+   return r;
+@@ -3913,7 +4176,7 @@ ipcMain.handle('conns:torApp', (e, id, on) => {
+       store.set('torApproved', true);
+       addLog('info', `The last way out: allowed by the user (sending ${String(id)} through Tor); Tor starts when it is needed`);
+     }
+-    if (store.get('torLastResort', true) === false) { store.set('torLastResort', true); scheduleEngineRestart(); }
++    if (store.get('torLastResort', false) !== true) { store.set('torLastResort', true); scheduleEngineRestart(); }
+     else if (engine.isActive() && engine.tor) engine.tor.need();
+   }
+   return r;
 diff --git a/electron/preload.js b/electron/preload.js
 index dc86cb1c..75569993 100644
 --- a/electron/preload.js
@@ -4142,6 +4204,19 @@ index dc86cb1c..75569993 100644
    getAdvice: () => ipcRenderer.invoke('dpi:advice'),
    proxyStatus: () => ipcRenderer.invoke('proxy:status'),
    proxyApplyAsAdmin: () => ipcRenderer.invoke('proxy:applyAsAdmin'),
+diff --git a/electron/report-settings.js b/electron/report-settings.js
+index b2840962..00aa51bc 100644
+--- a/electron/report-settings.js
++++ b/electron/report-settings.js
+@@ -21,7 +21,7 @@ const DEFAULTS = {
+   preferIpv6: false,
+   listenPort: 10808,
+   adBlock: false,
+-  torLastResort: true,
++  torLastResort: false,
+   torApproved: false,
+   discordMode: false,
+   appMode: false,
 diff --git a/electron/system-proxy.js b/electron/system-proxy.js
 index bbb1f441..1e1ebd6b 100644
 --- a/electron/system-proxy.js
@@ -6929,7 +7004,7 @@ index 05908e94..0979d76f 100644
    console.log(`advanced: ${t.count} passed`);
  })();
 diff --git a/tests/net/app-users.test.js b/tests/net/app-users.test.js
-index 98e0fdbd..81837473 100644
+index 98e0fdbd..7af6aa4b 100644
 --- a/tests/net/app-users.test.js
 +++ b/tests/net/app-users.test.js
 @@ -12,7 +12,7 @@ const t = suite('app-users');
@@ -6937,7 +7012,7 @@ index 98e0fdbd..81837473 100644
  
  t.ok(/appEnv\.clearSync\(\); \} catch \{\}\r?\n[\s\S]{0,200}tellAppUsers\(\);\r?\n\s+if \(appProxy\) appProxy\.stop\(\);/.test(main), 'on quit: named once the address is taken out, before the proxy stops');
 -t.ok(/if \(!on\) \{\r?\n\s+try \{ appEnv\.clearSync\(\); \} catch \{\}\r?\n\s+tellAppUsers\(\);/.test(main), 'with the mode turned off: the same');
-+t.ok(/if \(!on\) \{[\s\S]{0,240}try \{ appEnv\.clearSync\(\); \} catch \{\}\r?\n\s+tellAppUsers\(\);/.test(main), 'with the mode turned off: the same');
++t.ok(/if \(!on\) \{[\s\S]{0,240}store\.set\('appMode', false\);\r?\n\s+try \{ appEnv\.clearSync\(\); \} catch \{\}\r?\n\s+tellAppUsers\(\);/.test(main), 'with the mode turned off: the same');
  t.ok(/ProcNet\.owner\(s\.remotePort, appProxy\.port\)/.test(main) && /s\.localPort === appProxy\.port/.test(main), 'the programs are the ones holding connections to the program proxy');
  t.ok(/!\/\^shroudly\/i\.test\(name\)/.test(main) && /o\.pid !== process\.pid/.test(main), 'never Shroudly itself');
  for (const f of fs.readdirSync(path.join(ROOT, 'locales')).filter((x) => x.endsWith('.json'))) {
@@ -7196,6 +7271,27 @@ index 473aa455..0820d9d0 100644
    'the tray says "not working yet" too, and a start is notified only when browsers do not go through it yet (no "Protection is on" at every start)');
  for (const a of Object.values(PROXY_ACTIONS)) used.push(a.label);
  used.push('notWorkingYet', 'notifyStartedNotRouted', 'bannerMore');
+diff --git a/tests/net/report-settings.test.js b/tests/net/report-settings.test.js
+index 6e527024..5dcc2931 100644
+--- a/tests/net/report-settings.test.js
++++ b/tests/net/report-settings.test.js
+@@ -11,13 +11,13 @@ const R = require(path.join(ROOT, 'electron', 'report-settings.js'));
+ const t = suite('report-settings');
+ 
+ let r = R.effective({});
+-t.ok(r.settings.torLastResort === true && r.settings.dnsProtection === true && r.settings.autoMode === true && r.settings.routeMode === 'all',
++t.ok(r.settings.torLastResort === false && r.settings.dnsProtection === true && r.settings.autoMode === true && r.settings.routeMode === 'all',
+   'nothing stored: the defaults, as they act');
+ t.ok(r.changed.length === 0, 'nothing stored: nothing changed');
+ 
+-r = R.effective({ torLastResort: false, autoMode: true, ownServer: 'ss://secret@203.0.113.9:8388', customDns: 'https://dns.example/q',
++r = R.effective({ torLastResort: true, autoMode: true, ownServer: 'ss://secret@203.0.113.9:8388', customDns: 'https://dns.example/q',
+   siteList: ['a.example', 'b.example'], userBlocked: ['x.example'], language: 'tr', dohRoute: 'google-2', reports: [{ ref: 'SR-1' }] });
+-t.ok(r.settings.torLastResort === false && r.changed.includes('torLastResort'), 'turned off: said, and listed as changed');
++t.ok(r.settings.torLastResort === true && r.changed.includes('torLastResort'), 'turned on: said, and listed as changed');
+ t.ok(!r.changed.includes('autoMode'), 'stored at its default: not a change');
+ t.ok(r.settings.ownServer === 'set' && r.settings.customDns === 'set', 'own server and DNS: only whether set');
+ t.ok(r.settings.siteList === 'own list of 2' && r.settings.userBlocked === 1, 'lists: how many');
 diff --git a/tests/net/system-proxy.test.js b/tests/net/system-proxy.test.js
 index 6461e5be..8dcb8284 100644
 --- a/tests/net/system-proxy.test.js
@@ -7656,15 +7752,37 @@ index 6461e5be..8dcb8284 100644
    // No helper may be left waiting.
    for (const f of fs.readdirSync(TMP, { recursive: true })) if (String(f).endsWith('.hold')) fs.rmSync(path.join(TMP, f), { force: true });
 diff --git a/tests/net/tor-ask.test.js b/tests/net/tor-ask.test.js
-index a3867c59..88f9a5ac 100644
+index a3867c59..52b11497 100644
 --- a/tests/net/tor-ask.test.js
 +++ b/tests/net/tor-ask.test.js
-@@ -126,7 +126,7 @@ const read = (...p) => fs.readFileSync(path.join(ROOT, ...p), 'utf8');
+@@ -33,6 +33,8 @@ const read = (...p) => fs.readFileSync(path.join(ROOT, ...p), 'utf8');
+   const em = new EngineManager(store, { torRoute: tor, onTorAsk: (h) => asked.push(h) });
+   em._torFile = '/tmp/tor-route.txt';
+   em.active = true;
++  t.ok(em.torOffByUser() === true && em.torFor() === 'off', 'nothing stored: the last way out is off (fresh install)');
++  store.set('torLastResort', true);
+   // The other bypass tools and VPNs running (diagnostics.runningTools): none.
+   let tools = [];
+   em._runningTools = async () => tools;
+@@ -83,6 +85,7 @@ const read = (...p) => fs.readFileSync(path.join(ROOT, ...p), 'utf8');
+   asked.length = 1;
+ 
+   const main = read('electron', 'main.js');
++  t.ok(/notifyAuto\(text, tr\(\)\.notifySiteBlockedTitle\)/.test(main), 'the blocked-site notification keeps its translated title');
+   const ask = main.slice(main.indexOf('function askTor('), main.indexOf('function torUsed('));
+   t.ok(/const TOR_ASK_MS = 30 \* 60 \* 1000/.test(main) && /now - torAskedAt >= TOR_ASK_MS/.test(ask) && /notifyAuto\(text\)/.test(ask) && !/showWindow\(|new BrowserWindow|dialog\./.test(ask),
+     'desktop: a notification at most every 30 minutes, no window of its own');
+@@ -122,11 +125,11 @@ const read = (...p) => fs.readFileSync(path.join(ROOT, ...p), 'utf8');
+   const again = main.slice(main.indexOf('function askTorAgain('), main.indexOf('function answerTor('));
+   t.ok(/const TOR_REST_MS = 24 \* 60 \* 60 \* 1000/.test(main) && /now - rest < TOR_REST_MS\) return false/.test(again) && /store\.set\('torAskRest', now\)/.test(again) && /askTor\(host\)/.test(again),
+     'desktop: asked again at most once a day, the same card');
+-  t.ok(/store\.get\('torLastResort', true\) === false\) \{ store\.set\('torLastResort', true\); scheduleEngineRestart\(\); \}/.test(ask)
++  t.ok(/store\.get\('torLastResort', false\) !== true\) \{ store\.set\('torLastResort', true\); scheduleEngineRestart\(\); \}/.test(ask)
      && /store\.set\('torLastResort', false\);\s*store\.set\('torAskRest', Date\.now\(\)\)/.test(ask)
      && /if \(value === false\) store\.set\('torAskRest', Date\.now\(\)\)/.test(main),
      'desktop: yes turns the last way out on again; no, or off in Settings, rests a day');
 -  t.ok(/askTorAgain\(host\)\) return;/.test(main.slice(main.indexOf('onSiteBlocked: (host) =>'))), 'desktop: a site no technique opens asks it');
-+  t.ok(/askTorAgain\(host\)\) return;/.test(main.slice(main.indexOf('onSiteBlocked: (host'))), 'desktop: a site no technique opens asks it');
++  t.ok(/askTorAgain\(host\)\) return;/.test(main.slice(main.indexOf('onSiteBlocked: (host, torOff = false) =>'))), 'desktop: a site no technique opens asks it');
    t.ok(/fun restOver\(restAt: Long, now: Long\)/.test(ta) && /REST_MS = 24 \* 60 \* 60 \* 1000L/.test(ta) && /LiteOffer\.lite/.test(read(...dir, 'ShroudlyVpnService.kt')) && /TorAsk\.askAgain\(this, ev\.host\)/.test(read(...dir, 'ShroudlyVpnService.kt')) && /TorAsk\.askAgain\(this, ev\.host\)/.test(read(...dir, 'ShroudlyProxyService.kt'))
      && /if \(!TorRoute\.enabled\(this\)\) \{\s*TorRoute\.setEnabled\(this, true\)/.test(ma) && /TorAsk\.rest\(this\)/.test(ma) && /if \(!on\) TorAsk\.rest\(this@SettingsActivity\)/.test(read(...dir, 'SettingsActivity.kt')),
      'Android: the same, asked again after a day; yes turns it on again');
