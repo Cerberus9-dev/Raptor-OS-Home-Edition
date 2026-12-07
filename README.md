@@ -38,7 +38,7 @@ Naming:
 
 #### Shroudly
 
-Raptor Shroudly is a **ported version of upstream Shroudly**, updated for compatibility by Cerberus. The upstream Electron app by umutxyp / Codeshare Technology Ltd is the engine and the UI. It comes from the pinned submodule and is credited. My changes are a patch applied at build time: the footer credit, the Advanced engine build, and game UDP handling. The packaged Electron payload ships in the image, and the build verifies it.
+Raptor Shroudly is a **ported version of upstream Shroudly**, updated for compatibility by Cerberus. My changes are a patch applied at build time. See [Raptor Shroudly](#raptor-shroudly) for the credit, the packaging and what the two modes do.
 
 ### Rolling back
 
@@ -248,7 +248,7 @@ The first-boot chooser offers the official Discord client, Vesktop, Equibop and 
 
 ## Raptor Shroudly
 
-Raptor Shroudly is a ported version of Shroudly, updated for compatibility by Cerberus. The upstream desktop app by **umutxyp / Codeshare Technology Ltd** is the engine and the UI. It ships in the image from the pinned submodule, and the original project keeps the credit. My changes are a patch applied at build time, and I don't claim upstream's work as mine.
+Raptor Shroudly is a ported version of Shroudly, updated for compatibility by Cerberus. The upstream Electron app by **umutxyp / Codeshare Technology Ltd** is the engine and the UI. It ships in the image from the pinned submodule, and the original project keeps the credit. My changes are a patch applied at build time: the footer credit, the Advanced engine build, and game UDP handling. The packaged Electron payload ships in the image, and the build verifies it. I don't claim upstream's work as mine.
 
 It routes the traffic of the apps it supports through the Shroudly engine. Games and apps mode covers Roblox (through Sober) and other Flatpak programs. On Linux it runs the packet engine for UDP only, so games and voice get decoy handling while normal web traffic stays on the proxy. Advanced mode adds packet-layer handling for game UDP.
 
