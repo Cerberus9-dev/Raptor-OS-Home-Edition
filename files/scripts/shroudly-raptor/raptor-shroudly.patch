@@ -7086,7 +7086,7 @@
   * whose addresses do not answer at all, goes through Tor
 --- a/tests/net/diagnostics.test.js
 +++ b/tests/net/diagnostics.test.js
-@@ -37,6 +37,56 @@
+@@ -37,6 +37,63 @@
      r = await D.runningTools({ probe: { processes: `"chrome.exe","1"\n${p}`, interfaces: ETH, route: 'Ethernet' } });
      t.ok(r.join() === 'Tor', `Tor itself is still recognised (${p})`);
    }
@@ -7099,6 +7099,13 @@
 +  t.ok(r.active.join() === 'Tor', "a second tor beside Shroudly's own is still a conflict");
 +  r = await D.runningTools({ details: true, ownTor: 1, probe: { processes: '"tor.exe","5"\n/Applications/Tor Browser.app/Contents/MacOS/firefox', interfaces: ETH, route: 'Ethernet' } });
 +  t.ok(r.active.join() === 'Tor', "the Tor Browser beside Shroudly's own Tor is still a conflict");
++  // The count the conflict check discounts: one while Shroudly's own Tor is
++  // running, nothing otherwise (the crash-restart path is where it matters).
++  {
++    const EM = require(path.join(ROOT, 'electron', 'engine-manager.js'));
++    t.ok(EM.prototype._ownTor.call({ tor: { proc: {} } }) === 1, 'a running own Tor is counted for the conflict check');
++    t.ok(EM.prototype._ownTor.call({ tor: null }) === 0 && EM.prototype._ownTor.call({}) === 0, 'with no own Tor, nothing is discounted');
++  }
 +  // Off by default (upstream 2.6.90): only an explicit yes prepares it.
 +  {
 +    const EM = require(path.join(ROOT, 'electron', 'engine-manager.js'));
