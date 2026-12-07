@@ -227,6 +227,25 @@
          </Section>
  
          {/* The modes for apps that ignore the system proxy: in sight, as the
+@@ -1164,13 +1256,14 @@
+                     checked={settings.preferIpv6}
+                     disabled={ipv6Ok === false && !settings.preferIpv6}
+                     onChange={(v) => save('preferIpv6', v)} />
+-            {/* The last way out (electron/tor-route.js): on unless turned
+-                off; the user's own server, when set, carries everything. */}
++            {/* The last way out (electron/tor-route.js): off until the
++                user turns it on; the user's own server, when set, carries
++                everything. */}
+             <Toggle label={t('lastResort')}
+                     desc={settings.ownServer ? t('lastResortOwnServer') : t('lastResortDesc')}
+-                    checked={settings.torLastResort !== false}
++                    checked={settings.torLastResort === true}
+                     onChange={(v) => save('torLastResort', v)} />
+-            {settings.torLastResort !== false && !settings.ownServer && <TorPrepare t={t} />}
++            {settings.torLastResort === true && !settings.ownServer && <TorPrepare t={t} />}
+           </div>
+ 
+           {active && (
 --- a/components/TitleBar.js
 +++ b/components/TitleBar.js
 @@ -29,7 +29,7 @@
@@ -2879,7 +2898,17 @@
 +module.exports.liveGameUdp = liveGameUdp;
 --- a/electron/engine-manager.js
 +++ b/electron/engine-manager.js
-@@ -472,11 +472,120 @@
+@@ -215,6 +215,9 @@
+     this._fails = [];
+     this._offlineCheck = false;
+     this._offlineTimer = null;
++    // The last way out's switch, named once a session when a site is blocked
++    // and nothing carries it (the switch is off by default).
++    this._saidTorOff = false;
+     // The same line about the same host, at most every half hour; shared
+     // with Games and apps and the Discord relay (main.js).
+     this.logGate = hooks.logGate || new LogGate();
+@@ -472,11 +475,120 @@
      return p.ok ? p : null;
    }
  
@@ -3004,7 +3033,7 @@
      // DNS goes where everything else goes: through the engine and the
      // server, never straight out to a resolver (issue #67).
      if (this.doh && this.doh.setThroughEngine) this.doh.setThroughEngine(!!p);
-@@ -497,9 +606,18 @@
+@@ -497,29 +609,63 @@
      fs.writeFileSync(file, `${line}\n`, { mode: 0o600 });
      try { fs.chmodSync(file, 0o600); } catch {}
      this._upstreamFile = file;
@@ -3026,7 +3055,58 @@
    }
  
    /* A site no technique opened, told to the app (a notification); held a
-@@ -527,6 +645,8 @@
+    * moment where the last way out may carry it instead (its "fallback"
+    * line cancels it). */
+   _tellBlocked(host) {
+-    if (!this._torFile || !this.tor || this.tor.status().state !== 'ready') { this.onSiteBlocked(host); return; }
++    const torOff = !this._upstreamFile && this.store.get('torLastResort', false) !== true;
++    if (!this._torFile || !this.tor || this.tor.status().state !== 'ready') {
++      // The last way out is off (the default) or could not start, so "no
++      // method opened it" would leave out the one method left. Say once a
++      // session where the switch is, and only when nothing else carries the
++      // site for the user.
++      if (torOff && !this._saidTorOff) {
++        this._saidTorOff = true;
++        this.log('info', 'The last way out (Tor) is off in Settings → Connection. If a site will not open with any other method, turn it on there.');
++      }
++      this.onSiteBlocked(host, torOff); return;
++    }
+     if (this._blockedHold.has(host)) return;
+-    const t = setTimeout(() => { this._blockedHold.delete(host); if (this.active) this.onSiteBlocked(host); }, BLOCKED_HOLD_MS);
++    const t = setTimeout(() => {
++      this._blockedHold.delete(host);
++      if (!this.active) return;
++      // The switch may have been turned on or off during the hold.
++      this.onSiteBlocked(host, !this._upstreamFile && this.store.get('torLastResort', false) !== true);
++    }, BLOCKED_HOLD_MS);
+     if (t.unref) t.unref();
+     this._blockedHold.set(host, t);
+   }
+ 
+-  /* The last way out, named to the engine (--fallback-file) unless the
+-   * user turned it off or their own server carries everything (Settings);
+-   * Tor itself starts only when the engine first needs it. */
++  /* The last way out, named to the engine (--fallback-file) only when the
++   * user turned it on (off by default, as upstream since 2.6.90) and their
++   * own server does not carry everything; Tor itself starts only when the
++   * engine first needs it. */
+   async _prepareTor(ownServer) {
+     this._torFile = null;
+     if (!this.tor) return;
+-    if (ownServer || this.store.get('torLastResort', true) === false) { this.tor.stop(); return; }
++    const on = this.store.get('torLastResort', false) === true;
++    if (ownServer) {
++      // The engine already goes through a proxy or the user's own server;
++      // Tor adds nothing there. Say so when the user asked for it, instead
++      // of leaving a switch that looks on and does nothing.
++      if (on) this.log('info', 'The last way out (Tor) is not used while a proxy or your own server carries the site; it is saved for when that is off.');
++      this.tor.stop(); return;
++    }
++    if (!on) { this.tor.stop(); return; }
+     try { this._torFile = await this.tor.prepare(); }
+     catch (e) { this.log('warning', `The last way out could not be set up: ${e.message}`); }
+   }
+@@ -527,6 +673,8 @@
    _removeUpstream() {
      if (this._upstreamFile) { try { fs.unlinkSync(this._upstreamFile); } catch {} }
      this._upstreamFile = null;
@@ -3035,7 +3115,7 @@
      this._setAdvice({ ownServerOn: null });
    }
  
-@@ -547,7 +667,7 @@
+@@ -547,7 +695,7 @@
    _watchExit() {
      clearTimeout(this._exitTimer);
      this._setAdvice({ ownServerExit: null });
@@ -3044,7 +3124,7 @@
      const look = async () => {
        if (!this.active || !this._upstreamFile) return;
        let r = null;
-@@ -567,6 +687,10 @@
+@@ -567,6 +715,10 @@
     * the window until a minute and a half passes without it. */
    _onOwnServerDown(why) {
      if (!this.active || !this._upstreamFile) return;
@@ -3055,7 +3135,34 @@
      const server = this._ownServerShown || '';
      if (this.logGate.allow('own-server-down', `${server} ${why}`)) {
        this.log('warning', `Your own server (${server}) could not be used: ${OwnServer.WHY_TEXT[why] || why}`);
-@@ -660,15 +784,28 @@
+@@ -586,6 +738,17 @@
+     return OwnServer.test(p, { trace: true });
+   }
+ 
++  /* The bypass tools and VPNs running now. Shroudly's own Tor (the last way
++   * out) is not another tool: counting it told the user to quit Tor while
++   * Shroudly was the one running it. */
++  _ownTor() {
++    return this.tor && this.tor.proc ? 1 : 0;
++  }
++
++  _runningTools() {
++    return diagnostics.runningTools({ ownTor: this._ownTor() });
++  }
++
+   /* While another VPN or bypass tool is running, look again every half
+    * minute, so the warning goes away by itself once the user quits it. */
+   _watchConflicts() {
+@@ -594,7 +757,7 @@
+     this._conflictTimer = setInterval(async () => {
+       if (!this.active) { clearInterval(this._conflictTimer); return; }
+       let tools = [];
+-      try { tools = await diagnostics.runningTools(); } catch { return; }
++      try { tools = await this._runningTools(); } catch { return; }
+       this._setAdvice({ conflicts: tools });
+       if (!tools.length) {
+         clearInterval(this._conflictTimer);
+@@ -660,15 +823,28 @@
      // network lets nothing out any other way, and the engine cannot pass
      // traffic on to it. Not "no internet" then: Stop puts that proxy back.
      let own = null;
@@ -3087,7 +3194,7 @@
      else if (national) { this._logNational(national); this._rememberCountry(national.country); }
      else this.log('warning', 'This network has no internet right now: nothing connects, not even directly; Shroudly carries on when it is back');
      clearInterval(this._offlineTimer);
-@@ -890,6 +1027,11 @@
+@@ -890,6 +1066,11 @@
      this._clearOffline({ quiet: true });
      this._describeEnvironment();
      this.expectingStop = false;
@@ -3099,7 +3206,7 @@
  
      // Start the local DoH forwarder so the engine gets real encrypted DNS.
      // If it can't start, the engine falls back to public UDP resolvers.
-@@ -901,7 +1043,7 @@
+@@ -901,7 +1082,7 @@
      try { await this._prepareUpstream(); }
      catch (e) {
        await this._cleanup();
@@ -3108,7 +3215,17 @@
      }
      let ready = await this._spawn(bin, this._args(cfg));
      // Something took the port between our check and the engine binding it:
-@@ -1445,6 +1587,12 @@
+@@ -1055,7 +1236,8 @@
+ 
+   async _describeEnvironment() {
+     let d;
+-    try { d = await diagnostics.collect(); } catch { return; }
++    // Shroudly's own Tor (the last way out) is not another tool.
++    try { d = await diagnostics.collect({ ownTor: this._ownTor() }); } catch { return; }
+ 
+     const net = `${d.iface.name} (${d.iface.kind})`;
+     const dnsList = d.dnsServers.length ? d.dnsServers.join(', ') : 'unknown';
+@@ -1445,6 +1627,12 @@
     * answers before login among them) is dropped and its resolvers are asked
     * again, instead of being kept for their TTL (doh.c, DNS-CLEAR). */
    networkChanged() {
@@ -3121,7 +3238,7 @@
      return this.active ? this._command('DNS-CLEAR') : false;
    }
  
-@@ -1695,12 +1843,14 @@
+@@ -1695,12 +1883,14 @@
          try { this.dohPort = await this.doh.start(this.lastDohPort); this.lastDohPort = this.dohPort; } catch { this.dohPort = 0; }
        }
        this._setAdvice({ ownServerDown: null });
@@ -3238,7 +3355,7 @@
 -  notify('Shroudly', s.notifyLogsCopyFailed);
 +  notify('Raptor Shroudly', s.notifyLogsCopyFailed);
  }
-
+ 
  /* From the tray: saved, the file shown in the file manager and named in a
   * notification. */
  function traySaveLogs(s) {
@@ -3248,7 +3365,7 @@
 +  if (r.ok) notify('Raptor Shroudly', String(s.notifyLogsSaved || '').replace('{file}', r.name).replace('{folder}', r.folder));
 +  else notify('Raptor Shroudly', s.notifyLogsSaveFailed);
  }
-
+ 
  /* ── tray + status ───────────────────────────────────────────────────────── */
 @@ -532,7 +537,7 @@
      { label: s.trayQuit, click: () => { app.isQuitting = true; shutdownAndQuit(); } },
@@ -3267,7 +3384,7 @@
 +    notify('Raptor Shroudly', trayWanted() ? (process.platform === 'darwin' ? tr().trayMinimizedMac : tr().trayMinimized) : tr().trayHiddenRunning);
    }
  }
-
+ 
 @@ -796,7 +801,7 @@
        spellcheck: false,
      },
@@ -3344,7 +3461,29 @@
      },
      onProbe: (p) => { onProbeResult(p).catch(() => toWindow('dpi:probe-result', p)); },
      // What the window should say about this network: another VPN running,
-@@ -1360,7 +1380,16 @@
+@@ -1317,7 +1337,7 @@
+     // A site that defeated every technique. Told once per site, and at most
+     // once every few minutes, so a page full of blocked resources cannot turn
+     // into a stream of notifications.
+-    onSiteBlocked: (host) => {
++    onSiteBlocked: (host, torOff = false) => {
+       // The autopilot first: its line about Advanced mode reaches the window
+       // before the site does. The window shows its own offer only when the
+       // autopilot does not ask (declined earlier, turned off by hand, asked
+@@ -1337,7 +1357,11 @@
+       const advOn = !!(advanced && advanced.active);
+       const advCan = !!(advanced && advanced.available());
+       const body = advOn ? tr().notifySiteBlockedBodyAdvancedOn : advCan ? tr().notifySiteBlockedBody : tr().notifySiteBlockedBodyNoAdvanced;
+-      notify(tr().notifySiteBlockedTitle, body.replace('{host}', host));
++      // "Any method" leaves out the one method that is merely switched off:
++      // name it with the setting's own (already translated) label rather than
++      // claiming there is nothing left.
++      const text = body.replace('{host}', host) + (torOff ? ` ${tr().lastResort}.` : '');
++      notify(tr().notifySiteBlockedTitle, text);
+       // Waits in the window for the next time it is opened (a click on the
+       // notification opens it); it never takes the screen from a game.
+       toWindow('dpi:site-blocked', { host, asked });
+@@ -1360,7 +1384,16 @@
    if (store.get('snowflakeOn') === true) snowflake.start().catch((e) => addLog('warning', `Helping people in censored countries could not start: ${e.message}`));
    advanced = new AdvancedMode(addLog);
    // The backend ended by itself: the window must not keep saying it is on.
@@ -3362,7 +3501,7 @@
    // Ended from outside while it ran, its files gone with it.
    advanced.onSecurityBlock = (info) => securityBlocked(info);
    // Protection as the user left it (see safeStart and below). Recovery needs
-@@ -1399,7 +1428,7 @@
+@@ -1399,7 +1432,7 @@
      // install that asks for a password (a Linux package) or an
      // administrator's permission (Windows, installed for everyone), which
      // only the button starts.
@@ -3371,7 +3510,7 @@
      // macOS, Applications not this account's to change: what the password
      // dialog says it is for.
      adminPrompt: (version) => tr().updAdminPrompt.replace('{version}', version),
-@@ -1541,7 +1570,7 @@
+@@ -1541,7 +1574,7 @@
        && !(engine.advice.security && engine.advice.security.part === 'engine'),
      start: () => safeStart(),
      log: addLog,
@@ -3380,9 +3519,9 @@
    });
    keeper.begin();
    startedUp = true;
-@@ -1701,12 +1730,97 @@
+@@ -1701,12 +1734,97 @@
  ipcMain.handle('dpi:stop', async () => safeStop({ user: true }));
-
+ 
  /* Advanced (packet-layer) mode — for filters that follow whole connections. */
 +/* Raptor: game-UDP results are mapped in advanced-mode.js (probeCheckResult and
 + * relayCheckResult): the one-off check and the running relay have different
@@ -3478,7 +3617,7 @@
  ipcMain.handle('advanced:start', async () => {
    // Advanced mode is part of protection. Asked for with protection off (a
    // notice left from before a Stop), protection starts first, as wanted from
-@@ -1727,7 +1841,7 @@
+@@ -1727,7 +1845,7 @@
  ipcMain.handle('advanced:stop', async () => {
    advancedProtection.offByHand();
    if (autopilot) autopilot.userSet('advancedMode', false);
@@ -3487,7 +3626,7 @@
    catch (e) { return { success: false, error: e.message }; }
  });
  ipcMain.handle('app:placement', () => ({ move: outsideApplications() }));
-@@ -1812,6 +1926,19 @@
+@@ -1812,6 +1930,19 @@
    // The last way out (tor-route.js): { state, progress, used } while it
    // runs or has failed, else null.
    lastResort: (engine && engine.isActive() && engine.tor && engine.tor.status().state !== 'off') ? engine.tor.status() : null,
@@ -3507,10 +3646,10 @@
    // The user's own server is not carrying connections: { server, why }.
    ownServerDown: (engine && engine.isActive() && engine.advice && engine.advice.ownServerDown) || null,
    // ...and while it does, the address sites see through it: { server, ip }.
-@@ -2362,14 +2489,72 @@
+@@ -2362,14 +2493,72 @@
    return run;
  }
-
+ 
 +/* Raptor: Games and apps mode also runs the packet engine for UDP only, so
 + * strict-UDP games (Roblox and the like) get decoys even though the proxy
 + * only handles HTTPS. The full Advanced engine already covers UDP, so this
@@ -3581,7 +3720,7 @@
      appState.foreign = false;
      appState.studioReopenAt = 0;
      appState.studioReopenId = null;
-@@ -2397,7 +2582,13 @@
+@@ -2397,7 +2586,13 @@
      // Linux: the session's environment reaches no sandboxed program, so the
      // Flatpak ones are pointed at Shroudly through their own override.
      let done = [];
@@ -3596,7 +3735,7 @@
        addLog('error', `Games and apps: ${e.message}`);
        appProxy.stop();
        appState.failed = true;
-@@ -2405,14 +2596,45 @@
+@@ -2405,14 +2600,45 @@
        return { success: false, code: 'edit_failed' };
      }
      if (!done.length) {
@@ -3645,7 +3784,7 @@
      addLog('success', `Games and apps mode on: ${done.join(', ')} go through Shroudly`);
      sendAppState();
      return { success: true };
-@@ -2434,6 +2656,7 @@
+@@ -2434,6 +2660,7 @@
    }
    appState.foreign = false;
    store.set('appMode', true);
@@ -3653,7 +3792,7 @@
    announceLater();
    // Another program's proxy for programs that points at nothing any more
    // (app-env.js _gone): set over, and said once.
-@@ -2466,6 +2689,9 @@
+@@ -2466,6 +2693,9 @@
      available: appModeSupported(),
      mode: store.get('appMode') ?? null,  // true, false, or null (never set)
      storeEdition: storeEditionCache === true,
@@ -3663,7 +3802,7 @@
      platform: process.platform,
      ...appState,
    };
-@@ -2487,7 +2713,7 @@
+@@ -2487,7 +2717,7 @@
  const WINDOW_ONLY = ['autoSecurityAdvanced', 'autoSiteUnreachable'];
  function autoTell(id, params = {}) {
    const text = String(tr()[id] || '').replace(/\{(\w+)\}/g, (m, k) => (params[k] != null ? String(params[k]) : m));
@@ -3672,8 +3811,8 @@
    const n = { id, params, at: Date.now() };
    if (!STUDIO_LINES.includes(id)) autoLatest = n;
    toWindow('auto:notice', n);
-@@ -2850,17 +3076,36 @@
-
+@@ -2850,17 +3080,36 @@
+ 
  /* Advanced mode, started from the window or by the autopilot. */
  async function startAdvanced() {
 +  // Raptor: Games and apps mode's UDP engine is stopped below so the full
@@ -3714,7 +3853,7 @@
        // Split the ClientHello's TLS record for networks that reassemble the TCP
        // stream before they inspect (Türkiye's Superonline, #48). OPT-IN, not a
        // default: Advanced mode's broadened capture would otherwise also catch
-@@ -2873,14 +3118,27 @@
+@@ -2873,14 +3122,27 @@
        // Decoys carry the names of large sites in the user's country (a network
        // that lets only allowed sites through keeps those open).
        decoyNames: engine ? engine.decoyNames() : [],
@@ -3742,7 +3881,7 @@
      // Running: an antivirus block told earlier is over.
      advancedBlocked = false;
      if (engine && engine.advice.security && engine.advice.security.part === 'advanced') engine._setAdvice({ security: null });
-@@ -2893,6 +3151,9 @@
+@@ -2893,6 +3155,9 @@
      advancedState(true);
      return r || { success: true };
    } catch (e) {
@@ -4703,6 +4842,15 @@
    "language": "Language",
    "appearance": "Appearance",
    "accentColour": "Accent colour",
+@@ -67,7 +67,7 @@
+   "preferIpv6": "Prefer IPv6",
+   "preferIpv6Desc": "Use IPv6 for outgoing connections when available",
+   "lastResort": "When nothing else works: the Tor network",
+-  "lastResortDesc": "A site that no technique opens goes through Tor, reached through Snowflake: the connections of volunteers, among them everyone who turned on “Help people in censored countries”. Slower, and some sites ask Tor's visitors for a captcha. Tor starts only when a site needs it.",
++  "lastResortDesc": "Off until you turn it on. A site that no technique opens then goes through Tor, reached through Snowflake: the connections of volunteers, among them everyone who turned on “Help people in censored countries”. Slower, and some sites ask Tor's visitors for a captcha. Tor starts only when a site needs it, and stops by itself when it is no longer carrying anything.",
+   "lastResortOwnServer": "Not used while your own server is set: that server carries every site.",
+   "lastResortStarting": "Connecting to the Tor network for sites nothing else opens… {progress}%",
+   "lastResortReady": "Sites nothing else opened go through the Tor network",
 @@ -78,28 +78,28 @@
    "lastResortNotYet": "Tor (about 20 MB) is fetched the first time a site needs it, or now if you expect your connection to the world to be cut.",
    "appSection": "Application",
@@ -6878,3 +7026,199 @@
    ${EndIf}
    DeleteRegValue HKCU "Software\Microsoft\Windows\CurrentVersion\RunOnce" "ShroudlyProxyRestore"
  !macroend
+--- a/electron/diagnostics.js
++++ b/electron/diagnostics.js
+@@ -148,6 +148,44 @@
+     : await run('/bin/ps', ['-A', '-o', 'comm=']);
+ }
+ 
++/* Full command lines, to tell Shroudly's own Tor from the user's. Only where
++ * ps is (macOS and Linux); on Windows the names alone have to do. Its own
++ * buffer: a desktop's whole command-line table is larger than the small
++ * process list, and a cut-off line would lose the marker and bring the false
++ * warning back. A failed or oversized read resolves to null (old behaviour). */
++function processArgs() {
++  if (process.platform === 'win32') return Promise.resolve(null);
++  return new Promise((resolve) => {
++    try {
++      execFile('/bin/ps', ['-A', '-o', 'args='], { timeout: 4000, windowsHide: true, maxBuffer: 8 * 1024 * 1024 },
++        (err, stdout) => resolve(err ? null : String(stdout || '')));
++    } catch { resolve(null); }
++  });
++}
++
++/* The file Shroudly's last way out writes beside its torrc (tor-route.js);
++ * every tor it starts carries it on the command line, so a Tor left running
++ * by an earlier run of Shroudly is recognised too, not just the process this
++ * run holds. */
++const OWN_TOR_MARK = 'torrc-defaults-none';
++
++/* How many of the running tors are Shroudly's own, by their command line. */
++function ownTorFromArgs(args) {
++  if (!args) return 0;
++  let n = 0;
++  for (const line of String(args).split('\n')) {
++    if (!/(^|["\\/])tor(\.exe)?(\s|$)/i.test(line)) continue;
++    if (line.includes(OWN_TOR_MARK)) n++;
++  }
++  return n;
++}
++
++/* Shroudly's own tors: the process this run holds, and any left running by
++ * an earlier run. Never fewer than either count. */
++function ownTorCount(handle, args) {
++  return Math.max(handle, ownTorFromArgs(args));
++}
++
+ /* Running programs that will not pick up the protection until restarted. */
+ async function appsNeedingRestart() {
+   const out = await processList();
+@@ -165,17 +203,34 @@
+     c.tunnel.test(name) && (addrs || []).some((a) => !a.internal));
+ }
+ 
++/* Whether a Tor that is not Shroudly's own runs: more tor processes than
++ * the ones Shroudly started (ownTor), or the Tor Browser. Shroudly's own Tor
++ * for the last way out was named as "another bypass tool" at every start
++ * after it had been needed, so the window told the user to quit Tor while
++ * Shroudly itself was the program running it. */
++function otherTor(out, ownTor) {
++  if (/tor ?browser/i.test(out)) return true;
++  return (out.match(/(^|["\\/])tor(\.exe)?("|$)/gim) || []).length > ownTor;
++}
++
+ /* Tools that are steering traffic right now. With `details`, also the VPN
+  * clients that are installed and running but not connected, for the log. */
+-async function runningTools({ details = false, probe = {} } = {}) {
++async function runningTools({ details = false, probe = {}, ownTor = 0 } = {}) {
+   // `probe` lets the tests stand in for the process list, interfaces and route.
+   const out = probe.processes !== undefined ? probe.processes : await processList();
+-  const ifs = probe.interfaces || os.networkInterfaces();
+   if (!out) return details ? { active: [], idle: [] } : [];
++  const args = probe.args !== undefined ? probe.args : (probe.processes !== undefined ? null : await processArgs());
++  const ifs = probe.interfaces || os.networkInterfaces();
+   const active = new Set(); const idle = new Set();
++  // Shroudly's own Tor (the last way out) is not another tool: neither the
++  // one this run holds (ownTor) nor one left running by an earlier run,
++  // which carries the torrc marker above. A Tor Browser or a second tor
++  // beside them still is.
++  const own = ownTorCount(ownTor, args);
+   let routeIf;
+   for (const c of CONFLICTS) {
+     if (!c.re.test(out)) continue;
++    if (c.name === 'Tor' && own > 0 && !otherTor(out, own)) continue;
+     if (!c.tunnel) { active.add(c.name); continue; }
+     if (routeIf === undefined) routeIf = probe.route !== undefined ? probe.route : await defaultRoute();
+     (tunnelUp(c, routeIf, ifs) ? active : idle).add(c.name);
+@@ -418,11 +473,11 @@
+ 
+ /* One block at startup: everything a support reply would otherwise have to ask
+  * for. */
+-async function collect() {
++async function collect({ ownTor = 0 } = {}) {
+   const ifName = await defaultRoute();
+   const iface = ifName ? describeInterface(ifName) : { name: '?', kind: 'unknown' };
+   const [tools, servers, probe, restart] = await Promise.all([
+-    runningTools({ details: true }), systemDnsServers(), dnsProbe(), appsNeedingRestart(),
++    runningTools({ details: true, ownTor }), systemDnsServers(), dnsProbe(), appsNeedingRestart(),
+   ]);
+   const localDns = await localDnsOwner(servers).catch(() => null);
+   return {
+--- a/electron/tor-route.js
++++ b/electron/tor-route.js
+@@ -2,7 +2,7 @@
+ 
+ /*
+  * The last way out (Settings → Connection, "When nothing else works: the Tor
+- * network"; on unless the user turns it off): Tor, reached through
++ * network"; off until the user turns it on): Tor, reached through
+  * Snowflake, for a connection that nothing else got through. The engine
+  * tries every technique first; only a site that none of them opened, or
+  * whose addresses do not answer at all, goes through Tor
+--- a/tests/net/diagnostics.test.js
++++ b/tests/net/diagnostics.test.js
+@@ -37,6 +37,84 @@
+     r = await D.runningTools({ probe: { processes: `"chrome.exe","1"\n${p}`, interfaces: ETH, route: 'Ethernet' } });
+     t.ok(r.join() === 'Tor', `Tor itself is still recognised (${p})`);
+   }
++  // Shroudly's own Tor (the last way out) is not another tool. It used to be
++  // named "Also running: Tor" at every start after it had been needed, which
++  // told the user to quit Tor while Shroudly was the program running it.
++  r = await D.runningTools({ details: true, ownTor: 1, probe: { processes: '"chrome.exe","1"\n"tor.exe","5"', interfaces: ETH, route: 'Ethernet' } });
++  t.ok(r.active.length === 0, "Shroudly's own Tor is not another bypass tool");
++  r = await D.runningTools({ details: true, ownTor: 1, probe: { processes: '"tor.exe","5"\n"tor.exe","6"', interfaces: ETH, route: 'Ethernet' } });
++  t.ok(r.active.join() === 'Tor', "a second tor beside Shroudly's own is still a conflict");
++  r = await D.runningTools({ details: true, ownTor: 1, probe: { processes: '"tor.exe","5"\n/Applications/Tor Browser.app/Contents/MacOS/firefox', interfaces: ETH, route: 'Ethernet' } });
++  t.ok(r.active.join() === 'Tor', "the Tor Browser beside Shroudly's own Tor is still a conflict");
++  // A Tor left running by an earlier run of Shroudly: this run holds no
++  // handle on it, but its command line carries the torrc marker Shroudly
++  // started it with, so it is Shroudly's own and not another tool.
++  {
++    const dir = '/home/u/.config/Shroudly/tor';
++    const left = `/home/u/Shroudly/electron/tools/tor/linux-x64/tor -f "${dir}/torrc" --defaults-torrc "${dir}/torrc-defaults-none"`;
++    r = await D.runningTools({ details: true, probe: { processes: 'tor\n', args: `${left}\n`, interfaces: ETH, route: 'Ethernet' } });
++    t.ok(r.active.length === 0, 'a Tor left by an earlier Shroudly run is not another tool');
++    r = await D.runningTools({ details: true, probe: { processes: 'tor\ntor\n', args: `${left}\n/usr/bin/tor\n`, interfaces: ETH, route: 'Ethernet' } });
++    t.ok(r.active.join() === 'Tor', 'a second tor beside the leftover one is still a conflict');
++    r = await D.runningTools({ details: true, probe: { processes: 'tor\nTor Browser\n', args: `${left}\n`, interfaces: ETH, route: 'Ethernet' } });
++    t.ok(r.active.join() === 'Tor', 'the Tor Browser beside the leftover one is still a conflict');
++    r = await D.runningTools({ details: true, probe: { processes: 'tor\n', args: '/usr/bin/tor\n', interfaces: ETH, route: 'Ethernet' } });
++    t.ok(r.active.join() === 'Tor', 'a tor without the marker is still another tool');
++    // The live Tor this run holds and a leftover from an earlier run at once:
++    // two marked command lines, two tor processes. Neither is another tool.
++    r = await D.runningTools({ details: true, ownTor: 1, probe: { processes: 'tor\ntor\n', args: `${left}\n${left}\n`, interfaces: ETH, route: 'Ethernet' } });
++    t.ok(r.active.length === 0, 'the live Tor and a leftover together are still Shroudly\'s own');
++    r = await D.runningTools({ details: true, ownTor: 1, probe: { processes: 'tor\ntor\ntor\n', args: `${left}\n${left}\n/usr/bin/tor\n`, interfaces: ETH, route: 'Ethernet' } });
++    t.ok(r.active.join() === 'Tor', 'a real tor beside the live one and a leftover is still a conflict');
++  }
++  // The count the conflict check discounts: one while Shroudly's own Tor is
++  // running, nothing otherwise (the crash-restart path is where it matters).
++  {
++    const EM = require(path.join(ROOT, 'electron', 'engine-manager.js'));
++    t.ok(EM.prototype._ownTor.call({ tor: { proc: {} } }) === 1, 'a running own Tor is counted for the conflict check');
++    t.ok(EM.prototype._ownTor.call({ tor: null }) === 0 && EM.prototype._ownTor.call({}) === 0, 'with no own Tor, nothing is discounted');
++  }
++  // Off by default (upstream 2.6.90): only an explicit yes prepares it.
++  {
++    const EM = require(path.join(ROOT, 'electron', 'engine-manager.js'));
++    const mk = (v) => ({
++      store: { get: (k, d) => (k === 'torLastResort' && v !== undefined ? v : d) },
++      tor: { stopped: 0, prepared: 0, stop() { this.stopped++; }, prepare() { this.prepared++; return 'torrc'; } },
++      log: () => {}, _torFile: 'old',
++    });
++    const off = mk(undefined);
++    await EM.prototype._prepareTor.call(off, false);
++    t.ok(off._torFile === null && off.tor.stopped === 1 && off.tor.prepared === 0, 'the last way out stays off until the user turns it on');
++    const on = mk(true);
++    await EM.prototype._prepareTor.call(on, false);
++    t.ok(on._torFile === 'torrc' && on.tor.prepared === 1, 'turning the last way out on still prepares Tor');
++    const server = mk(true);
++    await EM.prototype._prepareTor.call(server, true);
++    t.ok(server._torFile === null && server.tor.stopped === 1 && server.tor.prepared === 0, "the user's own server still carries everything");
++    // An upstream that carries the site is why Tor is not used; a switch that
++    // looks on and does nothing needs to say so.
++    const srv = mk(true); const msgs = [];
++    srv.log = (lvl, m) => msgs.push(m);
++    await EM.prototype._prepareTor.call(srv, true);
++    t.ok(msgs.length === 1 && /proxy or your own server/.test(msgs[0]), 'Tor switched on behind an upstream says it is saved, not used');
++  }
++  // A site every technique failed says once where the last way out's switch
++  // is, so "it would not open" is not the end of the story when Tor is off.
++  {
++    const EM = require(path.join(ROOT, 'electron', 'engine-manager.js'));
++    const blocked = []; const logs = [];
++    const em = {
++      _torFile: null, tor: null, _upstreamFile: null, active: true,
++      store: { get: () => false },
++      log: (lvl, m) => logs.push(m),
++      onSiteBlocked: (h, off) => blocked.push([h, off]),
++    };
++    EM.prototype._tellBlocked.call(em, 'one.example');
++    EM.prototype._tellBlocked.call(em, 'two.example');
++    t.ok(blocked.length === 2 && blocked[0][1] === true && blocked[1][1] === true && logs.length === 1 && /Settings/.test(logs[0]), 'a blocked site names the last way out switch once a session');
++    EM.prototype._tellBlocked.call({ ...em, _saidTorOff: false, _upstreamFile: '/tmp/upstream.txt' }, 'three.example');
++    t.ok(logs.length === 1 && blocked[2][1] === false, 'nothing points at Tor while an upstream carries the site');
++  }
+   r = await D.runningTools({ probe: { processes: '"Clash of Clans.exe","1"\n"ClashRoyale.exe","2"\n"NVXRayHelper.exe","3"', interfaces: ETH, route: 'Ethernet' } });
+   t.ok(r.length === 0, 'games and tools that only contain "clash" or "xray" are not proxy clients');
+   for (const p of ['"v2rayN.exe","5"', '"Clash Verge.exe","6"', '"verge-mihomo.exe","7"', '/Applications/ClashX Pro.app/Contents/MacOS/ClashX Pro', 'sing-box', '"Hiddify.exe","8"', '"xray.exe","9"']) {
