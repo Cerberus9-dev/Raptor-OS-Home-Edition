@@ -664,9 +664,9 @@ chmod +x /usr/lib/raptor/leds-sync
 # A2DP when it stops. That restore is the half that can stick and leave music
 # sounding like a phone call. While media plays and nothing holds the mic, this
 # moves a card that is still on the phone profile back to A2DP, and repairs a
-# dead A2DP transport the same way. A card the user chose by hand while nothing
-# records is left exactly as chosen. The switch itself is WirePlumber's
-# (11-bluetooth-policy.conf).
+# dead A2DP transport the same way. A card left on the headset profile is left
+# alone while nothing plays or records; the return path only runs under media.
+# The switch itself is WirePlumber's (11-bluetooth-policy.conf).
 cat << 'BTAUDIO' > /usr/lib/raptor/bt-audio-profile
 #!/usr/bin/env python3
 """Return a Bluetooth card to A2DP while media plays, and repair a dead transport."""
@@ -876,15 +876,21 @@ def main():
         if index is None:
             continue
         try:
-            subprocess.run([WPCTL, "set-profile", str(obj.get("id")), str(index)],
-                           check=False, capture_output=True, text=True, timeout=10)
+            switched = subprocess.run(
+                [WPCTL, "set-profile", str(obj.get("id")), str(index)],
+                check=False, capture_output=True, text=True, timeout=10)
         except (OSError, subprocess.SubprocessError):
-            pass
-        else:
+            switched = None
+        if switched is not None and switched.returncode == 0:
             print(f"Bluetooth card {card}: {active} -> a2dp-sink while media plays",
                   flush=True)
-            if mac:
-                problems[mac] = "the phone profile kept coming back"
+            reason = "the phone profile kept coming back"
+        else:
+            print(f"Bluetooth card {card}: could not switch {active} to "
+                  "a2dp-sink", flush=True)
+            reason = "the profile switch failed"
+        if mac:
+            problems[mac] = reason
     for obj in objects:
         if not errored_bluez_sink(obj):
             continue
@@ -1340,7 +1346,7 @@ def diagnose():
 def main(argv):
     command = argv[1] if len(argv) > 1 else "diagnose"
     args = argv[2:]
-    if command in ("diagnose", "status"):
+    if command == "diagnose":
         return diagnose()
     if command == "connect":
         if not args:
