@@ -8,9 +8,9 @@ set -euo pipefail
 # wallpapers. It supports Fill/Fit/Stretch/Center/Tile modes, a Dolphin
 # right-click action for applying an image without opening the app, and a
 # small desktop widget (org.raptor.wallpaper) whose own right-click menu
-# offers Open / Next / Random. Plasma's empty-desktop menu can't be extended
-# — it's built into the folder containment — so the widget is the supported
-# way to get wallpaper actions onto the desktop itself.
+# offers Open / Next / Random. Plasma's own "Desktop and Wallpaper" action
+# and Xfce's "Desktop Settings..." action both open this app; the widget
+# adds Next/Random without opening the window.
 #
 # Clicking the large preview — or the Desktop / Lock screen card under it —
 # opens an in-app crop editor: drag to reposition, scroll or use the slider to
@@ -102,10 +102,9 @@ EOF
 echo "Bundled wallpapers written."
 
 # ── Desktop widget (org.raptor.wallpaper) ─────────────────────────────────────
-# Plasma's empty-desktop right-click menu is built into org.kde.plasma.folder
-# and has no extension point — patching its QML would be overwritten by the
-# next plasma-workspace update. So the wallpaper actions live on this small
-# widget instead: its own right-click menu offers Open / Next / Random.
+# The desktop's own "Desktop and Wallpaper" action is patched at build time
+# to open the picker. This small widget adds Next / Random without opening
+# the window; its own right-click menu offers Open / Next / Random.
 # Add it once from the desktop: right-click empty desktop → Add Widgets →
 # Raptor Wallpaper. The widget just runs /usr/bin/raptor-wallpaper with
 # --next / --random, so no new daemon or service is involved.
@@ -135,8 +134,8 @@ EOF
 cat << 'EOF' > /usr/share/plasma/plasmoids/org.raptor.wallpaper/contents/ui/main.qml
 // Raptor Wallpaper — desktop widget.
 // Right-click the widget for Open / Next wallpaper / Random wallpaper.
-// (Plasma's empty-desktop menu itself can't be extended, so this widget is
-// the supported way to get wallpaper actions into a right-click menu.)
+// The desktop's own Desktop and Wallpaper action opens the picker too;
+// this widget is for Next/Random without opening the window.
 import QtQuick
 import org.kde.plasma.plasmoid
 import org.kde.plasma.core as PlasmaCore
@@ -946,67 +945,94 @@ def _desktop_live_images():
 
 
 def _desktop_points_at_applied():
-    """Whether the live desktop wallpaper is still Raptor's own converted file.
+    """Whether every live desktop wallpaper is Raptor's own converted file.
 
-    A user who changed the wallpaper from Plasma or Xfce's own settings should
-    not have an old Raptor image pushed back by the migration below.
+    A user who changed one desktop, activity or monitor from Plasma or Xfce's
+    own settings should not have an old Raptor image pushed back over it by
+    the migration below, so one unrelated live image is enough to say no.
     """
-    applied = APPLIED_DIR.resolve()
     if not any(APPLIED_DIR.glob("desktop.*")):
         return False
-    for live in _desktop_live_images():
+    images = _desktop_live_images()
+    if not images:
+        return False
+    applied = APPLIED_DIR.resolve()
+    for live in images:
         try:
             live = live.expanduser().resolve()
         except (OSError, RuntimeError):
-            continue
-        if live.parent == applied and live.name.startswith("desktop."):
-            return True
-    return False
+            return False
+        if live.parent != applied or not live.name.startswith("desktop."):
+            return False
+    return True
 
 
-def _desktop_points_at_source(source):
-    """Whether the live desktop still points at the untouched source image.
+def _desktop_points_at_raptor(source):
+    """Whether every live desktop image is Raptor's own output.
 
-    That is the other half of the old crop: Fill plus an original portrait
-    file crops it, while the app's setting says Whole artwork. A saved source
-    is safe to replace because Raptor put it there.
+    That is either the prepared file (the normal case) or the untouched
+    source that Raptor saved before this build converted it. A mix of the two
+    is still Raptor's own — it is what a partial apply leaves behind — so the
+    migration repairs it. Any other live image means the user set that
+    wallpaper somewhere else, and it is left alone.
     """
     try:
         source_path = Path(source).expanduser().resolve()
     except (TypeError, ValueError, OSError, RuntimeError):
         return False
-    return any(_paths_equal(live, source_path) for live in _desktop_live_images())
+    images = _desktop_live_images()
+    if not images:
+        return False
+    applied = APPLIED_DIR.resolve()
+    saw_source = False
+    for live in images:
+        try:
+            live = live.expanduser().resolve()
+        except (OSError, RuntimeError):
+            return False
+        if live.parent == applied and live.name.startswith("desktop."):
+            continue
+        if _paths_equal(live, source_path):
+            saw_source = True
+            continue
+        return False
+    return saw_source
 
 
-def _lockscreen_live_image():
+def _lockscreen_live_images():
     try:
         text = (_kde_config_home() / "kscreenlockerrc").read_text(
             encoding="utf-8", errors="replace"
         )
     except OSError:
-        return None
+        return []
+    images = []
     for line in text.splitlines():
         stripped = line.strip()
         if not stripped.startswith("Image="):
             continue
         value = _file_uri_path(stripped[len("Image="):])
         if value:
-            return Path(value)
-    return None
+            images.append(Path(value))
+    return images
 
 
 def _lockscreen_points_at_applied():
-    """Whether KDE's lock screen still uses Raptor's own converted image."""
+    """Whether every saved lock-screen image is Raptor's own converted file."""
     if not any(APPLIED_DIR.glob("lockscreen.*")):
         return False
-    live = _lockscreen_live_image()
-    if live is None:
+    images = _lockscreen_live_images()
+    if not images:
         return False
-    try:
-        live = live.expanduser().resolve()
-    except (OSError, RuntimeError):
-        return False
-    return live.parent == APPLIED_DIR.resolve() and live.name.startswith("lockscreen.")
+    applied = APPLIED_DIR.resolve()
+    for live in images:
+        try:
+            live = live.expanduser().resolve()
+        except (OSError, RuntimeError):
+            return False
+        if live.parent != applied or not live.name.startswith("lockscreen."):
+            return False
+    return True
 
 
 def _lockscreen_points_at_source(source):
@@ -1014,21 +1040,26 @@ def _lockscreen_points_at_source(source):
         source_path = Path(source).expanduser().resolve()
     except (TypeError, ValueError, OSError, RuntimeError):
         return False
-    live = _lockscreen_live_image()
-    return live is not None and _paths_equal(live, source_path)
+    images = _lockscreen_live_images()
+    return bool(images) and all(_paths_equal(live, source_path) for live in images)
 
 
-def _plasma_points_at(image_path, attempts=15):
+def _plasma_points_at(image_path, source_path=None, attempts=30):
     """Wait for Plasma's saved Image= to become the prepared file.
 
     A qdbus script can exit 0 without changing anything when it finds no
     desktops. Checking the saved config turns that silent no-op into a
-    fallback instead of a success message.
+    fallback instead of a success message. A saved source file still being
+    live means at least one desktop kept the old crop, so that is a failure
+    even if another desktop already points at the prepared image.
     """
     expected = Path(image_path).expanduser()
+    source = Path(source_path).expanduser() if source_path is not None else None
     for attempt in range(max(1, attempts)):
-        if any(_paths_equal(live, expected) for live in _plasma_live_images()):
-            return True
+        images = _plasma_live_images()
+        if any(_paths_equal(live, expected) for live in images):
+            if source is None or not any(_paths_equal(live, source) for live in images):
+                return True
         if attempt + 1 < attempts:
             time.sleep(0.1)
     return False
@@ -1376,6 +1407,7 @@ def apply_wallpaper(image_path, fill_mode, convert_mode=DEFAULT_CONVERT_MODE,
     portrait photos fill a 16:9 desktop without being stretched or cropped.
     """
     image_path = os.path.abspath(os.fspath(image_path))
+    source_image = image_path
     if not os.path.isfile(image_path) or Path(image_path).suffix.lower() not in IMAGE_EXTS:
         return False, "Select an existing supported image file"
     try:
@@ -1436,7 +1468,7 @@ allDesktops.length;
                     desktop_count = None
                 if desktop_count == 0:
                     continue
-                if _plasma_points_at(image_path):
+                if _plasma_points_at(image_path, source_image):
                     return True, "Wallpaper applied"
                 # A count above zero still proves nothing if Plasma did not
                 # save the new image; let the command-line fallback try.
@@ -1458,7 +1490,7 @@ allDesktops.length;
                 check=False, capture_output=True, text=True, timeout=5,
             )
             if result.returncode == 0:
-                if _plasma_points_at(image_path):
+                if _plasma_points_at(image_path, source_image):
                     if "--fill-mode" in fallback_cmd:
                         return True, "Wallpaper applied"
                     return True, "Wallpaper applied (fit mode not changed — set manually if needed)"
@@ -1958,7 +1990,7 @@ class RaptorWallpaperWindow(Adw.ApplicationWindow):
         desktop = bool(
             desktop_image and Path(desktop_image).is_file()
             and (_desktop_points_at_applied()
-                 or _desktop_points_at_source(desktop_image))
+                 or _desktop_points_at_raptor(desktop_image))
         )
         lock = bool(
             lock_image and Path(lock_image).is_file()
@@ -3000,7 +3032,7 @@ Exec=/usr/bin/raptor-wallpaper-launch --apply %f
 EOF
 
 # ── Desktop right-click opens Raptor Wallpaper ────────────────────────────────
-# Plasma's empty-desktop menu uses the containment's internal "configure"
+# Plasma's desktop menu uses the containment's internal "configure"
 # action for "Desktop and Wallpaper". The installed QML is patched to run the
 # Raptor picker instead; nothing else in the containment is touched, and a
 # missing or changed file leaves the stock action alone.
@@ -3053,7 +3085,9 @@ if "id: root\n" not in text:
     sys.exit(1)
 text = text.replace("id: root\n", "id: root\n" + runner, 1)
 text = re.sub(pattern, "onTriggered: root.raptorOpenWallpaper()", text, count=1)
-path.write_text(text, encoding="utf-8")
+temporary = path.with_name(path.name + ".raptor-tmp")
+temporary.write_text(text, encoding="utf-8")
+temporary.replace(path)
 PYEOF
     then
         raptor_plasma_menu="$raptor_qml"
@@ -3067,7 +3101,9 @@ fi
 
 # Xfce's desktop menu runs xfdesktop-settings, found through PATH (with a
 # compiled-in fallback). Keep the real binary and put a wrapper in its place,
-# so "Desktop Settings..." opens Raptor Wallpaper on the Xfce image too.
+# so the desktop's "Desktop Settings..." action opens Raptor Wallpaper. The
+# Settings Manager's Desktop page passes --socket-id, and any other launcher
+# keeps the stock dialog, so its Background/Menus/Icons tabs are not lost.
 if [ -x /usr/bin/xfdesktop-settings ] && [ ! -e /usr/bin/xfdesktop-settings.raptor-real ]; then
     mv /usr/bin/xfdesktop-settings /usr/bin/xfdesktop-settings.raptor-real
 fi
@@ -3075,7 +3111,20 @@ if [ -x /usr/bin/xfdesktop-settings.raptor-real ]; then
     cat <<'EOF' > /usr/bin/xfdesktop-settings
 #!/bin/sh
 # Raptor: the desktop's "Desktop Settings..." action opens the Raptor picker.
-exec /usr/bin/raptor-wallpaper-launch
+# Settings Manager (with --socket-id, or launched from xfce4-settings-manager)
+# keeps the stock Desktop dialog so its Background/Menus/Icons tabs still work.
+case " $* " in
+    *" --socket-id "*)
+        exec /usr/bin/xfdesktop-settings.raptor-real "$@"
+        ;;
+esac
+parent="$(cat "/proc/$PPID/comm" 2>/dev/null)"
+case "$parent" in
+    xfdesktop)
+        exec /usr/bin/raptor-wallpaper-launch
+        ;;
+esac
+exec /usr/bin/xfdesktop-settings.raptor-real "$@"
 EOF
     chmod 0755 /usr/bin/xfdesktop-settings
     echo "Raptor Wallpaper: Xfce Desktop Settings opens the Raptor picker"

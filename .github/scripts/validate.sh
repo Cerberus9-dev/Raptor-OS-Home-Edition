@@ -675,15 +675,17 @@ import os
 import pathlib
 import sys
 import tempfile
-from urllib.parse import unquote
+import time
+from urllib.parse import quote, unquote
 
 tree = ast.parse(open(sys.argv[1], encoding="utf-8").read())
 wanted = {
     node.name: node for node in ast.walk(tree)
     if isinstance(node, ast.FunctionDef)
-    and node.name in {"_sanitize_crop", "_sanitize_crops", "_clamp_crop", "_crop_source_rect", "_smart_layout", "_scale_pixbuf_high_quality", "_cover_pixbuf", "_soft_backdrop", "_smart_frame", "load_config", "save_config", "remember_applied", "_migrate_saved_conversion", "_lockscreen_points_at_applied", "_crop_key", "_own_legacy_crop", "load_crop", "save_crop", "clear_crop", "_kde_config_home", "_file_uri_path", "_lockscreen_live_image"}
+    and node.name in {"_sanitize_crop", "_sanitize_crops", "_clamp_crop", "_crop_source_rect", "_smart_layout", "_scale_pixbuf_high_quality", "_cover_pixbuf", "_soft_backdrop", "_smart_frame", "load_config", "save_config", "remember_applied", "_migrate_saved_conversion", "_lockscreen_points_at_applied", "_crop_key", "_own_legacy_crop", "load_crop", "save_crop", "clear_crop", "_kde_config_home", "_file_uri_path", "_lockscreen_live_images", "_plasma_live_images", "_desktop_live_images", "_desktop_points_at_applied", "_desktop_points_at_raptor", "_plasma_points_at", "_paths_equal"}
 }
-base = {"FILL_MODE_VERSION": 2, "CONVERT_MODE_VERSION": 6, "unquote": unquote,
+base = {"FILL_MODE_VERSION": 2, "CONVERT_MODE_VERSION": 6, "quote": quote, "unquote": unquote,
+        "time": time,
         "DEFAULT_CONVERT_MODE": "smart",
         "math": math, "CROP_MIN_ZOOM": 1.0, "CROP_MAX_ZOOM": 5.0,
         "DEFAULT_CROP": {"zoom": 1.0, "cx": 0.5, "cy": 0.5},
@@ -694,7 +696,7 @@ base = {"FILL_MODE_VERSION": 2, "CONVERT_MODE_VERSION": 6, "unquote": unquote,
         "is_xfce_session": lambda: False}
 with tempfile.TemporaryDirectory() as tmp:
     scope = dict(base, CONFIG_FILE=pathlib.Path(tmp) / "settings.json")
-    for name in ("_sanitize_crop", "_sanitize_crops", "_clamp_crop", "_crop_source_rect", "save_config", "load_config", "remember_applied", "_smart_layout", "_migrate_saved_conversion", "_lockscreen_points_at_applied", "_crop_key", "_own_legacy_crop", "load_crop", "save_crop", "clear_crop", "_kde_config_home", "_file_uri_path", "_lockscreen_live_image"):
+    for name in ("_sanitize_crop", "_sanitize_crops", "_clamp_crop", "_crop_source_rect", "save_config", "load_config", "remember_applied", "_smart_layout", "_migrate_saved_conversion", "_lockscreen_points_at_applied", "_crop_key", "_own_legacy_crop", "load_crop", "save_crop", "clear_crop", "_kde_config_home", "_file_uri_path", "_lockscreen_live_images", "_plasma_live_images", "_desktop_live_images", "_desktop_points_at_applied", "_desktop_points_at_raptor", "_plasma_points_at", "_paths_equal"):
         exec(compile(ast.Module(body=[wanted[name]], type_ignores=[]), "<wallpaper>", "exec"), scope)
     # Crop geometry must stay inside the source, preserve the screen aspect
     # ratio, and clamp drags at every supported zoom. This is the math the
@@ -890,6 +892,43 @@ with tempfile.TemporaryDirectory() as tmp:
             os.environ.pop("XDG_CONFIG_HOME", None)
         else:
             os.environ["XDG_CONFIG_HOME"] = old_config_home
+    # Every live Plasma image counts. A config with the old source and the
+    # prepared file must not report success, and a mix of Raptor's own images
+    # must still be repaired; an unrelated wallpaper must stop the migration
+    # from overwriting what the user set elsewhere.
+    applied_desktop = scope["APPLIED_DIR"] / "desktop.png"
+    applied_desktop.write_bytes(b"png")
+    plasma_config = config_home / "plasma-org.kde.plasma.desktop-appletsrc"
+    source = pathlib.Path(tmp) / "portrait art.png"
+    source.write_bytes(b"png")
+    old_config_home = os.environ.get("XDG_CONFIG_HOME")
+    os.environ["XDG_CONFIG_HOME"] = str(config_home)
+    try:
+        source_line = f"Image=file://{quote(str(source))}"
+        applied_line = f"Image=file://{quote(str(applied_desktop))}"
+        plasma_config.write_text(source_line, encoding="utf-8")
+        assert scope["_desktop_points_at_applied"]() is False
+        assert scope["_desktop_points_at_raptor"](source) is True
+        assert scope["_plasma_points_at"](applied_desktop, source, attempts=1) is False
+
+        plasma_config.write_text(applied_line, encoding="utf-8")
+        assert scope["_desktop_points_at_applied"]() is True
+        assert scope["_desktop_points_at_raptor"](source) is False
+        assert scope["_plasma_points_at"](applied_desktop, source, attempts=1) is True
+
+        plasma_config.write_text(f"{source_line}\n{applied_line}", encoding="utf-8")
+        assert scope["_desktop_points_at_applied"]() is False
+        assert scope["_desktop_points_at_raptor"](source) is True
+        assert scope["_plasma_points_at"](applied_desktop, source, attempts=1) is False
+
+        plasma_config.write_text("Image=file:///home/me/Pictures/other.png", encoding="utf-8")
+        assert scope["_desktop_points_at_applied"]() is False
+        assert scope["_desktop_points_at_raptor"](source) is False
+    finally:
+        if old_config_home is None:
+            os.environ.pop("XDG_CONFIG_HOME", None)
+        else:
+            os.environ["XDG_CONFIG_HOME"] = old_config_home
     # A lock-screen apply must not replace the desktop's saved source, and a
     # desktop apply must not replace the lock screen's.
     scope["CONFIG_FILE"].write_text(json.dumps({
@@ -922,7 +961,7 @@ with tempfile.TemporaryDirectory() as tmp:
     scope["apply_lockscreen_wallpaper"] = lambda image, fill, convert, screen: (calls.append(("lock", image, fill, convert)), (True, ""))[1]
     scope["_desktop_points_at_applied"] = lambda: True
     scope["_lockscreen_points_at_applied"] = lambda: True
-    scope["_desktop_points_at_source"] = lambda _image: False
+    scope["_desktop_points_at_raptor"] = lambda _image: False
     scope["_lockscreen_points_at_source"] = lambda _image: False
     paper = type("Paper", (), {})()
     paper._cfg = json.loads(scope["CONFIG_FILE"].read_text(encoding="utf-8"))
@@ -978,10 +1017,13 @@ grep -Fq 'Choose a supported image file' "$wallpaper_tmp"
 grep -Fq 'CONVERT_MODE_VERSION = 6' "$wallpaper_tmp"
 grep -Fq 'def _plasma_points_at' "$wallpaper_tmp"
 grep -Fq 'allDesktops.length;' "$wallpaper_tmp"
-grep -Fq 'or _desktop_points_at_source(desktop_image)' "$wallpaper_tmp"
+grep -Fq 'or _desktop_points_at_raptor(desktop_image)' "$wallpaper_tmp"
 grep -Fq 'raptorWallpaperRunner' files/scripts/raptor-wallpaper-manager/install.sh
 grep -Fq 'onTriggered: root.raptorOpenWallpaper()' files/scripts/raptor-wallpaper-manager/install.sh
 grep -Fq 'xfdesktop-settings.raptor-real' files/scripts/raptor-wallpaper-manager/install.sh
+grep -Fq -- '--socket-id' files/scripts/raptor-wallpaper-manager/install.sh
+grep -Fq 'def _desktop_points_at_raptor' "$wallpaper_tmp"
+grep -Fq 'def _plasma_points_at(image_path, source_path=None' "$wallpaper_tmp"
 grep -Fq 'DEFAULT_CONVERT_MODE = "smart"' "$wallpaper_tmp"
 grep -Fq 'Whole artwork — scale to fit' "$wallpaper_tmp"
 grep -Fq 'def _soft_backdrop' "$wallpaper_tmp"
@@ -1011,7 +1053,7 @@ grep -Fq 'def _crop_math_self_test' "$wallpaper_tmp"
 grep -Fq 'def _scale_self_test' "$wallpaper_tmp"
 grep -Fq -- '--self-test' "$wallpaper_tmp"
 grep -Fq 'if lock:' "$wallpaper_tmp"
-grep -Fq 'or _desktop_points_at_source(desktop_image)' "$wallpaper_tmp"
+grep -Fq 'or _desktop_points_at_raptor(desktop_image)' "$wallpaper_tmp"
 grep -Fq 'self._migrate_saved_conversion()' "$wallpaper_tmp"
 grep -Fq 'convert_mode_version' "$wallpaper_tmp"
 assert_not_contains files/scripts/raptor-wallpaper-manager/install.sh 'scale = min(1.0,'
