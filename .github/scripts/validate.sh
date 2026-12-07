@@ -1145,6 +1145,22 @@ assert_contains files/scripts/shroudly-raptor/raptor-shroudly.patch 'udp_is_quic
 assert_contains files/scripts/shroudly-raptor/raptor-shroudly.patch 'directUdpNote'
 assert_contains files/scripts/shroudly-raptor/raptor-shroudly.patch 'a plain DNS query to a public resolver got an answer'
 assert_contains files/scripts/shroudly-raptor/raptor-shroudly.patch 'Check game UDP also says whether this network lets plain UDP out'
+# Raptor Shroudly Tor conflict (2026-12-07): the last way out (Tor) is off
+# until the user turns it on, and Shroudly's own Tor is never counted as
+# another bypass tool. Before this, one site that needed Tor made every later
+# start log "Also running: Tor" and told the user to quit the Tor that
+# Shroudly had started itself.
+assert_contains files/scripts/shroudly-raptor/raptor-shroudly.patch "if (c.name === 'Tor' && own > 0 && !otherTor(out, own)) continue;"
+assert_contains files/scripts/shroudly-raptor/raptor-shroudly.patch 'ownTor: this._ownTor()'
+assert_contains files/scripts/shroudly-raptor/raptor-shroudly.patch "torLastResort', false) !== true"
+assert_contains files/scripts/shroudly-raptor/raptor-shroudly.patch 'checked={settings.torLastResort === true}'
+assert_contains files/scripts/shroudly-raptor/raptor-shroudly.patch 'The last way out (Tor) is off in Settings'
+assert_contains files/scripts/shroudly-raptor/raptor-shroudly.patch 'onSiteBlocked(host, torOff)'
+assert_contains files/scripts/shroudly-raptor/raptor-shroudly.patch 'tr().lastResort'
+assert_contains files/scripts/shroudly-raptor/raptor-shroudly.patch 'is not used while a proxy or your own server carries the site'
+assert_contains files/scripts/shroudly-raptor/raptor-shroudly.patch 'off until the user turns it on): Tor'
+assert_contains files/scripts/shroudly-raptor/raptor-shroudly.patch 'torrc-defaults-none'
+assert_contains files/scripts/shroudly-raptor/raptor-shroudly.patch 'ownTorFromArgs'
 assert_contains files/scripts/raptor-cortex/install.sh 'gamemode-desktop-start'
 assert_contains files/scripts/raptor-cortex/install.sh 'gamemode-desktop-end'
 assert_contains files/scripts/raptor-hardware-fixes/install.sh 'Raptor Proton'
