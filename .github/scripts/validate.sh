@@ -1155,6 +1155,9 @@ assert_contains files/scripts/shroudly-raptor/raptor-shroudly.patch 'ownTor: thi
 assert_contains files/scripts/shroudly-raptor/raptor-shroudly.patch "torLastResort', false) !== true"
 assert_contains files/scripts/shroudly-raptor/raptor-shroudly.patch 'checked={settings.torLastResort === true}'
 assert_contains files/scripts/shroudly-raptor/raptor-shroudly.patch 'The last way out (Tor) is off in Settings'
+assert_contains files/scripts/shroudly-raptor/raptor-shroudly.patch 'onSiteBlocked(host, torOff)'
+assert_contains files/scripts/shroudly-raptor/raptor-shroudly.patch 'tr().lastResort'
+assert_contains files/scripts/shroudly-raptor/raptor-shroudly.patch 'is not used while a proxy or your own server carries the site'
 assert_contains files/scripts/raptor-cortex/install.sh 'gamemode-desktop-start'
 assert_contains files/scripts/raptor-cortex/install.sh 'gamemode-desktop-end'
 assert_contains files/scripts/raptor-hardware-fixes/install.sh 'Raptor Proton'

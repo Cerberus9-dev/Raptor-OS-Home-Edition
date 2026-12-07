@@ -2898,7 +2898,17 @@
 +module.exports.liveGameUdp = liveGameUdp;
 --- a/electron/engine-manager.js
 +++ b/electron/engine-manager.js
-@@ -472,11 +472,120 @@
+@@ -215,6 +215,9 @@
+     this._fails = [];
+     this._offlineCheck = false;
+     this._offlineTimer = null;
++    // The last way out's switch, named once a session when a site is blocked
++    // and nothing carries it (the switch is off by default).
++    this._saidTorOff = false;
+     // The same line about the same host, at most every half hour; shared
+     // with Games and apps and the Discord relay (main.js).
+     this.logGate = hooks.logGate || new LogGate();
+@@ -472,11 +475,120 @@
      return p.ok ? p : null;
    }
  
@@ -3023,7 +3033,7 @@
      // DNS goes where everything else goes: through the engine and the
      // server, never straight out to a resolver (issue #67).
      if (this.doh && this.doh.setThroughEngine) this.doh.setThroughEngine(!!p);
-@@ -497,29 +606,49 @@
+@@ -497,29 +609,58 @@
      fs.writeFileSync(file, `${line}\n`, { mode: 0o600 });
      try { fs.chmodSync(file, 0o600); } catch {}
      this._upstreamFile = file;
@@ -3049,16 +3059,17 @@
     * line cancels it). */
    _tellBlocked(host) {
 -    if (!this._torFile || !this.tor || this.tor.status().state !== 'ready') { this.onSiteBlocked(host); return; }
++    const torOff = !this._upstreamFile && this.store.get('torLastResort', false) !== true;
 +    if (!this._torFile || !this.tor || this.tor.status().state !== 'ready') {
 +      // The last way out is off (the default) or could not start, so "no
 +      // method opened it" would leave out the one method left. Say once a
 +      // session where the switch is, and only when nothing else carries the
 +      // site for the user.
-+      if (!this._saidTorOff && !this._upstreamFile && this.store.get('torLastResort', false) !== true) {
++      if (torOff && !this._saidTorOff) {
 +        this._saidTorOff = true;
 +        this.log('info', 'The last way out (Tor) is off in Settings → Connection. If a site will not open with any other method, turn it on there.');
 +      }
-+      this.onSiteBlocked(host); return;
++      this.onSiteBlocked(host, torOff); return;
 +    }
      if (this._blockedHold.has(host)) return;
      const t = setTimeout(() => { this._blockedHold.delete(host); if (this.active) this.onSiteBlocked(host); }, BLOCKED_HOLD_MS);
@@ -3077,11 +3088,19 @@
      this._torFile = null;
      if (!this.tor) return;
 -    if (ownServer || this.store.get('torLastResort', true) === false) { this.tor.stop(); return; }
-+    if (ownServer || this.store.get('torLastResort', false) !== true) { this.tor.stop(); return; }
++    const on = this.store.get('torLastResort', false) === true;
++    if (ownServer) {
++      // The engine already goes through a proxy or the user's own server;
++      // Tor adds nothing there. Say so when the user asked for it, instead
++      // of leaving a switch that looks on and does nothing.
++      if (on) this.log('info', 'The last way out (Tor) is not used while a proxy or your own server carries the site; it is saved for when that is off.');
++      this.tor.stop(); return;
++    }
++    if (!on) { this.tor.stop(); return; }
      try { this._torFile = await this.tor.prepare(); }
      catch (e) { this.log('warning', `The last way out could not be set up: ${e.message}`); }
    }
-@@ -527,6 +656,8 @@
+@@ -527,6 +668,8 @@
    _removeUpstream() {
      if (this._upstreamFile) { try { fs.unlinkSync(this._upstreamFile); } catch {} }
      this._upstreamFile = null;
@@ -3090,7 +3109,7 @@
      this._setAdvice({ ownServerOn: null });
    }
  
-@@ -547,7 +678,7 @@
+@@ -547,7 +690,7 @@
    _watchExit() {
      clearTimeout(this._exitTimer);
      this._setAdvice({ ownServerExit: null });
@@ -3099,7 +3118,7 @@
      const look = async () => {
        if (!this.active || !this._upstreamFile) return;
        let r = null;
-@@ -567,6 +698,10 @@
+@@ -567,6 +710,10 @@
     * the window until a minute and a half passes without it. */
    _onOwnServerDown(why) {
      if (!this.active || !this._upstreamFile) return;
@@ -3110,7 +3129,7 @@
      const server = this._ownServerShown || '';
      if (this.logGate.allow('own-server-down', `${server} ${why}`)) {
        this.log('warning', `Your own server (${server}) could not be used: ${OwnServer.WHY_TEXT[why] || why}`);
-@@ -586,6 +721,17 @@
+@@ -586,6 +733,17 @@
      return OwnServer.test(p, { trace: true });
    }
  
@@ -3128,7 +3147,7 @@
    /* While another VPN or bypass tool is running, look again every half
     * minute, so the warning goes away by itself once the user quits it. */
    _watchConflicts() {
-@@ -594,7 +740,7 @@
+@@ -594,7 +752,7 @@
      this._conflictTimer = setInterval(async () => {
        if (!this.active) { clearInterval(this._conflictTimer); return; }
        let tools = [];
@@ -3137,7 +3156,7 @@
        this._setAdvice({ conflicts: tools });
        if (!tools.length) {
          clearInterval(this._conflictTimer);
-@@ -660,15 +806,28 @@
+@@ -660,15 +818,28 @@
      // network lets nothing out any other way, and the engine cannot pass
      // traffic on to it. Not "no internet" then: Stop puts that proxy back.
      let own = null;
@@ -3169,7 +3188,7 @@
      else if (national) { this._logNational(national); this._rememberCountry(national.country); }
      else this.log('warning', 'This network has no internet right now: nothing connects, not even directly; Shroudly carries on when it is back');
      clearInterval(this._offlineTimer);
-@@ -890,6 +1049,11 @@
+@@ -890,6 +1061,11 @@
      this._clearOffline({ quiet: true });
      this._describeEnvironment();
      this.expectingStop = false;
@@ -3181,7 +3200,7 @@
  
      // Start the local DoH forwarder so the engine gets real encrypted DNS.
      // If it can't start, the engine falls back to public UDP resolvers.
-@@ -901,7 +1065,7 @@
+@@ -901,7 +1077,7 @@
      try { await this._prepareUpstream(); }
      catch (e) {
        await this._cleanup();
@@ -3190,7 +3209,7 @@
      }
      let ready = await this._spawn(bin, this._args(cfg));
      // Something took the port between our check and the engine binding it:
-@@ -1055,7 +1219,8 @@
+@@ -1055,7 +1231,8 @@
  
    async _describeEnvironment() {
      let d;
@@ -3200,7 +3219,7 @@
  
      const net = `${d.iface.name} (${d.iface.kind})`;
      const dnsList = d.dnsServers.length ? d.dnsServers.join(', ') : 'unknown';
-@@ -1445,6 +1610,12 @@
+@@ -1445,6 +1622,12 @@
     * answers before login among them) is dropped and its resolvers are asked
     * again, instead of being kept for their TTL (doh.c, DNS-CLEAR). */
    networkChanged() {
@@ -3213,7 +3232,7 @@
      return this.active ? this._command('DNS-CLEAR') : false;
    }
  
-@@ -1695,12 +1866,14 @@
+@@ -1695,12 +1878,14 @@
          try { this.dohPort = await this.doh.start(this.lastDohPort); this.lastDohPort = this.dohPort; } catch { this.dohPort = 0; }
        }
        this._setAdvice({ ownServerDown: null });
@@ -3330,7 +3349,7 @@
 -  notify('Shroudly', s.notifyLogsCopyFailed);
 +  notify('Raptor Shroudly', s.notifyLogsCopyFailed);
  }
-
+ 
  /* From the tray: saved, the file shown in the file manager and named in a
   * notification. */
  function traySaveLogs(s) {
@@ -3340,7 +3359,7 @@
 +  if (r.ok) notify('Raptor Shroudly', String(s.notifyLogsSaved || '').replace('{file}', r.name).replace('{folder}', r.folder));
 +  else notify('Raptor Shroudly', s.notifyLogsSaveFailed);
  }
-
+ 
  /* ── tray + status ───────────────────────────────────────────────────────── */
 @@ -532,7 +537,7 @@
      { label: s.trayQuit, click: () => { app.isQuitting = true; shutdownAndQuit(); } },
@@ -3359,7 +3378,7 @@
 +    notify('Raptor Shroudly', trayWanted() ? (process.platform === 'darwin' ? tr().trayMinimizedMac : tr().trayMinimized) : tr().trayHiddenRunning);
    }
  }
-
+ 
 @@ -796,7 +801,7 @@
        spellcheck: false,
      },
@@ -3436,7 +3455,29 @@
      },
      onProbe: (p) => { onProbeResult(p).catch(() => toWindow('dpi:probe-result', p)); },
      // What the window should say about this network: another VPN running,
-@@ -1360,7 +1380,16 @@
+@@ -1317,7 +1337,7 @@
+     // A site that defeated every technique. Told once per site, and at most
+     // once every few minutes, so a page full of blocked resources cannot turn
+     // into a stream of notifications.
+-    onSiteBlocked: (host) => {
++    onSiteBlocked: (host, torOff = false) => {
+       // The autopilot first: its line about Advanced mode reaches the window
+       // before the site does. The window shows its own offer only when the
+       // autopilot does not ask (declined earlier, turned off by hand, asked
+@@ -1337,7 +1357,11 @@
+       const advOn = !!(advanced && advanced.active);
+       const advCan = !!(advanced && advanced.available());
+       const body = advOn ? tr().notifySiteBlockedBodyAdvancedOn : advCan ? tr().notifySiteBlockedBody : tr().notifySiteBlockedBodyNoAdvanced;
+-      notify(tr().notifySiteBlockedTitle, body.replace('{host}', host));
++      // "Any method" leaves out the one method that is merely switched off:
++      // name it with the setting's own (already translated) label rather than
++      // claiming there is nothing left.
++      const text = body.replace('{host}', host) + (torOff ? ` ${tr().lastResort}.` : '');
++      notify(tr().notifySiteBlockedTitle, text);
+       // Waits in the window for the next time it is opened (a click on the
+       // notification opens it); it never takes the screen from a game.
+       toWindow('dpi:site-blocked', { host, asked });
+@@ -1360,7 +1384,16 @@
    if (store.get('snowflakeOn') === true) snowflake.start().catch((e) => addLog('warning', `Helping people in censored countries could not start: ${e.message}`));
    advanced = new AdvancedMode(addLog);
    // The backend ended by itself: the window must not keep saying it is on.
@@ -3454,7 +3495,7 @@
    // Ended from outside while it ran, its files gone with it.
    advanced.onSecurityBlock = (info) => securityBlocked(info);
    // Protection as the user left it (see safeStart and below). Recovery needs
-@@ -1399,7 +1428,7 @@
+@@ -1399,7 +1432,7 @@
      // install that asks for a password (a Linux package) or an
      // administrator's permission (Windows, installed for everyone), which
      // only the button starts.
@@ -3463,7 +3504,7 @@
      // macOS, Applications not this account's to change: what the password
      // dialog says it is for.
      adminPrompt: (version) => tr().updAdminPrompt.replace('{version}', version),
-@@ -1541,7 +1570,7 @@
+@@ -1541,7 +1574,7 @@
        && !(engine.advice.security && engine.advice.security.part === 'engine'),
      start: () => safeStart(),
      log: addLog,
@@ -3472,9 +3513,9 @@
    });
    keeper.begin();
    startedUp = true;
-@@ -1701,12 +1730,97 @@
+@@ -1701,12 +1734,97 @@
  ipcMain.handle('dpi:stop', async () => safeStop({ user: true }));
-
+ 
  /* Advanced (packet-layer) mode — for filters that follow whole connections. */
 +/* Raptor: game-UDP results are mapped in advanced-mode.js (probeCheckResult and
 + * relayCheckResult): the one-off check and the running relay have different
@@ -3570,7 +3611,7 @@
  ipcMain.handle('advanced:start', async () => {
    // Advanced mode is part of protection. Asked for with protection off (a
    // notice left from before a Stop), protection starts first, as wanted from
-@@ -1727,7 +1841,7 @@
+@@ -1727,7 +1845,7 @@
  ipcMain.handle('advanced:stop', async () => {
    advancedProtection.offByHand();
    if (autopilot) autopilot.userSet('advancedMode', false);
@@ -3579,7 +3620,7 @@
    catch (e) { return { success: false, error: e.message }; }
  });
  ipcMain.handle('app:placement', () => ({ move: outsideApplications() }));
-@@ -1812,6 +1926,19 @@
+@@ -1812,6 +1930,19 @@
    // The last way out (tor-route.js): { state, progress, used } while it
    // runs or has failed, else null.
    lastResort: (engine && engine.isActive() && engine.tor && engine.tor.status().state !== 'off') ? engine.tor.status() : null,
@@ -3599,10 +3640,10 @@
    // The user's own server is not carrying connections: { server, why }.
    ownServerDown: (engine && engine.isActive() && engine.advice && engine.advice.ownServerDown) || null,
    // ...and while it does, the address sites see through it: { server, ip }.
-@@ -2362,14 +2489,72 @@
+@@ -2362,14 +2493,72 @@
    return run;
  }
-
+ 
 +/* Raptor: Games and apps mode also runs the packet engine for UDP only, so
 + * strict-UDP games (Roblox and the like) get decoys even though the proxy
 + * only handles HTTPS. The full Advanced engine already covers UDP, so this
@@ -3673,7 +3714,7 @@
      appState.foreign = false;
      appState.studioReopenAt = 0;
      appState.studioReopenId = null;
-@@ -2397,7 +2582,13 @@
+@@ -2397,7 +2586,13 @@
      // Linux: the session's environment reaches no sandboxed program, so the
      // Flatpak ones are pointed at Shroudly through their own override.
      let done = [];
@@ -3688,7 +3729,7 @@
        addLog('error', `Games and apps: ${e.message}`);
        appProxy.stop();
        appState.failed = true;
-@@ -2405,14 +2596,45 @@
+@@ -2405,14 +2600,45 @@
        return { success: false, code: 'edit_failed' };
      }
      if (!done.length) {
@@ -3737,7 +3778,7 @@
      addLog('success', `Games and apps mode on: ${done.join(', ')} go through Shroudly`);
      sendAppState();
      return { success: true };
-@@ -2434,6 +2656,7 @@
+@@ -2434,6 +2660,7 @@
    }
    appState.foreign = false;
    store.set('appMode', true);
@@ -3745,7 +3786,7 @@
    announceLater();
    // Another program's proxy for programs that points at nothing any more
    // (app-env.js _gone): set over, and said once.
-@@ -2466,6 +2689,9 @@
+@@ -2466,6 +2693,9 @@
      available: appModeSupported(),
      mode: store.get('appMode') ?? null,  // true, false, or null (never set)
      storeEdition: storeEditionCache === true,
@@ -3755,7 +3796,7 @@
      platform: process.platform,
      ...appState,
    };
-@@ -2487,7 +2713,7 @@
+@@ -2487,7 +2717,7 @@
  const WINDOW_ONLY = ['autoSecurityAdvanced', 'autoSiteUnreachable'];
  function autoTell(id, params = {}) {
    const text = String(tr()[id] || '').replace(/\{(\w+)\}/g, (m, k) => (params[k] != null ? String(params[k]) : m));
@@ -3764,8 +3805,8 @@
    const n = { id, params, at: Date.now() };
    if (!STUDIO_LINES.includes(id)) autoLatest = n;
    toWindow('auto:notice', n);
-@@ -2850,17 +3076,36 @@
-
+@@ -2850,17 +3080,36 @@
+ 
  /* Advanced mode, started from the window or by the autopilot. */
  async function startAdvanced() {
 +  // Raptor: Games and apps mode's UDP engine is stopped below so the full
@@ -3806,7 +3847,7 @@
        // Split the ClientHello's TLS record for networks that reassemble the TCP
        // stream before they inspect (Türkiye's Superonline, #48). OPT-IN, not a
        // default: Advanced mode's broadened capture would otherwise also catch
-@@ -2873,14 +3118,27 @@
+@@ -2873,14 +3122,27 @@
        // Decoys carry the names of large sites in the user's country (a network
        // that lets only allowed sites through keeps those open).
        decoyNames: engine ? engine.decoyNames() : [],
@@ -3834,7 +3875,7 @@
      // Running: an antivirus block told earlier is over.
      advancedBlocked = false;
      if (engine && engine.advice.security && engine.advice.security.part === 'advanced') engine._setAdvice({ security: null });
-@@ -2893,6 +3151,9 @@
+@@ -2893,6 +3155,9 @@
      advancedState(true);
      return r || { success: true };
    } catch (e) {
@@ -7028,7 +7069,7 @@
    return {
 --- a/tests/net/diagnostics.test.js
 +++ b/tests/net/diagnostics.test.js
-@@ -37,6 +37,50 @@
+@@ -37,6 +37,56 @@
      r = await D.runningTools({ probe: { processes: `"chrome.exe","1"\n${p}`, interfaces: ETH, route: 'Ethernet' } });
      t.ok(r.join() === 'Tor', `Tor itself is still recognised (${p})`);
    }
@@ -7058,6 +7099,12 @@
 +    const server = mk(true);
 +    await EM.prototype._prepareTor.call(server, true);
 +    t.ok(server._torFile === null && server.tor.stopped === 1 && server.tor.prepared === 0, "the user's own server still carries everything");
++    // An upstream that carries the site is why Tor is not used; a switch that
++    // looks on and does nothing needs to say so.
++    const srv = mk(true); const msgs = [];
++    srv.log = (lvl, m) => msgs.push(m);
++    await EM.prototype._prepareTor.call(srv, true);
++    t.ok(msgs.length === 1 && /proxy or your own server/.test(msgs[0]), 'Tor switched on behind an upstream says it is saved, not used');
 +  }
 +  // A site every technique failed says once where the last way out's switch
 +  // is, so "it would not open" is not the end of the story when Tor is off.
@@ -7068,13 +7115,13 @@
 +      _torFile: null, tor: null, _upstreamFile: null, active: true,
 +      store: { get: () => false },
 +      log: (lvl, m) => logs.push(m),
-+      onSiteBlocked: (h) => blocked.push(h),
++      onSiteBlocked: (h, off) => blocked.push([h, off]),
 +    };
 +    EM.prototype._tellBlocked.call(em, 'one.example');
 +    EM.prototype._tellBlocked.call(em, 'two.example');
-+    t.ok(blocked.length === 2 && logs.length === 1 && /Settings/.test(logs[0]), 'a blocked site names the last way out switch once a session');
++    t.ok(blocked.length === 2 && blocked[0][1] === true && blocked[1][1] === true && logs.length === 1 && /Settings/.test(logs[0]), 'a blocked site names the last way out switch once a session');
 +    EM.prototype._tellBlocked.call({ ...em, _saidTorOff: false, _upstreamFile: '/tmp/upstream.txt' }, 'three.example');
-+    t.ok(logs.length === 1, 'nothing points at Tor while an upstream carries the site');
++    t.ok(logs.length === 1 && blocked[2][1] === false, 'nothing points at Tor while an upstream carries the site');
 +  }
    r = await D.runningTools({ probe: { processes: '"Clash of Clans.exe","1"\n"ClashRoyale.exe","2"\n"NVXRayHelper.exe","3"', interfaces: ETH, route: 'Ethernet' } });
    t.ok(r.length === 0, 'games and tools that only contain "clash" or "xray" are not proxy clients');
