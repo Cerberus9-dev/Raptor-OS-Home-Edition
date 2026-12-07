@@ -7,10 +7,6 @@ set -euo pipefail
 # - Adds Raptor OS branding, desktop integration, and a reliable payload
 #   install path that survives BlueBuild's files module.
 #
-# The separate Rust/Slint "Raptor Shroudly" dashboard (crates/shroudly-raptor)
-# remains available for future native routing / game-mode work. This script
-# does not remove or replace that crate.
-
 STAGE_DIR="/tmp/raptor-staging"
 if [[ ! -d "$STAGE_DIR/raptor-shroudly-app" && ! -f "$STAGE_DIR/raptor-shroudly-app.tar.gz" ]]; then
     if [[ -d "/tmp/files/staging/raptor-shroudly-app" || -f "/tmp/files/staging/raptor-shroudly-app.tar.gz" ]]; then
