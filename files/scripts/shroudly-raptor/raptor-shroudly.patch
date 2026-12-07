@@ -7028,7 +7028,37 @@
  !macroend
 --- a/electron/diagnostics.js
 +++ b/electron/diagnostics.js
-@@ -165,9 +165,19 @@
+@@ -148,6 +148,29 @@
+     : await run('/bin/ps', ['-A', '-o', 'comm=']);
+ }
+ 
++/* Full command lines, to tell Shroudly's own Tor from the user's. Only where
++ * ps is (macOS and Linux); on Windows the names alone have to do. */
++async function processArgs() {
++  return process.platform === 'win32' ? null : await run('/bin/ps', ['-A', '-o', 'args=']);
++}
++
++/* The file Shroudly's last way out writes beside its torrc (tor-route.js);
++ * every tor it starts carries it on the command line, so a Tor left running
++ * by an earlier run of Shroudly is recognised too, not just the process this
++ * run holds. */
++const OWN_TOR_MARK = 'torrc-defaults-none';
++
++/* How many of the running tors are Shroudly's own, by their command line. */
++function ownTorFromArgs(args) {
++  if (!args) return 0;
++  let n = 0;
++  for (const line of String(args).split('\n')) {
++    if (!/(^|["\/\s])tor(\.exe)?(\s|$)/i.test(line)) continue;
++    if (line.includes(OWN_TOR_MARK)) n++;
++  }
++  return n;
++}
++
+ /* Running programs that will not pick up the protection until restarted. */
+ async function appsNeedingRestart() {
+   const out = await processList();
+@@ -165,17 +188,34 @@
      c.tunnel.test(name) && (addrs || []).some((a) => !a.internal));
  }
  
@@ -7048,18 +7078,23 @@
 +async function runningTools({ details = false, probe = {}, ownTor = 0 } = {}) {
    // `probe` lets the tests stand in for the process list, interfaces and route.
    const out = probe.processes !== undefined ? probe.processes : await processList();
++  const args = probe.args !== undefined ? probe.args : (probe.processes !== undefined ? null : await processArgs());
    const ifs = probe.interfaces || os.networkInterfaces();
-@@ -176,6 +186,9 @@
+   if (!out) return details ? { active: [], idle: [] } : [];
+   const active = new Set(); const idle = new Set();
    let routeIf;
    for (const c of CONFLICTS) {
      if (!c.re.test(out)) continue;
-+    // Shroudly's own Tor (the last way out) is not another tool; a Tor
-+    // Browser or a second tor beside it still is.
-+    if (c.name === 'Tor' && ownTor > 0 && !otherTor(out, ownTor)) continue;
++    // Shroudly's own Tor (the last way out) is not another tool: neither the
++    // one this run holds (ownTor) nor one left running by an earlier run,
++    // which carries the torrc marker above. A Tor Browser or a second tor
++    // beside them still is.
++    const own = Math.max(ownTor, ownTorFromArgs(args));
++    if (c.name === 'Tor' && own > 0 && !otherTor(out, own)) continue;
      if (!c.tunnel) { active.add(c.name); continue; }
      if (routeIf === undefined) routeIf = probe.route !== undefined ? probe.route : await defaultRoute();
      (tunnelUp(c, routeIf, ifs) ? active : idle).add(c.name);
-@@ -418,11 +431,11 @@
+@@ -418,11 +458,11 @@
  
  /* One block at startup: everything a support reply would otherwise have to ask
   * for. */
@@ -7086,7 +7121,7 @@
   * whose addresses do not answer at all, goes through Tor
 --- a/tests/net/diagnostics.test.js
 +++ b/tests/net/diagnostics.test.js
-@@ -37,6 +37,63 @@
+@@ -37,6 +37,78 @@
      r = await D.runningTools({ probe: { processes: `"chrome.exe","1"\n${p}`, interfaces: ETH, route: 'Ethernet' } });
      t.ok(r.join() === 'Tor', `Tor itself is still recognised (${p})`);
    }
@@ -7099,6 +7134,21 @@
 +  t.ok(r.active.join() === 'Tor', "a second tor beside Shroudly's own is still a conflict");
 +  r = await D.runningTools({ details: true, ownTor: 1, probe: { processes: '"tor.exe","5"\n/Applications/Tor Browser.app/Contents/MacOS/firefox', interfaces: ETH, route: 'Ethernet' } });
 +  t.ok(r.active.join() === 'Tor', "the Tor Browser beside Shroudly's own Tor is still a conflict");
++  // A Tor left running by an earlier run of Shroudly: this run holds no
++  // handle on it, but its command line carries the torrc marker Shroudly
++  // started it with, so it is Shroudly's own and not another tool.
++  {
++    const dir = '/home/u/.config/Shroudly/tor';
++    const left = `/home/u/Shroudly/electron/tools/tor/linux-x64/tor -f "${dir}/torrc" --defaults-torrc "${dir}/torrc-defaults-none"`;
++    r = await D.runningTools({ details: true, probe: { processes: 'tor\n', args: `${left}\n`, interfaces: ETH, route: 'Ethernet' } });
++    t.ok(r.active.length === 0, 'a Tor left by an earlier Shroudly run is not another tool');
++    r = await D.runningTools({ details: true, probe: { processes: 'tor\ntor\n', args: `${left}\n/usr/bin/tor\n`, interfaces: ETH, route: 'Ethernet' } });
++    t.ok(r.active.join() === 'Tor', 'a second tor beside the leftover one is still a conflict');
++    r = await D.runningTools({ details: true, probe: { processes: 'tor\nTor Browser\n', args: `${left}\n`, interfaces: ETH, route: 'Ethernet' } });
++    t.ok(r.active.join() === 'Tor', 'the Tor Browser beside the leftover one is still a conflict');
++    r = await D.runningTools({ details: true, probe: { processes: 'tor\n', args: '/usr/bin/tor\n', interfaces: ETH, route: 'Ethernet' } });
++    t.ok(r.active.join() === 'Tor', 'a tor without the marker is still another tool');
++  }
 +  // The count the conflict check discounts: one while Shroudly's own Tor is
 +  // running, nothing otherwise (the crash-restart path is where it matters).
 +  {
