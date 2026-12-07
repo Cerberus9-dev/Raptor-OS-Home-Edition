@@ -227,6 +227,25 @@
          </Section>
  
          {/* The modes for apps that ignore the system proxy: in sight, as the
+@@ -1164,13 +1256,14 @@
+                     checked={settings.preferIpv6}
+                     disabled={ipv6Ok === false && !settings.preferIpv6}
+                     onChange={(v) => save('preferIpv6', v)} />
+-            {/* The last way out (electron/tor-route.js): on unless turned
+-                off; the user's own server, when set, carries everything. */}
++            {/* The last way out (electron/tor-route.js): off until the
++                user turns it on; the user's own server, when set, carries
++                everything. */}
+             <Toggle label={t('lastResort')}
+                     desc={settings.ownServer ? t('lastResortOwnServer') : t('lastResortDesc')}
+-                    checked={settings.torLastResort !== false}
++                    checked={settings.torLastResort === true}
+                     onChange={(v) => save('torLastResort', v)} />
+-            {settings.torLastResort !== false && !settings.ownServer && <TorPrepare t={t} />}
++            {settings.torLastResort === true && !settings.ownServer && <TorPrepare t={t} />}
+           </div>
+ 
+           {active && (
 --- a/components/TitleBar.js
 +++ b/components/TitleBar.js
 @@ -29,7 +29,7 @@
@@ -3026,7 +3045,26 @@
    }
  
    /* A site no technique opened, told to the app (a notification); held a
-@@ -527,6 +645,8 @@
+@@ -513,13 +631,14 @@
+     this._blockedHold.set(host, t);
+   }
+ 
+-  /* The last way out, named to the engine (--fallback-file) unless the
+-   * user turned it off or their own server carries everything (Settings);
+-   * Tor itself starts only when the engine first needs it. */
++  /* The last way out, named to the engine (--fallback-file) only when the
++   * user turned it on (off by default, as upstream since 2.6.90) and their
++   * own server does not carry everything; Tor itself starts only when the
++   * engine first needs it. */
+   async _prepareTor(ownServer) {
+     this._torFile = null;
+     if (!this.tor) return;
+-    if (ownServer || this.store.get('torLastResort', true) === false) { this.tor.stop(); return; }
++    if (ownServer || this.store.get('torLastResort', false) !== true) { this.tor.stop(); return; }
+     try { this._torFile = await this.tor.prepare(); }
+     catch (e) { this.log('warning', `The last way out could not be set up: ${e.message}`); }
+   }
+@@ -527,6 +646,8 @@
    _removeUpstream() {
      if (this._upstreamFile) { try { fs.unlinkSync(this._upstreamFile); } catch {} }
      this._upstreamFile = null;
@@ -3035,7 +3073,7 @@
      this._setAdvice({ ownServerOn: null });
    }
  
-@@ -547,7 +667,7 @@
+@@ -547,7 +668,7 @@
    _watchExit() {
      clearTimeout(this._exitTimer);
      this._setAdvice({ ownServerExit: null });
@@ -3044,7 +3082,7 @@
      const look = async () => {
        if (!this.active || !this._upstreamFile) return;
        let r = null;
-@@ -567,6 +687,10 @@
+@@ -567,6 +688,10 @@
     * the window until a minute and a half passes without it. */
    _onOwnServerDown(why) {
      if (!this.active || !this._upstreamFile) return;
@@ -3055,7 +3093,30 @@
      const server = this._ownServerShown || '';
      if (this.logGate.allow('own-server-down', `${server} ${why}`)) {
        this.log('warning', `Your own server (${server}) could not be used: ${OwnServer.WHY_TEXT[why] || why}`);
-@@ -660,15 +784,28 @@
+@@ -586,6 +711,13 @@
+     return OwnServer.test(p, { trace: true });
+   }
+ 
++  /* The bypass tools and VPNs running now. Shroudly's own Tor (the last way
++   * out) is not another tool: counting it told the user to quit Tor while
++   * Shroudly was the one running it. */
++  _runningTools() {
++    return diagnostics.runningTools({ ownTor: this.tor && this.tor.proc ? 1 : 0 });
++  }
++
+   /* While another VPN or bypass tool is running, look again every half
+    * minute, so the warning goes away by itself once the user quits it. */
+   _watchConflicts() {
+@@ -594,7 +726,7 @@
+     this._conflictTimer = setInterval(async () => {
+       if (!this.active) { clearInterval(this._conflictTimer); return; }
+       let tools = [];
+-      try { tools = await diagnostics.runningTools(); } catch { return; }
++      try { tools = await this._runningTools(); } catch { return; }
+       this._setAdvice({ conflicts: tools });
+       if (!tools.length) {
+         clearInterval(this._conflictTimer);
+@@ -660,15 +792,28 @@
      // network lets nothing out any other way, and the engine cannot pass
      // traffic on to it. Not "no internet" then: Stop puts that proxy back.
      let own = null;
@@ -3087,7 +3148,7 @@
      else if (national) { this._logNational(national); this._rememberCountry(national.country); }
      else this.log('warning', 'This network has no internet right now: nothing connects, not even directly; Shroudly carries on when it is back');
      clearInterval(this._offlineTimer);
-@@ -890,6 +1027,11 @@
+@@ -890,6 +1035,11 @@
      this._clearOffline({ quiet: true });
      this._describeEnvironment();
      this.expectingStop = false;
@@ -3099,7 +3160,7 @@
  
      // Start the local DoH forwarder so the engine gets real encrypted DNS.
      // If it can't start, the engine falls back to public UDP resolvers.
-@@ -901,7 +1043,7 @@
+@@ -901,7 +1051,7 @@
      try { await this._prepareUpstream(); }
      catch (e) {
        await this._cleanup();
@@ -3108,7 +3169,17 @@
      }
      let ready = await this._spawn(bin, this._args(cfg));
      // Something took the port between our check and the engine binding it:
-@@ -1445,6 +1587,12 @@
+@@ -1055,7 +1205,8 @@
+ 
+   async _describeEnvironment() {
+     let d;
+-    try { d = await diagnostics.collect(); } catch { return; }
++    // Shroudly's own Tor (the last way out) is not another tool.
++    try { d = await diagnostics.collect({ ownTor: this.tor && this.tor.proc ? 1 : 0 }); } catch { return; }
+ 
+     const net = `${d.iface.name} (${d.iface.kind})`;
+     const dnsList = d.dnsServers.length ? d.dnsServers.join(', ') : 'unknown';
+@@ -1445,6 +1596,12 @@
     * answers before login among them) is dropped and its resolvers are asked
     * again, instead of being kept for their TTL (doh.c, DNS-CLEAR). */
    networkChanged() {
@@ -3121,7 +3192,7 @@
      return this.active ? this._command('DNS-CLEAR') : false;
    }
  
-@@ -1695,12 +1843,14 @@
+@@ -1695,12 +1852,14 @@
          try { this.dohPort = await this.doh.start(this.lastDohPort); this.lastDohPort = this.dohPort; } catch { this.dohPort = 0; }
        }
        this._setAdvice({ ownServerDown: null });
@@ -4703,6 +4774,15 @@
    "language": "Language",
    "appearance": "Appearance",
    "accentColour": "Accent colour",
+@@ -67,7 +67,7 @@
+   "preferIpv6": "Prefer IPv6",
+   "preferIpv6Desc": "Use IPv6 for outgoing connections when available",
+   "lastResort": "When nothing else works: the Tor network",
+-  "lastResortDesc": "A site that no technique opens goes through Tor, reached through Snowflake: the connections of volunteers, among them everyone who turned on “Help people in censored countries”. Slower, and some sites ask Tor's visitors for a captcha. Tor starts only when a site needs it.",
++  "lastResortDesc": "Off until you turn it on. A site that no technique opens then goes through Tor, reached through Snowflake: the connections of volunteers, among them everyone who turned on “Help people in censored countries”. Slower, and some sites ask Tor's visitors for a captcha. Tor starts only when a site needs it, and stops by itself when it is no longer carrying anything.",
+   "lastResortOwnServer": "Not used while your own server is set: that server carries every site.",
+   "lastResortStarting": "Connecting to the Tor network for sites nothing else opens… {progress}%",
+   "lastResortReady": "Sites nothing else opened go through the Tor network",
 @@ -78,28 +78,28 @@
    "lastResortNotYet": "Tor (about 20 MB) is fetched the first time a site needs it, or now if you expect your connection to the world to be cut.",
    "appSection": "Application",
@@ -6878,3 +6958,86 @@
    ${EndIf}
    DeleteRegValue HKCU "Software\Microsoft\Windows\CurrentVersion\RunOnce" "ShroudlyProxyRestore"
  !macroend
+--- a/electron/diagnostics.js
++++ b/electron/diagnostics.js
+@@ -165,9 +165,19 @@
+     c.tunnel.test(name) && (addrs || []).some((a) => !a.internal));
+ }
+ 
++/* Whether a Tor that is not Shroudly's own runs: more tor processes than
++ * the ones Shroudly started (ownTor), or the Tor Browser. Shroudly's own Tor
++ * for the last way out was named as "another bypass tool" at every start
++ * after it had been needed, so the window told the user to quit Tor while
++ * Shroudly itself was the program running it. */
++function otherTor(out, ownTor) {
++  if (/tor ?browser/i.test(out)) return true;
++  return (out.match(/(^|["\\/])tor(\.exe)?("|$)/gim) || []).length > ownTor;
++}
++
+ /* Tools that are steering traffic right now. With `details`, also the VPN
+  * clients that are installed and running but not connected, for the log. */
+-async function runningTools({ details = false, probe = {} } = {}) {
++async function runningTools({ details = false, probe = {}, ownTor = 0 } = {}) {
+   // `probe` lets the tests stand in for the process list, interfaces and route.
+   const out = probe.processes !== undefined ? probe.processes : await processList();
+   const ifs = probe.interfaces || os.networkInterfaces();
+@@ -176,6 +186,9 @@
+   let routeIf;
+   for (const c of CONFLICTS) {
+     if (!c.re.test(out)) continue;
++    // Shroudly's own Tor (the last way out) is not another tool; a Tor
++    // Browser or a second tor beside it still is.
++    if (c.name === 'Tor' && ownTor > 0 && !otherTor(out, ownTor)) continue;
+     if (!c.tunnel) { active.add(c.name); continue; }
+     if (routeIf === undefined) routeIf = probe.route !== undefined ? probe.route : await defaultRoute();
+     (tunnelUp(c, routeIf, ifs) ? active : idle).add(c.name);
+@@ -418,11 +431,11 @@
+ 
+ /* One block at startup: everything a support reply would otherwise have to ask
+  * for. */
+-async function collect() {
++async function collect({ ownTor = 0 } = {}) {
+   const ifName = await defaultRoute();
+   const iface = ifName ? describeInterface(ifName) : { name: '?', kind: 'unknown' };
+   const [tools, servers, probe, restart] = await Promise.all([
+-    runningTools({ details: true }), systemDnsServers(), dnsProbe(), appsNeedingRestart(),
++    runningTools({ details: true, ownTor }), systemDnsServers(), dnsProbe(), appsNeedingRestart(),
+   ]);
+   const localDns = await localDnsOwner(servers).catch(() => null);
+   return {
+--- a/tests/net/diagnostics.test.js
++++ b/tests/net/diagnostics.test.js
+@@ -37,6 +37,33 @@
+     r = await D.runningTools({ probe: { processes: `"chrome.exe","1"\n${p}`, interfaces: ETH, route: 'Ethernet' } });
+     t.ok(r.join() === 'Tor', `Tor itself is still recognised (${p})`);
+   }
++  // Shroudly's own Tor (the last way out) is not another tool. It used to be
++  // named "Also running: Tor" at every start after it had been needed, which
++  // told the user to quit Tor while Shroudly was the program running it.
++  r = await D.runningTools({ details: true, ownTor: 1, probe: { processes: '"chrome.exe","1"\n"tor.exe","5"', interfaces: ETH, route: 'Ethernet' } });
++  t.ok(r.active.length === 0, "Shroudly's own Tor is not another bypass tool");
++  r = await D.runningTools({ details: true, ownTor: 1, probe: { processes: '"tor.exe","5"\n"tor.exe","6"', interfaces: ETH, route: 'Ethernet' } });
++  t.ok(r.active.join() === 'Tor', "a second tor beside Shroudly's own is still a conflict");
++  r = await D.runningTools({ details: true, ownTor: 1, probe: { processes: '"tor.exe","5"\n/Applications/Tor Browser.app/Contents/MacOS/firefox', interfaces: ETH, route: 'Ethernet' } });
++  t.ok(r.active.join() === 'Tor', "the Tor Browser beside Shroudly's own Tor is still a conflict");
++  // Off by default (upstream 2.6.90): only an explicit yes prepares it.
++  {
++    const EM = require(path.join(ROOT, 'electron', 'engine-manager.js'));
++    const mk = (v) => ({
++      store: { get: (k, d) => (k === 'torLastResort' && v !== undefined ? v : d) },
++      tor: { stopped: 0, prepared: 0, stop() { this.stopped++; }, prepare() { this.prepared++; return 'torrc'; } },
++      log: () => {}, _torFile: 'old',
++    });
++    const off = mk(undefined);
++    await EM.prototype._prepareTor.call(off, false);
++    t.ok(off._torFile === null && off.tor.stopped === 1 && off.tor.prepared === 0, 'the last way out stays off until the user turns it on');
++    const on = mk(true);
++    await EM.prototype._prepareTor.call(on, false);
++    t.ok(on._torFile === 'torrc' && on.tor.prepared === 1, 'turning the last way out on still prepares Tor');
++    const server = mk(true);
++    await EM.prototype._prepareTor.call(server, true);
++    t.ok(server._torFile === null && server.tor.stopped === 1 && server.tor.prepared === 0, "the user's own server still carries everything");
++  }
+   r = await D.runningTools({ probe: { processes: '"Clash of Clans.exe","1"\n"ClashRoyale.exe","2"\n"NVXRayHelper.exe","3"', interfaces: ETH, route: 'Ethernet' } });
+   t.ok(r.length === 0, 'games and tools that only contain "clash" or "xray" are not proxy clients');
+   for (const p of ['"v2rayN.exe","5"', '"Clash Verge.exe","6"', '"verge-mihomo.exe","7"', '/Applications/ClashX Pro.app/Contents/MacOS/ClashX Pro', 'sing-box', '"Hiddify.exe","8"', '"xray.exe","9"']) {
