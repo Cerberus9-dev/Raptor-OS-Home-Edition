@@ -896,8 +896,13 @@ def _file_uri_path(value):
 
 
 def _plasma_live_images():
-    """Every Image= path Plasma currently stores for its image plugin."""
-    images = []
+    """Every Image= path Plasma currently stores for a desktop wallpaper.
+
+    Only wallpaper groups count: an applet's own Image= property is not a
+    desktop. The legacy appletsrc is read only when the current file has no
+    wallpaper image at all, so a stale copy of the old filename cannot keep
+    an old crop alive after the live desktop has moved on.
+    """
     for name in (
         "plasma-org.kde.plasma.desktop-appletsrc",
         "plasma-org.kde.plasma-appletsrc",
@@ -908,14 +913,23 @@ def _plasma_live_images():
             )
         except OSError:
             continue
+        images = []
+        section = ""
         for line in text.splitlines():
             stripped = line.strip()
+            if stripped.startswith("[") and stripped.endswith("]"):
+                section = stripped.lower()
+                continue
             if not stripped.startswith("Image="):
+                continue
+            if "wallpaper" not in section or "org.kde.image" not in section:
                 continue
             value = _file_uri_path(stripped[len("Image="):])
             if value:
                 images.append(Path(value))
-    return images
+        if images:
+            return images
+    return []
 
 
 def _xfce_live_images():
@@ -1263,14 +1277,19 @@ def _xfce_last_image_properties(xfconf):
 def _set_xfce_backdrop(xfconf, image_path, style):
     """Set the image and fit on every Xfce backdrop property.
 
-    Returns True only when at least one monitor accepted the image. Each
-    command tries to create the property first and then retries without -n,
-    because xfconf-query rejects -n for a property that already exists.
+    Returns True only when every monitor and workspace accepted both the
+    image and its fit mode. Reporting success after one of them changed would
+    leave the reported crop on another screen while the app says applied.
+    Each command tries to create the property first and then retries without
+    -n, because xfconf-query rejects -n for a property that already exists.
     """
-    applied = False
-    for image_property in _xfce_last_image_properties(xfconf):
-        if not image_property.endswith("/last-image"):
-            continue
+    properties = [
+        prop for prop in _xfce_last_image_properties(xfconf)
+        if prop.endswith("/last-image")
+    ]
+    if not properties:
+        return False
+    for image_property in properties:
         image_command = [
             xfconf, "-c", "xfce4-desktop", "-p", image_property,
             "-t", "string", "-s", image_path,
@@ -1293,12 +1312,13 @@ def _set_xfce_backdrop(xfconf, image_path, style):
             if result.returncode == 0:
                 break
         if result is None or result.returncode != 0:
-            continue
+            return False
         style_property = image_property[:-len("/last-image")] + "/image-style"
         style_command = [
             xfconf, "-c", "xfce4-desktop", "-p", style_property,
             "-t", "int", "-s", str(style),
         ]
+        style_ok = False
         for create in (True, False):
             command = list(style_command)
             if create:
@@ -1313,9 +1333,11 @@ def _set_xfce_backdrop(xfconf, image_path, style):
                       file=sys.stderr)
                 break
             if style_result.returncode == 0:
+                style_ok = True
                 break
-        applied = True
-    return applied
+        if not style_ok:
+            return False
+    return True
 
 
 def apply_lockscreen_wallpaper(image_path, fill_mode=2, convert_mode="crop",
