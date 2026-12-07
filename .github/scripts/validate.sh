@@ -673,6 +673,7 @@ import json
 import math
 import os
 import pathlib
+import re
 import subprocess
 import sys
 import tempfile
@@ -686,7 +687,7 @@ wanted = {
     and node.name in {"_sanitize_crop", "_sanitize_crops", "_clamp_crop", "_crop_source_rect", "_smart_layout", "_scale_pixbuf_high_quality", "_cover_pixbuf", "_soft_backdrop", "_smart_frame", "load_config", "save_config", "remember_applied", "_migrate_saved_conversion", "_lockscreen_points_at_applied", "_crop_key", "_own_legacy_crop", "load_crop", "save_crop", "clear_crop", "_kde_config_home", "_file_uri_path", "_lockscreen_live_images", "_plasma_live_images", "_desktop_live_images", "_desktop_points_at_applied", "_desktop_points_at_raptor", "_plasma_points_at", "_paths_equal", "_xfce_last_image_properties", "_set_xfce_backdrop"}
 }
 base = {"FILL_MODE_VERSION": 2, "CONVERT_MODE_VERSION": 6, "quote": quote, "unquote": unquote,
-        "time": time, "subprocess": subprocess,
+        "time": time, "subprocess": subprocess, "re": re,
         "DEFAULT_CONVERT_MODE": "smart",
         "math": math, "CROP_MIN_ZOOM": 1.0, "CROP_MAX_ZOOM": 5.0,
         "DEFAULT_CROP": {"zoom": 1.0, "cx": 0.5, "cy": 0.5},
@@ -927,6 +928,13 @@ with tempfile.TemporaryDirectory() as tmp:
         assert scope["_desktop_points_at_raptor"](source) is True
         assert scope["_plasma_points_at"](applied_desktop, source, attempts=1) is False
 
+        # An old Raptor prepared file still live on another desktop is not the
+        # one this apply wrote, so it must not count as success either.
+        old_applied = scope["APPLIED_DIR"] / "desktop-old.png"
+        old_applied.write_bytes(b"png")
+        write_plasma(applied_line, f"Image=file://{quote(str(old_applied))}")
+        assert scope["_plasma_points_at"](applied_desktop, source, attempts=1) is False
+
         # An applet's Image= is not a desktop wallpaper and must not make the
         # app think the source is still live.
         write_plasma(
@@ -935,6 +943,18 @@ with tempfile.TemporaryDirectory() as tmp:
         )
         assert scope["_plasma_live_images"]() == []
         assert scope["_desktop_points_at_raptor"](source) is False
+
+        # A panel containment's wallpaper group is not a desktop either.
+        plasma_config.write_text(
+            "[Containments][1]\nplugin=org.kde.desktopcontainment\n\n"
+            f"{wallpaper_section}\n{source_line}\n\n"
+            "[Containments][2]\nplugin=org.kde.panel\n\n"
+            f"{wallpaper_section.replace('[1]', '[2]')}\n{applied_line}\n",
+            encoding="utf-8",
+        )
+        images = scope["_plasma_live_images"]()
+        assert len(images) == 1, images
+        assert scope["_paths_equal"](images[0], source), images
 
         # A stale legacy appletsrc must not outvote the current file.
         legacy_config = config_home / "plasma-org.kde.plasma-appletsrc"
@@ -1024,6 +1044,9 @@ esac
         "/backdrop/screen0/monitor1/workspace0/last-image",
     ]
     assert scope["_set_xfce_backdrop"](str(xfconf), "/tmp/prepared.png", 5) is False
+    xfconf.write_text("#!/bin/sh\nexit 1\n", encoding="utf-8")
+    assert scope["_xfce_last_image_properties"](str(xfconf)) == []
+    assert scope["_set_xfce_backdrop"](str(xfconf), "/tmp/prepared.png", 5) is False
     xfconf.write_text("""#!/bin/sh
 case \"$*\" in
   *" -l"*)
@@ -1081,7 +1104,7 @@ grep -Fq 'def _desktop_points_at_raptor' "$wallpaper_tmp"
 grep -Fq 'def _plasma_points_at(image_path, source_path=None' "$wallpaper_tmp"
 grep -Fq '_plasma_points_at(image_path, source_image)' "$wallpaper_tmp"
 grep -Fq 'if not style_ok:' "$wallpaper_tmp"
-grep -Fq 'if "wallpaper" not in section' "$wallpaper_tmp"
+grep -Fq 'plugin=org.kde.desktopcontainment' "$wallpaper_tmp"
 grep -Fq 'DEFAULT_CONVERT_MODE = "smart"' "$wallpaper_tmp"
 grep -Fq 'Whole artwork — scale to fit' "$wallpaper_tmp"
 grep -Fq 'def _soft_backdrop' "$wallpaper_tmp"

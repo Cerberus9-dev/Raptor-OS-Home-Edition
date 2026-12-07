@@ -898,10 +898,12 @@ def _file_uri_path(value):
 def _plasma_live_images():
     """Every Image= path Plasma currently stores for a desktop wallpaper.
 
-    Only wallpaper groups count: an applet's own Image= property is not a
-    desktop. The legacy appletsrc is read only when the current file has no
-    wallpaper image at all, so a stale copy of the old filename cannot keep
-    an old crop alive after the live desktop has moved on.
+    Only desktop containments count: a panel or applet's own Image= property
+    is not a desktop, and an old activity's leftover containment cannot be
+    told apart from a live one, so it is included but must still agree. The
+    legacy appletsrc is read only when the current file has no wallpaper
+    image at all, so a stale copy of the old filename cannot keep an old crop
+    alive after the live desktop has moved on.
     """
     for name in (
         "plasma-org.kde.plasma.desktop-appletsrc",
@@ -913,20 +915,37 @@ def _plasma_live_images():
             )
         except OSError:
             continue
-        images = []
-        section = ""
+        sections = {}
+        current = None
         for line in text.splitlines():
             stripped = line.strip()
             if stripped.startswith("[") and stripped.endswith("]"):
-                section = stripped.lower()
+                current = stripped
+                sections.setdefault(current, [])
                 continue
-            if not stripped.startswith("Image="):
+            if current is not None:
+                sections[current].append(stripped)
+        desktop_ids = set()
+        for section, lines in sections.items():
+            match = re.fullmatch(r"\[Containments\]\[(\d+)\]", section, re.I)
+            if match and "plugin=org.kde.desktopcontainment" in lines:
+                desktop_ids.add(match.group(1))
+        images = []
+        for section, lines in sections.items():
+            match = re.fullmatch(
+                r"\[Containments\]\[(\d+)\]\[Wallpaper\]\[org\.kde\.image\]\[General\]",
+                section, re.I,
+            )
+            if not match:
                 continue
-            if "wallpaper" not in section or "org.kde.image" not in section:
+            if desktop_ids and match.group(1) not in desktop_ids:
                 continue
-            value = _file_uri_path(stripped[len("Image="):])
-            if value:
-                images.append(Path(value))
+            for line in lines:
+                if not line.startswith("Image="):
+                    continue
+                value = _file_uri_path(line[len("Image="):])
+                if value:
+                    images.append(Path(value))
         if images:
             return images
     return []
@@ -1069,10 +1088,25 @@ def _plasma_points_at(image_path, source_path=None, attempts=30):
     """
     expected = Path(image_path).expanduser()
     source = Path(source_path).expanduser() if source_path is not None else None
+    applied_dir = APPLIED_DIR.resolve()
     for attempt in range(max(1, attempts)):
         images = _plasma_live_images()
         if any(_paths_equal(live, expected) for live in images):
-            if source is None or not any(_paths_equal(live, source) for live in images):
+            if source is not None and any(_paths_equal(live, source) for live in images):
+                if attempt + 1 < attempts:
+                    time.sleep(0.1)
+                continue
+            old_applied = False
+            for live in images:
+                try:
+                    resolved = live.expanduser().resolve()
+                except (OSError, RuntimeError):
+                    old_applied = True
+                    break
+                if resolved.parent == applied_dir and not _paths_equal(resolved, expected):
+                    old_applied = True
+                    break
+            if not old_applied:
                 return True
         if attempt + 1 < attempts:
             time.sleep(0.1)
@@ -1265,7 +1299,9 @@ def _xfce_last_image_properties(xfconf):
         print(f"[raptor-wallpaper] xfconf list failed: {exc}", file=sys.stderr)
         return [fallback]
     if result.returncode != 0:
-        return [fallback]
+        print("[raptor-wallpaper] xfconf could not list the desktop properties",
+              file=sys.stderr)
+        return []
     properties = [
         line.strip() for line in result.stdout.splitlines()
         if line.strip().startswith("/backdrop/")
