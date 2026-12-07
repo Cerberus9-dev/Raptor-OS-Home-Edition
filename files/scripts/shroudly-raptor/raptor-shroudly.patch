@@ -3545,7 +3545,7 @@ index 68f817cd..934fe7fd 100644
  module.exports.setArgs = setArgs;
  module.exports.unsetArgs = unsetArgs;
 diff --git a/electron/main.js b/electron/main.js
-index 44c71a59..d4b702b4 100644
+index 44c71a59..8ce8fabd 100644
 --- a/electron/main.js
 +++ b/electron/main.js
 @@ -209,8 +209,13 @@ let appEnv = null;
@@ -3623,7 +3623,29 @@ index 44c71a59..d4b702b4 100644
      else if (engine && engine.isActive() && engine.tor) engine.tor.need();
    } else {
      store.set('torApproved', false);
-@@ -723,7 +728,7 @@ function getJson(url, timeout) {
+@@ -711,19 +716,20 @@ function getJson(url, timeout) {
+   });
+ }
+ 
+-/* Tor for a report that did not get through the usual way: running
+- * already, or started for it, whether or not the user has said yes to Tor
+- * for sites (the report alone goes through it; Tor is stopped again after
+- * it where they have not), and waited for up to REPORT_TOR_WAIT_MS. Russia's
+- * networks freeze Cloudflare's addresses, where the report server is, after
+- * about 16 KB, and a report with its log is more than that: with Tor off it
+- * could not be sent at all (a Russian user, 2.6.68). Resolves to a function
+- * to call once the report is through (null: no Tor). Not where Tor is
+- * turned off in Settings: the engine then has no way to it. */
++/* Tor for a report that did not get through the usual way, while the last
++ * way out is on in Settings: running already, or started for it, without
++ * needing the per-site yes (the report alone goes through it; Tor is
++ * stopped again after it where they have not approved it), and waited for
++ * up to REPORT_TOR_WAIT_MS. Russia's networks freeze Cloudflare's
++ * addresses, where the report server is, after about 16 KB, and a report
++ * with its log is more than that: with Tor off it could not be sent at all
++ * (a Russian user, 2.6.68). Resolves to a function to call once the report
++ * is through (null: no Tor). With the last way out off the engine has no
++ * route to it, so the report takes the usual way. */
  const REPORT_TOR_WAIT_MS = 150000;
  async function torForReport(waitMs = REPORT_TOR_WAIT_MS) {
    const tor = engine && engine.isActive() ? engine.tor : null;
@@ -3632,7 +3654,7 @@ index 44c71a59..d4b702b4 100644
    if (tor.state === 'ready') return () => {};
    const allowed = store.get('torApproved', false) === true;
    addLog('info', `Report: not through the usual way; starting Tor to send it${allowed ? '' : ' (for the report alone)'}`);
-@@ -845,7 +850,7 @@ function rebuildTrayMenu(active = trayActive) {
+@@ -845,7 +851,7 @@ function rebuildTrayMenu(active = trayActive) {
      { label: s.trayQuit, click: () => { app.isQuitting = true; shutdownAndQuit(); } },
    ]);
    tray.setContextMenu(menu);
@@ -3641,7 +3663,7 @@ index 44c71a59..d4b702b4 100644
    // Only when it changes: a new image makes some Linux panels redraw the
    // whole icon.
    const look = !!active;
-@@ -1053,7 +1058,7 @@ async function releaseWindow(reason) {
+@@ -1053,7 +1059,7 @@ async function releaseWindow(reason) {
    win.destroy();
    if (reason === 'idle' && wasOnScreen && !idleNoticeShown) {
      idleNoticeShown = true;
@@ -3650,7 +3672,7 @@ index 44c71a59..d4b702b4 100644
    }
  }
  
-@@ -1130,7 +1135,7 @@ async function createWindow({ show = true, minimised = false, quiet = false } =
+@@ -1130,7 +1136,7 @@ async function createWindow({ show = true, minimised = false, quiet = false } =
        spellcheck: false,
      },
      icon: trayIconPath(),
@@ -3659,7 +3681,7 @@ index 44c71a59..d4b702b4 100644
      // Native window buttons drawn over our own title bar (components/TitleBar):
      // traffic lights on macOS, the system caption buttons on Windows/Linux.
      ...(process.platform === 'darwin'
-@@ -1239,7 +1244,7 @@ async function createWindow({ show = true, minimised = false, quiet = false } =
+@@ -1239,7 +1245,7 @@ async function createWindow({ show = true, minimised = false, quiet = false } =
        // notification centre. macOS has a menu bar where the others have a tray.
        if (!store.get('closeToldInTray', false)) {
          try { store.set('closeToldInTray', true); } catch {}
@@ -3668,7 +3690,7 @@ index 44c71a59..d4b702b4 100644
        }
      }
    });
-@@ -1353,7 +1358,7 @@ async function safeStart({ user = false } = {}) {
+@@ -1353,7 +1359,7 @@ async function safeStart({ user = false } = {}) {
      // Said only when something is left to do: "Protection is on" at every
      // start (at sign-in too) said what the tray icon and the window show.
      const routed = !notRouting();
@@ -3677,7 +3699,7 @@ index 44c71a59..d4b702b4 100644
      syncPresence();
      if (user) advancedProtection.started().catch(() => {});
      // Whether this network blocks what the installed apps need, before they
-@@ -1453,7 +1458,7 @@ function setAutoStart(enable, exe = launcherPath()) {
+@@ -1453,7 +1459,7 @@ function setAutoStart(enable, exe = launcherPath()) {
        const q = (a) => `"${String(a).replace(/(["`$\\])/g, '\\$1')}"`;
        fs.mkdirSync(dir, { recursive: true });
        fs.writeFileSync(file,
@@ -3686,7 +3708,7 @@ index 44c71a59..d4b702b4 100644
      } else if (fs.existsSync(file)) {
        fs.unlinkSync(file);
      }
-@@ -1494,7 +1499,7 @@ function windowsStartupOff() {
+@@ -1494,7 +1500,7 @@ function windowsStartupOff() {
  function setAppMenu() {
    if (process.platform !== 'darwin') { Menu.setApplicationMenu(null); return; }
    const s = tr();
@@ -3695,7 +3717,7 @@ index 44c71a59..d4b702b4 100644
      { role: 'about', label: s.menuAbout }, { type: 'separator' },
      { role: 'hide', label: s.menuHide }, { role: 'hideOthers', label: s.menuHideOthers }, { role: 'unhide', label: s.menuShowAll },
      { type: 'separator' }, { role: 'quit', label: s.quitApp },
-@@ -1626,6 +1631,21 @@ app.whenReady().then(async () => {
+@@ -1626,6 +1632,21 @@ app.whenReady().then(async () => {
        // user's language once main-i18n.js has these strings; system-proxy.js
        // falls back to English.
        adminPrompt: (kind) => tr()[kind === 'restore' ? 'proxyAdminPromptRestore' : 'proxyAdminPrompt'],
@@ -3717,7 +3739,7 @@ index 44c71a59..d4b702b4 100644
      },
      onProbe: (p) => { onProbeResult(p).catch(() => toWindow('dpi:probe-result', p)); },
      // What the window should say about this network: another VPN running,
-@@ -1698,7 +1718,7 @@ app.whenReady().then(async () => {
+@@ -1698,7 +1719,7 @@ app.whenReady().then(async () => {
      // A site that defeated every technique. Told once per site, and at most
      // once every few minutes, so a page full of blocked resources cannot turn
      // into a stream of notifications.
@@ -3726,7 +3748,7 @@ index 44c71a59..d4b702b4 100644
        // The autopilot first: its line about Advanced mode reaches the window
        // before the site does. The window shows its own offer only when the
        // autopilot does not ask (declined earlier, turned off by hand, asked
-@@ -1726,7 +1746,11 @@ app.whenReady().then(async () => {
+@@ -1726,7 +1747,11 @@ app.whenReady().then(async () => {
        const advOn = !!(advanced && advanced.active);
        const advCan = !!(advanced && advanced.available());
        const body = advOn ? tr().notifySiteBlockedBodyAdvancedOn : advCan ? tr().notifySiteBlockedBody : tr().notifySiteBlockedBodyNoAdvanced;
@@ -3739,7 +3761,7 @@ index 44c71a59..d4b702b4 100644
        // Waits in the window for the next time it is opened (a click on the
        // notification opens it); it never takes the screen from a game.
        toWindow('dpi:site-blocked', { host, asked });
-@@ -1760,7 +1784,16 @@ app.whenReady().then(async () => {
+@@ -1760,7 +1785,16 @@ app.whenReady().then(async () => {
    }
    advanced = new AdvancedMode(addLog);
    // The backend ended by itself: the window must not keep saying it is on.
@@ -3757,7 +3779,7 @@ index 44c71a59..d4b702b4 100644
    // Ended from outside while it ran, its files gone with it.
    advanced.onSecurityBlock = (info) => securityBlocked(info);
    // Protection as the user left it (see safeStart and below). Recovery needs
-@@ -1799,10 +1832,7 @@ app.whenReady().then(async () => {
+@@ -1799,10 +1833,7 @@ app.whenReady().then(async () => {
      // install that asks for a password (a Linux package) or an
      // administrator's permission (Windows, installed for everyone), which
      // only the button starts.
@@ -3769,7 +3791,7 @@ index 44c71a59..d4b702b4 100644
      // macOS, Applications not this account's to change: what the password
      // dialog says it is for.
      adminPrompt: (version) => tr().updAdminPrompt.replace('{version}', version),
-@@ -1944,7 +1974,7 @@ app.whenReady().then(async () => {
+@@ -1944,7 +1975,7 @@ app.whenReady().then(async () => {
        && !(engine.advice.security && engine.advice.security.part === 'engine'),
      start: () => safeStart(),
      log: addLog,
@@ -3778,7 +3800,7 @@ index 44c71a59..d4b702b4 100644
    });
    keeper.begin();
    startedUp = true;
-@@ -2110,12 +2140,97 @@ ipcMain.handle('dpi:start', async () => safeStart({ user: true }));
+@@ -2110,12 +2141,97 @@ ipcMain.handle('dpi:start', async () => safeStart({ user: true }));
  ipcMain.handle('dpi:stop', async () => safeStop({ user: true }));
  
  /* Advanced (packet-layer) mode — for filters that follow whole connections. */
@@ -3876,7 +3898,7 @@ index 44c71a59..d4b702b4 100644
  ipcMain.handle('advanced:start', async () => {
    // Advanced mode is part of protection. Asked for with protection off (a
    // notice left from before a Stop), protection starts first, as wanted from
-@@ -2136,7 +2251,7 @@ ipcMain.handle('advanced:start', async () => {
+@@ -2136,7 +2252,7 @@ ipcMain.handle('advanced:start', async () => {
  ipcMain.handle('advanced:stop', async () => {
    advancedProtection.offByHand();
    if (autopilot) autopilot.userSet('advancedMode', false);
@@ -3885,7 +3907,7 @@ index 44c71a59..d4b702b4 100644
    catch (e) { return { success: false, error: e.message }; }
  });
  ipcMain.handle('app:placement', () => ({ move: outsideApplications() }));
-@@ -2219,6 +2334,20 @@ ipcMain.handle('dpi:status', () => ({
+@@ -2219,6 +2335,20 @@ ipcMain.handle('dpi:status', () => ({
    lastResort: (engine && engine.isActive() && engine.tor && engine.tor.status().state !== 'off') ? engine.tor.status() : null,
    // A site needs Tor and the user has not said yes yet (askTor): its name.
    torAsk: (engine && engine.isActive() && torAsk) ? (torAsk.host || '') : null,
@@ -3906,7 +3928,7 @@ index 44c71a59..d4b702b4 100644
    // The user's own server is not carrying connections: { server, why }.
    ownServerDown: (engine && engine.isActive() && engine.advice && engine.advice.ownServerDown) || null,
    // ...and while it does, the address sites see through it: { server, ip }.
-@@ -2633,7 +2762,7 @@ function tellAppUsers() {
+@@ -2633,7 +2763,7 @@ function tellAppUsers() {
    if (!alive.length) return;
    const apps = alive.slice(0, 4).join(', ') + (alive.length > 4 ? ', …' : '');
    addLog('info', `Games and apps: ${alive.join(', ')} still use Shroudly's address until restarted`);
@@ -3915,7 +3937,7 @@ index 44c71a59..d4b702b4 100644
  }
  
  /* The network can be beaten; a service that turns the user away itself (by
-@@ -2822,15 +2951,73 @@ function applyAppMode(on) {
+@@ -2822,15 +2952,73 @@ function applyAppMode(on) {
    return run;
  }
  
@@ -3990,7 +4012,7 @@ index 44c71a59..d4b702b4 100644
      appState.foreign = false;
      appState.studioReopenAt = 0;
      appState.studioReopenId = null;
-@@ -2858,7 +3045,13 @@ async function applyAppModeNow(on) {
+@@ -2858,7 +3046,13 @@ async function applyAppModeNow(on) {
      // Linux: the session's environment reaches no sandboxed program, so the
      // Flatpak ones are pointed at Shroudly through their own override.
      let done = [];
@@ -4005,7 +4027,7 @@ index 44c71a59..d4b702b4 100644
        addLog('error', `Games and apps: ${e.message}`);
        appProxy.stop();
        appState.failed = true;
-@@ -2866,14 +3059,45 @@ async function applyAppModeNow(on) {
+@@ -2866,14 +3060,45 @@ async function applyAppModeNow(on) {
        return { success: false, code: 'edit_failed' };
      }
      if (!done.length) {
@@ -4054,7 +4076,7 @@ index 44c71a59..d4b702b4 100644
      addLog('success', `Games and apps mode on: ${done.join(', ')} go through Shroudly`);
      sendAppState();
      return { success: true };
-@@ -2895,6 +3119,7 @@ async function applyAppModeNow(on) {
+@@ -2895,6 +3120,7 @@ async function applyAppModeNow(on) {
    }
    appState.foreign = false;
    store.set('appMode', true);
@@ -4062,7 +4084,7 @@ index 44c71a59..d4b702b4 100644
    announceLater();
    // Another program's proxy for programs that points at nothing any more
    // (app-env.js _gone): set over, and said once.
-@@ -2927,6 +3152,9 @@ ipcMain.handle('apps:status', async (e, opts) => {
+@@ -2927,6 +3153,9 @@ ipcMain.handle('apps:status', async (e, opts) => {
      available: appModeSupported(),
      mode: store.get('appMode') ?? null,  // true, false, or null (never set)
      storeEdition: storeEditionCache === true,
@@ -4072,7 +4094,7 @@ index 44c71a59..d4b702b4 100644
      platform: process.platform,
      ...appState,
    };
-@@ -2965,7 +3193,7 @@ const WINDOW_ONLY = [
+@@ -2965,7 +3194,7 @@ const WINDOW_ONLY = [
  ];
  function autoTell(id, params = {}) {
    const text = String(tr()[id] || '').replace(/\{(\w+)\}/g, (m, k) => (params[k] != null ? String(params[k]) : m));
@@ -4081,7 +4103,7 @@ index 44c71a59..d4b702b4 100644
    const n = { id, params, at: Date.now() };
    if (!STUDIO_LINES.includes(id)) autoLatest = n;
    toWindow('auto:notice', n);
-@@ -3333,17 +3561,36 @@ if (process.platform === 'win32') {
+@@ -3333,17 +3562,36 @@ if (process.platform === 'win32') {
  
  /* Advanced mode, started from the window or by the autopilot. */
  async function startAdvanced() {
@@ -4123,7 +4145,7 @@ index 44c71a59..d4b702b4 100644
        // Split the ClientHello's TLS record for networks that reassemble the TCP
        // stream before they inspect (Türkiye's Superonline, #48). OPT-IN, not a
        // default: Advanced mode's broadened capture would otherwise also catch
-@@ -3356,14 +3603,27 @@ async function startAdvanced() {
+@@ -3356,14 +3604,27 @@ async function startAdvanced() {
        // Decoys carry the names of large sites in the user's country (a network
        // that lets only allowed sites through keeps those open).
        decoyNames: engine ? engine.decoyNames() : [],
@@ -4151,7 +4173,7 @@ index 44c71a59..d4b702b4 100644
      // Running: an antivirus block told earlier is over.
      advancedBlocked = false;
      if (engine && engine.advice.security && engine.advice.security.part === 'advanced') engine._setAdvice({ security: null });
-@@ -3376,6 +3636,9 @@ async function startAdvanced() {
+@@ -3376,6 +3637,9 @@ async function startAdvanced() {
      advancedState(true);
      return r || { success: true };
    } catch (e) {
@@ -4161,7 +4183,7 @@ index 44c71a59..d4b702b4 100644
      // An antivirus that removed its files or refused it: told as that, in
      // its own line (securityBlocked).
      const blocked = (e.code === 'security_blocked' || e.code === 'files_missing') && e.info;
-@@ -3499,7 +3762,7 @@ function serviceWorks(family, host, rows) {
+@@ -3499,7 +3763,7 @@ function serviceWorks(family, host, rows) {
   * said names it, instead of "only a VPN" or nothing at all (an Iran report:
   * Tor turned off, YouTube and Instagram dead, not a word said). */
  function torOffHere() {
@@ -4170,7 +4192,7 @@ index 44c71a59..d4b702b4 100644
  }
  
  /* A site no technique opens (still blocked after them all) while Tor is
-@@ -3896,7 +4159,7 @@ ipcMain.handle('conns:tor', (e, host, on) => {
+@@ -3896,7 +4160,7 @@ ipcMain.handle('conns:tor', (e, host, on) => {
        store.set('torApproved', true);
        addLog('info', `The last way out: allowed by the user (sending ${String(host)} through Tor); Tor starts when it is needed`);
      }
@@ -4179,7 +4201,7 @@ index 44c71a59..d4b702b4 100644
      else if (engine.isActive() && engine.tor) engine.tor.need();
    }
    return r;
-@@ -3913,7 +4176,7 @@ ipcMain.handle('conns:torApp', (e, id, on) => {
+@@ -3913,7 +4177,7 @@ ipcMain.handle('conns:torApp', (e, id, on) => {
        store.set('torApproved', true);
        addLog('info', `The last way out: allowed by the user (sending ${String(id)} through Tor); Tor starts when it is needed`);
      }
