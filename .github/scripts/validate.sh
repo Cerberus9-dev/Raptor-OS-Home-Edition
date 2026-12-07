@@ -675,14 +675,15 @@ import os
 import pathlib
 import sys
 import tempfile
+from urllib.parse import unquote
 
 tree = ast.parse(open(sys.argv[1], encoding="utf-8").read())
 wanted = {
     node.name: node for node in ast.walk(tree)
     if isinstance(node, ast.FunctionDef)
-    and node.name in {"_sanitize_crop", "_sanitize_crops", "_clamp_crop", "_crop_source_rect", "_smart_layout", "_scale_pixbuf_high_quality", "_cover_pixbuf", "_soft_backdrop", "_smart_frame", "load_config", "save_config", "remember_applied", "_migrate_saved_conversion", "_lockscreen_points_at_applied", "_crop_key", "_own_legacy_crop", "load_crop", "save_crop", "clear_crop"}
+    and node.name in {"_sanitize_crop", "_sanitize_crops", "_clamp_crop", "_crop_source_rect", "_smart_layout", "_scale_pixbuf_high_quality", "_cover_pixbuf", "_soft_backdrop", "_smart_frame", "load_config", "save_config", "remember_applied", "_migrate_saved_conversion", "_lockscreen_points_at_applied", "_crop_key", "_own_legacy_crop", "load_crop", "save_crop", "clear_crop", "_kde_config_home", "_file_uri_path", "_lockscreen_live_image"}
 }
-base = {"FILL_MODE_VERSION": 2, "CONVERT_MODE_VERSION": 5,
+base = {"FILL_MODE_VERSION": 2, "CONVERT_MODE_VERSION": 6, "unquote": unquote,
         "DEFAULT_CONVERT_MODE": "smart",
         "math": math, "CROP_MIN_ZOOM": 1.0, "CROP_MAX_ZOOM": 5.0,
         "DEFAULT_CROP": {"zoom": 1.0, "cx": 0.5, "cy": 0.5},
@@ -693,7 +694,7 @@ base = {"FILL_MODE_VERSION": 2, "CONVERT_MODE_VERSION": 5,
         "is_xfce_session": lambda: False}
 with tempfile.TemporaryDirectory() as tmp:
     scope = dict(base, CONFIG_FILE=pathlib.Path(tmp) / "settings.json")
-    for name in ("_sanitize_crop", "_sanitize_crops", "_clamp_crop", "_crop_source_rect", "save_config", "load_config", "remember_applied", "_smart_layout", "_migrate_saved_conversion", "_lockscreen_points_at_applied", "_crop_key", "_own_legacy_crop", "load_crop", "save_crop", "clear_crop"):
+    for name in ("_sanitize_crop", "_sanitize_crops", "_clamp_crop", "_crop_source_rect", "save_config", "load_config", "remember_applied", "_smart_layout", "_migrate_saved_conversion", "_lockscreen_points_at_applied", "_crop_key", "_own_legacy_crop", "load_crop", "save_crop", "clear_crop", "_kde_config_home", "_file_uri_path", "_lockscreen_live_image"):
         exec(compile(ast.Module(body=[wanted[name]], type_ignores=[]), "<wallpaper>", "exec"), scope)
     # Crop geometry must stay inside the source, preserve the screen aspect
     # ratio, and clamp drags at every supported zoom. This is the math the
@@ -869,7 +870,7 @@ with tempfile.TemporaryDirectory() as tmp:
     assert written["convert_mode_version"] == 1, written
     # A normal save without that field means the current renderer.
     scope["save_config"]({"image": "/tmp/old-art.png", "fill_mode": 2, "convert_mode": "smart"})
-    assert json.loads(scope["CONFIG_FILE"].read_text(encoding="utf-8"))["convert_mode_version"] == 5
+    assert json.loads(scope["CONFIG_FILE"].read_text(encoding="utf-8"))["convert_mode_version"] == 6
     # The lock screen is rebuilt only while it still points at Raptor's file.
     scope["APPLIED_DIR"] = pathlib.Path(tmp) / "raptor-wallpaper"
     scope["APPLIED_DIR"].mkdir()
@@ -921,6 +922,8 @@ with tempfile.TemporaryDirectory() as tmp:
     scope["apply_lockscreen_wallpaper"] = lambda image, fill, convert, screen: (calls.append(("lock", image, fill, convert)), (True, ""))[1]
     scope["_desktop_points_at_applied"] = lambda: True
     scope["_lockscreen_points_at_applied"] = lambda: True
+    scope["_desktop_points_at_source"] = lambda _image: False
+    scope["_lockscreen_points_at_source"] = lambda _image: False
     paper = type("Paper", (), {})()
     paper._cfg = json.loads(scope["CONFIG_FILE"].read_text(encoding="utf-8"))
     paper._set_convert_mode = lambda mode: setattr(paper, "_convert_mode", mode)
@@ -935,7 +938,7 @@ with tempfile.TemporaryDirectory() as tmp:
         ("lock", str(lock_b), 0, "stretch"),
     ], calls
     migrated = json.loads(scope["CONFIG_FILE"].read_text(encoding="utf-8"))
-    assert migrated["convert_mode_version"] == 5, migrated
+    assert migrated["convert_mode_version"] == 6, migrated
     assert migrated["image"] == str(desktop_a) and migrated["lock_image"] == str(lock_b), migrated
 
     # Upgrading from the crop default: a target with no saved framing switches
@@ -963,7 +966,7 @@ with tempfile.TemporaryDirectory() as tmp:
         assert desktop_calls == [("desktop", str(desktop_a), 1, expected)], calls
         upgraded = json.loads(scope["CONFIG_FILE"].read_text(encoding="utf-8"))
         assert upgraded["convert_mode"] == expected, upgraded
-        assert upgraded["convert_mode_version"] == 5, upgraded
+        assert upgraded["convert_mode_version"] == 6, upgraded
 PY
 grep -Fq 'os.fsync(stream.fileno())' "$wallpaper_tmp"
 grep -Fq 'CONFIG_FILE.replace(backup)' "$wallpaper_tmp"
@@ -972,7 +975,13 @@ grep -Fq 'Search wallpapers' "$wallpaper_tmp"
 grep -Fq 'load_picture_async(self.preview,' "$wallpaper_tmp"
 grep -Fq 'selected_path = self._selected_path' "$wallpaper_tmp"
 grep -Fq 'Choose a supported image file' "$wallpaper_tmp"
-grep -Fq 'CONVERT_MODE_VERSION = 5' "$wallpaper_tmp"
+grep -Fq 'CONVERT_MODE_VERSION = 6' "$wallpaper_tmp"
+grep -Fq 'def _plasma_points_at' "$wallpaper_tmp"
+grep -Fq 'allDesktops.length;' "$wallpaper_tmp"
+grep -Fq 'or _desktop_points_at_source(desktop_image)' "$wallpaper_tmp"
+grep -Fq 'raptorWallpaperRunner' files/scripts/raptor-wallpaper-manager/install.sh
+grep -Fq 'onTriggered: root.raptorOpenWallpaper()' files/scripts/raptor-wallpaper-manager/install.sh
+grep -Fq 'xfdesktop-settings.raptor-real' files/scripts/raptor-wallpaper-manager/install.sh
 grep -Fq 'DEFAULT_CONVERT_MODE = "smart"' "$wallpaper_tmp"
 grep -Fq 'Whole artwork — scale to fit' "$wallpaper_tmp"
 grep -Fq 'def _soft_backdrop' "$wallpaper_tmp"
@@ -1002,7 +1011,7 @@ grep -Fq 'def _crop_math_self_test' "$wallpaper_tmp"
 grep -Fq 'def _scale_self_test' "$wallpaper_tmp"
 grep -Fq -- '--self-test' "$wallpaper_tmp"
 grep -Fq 'if lock:' "$wallpaper_tmp"
-grep -Fq 'and _desktop_points_at_applied()' "$wallpaper_tmp"
+grep -Fq 'or _desktop_points_at_source(desktop_image)' "$wallpaper_tmp"
 grep -Fq 'self._migrate_saved_conversion()' "$wallpaper_tmp"
 grep -Fq 'convert_mode_version' "$wallpaper_tmp"
 assert_not_contains files/scripts/raptor-wallpaper-manager/install.sh 'scale = min(1.0,'
