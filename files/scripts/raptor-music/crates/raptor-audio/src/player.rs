@@ -247,24 +247,8 @@ fn download_audius_track(track_id: &str) -> Result<tempfile::NamedTempFile, Stri
         return Err("This track is larger than Raptor Music's 256 MiB stream limit".into());
     }
 
-    // Buffer to the per-user cache rather than XDG_RUNTIME_DIR, which is
-    // commonly tmpfs. This keeps large tracks off RAM on low-memory machines.
     // NamedTempFile removes the buffer automatically when the session ends.
-    let cache_root = std::env::var_os("XDG_CACHE_HOME")
-        .map(PathBuf::from)
-        .or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".cache")))
-        .unwrap_or_else(std::env::temp_dir);
-    let stream_dir = cache_root.join("raptor-music").join("streams");
-    let temp_dir = if std::fs::create_dir_all(&stream_dir).is_ok() {
-        stream_dir
-    } else {
-        std::env::temp_dir()
-    };
-    let mut temp = tempfile::Builder::new()
-        .prefix("audius-stream-")
-        .suffix(".mp3")
-        .tempfile_in(temp_dir)
-        .map_err(|e| format!("Could not create the temporary stream buffer: {e}"))?;
+    let mut temp = stream_temp_file("audius-stream-", ".mp3")?;
 
     let mut limited = response.take(MAX_STREAM_BYTES + 1);
     let copied = std::io::copy(&mut limited, &mut temp)
@@ -353,6 +337,9 @@ fn download_direct_audio_url(
     Ok(temp)
 }
 
+/// Largest download Raptor Music will adopt from yt-dlp.
+const MAX_YTDLP_DOWNLOAD_BYTES: u64 = 512 * 1024 * 1024;
+
 /// Lets yt-dlp save the audio behind a page into the session's temporary
 /// buffer. Used for every track the native player cannot fetch directly:
 /// YouTube rejects its own extracted CDN URLs for third-party clients, and
@@ -363,8 +350,6 @@ fn download_direct_audio_url(
 /// itself was the old bug: yt-dlp refuses to replace an existing file, so it
 /// reported "has already been downloaded", exited successfully and left a
 /// zero-byte buffer that could never decode.
-const MAX_YTDLP_DOWNLOAD_BYTES: u64 = 512 * 1024 * 1024;
-
 fn download_via_ytdlp_to_temp(
     page_url: &str,
     prefix: &str,
