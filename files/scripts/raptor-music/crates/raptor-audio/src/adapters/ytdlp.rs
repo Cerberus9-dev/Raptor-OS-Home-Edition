@@ -85,15 +85,90 @@ fn cookie_file_has_auth(path: &Path) -> bool {
 
 fn ytdlp_missing(error: &std::io::Error) -> String {
     if error.kind() == std::io::ErrorKind::NotFound {
-        "yt-dlp is not installed. It ships with the Raptor OS image — update the image and try again.".to_string()
+        "yt-dlp is not installed. It ships with the Raptor OS image — update the image and try again. A newer binary can also be placed at ~/.local/bin/yt-dlp, /usr/local/bin/yt-dlp or /opt/yt-dlp/yt-dlp.".to_string()
     } else {
         format!("Could not run yt-dlp: {error}")
+    }
+}
+
+/// The minimum yt-dlp release that handles YouTube's 2026-11-23 player change.
+const MIN_YTDLP_VERSION: &str = "2026.11.23";
+
+/// Finds the best available yt-dlp binary: user-installed locations first
+/// (which may carry a newer release than the distro package), then PATH.
+/// Returns the path to use, falling back to "yt-dlp" on PATH.
+fn resolve_ytdlp_binary() -> String {
+    let home = std::env::var("HOME").unwrap_or_default();
+    let candidates = [
+        format!("{home}/.local/bin/yt-dlp"),
+        "/usr/local/bin/yt-dlp".to_string(),
+        "/opt/yt-dlp/yt-dlp".to_string(),
+    ];
+    for candidate in &candidates {
+        if Path::new(candidate).is_file() {
+            return candidate.clone();
+        }
+    }
+    "yt-dlp".to_string()
+}
+
+/// Parses a yt-dlp version string like "2026.12.06" into (year, month, day).
+fn parse_ytdlp_version(version: &str) -> Option<(u32, u32, u32)> {
+    let parts: Vec<&str> = version.split('.').collect();
+    if parts.len() != 3 {
+        return None;
+    }
+    let y = parts[0].parse().ok()?;
+    let m = parts[1].parse().ok()?;
+    let d = parts[2].parse().ok()?;
+    Some((y, m, d))
+}
+
+/// Returns a warning message when the yt-dlp binary is older than the minimum
+/// version needed for YouTube's current player. Returns None when the binary
+/// is new enough or its version cannot be read.
+fn ytdlp_version_warning(binary: &str) -> Option<String> {
+    let output = Command::new(binary)
+        .arg("--version")
+        .output()
+        .ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    let version = String::from_utf8_lossy(&output.stdout).trim().to_string();
+    let (y, m, d) = parse_ytdlp_version(&version)?;
+    let min: Vec<&str> = MIN_YTDLP_VERSION.split('.').collect();
+    let (my, mm, md) = (
+        min[0].parse().unwrap_or(0),
+        min[1].parse().unwrap_or(0),
+        min[2].parse().unwrap_or(0),
+    );
+    if (y, m, d) < (my, mm, md) {
+        Some(format!(
+            "yt-dlp {version} is older than {MIN_YTDLP_VERSION} and may not work with YouTube's current player. Update yt-dlp or install a newer binary at ~/.local/bin/yt-dlp."
+        ))
+    } else {
+        None
+    }
+}
+
+/// Warns once if the resolved yt-dlp binary is too old. Printed to stderr so
+/// it shows in logs and the journal; does not block playback.
+fn ytdlp_version_check() {
+    static WARNED: std::sync::OnceLock<()> = std::sync::OnceLock::new();
+    if WARNED.set(()).is_err() {
+        return; // already checked this session
+    }
+    let binary = resolve_ytdlp_binary();
+    if let Some(warning) = ytdlp_version_warning(&binary) {
+        eprintln!("Raptor Music: {warning}");
     }
 }
 
 /// Runs yt-dlp with the given arguments and returns its standard output
 /// and error output. The process is killed if it runs longer than the timeout.
 fn run_ytdlp_raw(args: &[&str], timeout: Duration) -> Result<(bool, String, String), String> {
+    ytdlp_version_check();
     // Fedora's yt-dlp package does not ship yt-dlp-ejs, and since the
     // 2025.11 YouTube changes a JavaScript runtime is required for full
     // format support. Node is packaged, so point yt-dlp at it and let it
@@ -117,7 +192,8 @@ fn run_ytdlp_once(
     timeout: Duration,
     modern_flags: bool,
 ) -> Result<(bool, String, String), String> {
-    let mut command = Command::new("yt-dlp");
+    let binary = resolve_ytdlp_binary();
+    let mut command = Command::new(binary);
     if modern_flags {
         command
             .args(["--js-runtimes", "node"])
