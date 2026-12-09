@@ -200,23 +200,39 @@ fn run_ytdlp(args: &[&str], timeout: Duration) -> Result<String, String> {
     Ok(stdout)
 }
 
-/// Lets yt-dlp itself save the audio behind a page to `output_path`.
-/// Used when the audio is an HLS playlist the native player cannot read:
-/// yt-dlp fetches the segments and remuxes them. The output path must
-/// already exist as an empty temporary file; yt-dlp overwrites it.
-pub fn download_to_file(page_url: &str, output_path: &std::path::Path) -> Result<(), String> {
-    let path = output_path.to_string_lossy().into_owned();
-    let (success, _, stderr) = run_ytdlp_raw(
+/// Lets yt-dlp itself save the audio behind a page to `output_template`.
+/// Used for every track whose audio cannot be fetched directly: YouTube
+/// rejects its own extracted CDN URLs for third-party HTTP clients, and
+/// HLS playlists need yt-dlp to fetch and remux their segments.
+///
+/// The caller passes a template such as `.../audio.%(ext)s` and gets back the
+/// file yt-dlp actually wrote. `--force-overwrites` is required: without it
+/// yt-dlp treats an existing (even empty) destination as "already downloaded",
+/// exits successfully and writes nothing, which left playback with an empty
+/// audio file. The destination may still be reused because yt-dlp deletes it
+/// first, but a fresh template is preferred.
+pub fn download_to_file(page_url: &str, output_template: &std::path::Path) -> Result<PathBuf, String> {
+    let template = output_template.to_string_lossy().into_owned();
+    let (success, stdout, stderr) = run_ytdlp_raw(
         &[
+            "--force-overwrites",
+            "--print",
+            "after_move:filepath",
+            // Only codecs the bundled Symphonia build can decode: AAC (m4a),
+            // MP3, FLAC and Vorbis. A plain `bestaudio` can select Opus, which
+            // this player cannot decode at all.
             "-f",
-            "bestaudio[ext=m4a]/bestaudio[ext=mp3]/bestaudio/best",
+            "bestaudio[ext=m4a]/bestaudio[ext=mp3]/bestaudio[acodec=aac]/bestaudio[acodec=mp3]/bestaudio[acodec=flac]/bestaudio[acodec=vorbis]",
+            // Never let a multi-hour stream fill the cache directory.
+            "--max-filesize",
+            "512M",
             "--no-playlist",
             "--no-warnings",
             "--no-progress",
             "--socket-timeout",
             "15",
             "-o",
-            &path,
+            &template,
             page_url,
         ],
         Duration::from_secs(180),
@@ -230,9 +246,45 @@ pub fn download_to_file(page_url: &str, output_path: &std::path::Path) -> Result
         if detail.contains("ffmpeg") {
             return Err("yt-dlp needs ffmpeg to save this track. It ships with the Raptor OS image — update the image and try again.".into());
         }
+        if detail.contains("Requested format is not available") {
+            return Err("This track's audio is in a format Raptor Music cannot play (Opus/WebM). Try another version of the track.".into());
+        }
         return Err(format!("yt-dlp failed: {detail}"));
     }
-    Ok(())
+    let directory = output_template.parent().unwrap_or_else(|| Path::new("."));
+    locate_downloaded_file(&stdout, directory)
+        .ok_or_else(|| "yt-dlp finished without saving an audio file".to_string())
+}
+
+/// Find the file yt-dlp wrote. `--print after_move:filepath` gives the exact
+/// path after any remux; if an older yt-dlp stays quiet, the only playable
+/// file left in the directory is used instead. Temporary yt-dlp files
+/// (`.part`, `.ytdl`, `.temp`) are never treated as audio.
+fn locate_downloaded_file(stdout: &str, directory: &Path) -> Option<PathBuf> {
+    let printed = stdout
+        .lines()
+        .rev()
+        .map(str::trim)
+        .filter(|line| !line.is_empty())
+        .map(PathBuf::from)
+        .find(|path| path.is_file());
+    if printed.is_some() {
+        return printed;
+    }
+    let mut candidates = std::fs::read_dir(directory)
+        .ok()?
+        .filter_map(|entry| entry.ok())
+        .map(|entry| entry.path())
+        .filter(|path| path.is_file())
+        .filter(|path| {
+            path.extension()
+                .and_then(|value| value.to_str())
+                .map(|value| value != "part" && value != "ytdl" && value != "temp")
+                .unwrap_or(false)
+        })
+        .collect::<Vec<_>>();
+    candidates.sort();
+    candidates.pop()
 }
 
 fn valid_video_id(id: &str) -> bool {
@@ -405,6 +457,35 @@ mod tests {
         assert!(!valid_video_id("bad/id"));
         assert!(!valid_video_id(""));
         assert!(!valid_video_id("https://www.youtube.com/watch?v=dQw4w9WgXcQ"));
+    }
+
+    #[test]
+    fn finds_a_finished_download_and_ignores_temporary_files() {
+        let dir = std::env::temp_dir().join(format!(
+            "raptor-ytdlp-output-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let audio = dir.join("audio.m4a");
+        std::fs::write(&audio, b"audio").unwrap();
+        std::fs::write(dir.join("audio.m4a.part"), b"partial").unwrap();
+        std::fs::write(dir.join("audio.m4a.ytdl"), b"metadata").unwrap();
+
+        // The explicit path printed by --print wins.
+        assert_eq!(
+            locate_downloaded_file(&format!("{}\n", audio.display()), &dir),
+            Some(audio.clone())
+        );
+        // A quiet old yt-dlp still resolves to the real audio file, never a
+        // leftover .part/.ytdl file.
+        let fallback = locate_downloaded_file("", &dir).unwrap();
+        assert_eq!(fallback.file_name().unwrap(), "audio.m4a");
+
+        let empty = dir.join("empty");
+        std::fs::create_dir_all(&empty).unwrap();
+        assert_eq!(locate_downloaded_file("", &empty), None);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

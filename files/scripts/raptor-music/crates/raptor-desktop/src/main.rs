@@ -3261,6 +3261,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                         if Some(session_token) != active_token {
                             continue;
                         }
+                        loading_since = None;
                         // Every successfully started session clears a prior manual stop,
                         // including tracks launched from home shelves and song menus.
                         manual_stopped_for_poll.store(false, Ordering::Release);
@@ -3409,6 +3410,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                     }
                     PlayerEvent::PlaybackFailed { session_token, error_message } => {
                         if Some(session_token) != *session_token_for_poll.lock().unwrap() { continue; }
+                        // A failed session must always leave a diagnostic in
+                        // the journal; the label only shows a short version.
+                        eprintln!(
+                            "Raptor Music: playback failed for session {session_token}: {error_message}"
+                        );
                         // Clear the failed session now. Leaving its token in
                         // place made the next Play press try to pause or
                         // resume a session that no longer existed.
@@ -3588,12 +3594,22 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 }
             }
 
-            // Watchdog: every session that starts must resolve into playback
-            // or a message. A stuck resolver or an unreachable CDN used to
-            // leave "Loading" on screen indefinitely.
+            // Watchdog: every claimed session must resolve into playback or a
+            // message. It tracks the session token rather than trusting the
+            // engine to have recorded Loading, so a wedged audio worker cannot
+            // leave "Loading" on screen indefinitely. Once sound is flowing
+            // (or the user paused it) the load deadline no longer applies.
             let active_token = *session_token_for_poll.lock().unwrap();
-            if matches!(player_for_poll.get_state(), PlayerState::Loading) {
-                if let Some(token) = active_token {
+            match active_token {
+                Some(_)
+                    if matches!(
+                        player_for_poll.get_state(),
+                        PlayerState::Playing | PlayerState::Paused
+                    ) =>
+                {
+                    loading_since = None;
+                }
+                Some(token) => {
                     let started = match loading_since {
                         Some((tracked, at)) if tracked == token => at,
                         _ => {
@@ -3601,7 +3617,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                             Instant::now()
                         }
                     };
-                    if started.elapsed() > Duration::from_secs(120) {
+                    if let Some(reason) =
+                        stalled_session_reason(player_for_poll.get_state(), started.elapsed())
+                    {
+                        eprintln!("Raptor Music: session {token} never started: {reason}");
                         player_for_poll.stop(token);
                         *session_token_for_poll.lock().unwrap() = None;
                         *active_entry_for_poll.lock().unwrap() = None;
@@ -3610,15 +3629,13 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                         let ui_weak = ui_handle_poll.clone();
                         let _ = slint::invoke_from_event_loop(move || {
                             if let Some(ui) = ui_weak.upgrade() {
-                                ui.set_player_state_label(
-                                    "This track took too long to load. Check your connection or try another source.".into());
+                                ui.set_player_state_label(reason.into());
                                 ui.set_playing_queue_index(-1);
                             }
                         });
                     }
                 }
-            } else {
-                loading_since = None;
+                None => loading_since = None,
             }
 
             let pos = player_for_poll.get_position_secs();
@@ -4478,6 +4495,44 @@ fn short_error(error: &str) -> String {
     }
 }
 
+/// The interface stops waiting just after the audio engine's own load
+/// deadline. Keeping it derived from `LOAD_TIMEOUT` means the two budgets can
+/// never drift apart and abandon a working download from the UI side. The
+/// extra margin also covers the Spotify result's YouTube match, which runs
+/// before the Play command is sent, so the engine's specific error always
+/// wins over this generic fail-safe.
+const SESSION_FAILSAFE: Duration =
+    Duration::from_secs(raptor_audio::player::LOAD_TIMEOUT.as_secs() + 30);
+
+/// A Play command the engine has not even picked up (it is still Idle) is not
+/// going to start. The window covers the Spotify result's YouTube match search,
+/// which runs before the Play command is sent.
+const IDLE_COMMAND_GRACE: Duration = Duration::from_secs(45);
+
+/// Why the interface should stop waiting for a claimed playback session.
+///
+/// The audio engine reports its own load timeout and sends a failure event, so
+/// this fail-safe sits just beyond it. It deliberately keys off the session
+/// token and elapsed time instead of trusting the engine to record `Loading`:
+/// an audio worker that is wedged before it gets that far would otherwise
+/// leave the interface showing "Loading" forever. A session that never leaves
+/// Idle means the command was never picked up at all.
+///
+/// A session that is actually playing (or paused by the user) is never
+/// stalled, however long the track is: the load deadline only applies while
+/// the engine is still loading.
+fn stalled_session_reason(state: PlayerState, waited: Duration) -> Option<&'static str> {
+    match state {
+        PlayerState::Loading if waited > SESSION_FAILSAFE => Some(
+            "This track took too long to load. Check your connection or try another source.",
+        ),
+        PlayerState::Idle if waited > IDLE_COMMAND_GRACE => {
+            Some("The audio engine did not start this track. Try it again or pick another track.")
+        }
+        _ => None,
+    }
+}
+
 /// How well a result can actually be played in the app. When the same
 /// track turns up on more than one provider, the merge keeps the variant
 /// that plays best: native audio first, then an embedded player, then a
@@ -5081,6 +5136,62 @@ mod merged_provider_search_tests {
         let long = "x".repeat(200);
         assert_eq!(short_error(&long).chars().count(), 98);
         assert!(short_error(&long).ends_with('…'));
+    }
+}
+
+#[cfg(test)]
+mod playback_watchdog_tests {
+    use super::*;
+
+    #[test]
+    fn a_loading_session_is_failed_only_after_a_bounded_wait() {
+        // An ordinary remote load is allowed to take its time.
+        assert_eq!(
+            stalled_session_reason(PlayerState::Loading, Duration::from_secs(5)),
+            None
+        );
+        assert_eq!(
+            stalled_session_reason(PlayerState::Loading, SESSION_FAILSAFE - Duration::from_secs(1)),
+            None
+        );
+        // Just past the engine's own load deadline the interface stops waiting
+        // even if no event ever arrived.
+        assert!(stalled_session_reason(
+            PlayerState::Loading,
+            SESSION_FAILSAFE + Duration::from_secs(1)
+        )
+        .is_some());
+        // A worker that never even records Loading is caught sooner, but not
+        // while a Spotify match search is still allowed to run.
+        assert_eq!(
+            stalled_session_reason(PlayerState::Idle, Duration::from_secs(21)),
+            None
+        );
+        assert!(stalled_session_reason(PlayerState::Idle, Duration::from_secs(46)).is_some());
+        // Playing and paused sessions are never treated as stalled, no matter
+        // how long the track has been open.
+        assert_eq!(
+            stalled_session_reason(PlayerState::Playing, Duration::from_secs(46)),
+            None
+        );
+        assert_eq!(
+            stalled_session_reason(PlayerState::Paused, Duration::from_secs(46)),
+            None
+        );
+        assert_eq!(
+            stalled_session_reason(PlayerState::Playing, SESSION_FAILSAFE + Duration::from_secs(1)),
+            None
+        );
+        assert_eq!(
+            stalled_session_reason(PlayerState::Paused, SESSION_FAILSAFE + Duration::from_secs(1)),
+            None
+        );
+        // Only a session that is still loading at that point is failed.
+        assert!(stalled_session_reason(
+            PlayerState::Loading,
+            SESSION_FAILSAFE + Duration::from_secs(1)
+        )
+        .is_some());
     }
 }
 

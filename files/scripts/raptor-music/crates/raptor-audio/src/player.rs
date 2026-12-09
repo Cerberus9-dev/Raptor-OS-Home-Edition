@@ -30,11 +30,12 @@ const MAX_TONE_DB: f32 = 12.0;
 /// the worker ends the attempt with a visible error. The actual resolver has
 /// its own shorter HTTP/yt-dlp deadlines; this is the outer guarantee that a
 /// malformed or stalled source can never leave the session in Loading forever.
-// The loader now includes provider resolution, the HTTP range probe, and a
-// possible full-download fallback. Keep the outer bound generous enough that
-// a 30-second probe does not consume most of the download budget, while the
-// command loop still paces and cancels it every 25 ms.
-const LOAD_TIMEOUT: Duration = Duration::from_secs(120);
+// The worst case is a 30-second direct-stream probe that fails, followed by
+// yt-dlp's own 180-second download cap. The outer bound covers both stages so
+// a slow but working download is not abandoned halfway and then started a
+// second time by a retry. The desktop's fail-safe uses this value, so the two
+// never disagree about how long a load may last.
+pub const LOAD_TIMEOUT: Duration = Duration::from_secs(240);
 
 /// One RBJ biquad. Coefficients are normalised by a0 when they are set, so
 /// the sample loop only needs two denominator coefficients.
@@ -246,24 +247,8 @@ fn download_audius_track(track_id: &str) -> Result<tempfile::NamedTempFile, Stri
         return Err("This track is larger than Raptor Music's 256 MiB stream limit".into());
     }
 
-    // Buffer to the per-user cache rather than XDG_RUNTIME_DIR, which is
-    // commonly tmpfs. This keeps large tracks off RAM on low-memory machines.
     // NamedTempFile removes the buffer automatically when the session ends.
-    let cache_root = std::env::var_os("XDG_CACHE_HOME")
-        .map(PathBuf::from)
-        .or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".cache")))
-        .unwrap_or_else(std::env::temp_dir);
-    let stream_dir = cache_root.join("raptor-music").join("streams");
-    let temp_dir = if std::fs::create_dir_all(&stream_dir).is_ok() {
-        stream_dir
-    } else {
-        std::env::temp_dir()
-    };
-    let mut temp = tempfile::Builder::new()
-        .prefix("audius-stream-")
-        .suffix(".mp3")
-        .tempfile_in(temp_dir)
-        .map_err(|e| format!("Could not create the temporary stream buffer: {e}"))?;
+    let mut temp = stream_temp_file("audius-stream-", ".mp3")?;
 
     let mut limited = response.take(MAX_STREAM_BYTES + 1);
     let copied = std::io::copy(&mut limited, &mut temp)
@@ -279,23 +264,29 @@ fn download_audius_track(track_id: &str) -> Result<tempfile::NamedTempFile, Stri
     Ok(temp)
 }
 
-/// Creates an empty temporary file in the per-user stream cache. The file
-/// is removed automatically when the session ends.
-fn stream_temp_file(prefix: &str, suffix: &str) -> Result<tempfile::NamedTempFile, String> {
+/// Per-user stream cache directory. Large audio buffers stay out of
+/// XDG_RUNTIME_DIR, which is commonly tmpfs, so a long track does not sit in
+/// RAM on a low-memory machine.
+fn stream_temp_dir() -> PathBuf {
     let cache_root = std::env::var_os("XDG_CACHE_HOME")
         .map(PathBuf::from)
         .or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".cache")))
         .unwrap_or_else(std::env::temp_dir);
     let stream_dir = cache_root.join("raptor-music").join("streams");
-    let temp_dir = if std::fs::create_dir_all(&stream_dir).is_ok() {
+    if std::fs::create_dir_all(&stream_dir).is_ok() {
         stream_dir
     } else {
         std::env::temp_dir()
-    };
+    }
+}
+
+/// Creates an empty temporary file in the per-user stream cache. The file
+/// is removed automatically when the session ends.
+fn stream_temp_file(prefix: &str, suffix: &str) -> Result<tempfile::NamedTempFile, String> {
     tempfile::Builder::new()
         .prefix(prefix)
         .suffix(suffix)
-        .tempfile_in(temp_dir)
+        .tempfile_in(stream_temp_dir())
         .map_err(|e| format!("Could not create the temporary stream buffer: {e}"))
 }
 
@@ -346,48 +337,73 @@ fn download_direct_audio_url(
     Ok(temp)
 }
 
-/// Lets yt-dlp save the audio behind a page straight into a temporary
-/// file. Used when the audio is an HLS playlist the native player cannot
-/// read: yt-dlp fetches the segments and remuxes them itself.
+/// Largest download Raptor Music will adopt from yt-dlp.
+const MAX_YTDLP_DOWNLOAD_BYTES: u64 = 512 * 1024 * 1024;
+
+/// Lets yt-dlp save the audio behind a page into the session's temporary
+/// buffer. Used for every track the native player cannot fetch directly:
+/// YouTube rejects its own extracted CDN URLs for third-party clients, and
+/// HLS playlists need yt-dlp to fetch and remux their segments.
+///
+/// yt-dlp downloads into its own directory first and the finished file is
+/// then moved onto the session's owned placeholder. Passing the placeholder
+/// itself was the old bug: yt-dlp refuses to replace an existing file, so it
+/// reported "has already been downloaded", exited successfully and left a
+/// zero-byte buffer that could never decode.
 fn download_via_ytdlp_to_temp(
     page_url: &str,
     prefix: &str,
     suffix: &str,
 ) -> Result<tempfile::NamedTempFile, String> {
     let temp = stream_temp_file(prefix, suffix)?;
-    let path = temp.path().to_path_buf();
-    crate::adapters::ytdlp::download_to_file(page_url, &path)
+    let out_dir = tempfile::Builder::new()
+        .prefix("ytdlp-")
+        .tempdir_in(stream_temp_dir())
+        .map_err(|error| format!("Could not create the audio download directory: {error}"))?;
+    let template = out_dir.path().join("audio.%(ext)s");
+    let downloaded = crate::adapters::ytdlp::download_to_file(page_url, &template)
         .map_err(|error| format!("Could not save this track's audio: {error}"))?;
-    let size = temp.as_file().metadata().map(|info| info.len()).unwrap_or(0);
+    let size = adopt_downloaded_file(&downloaded, temp.path())?;
     if size == 0 {
         return Err("yt-dlp saved an empty audio file".into());
+    }
+    if size > MAX_YTDLP_DOWNLOAD_BYTES {
+        return Err("This track is larger than Raptor Music's 512 MiB playback limit".into());
     }
     Ok(temp)
 }
 
-/// Resolves a YouTube video id to its direct audio URL through yt-dlp and
-/// buffers the audio. The URL must come from a googlevideo host.
+/// Move a completed yt-dlp download over the session's owned placeholder and
+/// report its size. The placeholder stays useful for automatic cleanup, while
+/// its original open handle is replaced by the finished file at the same path.
+fn adopt_downloaded_file(downloaded: &Path, placeholder: &Path) -> Result<u64, String> {
+    let size = std::fs::metadata(downloaded)
+        .map_err(|error| format!("Could not inspect the downloaded audio: {error}"))?
+        .len();
+    // rename replaces an existing destination on Linux; removing the
+    // placeholder first keeps the same code working where it does not.
+    let _ = std::fs::remove_file(placeholder);
+    std::fs::rename(downloaded, placeholder)
+        .map_err(|error| format!("Could not keep the downloaded audio: {error}"))?;
+    Ok(size)
+}
+
+/// Resolves a YouTube video id to audio and buffers it.
+///
+/// YouTube's extracted googlevideo URLs now answer HTTP 403 to every client
+/// that is not the yt-dlp session that produced them (verified against a real
+/// stream: plain curl gets the same 403). Asking yt-dlp for a URL and then
+/// fetching it can therefore never start playback. yt-dlp downloads the audio
+/// itself, with its own session and headers, which is the only reliable path
+/// and also needs a single extraction instead of two.
 fn download_youtube_audio(video_id: &str) -> Result<tempfile::NamedTempFile, String> {
     if video_id.is_empty()
         || !video_id.bytes().all(|byte| byte.is_ascii_alphanumeric() || byte == b'-' || byte == b'_')
     {
         return Err("YouTube returned an invalid video ID".into());
     }
-    let url = crate::adapters::YouTubeAdapter::direct_audio_url(video_id)
-        .map_err(|error| format!("YouTube audio is unavailable: {error}"))?;
-    // googlevideo URLs can expire or reject the direct request (403) even
-    // though yt-dlp just resolved them. Fall back to letting yt-dlp download
-    // the complete audio file so the track still plays instead of sitting in
-    // the queue with a generic playback error.
-    match download_direct_audio_url(&url, "youtube-audio-", ".m4a") {
-        Ok(file) => Ok(file),
-        Err(direct_error) => {
-            let page_url = format!("https://www.youtube.com/watch?v={video_id}");
-            download_via_ytdlp_to_temp(&page_url, "youtube-audio-", ".m4a").map_err(|fallback| {
-                format!("{direct_error}; the full yt-dlp download also failed: {fallback}")
-            })
-        }
-    }
+    let page_url = format!("https://www.youtube.com/watch?v={video_id}");
+    download_via_ytdlp_to_temp(&page_url, "youtube-audio-", ".m4a")
 }
 
 /// Resolves a SoundCloud track link to its audio and buffers it.
@@ -566,7 +582,14 @@ fn prepare_remote_audio(
                 audio.allowed_hosts,
             ) {
                 Ok(decoder) => return Ok(PreparedRemoteAudio::Stream(decoder)),
-                Err(_) => {}
+                Err(error) => {
+                    // This fallback is expected for some providers; keep the
+                    // reason in the log instead of silently discarding it.
+                    eprintln!(
+                        "Raptor Music: progressive stream unavailable for {source:?}: {error}; \
+                         buffering the complete audio instead"
+                    );
+                }
             }
         }
     }
@@ -586,14 +609,11 @@ fn progressive_audio_for(source: &PlaybackSource) -> Option<ProgressiveAudio> {
         return None;
     };
     let audio = match provider_id.as_str() {
-        "youtube" => {
-            let url = crate::adapters::YouTubeAdapter::direct_audio_url(provider_track_id).ok()?;
-            ProgressiveAudio {
-                url,
-                extension: "m4a",
-                allowed_hosts: &["googlevideo.com"],
-            }
-        }
+        // YouTube's direct CDN URLs are bound to the yt-dlp session that
+        // resolved them and answer 403 to a third-party HTTP client, so the
+        // progressive probe would only waste time before the complete
+        // download. yt-dlp fetches YouTube audio itself instead.
+        "youtube" => return None,
         "soundcloud" => {
             let url = crate::adapters::SoundCloudAdapter::direct_audio_url(provider_track_id).ok()?;
             if is_hls_url(&url) {
@@ -1854,6 +1874,40 @@ mod tests {
     use super::*;
     use raptor_core::models::PlaybackSource;
     use std::path::PathBuf;
+
+    #[test]
+    fn youtube_never_uses_the_direct_cdn_stream() {
+        // YouTube's extracted googlevideo URLs answer 403 to a third-party
+        // client, so the progressive probe must not be attempted for it; the
+        // complete yt-dlp download is the only working path.
+        let source = PlaybackSource::RemoteStream {
+            provider_id: "youtube".into(),
+            provider_track_id: "dQw4w9WgXcQ".into(),
+        };
+        assert!(progressive_audio_for(&source).is_none());
+
+        // Providers that still serve plain, fetchable audio stay progressive.
+        let podcast = PlaybackSource::RemoteStream {
+            provider_id: "podcast".into(),
+            provider_track_id: "https://cdn.example.com/episode.mp3".into(),
+        };
+        assert!(progressive_audio_for(&podcast).is_some());
+    }
+
+    #[test]
+    fn a_finished_download_replaces_the_empty_placeholder() {
+        let dir = tempfile::tempdir().unwrap();
+        let placeholder = dir.path().join("session-buffer.m4a");
+        std::fs::write(&placeholder, b"").unwrap();
+        let downloaded = dir.path().join("audio.m4a");
+        let payload = b"not really audio, but a real file";
+        std::fs::write(&downloaded, payload).unwrap();
+
+        let size = adopt_downloaded_file(&downloaded, &placeholder).unwrap();
+        assert_eq!(size, payload.len() as u64);
+        assert!(!downloaded.exists(), "the download is moved, not copied");
+        assert_eq!(std::fs::metadata(&placeholder).unwrap().len(), payload.len() as u64);
+    }
 
     #[test]
     fn only_supported_remote_providers_are_prefetched() {
