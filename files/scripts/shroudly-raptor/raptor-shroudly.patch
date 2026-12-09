@@ -2685,7 +2685,7 @@ index eacb5b6a..0eea56ff 100644
 +  return {
 +    // An explicit QUIC choice wins; the network default only applies when the
 +    // user has not chosen one (undefined).
-+    quicBlock: priorProxy && quicBlock === undefined ? false : quicBlock !== false,
++    quicBlock: quicBlock === undefined ? false : quicBlock !== false,
 +    dnsGate: priorProxy ? 0 : (Number(dohPort) || 0),
 +  };
 +}
