@@ -171,7 +171,7 @@ index e233bc07..c7c9d8f9 100644
    }
  
    async function enableAdvanced() {
-@@ -1143,6 +1177,65 @@ export default function SettingsPanel({ active = false }) {
+@@ -1143,6 +1177,70 @@ export default function SettingsPanel({ active = false }) {
                        checked={settings.advancedAtLaunch === true} onChange={(v) => save('advancedAtLaunch', v)} />
              </div>
            )}
@@ -197,22 +197,25 @@ index e233bc07..c7c9d8f9 100644
 +          {/* Does this proxy carry game UDP at all? On demand; one that is
 +              not running or cannot be read says so, and the proxy is read
 +              again when Settings is opened, so starting it later brings the
-+              check back.
++              check back. With no proxy at all the same check answers the one
++              question left: whether this network lets a plain datagram out.
 +              While the packet engine runs, its own relay answers: an accepted
 +              association is not a Yes until its counters show datagrams went
 +              through and replies came back. */}
-+          {advInfo.available && udpInfo && udpInfo.supported !== false && udpInfo.proxy && (
++          {advInfo.available && udpInfo && udpInfo.supported !== false && (
 +            <div className="mt-3 flex flex-wrap items-center gap-x-3 gap-y-2 rounded-[var(--radius-sm)] p-3"
 +                 style={{ background: 'var(--surface-2)', border: '1px solid var(--line)' }}>
-+              <span className="w-full text-[12px] leading-snug" style={{ color: 'var(--text-faint)' }}>
-+                {t('gameUdpProxy', { what: udpInfo.proxy.what })}
-+              </span>
-+              {!udpInfo.proxy.ok && (
++              {udpInfo.proxy && (
++                <span className="w-full text-[12px] leading-snug" style={{ color: 'var(--text-faint)' }}>
++                  {t('gameUdpProxy', { what: udpInfo.proxy.what })}
++                </span>
++              )}
++              {udpInfo.proxy && !udpInfo.proxy.ok && (
 +                <p className="min-w-0 flex-[1_1_220px] text-[12px] leading-snug" style={{ color: 'var(--warn)' }}>
 +                  {t('gameUdpRetry', { why: udpInfo.proxy.why || '—' })}
 +                </p>
 +              )}
-+              {udpInfo.proxy.ok && (
++              {(!udpInfo.proxy || udpInfo.proxy.ok) && (
 +                <button type="button" onClick={checkUdp} disabled={udpBusy}
 +                        aria-busy={udpBusy}
 +                        className="btn btn-ghost inline-flex items-center gap-1.5 rounded-[9px] px-3 py-1.5 text-[12.5px] font-semibold">
@@ -220,10 +223,12 @@ index e233bc07..c7c9d8f9 100644
 +                  <span>{udpBusy ? t('testing') : t('gameUdpCheck')}</span>
 +                </button>
 +              )}
-+              {udpInfo.proxy.ok && udpResult && (
++              {(!udpInfo.proxy || udpInfo.proxy.ok) && udpResult && (
 +                <p aria-live="polite" className="min-w-0 flex-[1_1_220px] text-[12px] leading-snug"
-+                   style={{ color: udpResult.kind === 'ok' || udpResult.kind === 'live' ? 'var(--ok)' : 'var(--warn)' }}>
-+                  {udpResult.kind === 'live' ? t('gameUdpLiveOk')
++                   style={{ color: udpResult.kind === 'ok' || udpResult.kind === 'live'
++                     || (udpResult.kind === 'network' && udpResult.direct === 1) ? 'var(--ok)' : 'var(--warn)' }}>
++                  {udpResult.kind === 'network' ? udpResult.why
++                    : udpResult.kind === 'live' ? t('gameUdpLiveOk')
 +                    : udpResult.kind === 'relay_idle' ? t('gameUdpRelayIdle')
 +                      : udpResult.kind === 'relay_noreply' ? t('gameUdpRelayNoReply')
 +                        : udpResult.kind === 'ok' ? t('gameUdpOk')
@@ -237,7 +242,7 @@ index e233bc07..c7c9d8f9 100644
          </Section>
  
          {/* The modes for apps that ignore the system proxy: in sight, as the
-@@ -1200,13 +1293,14 @@ export default function SettingsPanel({ active = false }) {
+@@ -1200,13 +1298,14 @@ export default function SettingsPanel({ active = false }) {
                      checked={settings.preferIpv6}
                      disabled={ipv6Ok === false && !settings.preferIpv6}
                      onChange={(v) => save('preferIpv6', v)} />
@@ -377,7 +382,7 @@ index 91874ecf..24371c14 100644
      else if (!strcmp(argv[i], "--queue") && i+1<argc) g_queue = atoi(argv[++i]);
      else if (!strcmp(argv[i], "--fake-ttl") && i+1<argc) g_fake_ttl = atoi(argv[++i]);
      else if (!strcmp(argv[i], "--fake-repeats") && i+1<argc) g_fake_repeats = atoi(argv[++i]);
-@@ -297,6 +310,31 @@ int engine_main(int argc, char **argv, FILE *in, FILE *out, int embedded) {
+@@ -297,6 +310,33 @@ int engine_main(int argc, char **argv, FILE *in, FILE *out, int embedded) {
      engine_printf("{\"type\":\"fallback\",\"ok\":0,\"why\":\"file unusable\"}\n");
    }
  
@@ -390,8 +395,10 @@ index 91874ecf..24371c14 100644
 +    pr.direct = -1;   /* not known unless a probe actually runs */
 +    int state;
 +    if (g_cfg.upstream_kind == 0) {
-+      state = UDP_PROBE_UNSUPPORTED;
-+      snprintf(pr.why, sizeof(pr.why), "no proxy is set");
++      /* No proxy to ask. The network's own answer is still worth having: on a
++       * machine with none set it is the only question the check can answer,
++       * and "DCPS is not running" then does not read as "cannot check". */
++      state = udprelay_probe_network(&pr);
 +    } else {
 +      /* Every configured upstream is tried over SOCKS5, an HTTP-named one
 +       * included: the running relay does the same, because a proxy on this
@@ -409,7 +416,7 @@ index 91874ecf..24371c14 100644
  #if defined(SHROUDLY_RAW)
    /* Advanced (packet-layer) mode: run the per-OS fake-packet backend instead of
     * the userspace proxy. It runs elevated; supervise.c handles stopping. Only
-@@ -314,10 +352,18 @@ int engine_main(int argc, char **argv, FILE *in, FILE *out, int embedded) {
+@@ -314,10 +354,18 @@ int engine_main(int argc, char **argv, FILE *in, FILE *out, int embedded) {
      rc.fake_pattern = (uint8_t)g_fake_pat;
      rc.quic_block = g_quic_block;
      rc.udp_fake = g_udp_fake;
@@ -1153,7 +1160,7 @@ new file mode 100644
 index 00000000..c34775a6
 --- /dev/null
 +++ b/core/src/udprelay.c
-@@ -0,0 +1,677 @@
+@@ -0,0 +1,688 @@
 +/* Before anything else: platform.h asks for the BSD/POSIX names (addrinfo,
 + * getaddrinfo) through _GNU_SOURCE, which only counts before the first system
 + * header. */
@@ -1732,6 +1739,17 @@ index 00000000..c34775a6
 +  return opened ? 0 : -1;
 +}
 +
++/* The check with no proxy to ask (udprelay.h): the same plain DNS question,
++ * sent straight out, is the only answer left. The state says a check ran and
++ * no proxy was involved; out->direct says what came back. */
++int udprelay_probe_network(udprelay_probe_result *out) {
++  if (out) {
++    memset(out, 0, sizeof(*out));
++    out->direct = probe_direct_udp();
++  }
++  return UDP_PROBE_NETWORK;
++}
++
 +/* One datagram through the proxy's UDP relay, and the wait for its answer. 1
 + * when one came back with our id and the answer bit set. */
 +static int probe_datagram(sock_t udp, const struct sockaddr_in *dst,
@@ -1836,7 +1854,7 @@ new file mode 100644
 index 00000000..d68138f3
 --- /dev/null
 +++ b/core/src/udprelay.h
-@@ -0,0 +1,118 @@
+@@ -0,0 +1,127 @@
 +#ifndef SHROUDLY_UDPRELAY_H
 +#define SHROUDLY_UDPRELAY_H
 +
@@ -1939,7 +1957,8 @@ index 00000000..d68138f3
 +  UDP_PROBE_OK = 1,
 +  UDP_PROBE_NO_REPLY = 2,
 +  UDP_PROBE_UNSUPPORTED = 3,
-+  UDP_PROBE_UNREACHABLE = 4
++  UDP_PROBE_UNREACHABLE = 4,
++  UDP_PROBE_NETWORK = 5    /* no proxy to ask: what the network itself does */
 +};
 +
 +typedef struct {
@@ -1953,6 +1972,14 @@ index 00000000..d68138f3
 +int udprelay_probe(const char *host, uint16_t port,
 +                   const char *user, const char *pass,
 +                   udprelay_probe_result *out);
++
++/* The check with no proxy to ask (Settings: "Check game UDP" on a machine with
++ * none set, or one that is not running). It sends the same plain DNS question
++ * straight out to a public resolver and reports what came back in out->direct:
++ * 1 an answer, 0 none, -1 no socket could be opened. Returns
++ * UDP_PROBE_NETWORK, so the window says this was the network's own answer and
++ * not a proxy's. No association is made and nothing is left running. */
++int udprelay_probe_network(udprelay_probe_result *out);
 +
 +#endif
 diff --git a/core/test/test_rawscope.c b/core/test/test_rawscope.c
@@ -2683,7 +2710,7 @@ index eacb5b6a..0eea56ff 100644
  /* One argument as Windows reads it back (CommandLineToArgvW, the C runtime):
   * left alone when it has no space, tab or quote; otherwise quoted, with the
   * backslashes before a quote doubled and the quote escaped, and backslashes
-@@ -255,6 +295,81 @@ function launcherArgs(bin, args) {
+@@ -255,6 +295,93 @@ function launcherArgs(bin, args) {
    return ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-EncodedCommand', encoded];
  }
  
@@ -2699,7 +2726,7 @@ index eacb5b6a..0eea56ff 100644
 +      const m = JSON.parse(line);
 +      if (!m || m.type !== 'udp_check') continue;
 +      const state = Number(m.state);
-+      if (![1, 2, 3, 4].includes(state)) continue;
++      if (![1, 2, 3, 4, 5].includes(state)) continue;
 +      const direct = Number(m.direct);
 +      return { state, why: String(m.why || ''), direct: direct === 1 ? 1 : direct === 0 ? 0 : -1 };
 +    } catch {}
@@ -2710,7 +2737,7 @@ index eacb5b6a..0eea56ff 100644
 +/* The one-off check's states (core/src/udprelay.h: 1 OK, 2 no reply, 3 not a
 + * SOCKS5 proxy or it refused UDP, 4 not reachable) as the window says them.
 + * Pure, so the mapping can be tested without starting anything. */
-+const PROBE_KINDS = { 1: 'ok', 2: 'partial', 3: 'no', 4: 'retry' };
++const PROBE_KINDS = { 1: 'ok', 2: 'partial', 3: 'no', 4: 'retry', 5: 'network' };
 +/* What a network that will not carry game UDP through its proxy still does
 + * with a plain datagram (core/src/udprelay.c, the check's own direct probe):
 + * 1 it gets out, 0 it did not, -1 not known. Only the two known cases add a
@@ -2722,9 +2749,21 @@ index eacb5b6a..0eea56ff 100644
 +  if (Number(direct) === 0) return '; a plain DNS query to a public resolver also got no answer, which points at this network blocking UDP';
 +  return '';
 +}
++/* The whole sentence for the check that had no proxy to ask (state 5): did a
++ * plain datagram get out of this network? That is the question a tool such as
++ * DCPS leaves behind, and there is no proxy's name to put in a translated
++ * frame for it, so the sentence is here, as the engine's reasons already are. */
++function networkUdpNote(direct) {
++  if (Number(direct) === 1) return 'Yes: a plain UDP datagram to a public resolver went out and came back, so this network carries UDP without a proxy.';
++  if (Number(direct) === 0) return 'No: a plain UDP datagram to a public resolver got no answer, so this network blocks UDP without a proxy.';
++  return 'Not known: no UDP socket could be opened on this computer.';
++}
 +function probeCheckResult(state, why, direct) {
 +  const kind = PROBE_KINDS[Number(state)];
 +  const known = Number(direct) === 1 ? 1 : Number(direct) === 0 ? 0 : -1;
++  // No proxy: the direct verdict is the whole answer, and `why` says nothing
++  // useful there (there was no proxy to refuse or time out).
++  if (kind === 'network') return { ok: true, kind, why: networkUdpNote(known), live: false, direct: known };
 +  if (!kind) return { ok: false, code: 'failed', why: String(why || '') + directUdpNote(known), live: false, direct: known };
 +  return { ok: true, kind, why: String(why || '') + directUdpNote(known), live: false, direct: known };
 +}
@@ -2765,7 +2804,7 @@ index eacb5b6a..0eea56ff 100644
  /* A program that could not be started at all (ENOENT...) or ran out of
   * time says so in stderr: "PowerShell exited with -1" alone told nobody why. */
  function run(cmd, args, timeout) {
-@@ -275,6 +390,7 @@ class AdvancedMode {
+@@ -275,6 +402,7 @@ class AdvancedMode {
      // Windows' version (os.release()): error 577 means another thing on 7.
      this.osRelease = require('os').release();
      this.active = false;
@@ -2773,7 +2812,7 @@ index eacb5b6a..0eea56ff 100644
      this.dir = null;
      this.statusFile = null;
      this.child = null;      // pkexec / direct child on Linux; none on Windows
-@@ -283,6 +399,14 @@ class AdvancedMode {
+@@ -283,6 +411,14 @@ class AdvancedMode {
      this.alive = alive;     // the tests bring their own
      this.aliveCheckMs = ALIVE_CHECK_MS;
      this.monitor = null;
@@ -2788,7 +2827,7 @@ index eacb5b6a..0eea56ff 100644
      // An installed Shroudly: Advanced mode's files are always part of it
      // where it has Advanced mode (release.yml builds them for Windows x64
      // and Linux), so one gone was taken, most likely by an antivirus.
-@@ -350,6 +474,8 @@ class AdvancedMode {
+@@ -350,6 +486,8 @@ class AdvancedMode {
      try { text = fs.readFileSync(this.statusFile, 'utf8'); } catch { return { ready: null, stopped: false, errors: [] }; }
      let ready = null;
      let stopped = false;
@@ -2797,7 +2836,7 @@ index eacb5b6a..0eea56ff 100644
      const errors = [];
      // The last error that carries Windows' own code (core/src/raw_windows.c):
      // what SecurityBlock.classifyWinDivert reads.
-@@ -366,6 +492,8 @@ class AdvancedMode {
+@@ -366,6 +504,8 @@ class AdvancedMode {
        try {
          const m = JSON.parse(line);
          if (m.type === 'raw_ready') ready = m;
@@ -2806,7 +2845,7 @@ index eacb5b6a..0eea56ff 100644
          else if (m.type === 'stopped') stopped = true;
          else if (m.type === 'driver' && m.stale != null) stale = Math.max(stale || 0, Number(m.stale) === 1 ? 1 : 0);
          else if (m.type === 'driver' && m.copy != null) copy = Number(m.copy) === 1 ? 1 : 0;
-@@ -375,7 +503,38 @@ class AdvancedMode {
+@@ -375,7 +515,42 @@ class AdvancedMode {
          }
        } catch { errors.push(line); }
      }
@@ -2838,15 +2877,19 @@ index eacb5b6a..0eea56ff 100644
 +   * elevation. `file` is the --upstream-file line (own server or this network's
 +   * proxy). { state, why } with state 0 when it could not run at all. */
 +  async probeGameUdp(file) {
-+    if (!file) return { state: 0, why: 'no proxy is set' };
-+    const r = await run(advBinaryPath(), ['--udp-check', '--upstream-file', String(file)], 20000);
++    // No file: no proxy is set (or the one set is not running), and the check
++    // still answers what this network does with a plain datagram
++    // (core/src/udprelay.c, udprelay_probe_network).
++    const args = ['--udp-check'];
++    if (file) args.push('--upstream-file', String(file));
++    const r = await run(advBinaryPath(), args, 20000);
 +    const parsed = parseUdpCheck(r.stdout);
 +    if (parsed.state) return parsed;
 +    return { state: 0, why: r.stderr.trim() || parsed.why };
    }
  
    /* The engine ended before it was ready: why, as an AdvError. A WinDivert
-@@ -527,6 +686,14 @@ class AdvancedMode {
+@@ -527,6 +702,14 @@ class AdvancedMode {
      return this._starting;
    }
  
@@ -2861,7 +2904,7 @@ index eacb5b6a..0eea56ff 100644
    async _start(fakeTtl, opts) {
      if (this.active) return { success: true, alreadyActive: true };
      const code = this.reasonCode();
-@@ -545,7 +712,7 @@ class AdvancedMode {
+@@ -545,7 +728,7 @@ class AdvancedMode {
      this._escalateTold = new Set();
      const args = buildArgs({
        ttl, statusFile: this.statusFile, parentPid: process.pid, platform: this.platform,
@@ -2870,7 +2913,7 @@ index eacb5b6a..0eea56ff 100644
      });
  
      this.log('info', 'Advanced mode: asking for administrator permission');
-@@ -557,7 +724,12 @@ class AdvancedMode {
+@@ -557,7 +740,12 @@ class AdvancedMode {
        const fixedBy = this._readStatus();
        if (fixedBy.stale === 1) this.log('info', 'Advanced mode: a WinDivert service that could not start (left behind by another program, or by an earlier try) was removed, so Shroudly\'s own driver could start');
        if (fixedBy.copy === 1) this.log('info', 'Advanced mode: Windows could not load the driver from Shroudly\'s folder, so it now starts from a copy in Common Files\\Shroudly');
@@ -2884,7 +2927,7 @@ index eacb5b6a..0eea56ff 100644
        // The engine takes only the first datagrams of a call where the
        // system's packet filter can look inside them (udpdpi.h); where it
        // cannot, every datagram on the voice ports passes through the engine.
-@@ -565,6 +737,20 @@ class AdvancedMode {
+@@ -565,6 +753,20 @@ class AdvancedMode {
          this.log('info', 'Advanced mode: the packet filter here cannot look inside UDP datagrams, so calls on the voice ports pass through the engine');
        }
        if (o.dropRst && o.autottl) this.log('info', 'Advanced mode also drops injected resets and measures the decoy TTL');
@@ -2905,7 +2948,7 @@ index eacb5b6a..0eea56ff 100644
        if (ready.dns_gate === 1) this.log('info', 'Advanced mode also answers the DNS of programs that ignore the proxy with encrypted DNS');
        // Windows: TCP timestamps on (as Linux and macOS have them), so the
        // stronger way's decoys are kept from servers by them (raw_windows.c).
-@@ -573,6 +759,7 @@ class AdvancedMode {
+@@ -573,6 +775,7 @@ class AdvancedMode {
        return { success: true };
      } catch (e) {
        // main.js logs the failure ("Advanced mode failed: ...")
@@ -2913,7 +2956,7 @@ index eacb5b6a..0eea56ff 100644
        await this._requestStop();
        this._removeDir();
        throw e;
-@@ -590,6 +777,22 @@ class AdvancedMode {
+@@ -590,6 +793,22 @@ class AdvancedMode {
        const look = !!this.pid && Date.now() - looked >= this.aliveCheckMs;
        if (look) looked = Date.now();
        const gone = look && !s.stopped && this.childExit === null && !this.alive(this.pid);
@@ -2936,7 +2979,7 @@ index eacb5b6a..0eea56ff 100644
        if (s.stopped || this.childExit !== null || gone) {
          this.active = false;
          clearInterval(this.monitor);
-@@ -631,9 +834,12 @@ class AdvancedMode {
+@@ -631,9 +850,12 @@ class AdvancedMode {
    async stop() {
      clearInterval(this.monitor);
      await this._requestStop();
@@ -2950,7 +2993,7 @@ index eacb5b6a..0eea56ff 100644
      return { success: true };
    }
  
-@@ -695,6 +901,9 @@ class AdvancedMode {
+@@ -695,6 +917,9 @@ class AdvancedMode {
  
  module.exports = AdvancedMode;
  module.exports.buildArgs = buildArgs;
@@ -2960,7 +3003,7 @@ index eacb5b6a..0eea56ff 100644
  module.exports.winQuoteArg = winQuoteArg;
  /* The TCP options' own name for the same argv (fakeTtl, opts). */
  module.exports.buildAdvancedArgs = ({ fakeTtl, opts, ...rest }) => buildArgs({ ...rest, ttl: fakeTtl, opts });
-@@ -703,3 +912,8 @@ module.exports.AdvError = AdvError;
+@@ -703,3 +928,8 @@ module.exports.AdvError = AdvError;
  module.exports.wrongBuild = wrongBuild;
  module.exports.launcherArgs = launcherArgs;
  module.exports.workBase = workBase;
@@ -3800,7 +3843,7 @@ index 44c71a59..8ce8fabd 100644
    });
    keeper.begin();
    startedUp = true;
-@@ -2110,12 +2141,97 @@ ipcMain.handle('dpi:start', async () => safeStart({ user: true }));
+@@ -2110,12 +2141,106 @@ ipcMain.handle('dpi:start', async () => safeStart({ user: true }));
  ipcMain.handle('dpi:stop', async () => safeStop({ user: true }));
  
  /* Advanced (packet-layer) mode — for filters that follow whole connections. */
@@ -3847,7 +3890,9 @@ index 44c71a59..8ce8fabd 100644
 + * caught by its game-port queue). Windows' backend has no relay, so the check
 + * runs the one-off --udp-check there even with Advanced on. Otherwise the
 + * advanced engine is run once as a check (no elevation) against the same
-+ * upstream line. */
++ * upstream line; with no line (no proxy set, or one that is not running) it
++ * runs without one and answers what the network itself does with a plain
++ * datagram. */
 +ipcMain.handle('advanced:gameUdp', async () => {
 +  if (!advanced) return { ok: false, code: 'unavailable', why: '' };
 +  if (advanced.active) {
@@ -3857,10 +3902,12 @@ index 44c71a59..8ce8fabd 100644
 +    // Windows' packet backend has no UDP relay to read, so the one-off check
 +    // below is the answer there. On Linux state 0 means either an association
 +    // still being made or, with no upstream, no relay at all.
-+    if (process.platform !== 'win32') {
-+      return { ok: false, code: 'failed', why: status && status.upstream === false
-+        ? 'the running engine was started without a proxy; stop and start protection'
-+        : 'its relay has not answered yet' };
++    // A running engine started without a proxy has no relay at all, so the
++    // one-off check below is the only answer there (it is a process of its
++    // own, and the engine's game-port queue is not on port 53). Anything else
++    // that has not answered yet is a wait, not a check.
++    if (process.platform !== 'win32' && !(status && status.upstream === false)) {
++      return { ok: false, code: 'failed', why: 'its relay has not answered yet' };
 +    }
 +  }
 +  if (!advanced.available()) return { ok: false, code: 'unavailable', why: advanced.reason() || '' };
@@ -3874,15 +3921,20 @@ index 44c71a59..8ce8fabd 100644
 +  if (!file) {
 +    let spec = null;
 +    try { spec = engine && engine.upstreamProbe ? await engine.upstreamProbe() : null; } catch {}
-+    if (!spec || !spec.ok) return { ok: false, code: spec ? 'no_proxy' : 'failed', why: (spec && spec.why) || '' };
-+    try {
-+      tempDir = fs.mkdtempSync(path.join(AdvancedMode.workBase(), 'shroudly-udpcheck-'));
-+      const temp = path.join(tempDir, 'upstream.txt');
-+      fs.writeFileSync(temp, `${spec.line}\n`, { mode: 0o600 });
-+      file = temp;
-+    } catch (e) {
-+      if (tempDir) { try { fs.rmSync(tempDir, { recursive: true, force: true }); } catch {} }
-+      return { ok: false, code: 'failed', why: e.message };
++    // A proxy that is set and answers is checked through a temporary line.
++    // With none (or one that is not running) the check still runs, and then
++    // answers what this network does with a plain UDP datagram, so DCPS
++    // blocking UDP is visible without it.
++    if (spec && spec.ok) {
++      try {
++        tempDir = fs.mkdtempSync(path.join(AdvancedMode.workBase(), 'shroudly-udpcheck-'));
++        const temp = path.join(tempDir, 'upstream.txt');
++        fs.writeFileSync(temp, `${spec.line}\n`, { mode: 0o600 });
++        file = temp;
++      } catch (e) {
++        if (tempDir) { try { fs.rmSync(tempDir, { recursive: true, force: true }); } catch {} }
++        return { ok: false, code: 'failed', why: e.message };
++      }
 +    }
 +  }
 +  try {
@@ -3898,7 +3950,7 @@ index 44c71a59..8ce8fabd 100644
  ipcMain.handle('advanced:start', async () => {
    // Advanced mode is part of protection. Asked for with protection off (a
    // notice left from before a Stop), protection starts first, as wanted from
-@@ -2136,7 +2252,7 @@ ipcMain.handle('advanced:start', async () => {
+@@ -2136,7 +2261,7 @@ ipcMain.handle('advanced:start', async () => {
  ipcMain.handle('advanced:stop', async () => {
    advancedProtection.offByHand();
    if (autopilot) autopilot.userSet('advancedMode', false);
@@ -3907,7 +3959,7 @@ index 44c71a59..8ce8fabd 100644
    catch (e) { return { success: false, error: e.message }; }
  });
  ipcMain.handle('app:placement', () => ({ move: outsideApplications() }));
-@@ -2219,6 +2335,20 @@ ipcMain.handle('dpi:status', () => ({
+@@ -2219,6 +2344,20 @@ ipcMain.handle('dpi:status', () => ({
    lastResort: (engine && engine.isActive() && engine.tor && engine.tor.status().state !== 'off') ? engine.tor.status() : null,
    // A site needs Tor and the user has not said yes yet (askTor): its name.
    torAsk: (engine && engine.isActive() && torAsk) ? (torAsk.host || '') : null,
@@ -3928,7 +3980,7 @@ index 44c71a59..8ce8fabd 100644
    // The user's own server is not carrying connections: { server, why }.
    ownServerDown: (engine && engine.isActive() && engine.advice && engine.advice.ownServerDown) || null,
    // ...and while it does, the address sites see through it: { server, ip }.
-@@ -2633,7 +2763,7 @@ function tellAppUsers() {
+@@ -2633,7 +2772,7 @@ function tellAppUsers() {
    if (!alive.length) return;
    const apps = alive.slice(0, 4).join(', ') + (alive.length > 4 ? ', …' : '');
    addLog('info', `Games and apps: ${alive.join(', ')} still use Shroudly's address until restarted`);
@@ -3937,7 +3989,7 @@ index 44c71a59..8ce8fabd 100644
  }
  
  /* The network can be beaten; a service that turns the user away itself (by
-@@ -2822,15 +2952,73 @@ function applyAppMode(on) {
+@@ -2822,15 +2961,73 @@ function applyAppMode(on) {
    return run;
  }
  
@@ -4012,7 +4064,7 @@ index 44c71a59..8ce8fabd 100644
      appState.foreign = false;
      appState.studioReopenAt = 0;
      appState.studioReopenId = null;
-@@ -2858,7 +3046,13 @@ async function applyAppModeNow(on) {
+@@ -2858,7 +3055,13 @@ async function applyAppModeNow(on) {
      // Linux: the session's environment reaches no sandboxed program, so the
      // Flatpak ones are pointed at Shroudly through their own override.
      let done = [];
@@ -4027,7 +4079,7 @@ index 44c71a59..8ce8fabd 100644
        addLog('error', `Games and apps: ${e.message}`);
        appProxy.stop();
        appState.failed = true;
-@@ -2866,14 +3060,45 @@ async function applyAppModeNow(on) {
+@@ -2866,14 +3069,45 @@ async function applyAppModeNow(on) {
        return { success: false, code: 'edit_failed' };
      }
      if (!done.length) {
@@ -4076,7 +4128,7 @@ index 44c71a59..8ce8fabd 100644
      addLog('success', `Games and apps mode on: ${done.join(', ')} go through Shroudly`);
      sendAppState();
      return { success: true };
-@@ -2895,6 +3120,7 @@ async function applyAppModeNow(on) {
+@@ -2895,6 +3129,7 @@ async function applyAppModeNow(on) {
    }
    appState.foreign = false;
    store.set('appMode', true);
@@ -4084,7 +4136,7 @@ index 44c71a59..8ce8fabd 100644
    announceLater();
    // Another program's proxy for programs that points at nothing any more
    // (app-env.js _gone): set over, and said once.
-@@ -2927,6 +3153,9 @@ ipcMain.handle('apps:status', async (e, opts) => {
+@@ -2927,6 +3162,9 @@ ipcMain.handle('apps:status', async (e, opts) => {
      available: appModeSupported(),
      mode: store.get('appMode') ?? null,  // true, false, or null (never set)
      storeEdition: storeEditionCache === true,
@@ -4094,7 +4146,7 @@ index 44c71a59..8ce8fabd 100644
      platform: process.platform,
      ...appState,
    };
-@@ -2965,7 +3194,7 @@ const WINDOW_ONLY = [
+@@ -2965,7 +3203,7 @@ const WINDOW_ONLY = [
  ];
  function autoTell(id, params = {}) {
    const text = String(tr()[id] || '').replace(/\{(\w+)\}/g, (m, k) => (params[k] != null ? String(params[k]) : m));
@@ -4103,7 +4155,7 @@ index 44c71a59..8ce8fabd 100644
    const n = { id, params, at: Date.now() };
    if (!STUDIO_LINES.includes(id)) autoLatest = n;
    toWindow('auto:notice', n);
-@@ -3333,17 +3562,36 @@ if (process.platform === 'win32') {
+@@ -3333,17 +3571,36 @@ if (process.platform === 'win32') {
  
  /* Advanced mode, started from the window or by the autopilot. */
  async function startAdvanced() {
@@ -4145,7 +4197,7 @@ index 44c71a59..8ce8fabd 100644
        // Split the ClientHello's TLS record for networks that reassemble the TCP
        // stream before they inspect (Türkiye's Superonline, #48). OPT-IN, not a
        // default: Advanced mode's broadened capture would otherwise also catch
-@@ -3356,14 +3604,27 @@ async function startAdvanced() {
+@@ -3356,14 +3613,27 @@ async function startAdvanced() {
        // Decoys carry the names of large sites in the user's country (a network
        // that lets only allowed sites through keeps those open).
        decoyNames: engine ? engine.decoyNames() : [],
@@ -4173,7 +4225,7 @@ index 44c71a59..8ce8fabd 100644
      // Running: an antivirus block told earlier is over.
      advancedBlocked = false;
      if (engine && engine.advice.security && engine.advice.security.part === 'advanced') engine._setAdvice({ security: null });
-@@ -3376,6 +3637,9 @@ async function startAdvanced() {
+@@ -3376,6 +3646,9 @@ async function startAdvanced() {
      advancedState(true);
      return r || { success: true };
    } catch (e) {
@@ -4183,7 +4235,7 @@ index 44c71a59..8ce8fabd 100644
      // An antivirus that removed its files or refused it: told as that, in
      // its own line (securityBlocked).
      const blocked = (e.code === 'security_blocked' || e.code === 'files_missing') && e.info;
-@@ -3499,7 +3763,7 @@ function serviceWorks(family, host, rows) {
+@@ -3499,7 +3772,7 @@ function serviceWorks(family, host, rows) {
   * said names it, instead of "only a VPN" or nothing at all (an Iran report:
   * Tor turned off, YouTube and Instagram dead, not a word said). */
  function torOffHere() {
@@ -4192,7 +4244,7 @@ index 44c71a59..8ce8fabd 100644
  }
  
  /* A site no technique opens (still blocked after them all) while Tor is
-@@ -3896,7 +4160,7 @@ ipcMain.handle('conns:tor', (e, host, on) => {
+@@ -3896,7 +4169,7 @@ ipcMain.handle('conns:tor', (e, host, on) => {
        store.set('torApproved', true);
        addLog('info', `The last way out: allowed by the user (sending ${String(host)} through Tor); Tor starts when it is needed`);
      }
@@ -4201,7 +4253,7 @@ index 44c71a59..8ce8fabd 100644
      else if (engine.isActive() && engine.tor) engine.tor.need();
    }
    return r;
-@@ -3913,7 +4177,7 @@ ipcMain.handle('conns:torApp', (e, id, on) => {
+@@ -3913,7 +4186,7 @@ ipcMain.handle('conns:torApp', (e, id, on) => {
        store.set('torApproved', true);
        addLog('info', `The last way out: allowed by the user (sending ${String(id)} through Tor); Tor starts when it is needed`);
      }
@@ -6790,7 +6842,7 @@ index 05908e94..0979d76f 100644
  // turning QUIC off adds only its flag
  const noQuic = buildArgs({ ...ubase, platform: 'linux', quicBlock: false });
  t.ok(noQuic.includes('--no-quic-block'), 'quicBlock:false -> --no-quic-block');
-@@ -98,6 +118,63 @@ const gate = buildArgs({ ...ubase, platform: 'win32', dnsGate: 53123 });
+@@ -98,6 +118,76 @@ const gate = buildArgs({ ...ubase, platform: 'win32', dnsGate: 53123 });
  t.ok(gate[gate.indexOf('--dns-gate') + 1] === '53123', 'the forwarder port -> --dns-gate <port>');
  t.ok(['0', 'x', '70000', -1].every((p) => !buildArgs({ ...ubase, platform: 'linux', dnsGate: p }).includes('--dns-gate')), 'no port, or not a port: no DNS gate');
  
@@ -6826,6 +6878,19 @@ index 05908e94..0979d76f 100644
 +t.ok(parseUdpCheck('{"type":"udp_check","state":3,"why":"x","direct":0}').direct === 0
 +  && parseUdpCheck('{"type":"udp_check","state":1,"why":""}').direct === -1
 +  && parseUdpCheck('').direct === -1, 'the direct verdict is read with the check, and unknown when absent');
++
++// Raptor: no proxy to ask at all. The check still runs (state 5) and answers
++// the one question left: whether this network lets a plain datagram out.
++t.ok(parseUdpCheck('{"type":"udp_check","state":5,"why":"","direct":0}').state === 5,
++  'the check with no proxy to ask is its own state');
++const noProxyBlocked = probeCheckResult(5, '', 0);
++t.ok(noProxyBlocked.kind === 'network' && /blocks UDP without a proxy/.test(noProxyBlocked.why) && noProxyBlocked.ok === true,
++  'no proxy, no answer straight out: the network blocks UDP, said in full');
++const noProxyOpen = probeCheckResult(5, '', 1);
++t.ok(noProxyOpen.kind === 'network' && /carries UDP without a proxy/.test(noProxyOpen.why) && noProxyOpen.direct === 1,
++  'no proxy, an answer straight out: the network does carry UDP');
++t.ok(/Not known/.test(probeCheckResult(5, '', -1).why),
++  'no socket could be opened: not known, never a false No');
 +const relayOnly = relayCheckResult(1, '', 0, 0);
 +t.ok(relayOnly.kind === 'relay_idle' && relayOnly.ok === true, 'the relay accepted, no datagram through it yet: not a Yes, and said as "idle"');
 +t.ok(relayCheckResult(1, '', 5, 0).kind === 'relay_noreply', 'datagrams went through and none came back: not a Yes, and said as "no reply"');
@@ -6854,7 +6919,7 @@ index 05908e94..0979d76f 100644
  // fake-repeats passed through when set, floored, ignored when not positive
  const rep = buildArgs({ ...ubase, platform: 'win32', fakeRepeats: 8 });
  t.ok(rep.join(' ').includes('--fake-repeats 8'), 'fakeRepeats:8 -> --fake-repeats 8');
-@@ -329,6 +406,66 @@ function windowsArgv(line) {
+@@ -329,6 +419,66 @@ function windowsArgv(line) {
      t.ok(e && e.code === 'security_blocked' && e.info.kind === 'missing' && e.info.certain === true && e.info.file === 'WinDivert64.sys',
        'ended, and a file of it gone too: certain, naming the file');
    }
@@ -6921,7 +6986,7 @@ index 05908e94..0979d76f 100644
    {
      const am = fresh('ready-then-gone');
      am.pid = 424242;
-@@ -520,5 +657,103 @@ function windowsArgv(line) {
+@@ -520,5 +670,120 @@ function windowsArgv(line) {
      'and /tmp where it is mounted noexec, not set, missing, or off Linux');
      fs.rmSync(run, { recursive: true, force: true });
    }
@@ -7022,6 +7087,23 @@ index 05908e94..0979d76f 100644
 +    t.ok(got.state === 3 && Date.now() - t0 < 8000, `an HTTP-only proxy is a prompt No, not a hang (${line || 'no answer'})`);
 +    tcp.close();
 +    fs.rmSync(dir, { recursive: true, force: true });
++  }
++  // With no proxy to ask at all, the same check still runs and answers the
++  // one question left: does this network let a plain datagram out? Proved
++  // against the real engine, with no --upstream-file.
++  {
++    const r = await new Promise((resolve) => {
++      const p = spawn(enginePath(), ['--udp-check'], { stdio: ['ignore', 'pipe', 'pipe'] });
++      let out = '';
++      p.stdout.on('data', (d) => { out += d; });
++      const timer = setTimeout(() => { try { p.kill(); } catch {} }, 20000);
++      p.on('close', () => { clearTimeout(timer); resolve({ out }); });
++      p.on('error', () => { clearTimeout(timer); resolve({ out: '' }); });
++    });
++    const line = String(r.out || '').split('\n').find((l) => l.includes('"udp_check"'));
++    const got = line ? parseUdpCheck(line) : { state: 0 };
++    t.ok(got.state === 5 && [-1, 0, 1].includes(got.direct),
++      `no proxy set: the check still says whether this network carries plain UDP (${line || 'no answer'})`);
 +  }
    console.log(`advanced: ${t.count} passed`);
  })();
