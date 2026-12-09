@@ -2697,7 +2697,10 @@ index eacb5b6a..0eea56ff 100644
 +  if (!advanced) return false;
 +  if (advanced._starting) { try { await advanced._starting; } catch {} }
 +  const appUdp = !!(advanced.active && advanced.mode === 'udp-only');
-+  if (appUdp) { try { await advanced.stop(); } catch {} }
++  // Do not stop Games and apps mode's UDP engine when that mode is enabled:
++  // game UDP (Roblox and the like) needs it, and Advanced mode's full engine
++  // cannot carry game UDP unless it has an upstream proxy with SOCKS5 UDP.
++  if (appUdp && store.get('appMode') !== true) { try { await advanced.stop(); } catch {} }
 +  return appUdp;
 +}
 +
@@ -4006,12 +4009,19 @@ index 44c71a59..8ce8fabd 100644
 +    // HTTPS proxy and the Roblox watch; starting the full engine there would
 +    // intercept every TCP connection, which is not what this mode promises.
 +    if (process.platform !== 'linux' || app.isQuitting) return;
-+    if (!advanced || store.get('appMode') !== true || advanced.active) return;
++    if (!advanced || store.get('appMode') !== true) return;
 +    // An Advanced start already owns the packet queue. Wait for its answer;
 +    // if it fails, this mode's UDP engine still gets its turn below.
 +    if (advanced._starting) {
 +      try { await advanced._starting; } catch {}
-+      if (advanced.active || store.get('appMode') !== true) return;
++      if (store.get('appMode') !== true) return;
++    }
++    if (advanced.active) {
++      // Advanced owns the packet queue. Stop it so Games and apps mode's
++      // UDP engine can carry game UDP instead; the user can turn Advanced
++      // back on, which will stop UDP-only and take the queue again.
++      try { await advanced.stop(); } catch {}
++      if (store.get('appMode') !== true) return;
 +    }
 +    const ttl = Number(store.get('fakeTtl', 4)) || 4;
 +    // The proxy the engine carries HTTPS through (the user's own server, or
