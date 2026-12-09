@@ -3610,6 +3610,11 @@ index 44c71a59..8ce8fabd 100644
 + * for. */
 +const appModeSupported = () => AppEnv.supported() || !!flatpakEnv
 +  || (process.platform === 'linux' && !!(advanced && advanced.available()));
++// The program proxy that points sandboxed programs at Shroudly's own server.
++// Declared here so every mode (Games and apps, Advanced, stop) can touch it.
++let AppProxy = null;
++try { AppProxy = require(path.join(ROOT, 'electron', 'app-proxy.js')); } catch {}
++let appProxy = null;
  let siteList = null;
  // "Share my connection" (share.js).
  let share = null;
@@ -4070,8 +4075,8 @@ index 44c71a59..8ce8fabd 100644
 +    store.set('appMode', false);
      try { appEnv.clearSync(); } catch {}
      tellAppUsers();
-     if (flatpakEnv) { try { await flatpakEnv.clear(); } catch {} }
-     appProxy.stop();
+      if (flatpakEnv) { try { await flatpakEnv.clear(); } catch {} }
+      if (appProxy) appProxy.stop();
 -    store.set('appMode', false);
 +    await stopAppUdpEngine();
      appState.foreign = false;
@@ -4086,11 +4091,11 @@ index 44c71a59..8ce8fabd 100644
 +      // No Flatpak installed: native programs cannot be pointed at the proxy
 +      // through an override. Leave `done` empty and fall through to the
 +      // UDP-only path below, which needs no program-specific setting.
-+      if (flatpakEnv) done = await flatpakEnv.apply(AppProxy.proxyUrl(port));
++      if (flatpakEnv && AppProxy) done = await flatpakEnv.apply(AppProxy.proxyUrl(port));
 +      setAt = Date.now();
 +    } catch (e) {
        addLog('error', `Games and apps: ${e.message}`);
-       appProxy.stop();
+       if (appProxy) appProxy.stop();
        appState.failed = true;
 @@ -2866,14 +3069,45 @@ async function applyAppModeNow(on) {
        return { success: false, code: 'edit_failed' };
@@ -4107,13 +4112,13 @@ index 44c71a59..8ce8fabd 100644
 +      const packetOn = !!(advanced && advanced.active);
 +      if (!packetOn) {
 +        store.set('appMode', false);
-+        appProxy.stop();
++        if (appProxy) appProxy.stop();
 +        addLog('warning', 'Games and apps: no Flatpak program was found and the UDP engine could not start, so strict game traffic is not protected');
 +        appState.failed = true;
 +        sendAppState();
 +        return { success: false, code: 'udp_unavailable' };
 +      }
-       appProxy.stop();
+       if (appProxy) appProxy.stop();
 -      addLog('warning', 'Games and apps: none of the Flatpak programs Shroudly covers is installed, so there was nothing to point at it');
 -      appState.failed = true;
 +      appState.foreign = false;
