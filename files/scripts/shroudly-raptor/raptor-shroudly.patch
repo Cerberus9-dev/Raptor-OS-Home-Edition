@@ -3610,11 +3610,10 @@ index 44c71a59..8ce8fabd 100644
 + * for. */
 +const appModeSupported = () => AppEnv.supported() || !!flatpakEnv
 +  || (process.platform === 'linux' && !!(advanced && advanced.available()));
-+// The program proxy that points sandboxed programs at Shroudly's own server.
-+// Declared here so every mode (Games and apps, Advanced, stop) can touch it.
++// Declared here so Games and apps mode can touch it; the app-proxy module
++// does not exist in this build, so it stays null and Flatpak overrides are
++// skipped, falling through to the UDP-only path.
 +let AppProxy = null;
-+try { AppProxy = require(path.join(ROOT, 'electron', 'app-proxy.js')); } catch {}
-+let appProxy = null;
  let siteList = null;
  // "Share my connection" (share.js).
  let share = null;
