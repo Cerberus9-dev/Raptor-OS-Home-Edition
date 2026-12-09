@@ -658,7 +658,7 @@ def _scale_pixbuf_high_quality(pixbuf, target_width, target_height):
         width = max(target_width, width // 2)
         height = max(target_height, height // 2)
         scaled = current.scale_simple(
-            width, height, GdkPixbuf.InterpType.BILINEAR
+            width, height, GdkPixbuf.InterpType.HYPER
         )
         if scaled is None:
             break

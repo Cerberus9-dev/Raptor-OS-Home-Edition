@@ -192,9 +192,15 @@ fn run_ytdlp(args: &[&str], timeout: Duration) -> Result<String, String> {
     if !success {
         let detail = stderr.lines().map(str::trim)
             .filter(|line| !line.is_empty())
-            .last()
-            .unwrap_or("yt-dlp failed without an error message");
-        let detail: String = detail.chars().take(160).collect();
+            .take(5)
+            .collect::<Vec<_>>()
+            .join(" | ")
+            .chars()
+            .take(500)
+            .collect::<String>();
+        if detail.is_empty() {
+            return Err("yt-dlp failed without an error message".into());
+        }
         return Err(format!("yt-dlp failed: {detail}"));
     }
     Ok(stdout)
@@ -240,9 +246,15 @@ pub fn download_to_file(page_url: &str, output_template: &std::path::Path) -> Re
     if !success {
         let detail = stderr.lines().map(str::trim)
             .filter(|line| !line.is_empty())
-            .last()
-            .unwrap_or("yt-dlp failed without an error message");
-        let detail: String = detail.chars().take(160).collect();
+            .take(5)
+            .collect::<Vec<_>>()
+            .join(" | ")
+            .chars()
+            .take(500)
+            .collect::<String>();
+        if detail.is_empty() {
+            return Err("yt-dlp failed without an error message".into());
+        }
         if detail.contains("ffmpeg") {
             return Err("yt-dlp needs ffmpeg to save this track. It ships with the Raptor OS image — update the image and try again.".into());
         }
