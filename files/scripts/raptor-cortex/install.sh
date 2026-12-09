@@ -1702,6 +1702,10 @@ def get_fan_info_detailed(hwmon_root="/sys/class/hwmon",
         "nvidia_smi_found": shutil.which("nvidia-smi") is not None,
         "nvidia_fans": 0,
         "sensors_found": False,
+        "ipmi_found": shutil.which("ipmitool") is not None,
+        "ipmi_fans": 0,
+        "amd_gpu_fans": 0,
+        "intel_gpu_fans": 0,
         "hwmon_driver_loaded": any(
             os.path.exists(f"/sys/module/{name}")
             for name in ("nct6775", "nct6683", "it87", "asus_ec_sensors",
@@ -1831,6 +1835,28 @@ def get_fan_info_detailed(hwmon_root="/sys/class/hwmon",
         except (OSError, subprocess.TimeoutExpired, ValueError):
             pass
 
+    # IPMI: servers and workstations with a BMC expose fans through
+    # ipmitool. This is read-only: only "sdr type Fan" is parsed, nothing is
+    # written to the controller.
+    if not fans and diag["ipmi_found"]:
+        try:
+            r = subprocess.run(
+                ["ipmitool", "sdr", "type", "Fan"],
+                capture_output=True, text=True, timeout=3)
+            if r.returncode == 0:
+                for line in r.stdout.splitlines():
+                    match = re.search(r"\|\s*(\d+(?:\.\d+)?)\s*(?:RPM|degrees C)\s*\|", line)
+                    if match:
+                        speed = float(match.group(1))
+                        diag["ipmi_fans"] += 1
+                        name = f"BMC fan {diag['ipmi_fans']}"
+                        value = f"{int(speed)} RPM" if speed > 0 else "0 RPM · not reporting"
+                        fans.append((name, value))
+                        readings.append({"name": name, "value": value,
+                                         "kind": "rpm", "source": "IPMI BMC"})
+        except (OSError, subprocess.TimeoutExpired, ValueError):
+            pass
+
     if not fans:
         thermal_fans, devices_seen, fan_devices = _get_thermal_fan_info(thermal_root)
         diag["thermal_devices"] = devices_seen
@@ -1847,6 +1873,98 @@ def get_fan_info_detailed(hwmon_root="/sys/class/hwmon",
             readings.append({"name": name, "value": value, "kind": "rpm",
                              "source": "thinkpad-acpi"})
         fans.extend(ibm_fans)
+
+    # AMD GPU fans through the DRM hwmon interface (read-only).
+    drm_root = "/sys/class/drm"
+    try:
+        for card in sorted(os.listdir(drm_root)):
+            device_dir = os.path.join(drm_root, card, "device")
+            if not os.path.isdir(device_dir):
+                continue
+            vendor = ""
+            try:
+                with open(os.path.join(device_dir, "vendor"), encoding="utf-8") as f:
+                    vendor = f.read().strip().lower()
+            except OSError:
+                pass
+            if vendor not in ("0x1002",):
+                continue
+            hwmon_dir = os.path.join(device_dir, "hwmon")
+            try:
+                hwmons = [d for d in os.listdir(hwmon_dir) if os.path.isdir(os.path.join(hwmon_dir, d))]
+            except OSError:
+                continue
+            for hwm in hwmons:
+                hwm_d = os.path.join(hwmon_dir, hwm)
+                for ent in sorted(os.listdir(hwm_d)):
+                    if not re.fullmatch(r"fan\d+_input", ent):
+                        continue
+                    idx = ent[3:-6]
+                    try:
+                        with open(os.path.join(hwm_d, ent), encoding="utf-8") as f:
+                            rpm = int(f.read().strip())
+                    except (OSError, ValueError):
+                        continue
+                    if rpm < 0:
+                        continue
+                    diag["amd_gpu_fans"] += 1
+                    label = ""
+                    try:
+                        with open(os.path.join(hwm_d, f"fan{idx}_label"), encoding="utf-8") as f:
+                            label = f.read().strip()
+                    except OSError:
+                        pass
+                    name = f"AMD GPU fan{idx}{f' ({label})' if label else ''}"
+                    value = f"{rpm} RPM" if rpm > 0 else "0 RPM · not reporting or stopped"
+                    fans.append((name, value))
+                    readings.append({"name": name, "value": value, "kind": "rpm",
+                                     "source": f"AMD GPU DRM hwmon"})
+    except OSError:
+        pass
+
+    # Intel GPU fans through the i915 DRM interface (read-only).
+    try:
+        intel_dir = "/sys/class/drm/card0/device"
+        if os.path.isdir(intel_dir):
+            vendor = ""
+            try:
+                with open(os.path.join(intel_dir, "vendor"), encoding="utf-8") as f:
+                    vendor = f.read().strip().lower()
+            except OSError:
+                pass
+            if vendor == "0x8086":
+                intel_hwmon = os.path.join(intel_dir, "hwmon")
+                try:
+                    intel_hwms = [d for d in os.listdir(intel_hwmon) if os.path.isdir(os.path.join(intel_hwmon, d))]
+                except OSError:
+                    intel_hwms = []
+                for hwm in intel_hwms:
+                    hwm_d = os.path.join(intel_hwmon, hwm)
+                    for ent in sorted(os.listdir(hwm_d)):
+                        if not re.fullmatch(r"fan\d+_input", ent):
+                            continue
+                        idx = ent[3:-6]
+                        try:
+                            with open(os.path.join(hwm_d, ent), encoding="utf-8") as f:
+                                rpm = int(f.read().strip())
+                        except (OSError, ValueError):
+                            continue
+                        if rpm < 0:
+                            continue
+                        diag["intel_gpu_fans"] += 1
+                        label = ""
+                        try:
+                            with open(os.path.join(hwm_d, f"fan{idx}_label"), encoding="utf-8") as f:
+                                label = f.read().strip()
+                        except OSError:
+                            pass
+                        name = f"Intel GPU fan{idx}{f' ({label})' if label else ''}"
+                        value = f"{rpm} RPM" if rpm > 0 else "0 RPM · not reporting or stopped"
+                        fans.append((name, value))
+                        readings.append({"name": name, "value": value, "kind": "rpm",
+                                         "source": "Intel GPU DRM hwmon"})
+    except OSError:
+        pass
 
     # If hwmon only exposed PWM duty or an NVIDIA percentage, still ask
     # lm-sensors for a real tachometer instead of treating the first answer
@@ -1883,6 +2001,9 @@ def get_fan_info_detailed(hwmon_root="/sys/class/hwmon",
         label for label, present in (
             ("hwmon", diag["hwmon_fans"] > 0 or diag["hwmon_pwm"] > 0),
             ("NVIDIA driver", diag["nvidia_fans"] > 0),
+            ("IPMI BMC", diag["ipmi_fans"] > 0),
+            ("AMD GPU DRM hwmon", diag["amd_gpu_fans"] > 0),
+            ("Intel GPU DRM hwmon", diag["intel_gpu_fans"] > 0),
             ("thermal cooling devices", diag["thermal_fans"] > 0),
             ("thinkpad-acpi", diag["ibm_fan"]),
             ("lm-sensors", diag["sensors_found"]),
@@ -1911,6 +2032,9 @@ def describe_fan_absence(diag):
     checked = [f"{diag.get('hwmon_chips', 0)} hwmon chip(s)"]
     checked.append(f"{diag.get('thermal_devices', 0)} thermal cooling device(s)")
     checked.append("the ThinkPad fan file" if diag.get("ibm_fan") else "the ThinkPad fan file (not present)")
+    checked.append("IPMI BMC (ipmitool)" if diag.get("ipmi_found") else "IPMI BMC (ipmitool not installed)")
+    checked.append("AMD GPU DRM hwmon" if diag.get("amd_gpu_fans") >= 0 else "AMD GPU DRM hwmon")
+    checked.append("Intel GPU DRM hwmon" if diag.get("intel_gpu_fans") >= 0 else "Intel GPU DRM hwmon")
     zero = diag.get("fan_inputs_zero", 0)
     unreadable = diag.get("fan_inputs_unreadable", 0)
     missing = []
@@ -1925,6 +2049,8 @@ def describe_fan_absence(diag):
         missing.append("no motherboard fan driver is loaded (nct6775/it87/asus_ec_sensors)")
     if not diag.get("nvidia_smi_found"):
         missing.append("nvidia-smi is not installed")
+    if not diag.get("ipmi_found"):
+        missing.append("ipmitool is not installed (server/workstation BMC fans)")
     if not diag.get("sensors_found"):
         missing.append("`sensors` is not installed (lm_sensors)")
     checked_text = ", ".join(checked)
