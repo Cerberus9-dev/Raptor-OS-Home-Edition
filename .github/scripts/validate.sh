@@ -2653,6 +2653,14 @@ assert_contains files/scripts/raptor-update/install.sh 'System update staged —
 assert_contains files/scripts/raptor-update/install.sh 'self.on_update_history_clicked(None)'
 assert_contains files/scripts/raptor-update/install.sh 'Flatpak update completed'
 
+echo "=== Checking the Update Manager changelog panel ==="
+assert_contains files/scripts/raptor-update/install.sh 'def read_cached_changelog():'
+assert_contains files/scripts/raptor-update/install.sh 'def fetch_changelog():'
+assert_contains files/scripts/raptor-update/install.sh 'raw.githubusercontent.com/Cerberus9-dev/Raptor-OS-Home-Edition/refs/heads/main/changelog.md'
+assert_contains files/scripts/raptor-update/install.sh 'Adw.PreferencesGroup(title="Changelog")'
+assert_contains files/scripts/raptor-update/install.sh 'threading.Thread(target=self._load_changelog, daemon=True).start()'
+assert_contains files/scripts/raptor-update/install.sh 'https://github.com/Cerberus9-dev/Raptor-OS-Home-Edition/blob/main/changelog.md'
+
 echo "=== Checking XFCE akmods build patch is removed before image publication ==="
 test -f files/scripts/raptor-build-akmods/restore.sh
 bash -n files/scripts/raptor-build-akmods/restore.sh
