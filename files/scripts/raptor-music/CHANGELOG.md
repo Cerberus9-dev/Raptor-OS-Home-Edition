@@ -5,6 +5,16 @@
 I fixed playback, brought the search box back on screen, and made profile
 imports sign into your real services.
 
+Playback was still stuck because YouTube changed its media URLs: the address
+yt-dlp extracts now returns 403 to every other program, and nearly every saved
+song is matched to YouTube audio. The player no longer fetches that address —
+yt-dlp downloads the audio itself — and the fallback download no longer writes
+an empty file (yt-dlp skips a destination that already exists). The next queue
+row is prefetched, so a song after the first one starts straight from disk. A
+claimed session also fails into a visible message after a bounded wait even if
+the audio engine never reports anything, so Loading can no longer be the last
+thing on screen.
+
 MusicBrainz, Apple Music, Jamendo and TIDAL were only hidden before; the code
 that signed into or searched them is gone now, including the Apple Music
 sign-in bridge and its separate token storage. Their source kinds stay in the
