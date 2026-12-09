@@ -1152,7 +1152,7 @@ assert_contains files/scripts/shroudly-raptor/raptor-shroudly.patch 'Check game 
 # visible without a proxy.
 assert_contains files/scripts/shroudly-raptor/raptor-shroudly.patch 'udprelay_probe_network'
 assert_contains files/scripts/shroudly-raptor/raptor-shroudly.patch 'UDP_PROBE_NETWORK'
-assert_contains files/scripts/shroudly-raptor/raptor-shroudly.patch 'this network blocks UDP without a proxy'
+assert_contains files/scripts/shroudly-raptor/raptor-shroudly.patch 'looks like it blocks plain UDP'
 # Raptor Shroudly Tor conflict (2026-12-07): the last way out (Tor) is off
 # until the user turns it on, and Shroudly's own Tor is never counted as
 # another bypass tool. Before this, one site that needed Tor made every later
