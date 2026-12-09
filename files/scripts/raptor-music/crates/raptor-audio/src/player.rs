@@ -717,8 +717,8 @@ fn prefetch_cache_dir() -> PathBuf {
 }
 
 const PREFETCH_SUFFIXES: [&str; 7] = [".mp3", ".m4a", ".aac", ".ogg", ".opus", ".wav", ".flac"];
-const MAX_PREFETCH_FILES: usize = 80;
-const MAX_PREFETCH_BYTES: u64 = 512 * 1024 * 1024;
+const MAX_PREFETCH_FILES: usize = 200;
+const MAX_PREFETCH_BYTES: u64 = 2 * 1024 * 1024 * 1024; // 2 GiB
 
 fn prefetch_hash(key: &str) -> String {
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
