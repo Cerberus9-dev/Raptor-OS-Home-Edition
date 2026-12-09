@@ -2630,16 +2630,21 @@ class RaptorWallpaperWindow(Adw.ApplicationWindow):
             self._crop_window.present()
             return
         self._crop_target = target
-        crop = load_crop(path, target) or dict(DEFAULT_CROP)
+        saved_crop = load_crop(path, target)
+        crop = saved_crop.clone().unwrap_or(dict(DEFAULT_CROP))
         # Open on the framing that target already uses: cropping the lock
         # screen must not inherit the desktop's mode, and vice versa.
         saved_mode = (
             self._lock_convert_mode if target == "lock" else self._convert_mode
         )
+        # No explicit crop saved for this image yet: open on Whole artwork so
+        # the user sees the full picture immediately. An explicit saved crop
+        # keeps its framing; a previously chosen Whole artwork mode stays on.
+        whole = saved_crop.is_none() or saved_mode == "smart"
         self._crop_window = WallpaperCropWindow(
             self, path, crop, self._screen_size,
             self._on_crop_applied, self._on_restore_original,
-            whole=(saved_mode == "smart"), target=target,
+            whole=whole, target=target,
         )
         self._crop_window.connect("close-request", self._on_crop_window_closed)
         self._crop_window.present()
