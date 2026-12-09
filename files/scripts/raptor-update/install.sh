@@ -763,6 +763,12 @@ WHATS_NEW_MAX_BYTES = 64 * 1024
 WHATS_NEW_MAX_PACKAGES = 2000
 WHATS_NEW_MAX_PACKAGE_CHARS = 512
 
+# Published release notes. A good fetch is cached under ~/.cache/ so the
+# panel still has something to show when the network is down.
+CHANGELOG_URL         = "https://raw.githubusercontent.com/Cerberus9-dev/Raptor-OS-Home-Edition/refs/heads/main/changelog.md"
+CHANGELOG_CACHE       = os.path.expanduser("~/.cache/raptor-update/changelog.md")
+CHANGELOG_MAX_BYTES   = 256 * 1024  # never dump an unbounded file into the changelog view
+
 # Remove ANSI/VT100 escape sequences from command output:
 #   CSI  ESC [ <params> <letter>
 #   OSC  ESC ] ... BEL  or  ESC ] ... ESC \
@@ -1024,6 +1030,61 @@ def format_package_summary(payload):
         lines.append("Package changes:")
         lines.append(payload["summary"][:16000])
     return "\n".join(lines).strip()
+
+
+def read_cached_changelog():
+    """Return the cached changelog and the time it was written, or "" values."""
+    try:
+        with open(CHANGELOG_CACHE, encoding="utf-8") as cache:
+            cached = cache.read(CHANGELOG_MAX_BYTES + 1)
+        if cached.strip():
+            when = time.strftime(
+                "%Y-%m-%d %H:%M",
+                time.localtime(os.path.getmtime(CHANGELOG_CACHE)),
+            )
+            return cached[:CHANGELOG_MAX_BYTES], when
+    except OSError:
+        pass
+    return "", ""
+
+
+def fetch_changelog():
+    """Fetch the remote changelog over verified TLS. No insecure fallback.
+
+    A good fetch is cached under ~/.cache/raptor-update/ (capped in size) so
+    an offline launch still shows something, labelled with when it was
+    fetched. Nothing here raises — callers always get readable text.
+    """
+    import ssl
+    import urllib.request
+
+    try:
+        context = ssl.create_default_context()
+        request = urllib.request.Request(
+            CHANGELOG_URL,
+            headers={"User-Agent": "RaptorOS-UpdateManager/3"},
+        )
+        with urllib.request.urlopen(request, context=context, timeout=12) as response:
+            raw = response.read(CHANGELOG_MAX_BYTES + 1).decode("utf-8", errors="replace")
+            if raw.strip():
+                text = raw[:CHANGELOG_MAX_BYTES]
+                try:
+                    os.makedirs(os.path.dirname(CHANGELOG_CACHE), exist_ok=True)
+                    with open(CHANGELOG_CACHE, "w", encoding="utf-8") as cache:
+                        cache.write(text)
+                except OSError:
+                    pass  # cache is best-effort; the fresh text still shows
+                return text
+    except Exception:
+        pass
+    cached, when = read_cached_changelog()
+    if cached:
+        return f"(Offline — showing the changelog cached on {when}.)\n\n{cached}"
+    return (
+        "Could not load changelog.\n\n"
+        "Check your internet connection or visit:\n"
+        "https://github.com/Cerberus9-dev/Raptor-OS-Home-Edition/blob/main/changelog.md"
+    )
 
 
 def _read_ostree_status():
@@ -1944,6 +2005,7 @@ class RaptorUpdateWindow(Adw.ApplicationWindow):
         threading.Thread(target=self._do_check, args=(self._check_generation,),
                          daemon=True).start()
         threading.Thread(target=self._check_rollback_available, daemon=True).start()
+        threading.Thread(target=self._load_changelog, daemon=True).start()
         # Let the window present first; the popup itself never blocks startup.
         GLib.timeout_add(1200, self._startup_whats_new)
 
@@ -2054,9 +2116,8 @@ class RaptorUpdateWindow(Adw.ApplicationWindow):
         self.flatpak_row.add_suffix(self.flatpak_spinner)
         status_group.add(self.flatpak_row)
 
-        # Update History — the local record replaces the old remote changelog
-        # panel. It is built from history.log, so it works offline and does
-        # not send a request just to open the update manager.
+        # Update History — a local record built from history.log, so recent
+        # updates stay readable offline without a network request.
         self.history_group = Adw.PreferencesGroup(title="Update History")
         self.history_group.set_description(
             "Recent system and app updates recorded on this device. "
@@ -2084,6 +2145,32 @@ class RaptorUpdateWindow(Adw.ApplicationWindow):
         self.history_group.add(self.history_view_row)
         self.history_entry_rows = []
         self._refresh_history_view()
+
+        # Changelog — the published release notes, shown directly below the
+        # local Update History. The fetch is cached, so an offline launch
+        # still shows the last copy it downloaded.
+        cl_group = Adw.PreferencesGroup(title="Changelog")
+        content.append(cl_group)
+
+        cl_scroll = Gtk.ScrolledWindow()
+        cl_scroll.set_policy(Gtk.PolicyType.AUTOMATIC, Gtk.PolicyType.AUTOMATIC)
+        cl_scroll.set_min_content_height(180)
+        cl_scroll.set_vexpand(True)
+        cl_scroll.add_css_class("card")
+
+        self.cl_view = Gtk.TextView()
+        self.cl_view.set_editable(False)
+        self.cl_view.set_cursor_visible(False)
+        self.cl_view.set_wrap_mode(Gtk.WrapMode.WORD_CHAR)
+        self.cl_view.set_margin_top(8)
+        self.cl_view.set_margin_bottom(8)
+        self.cl_view.set_margin_start(8)
+        self.cl_view.set_margin_end(8)
+        self.cl_view.add_css_class("monospace")
+        self.cl_buffer = self.cl_view.get_buffer()
+        self.cl_buffer.set_text("Loading changelog…")
+        cl_scroll.set_child(self.cl_view)
+        cl_group.add(cl_scroll)
 
         # Console — visible from the start so the update check shows its
         # live progress instead of looking hung while metadata refreshes.
@@ -2163,6 +2250,23 @@ class RaptorUpdateWindow(Adw.ApplicationWindow):
 
         self.update_spinner = Gtk.Spinner()
         btn_box.append(self.update_spinner)
+
+    # ── Changelog ─────────────────────────────────────────────────────────────
+
+    def _load_changelog(self):
+        cached, when = read_cached_changelog()
+        if cached:
+            GLib.idle_add(
+                self._set_changelog,
+                f"(Showing the changelog cached on {when}; refreshing…)\n\n{cached}")
+        text = fetch_changelog()
+        GLib.idle_add(self._set_changelog, text)
+
+    def _set_changelog(self, text):
+        if self._destroyed:
+            return
+        self.cl_buffer.set_text(text)
+        self.cl_view.scroll_to_iter(self.cl_buffer.get_start_iter(), 0, False, 0, 0)
 
     # ── Deployment recovery ───────────────────────────────────────────────────
 
