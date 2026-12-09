@@ -5133,8 +5133,10 @@ mod merged_provider_search_tests {
     #[test]
     fn short_error_keeps_short_messages_and_trims_long_ones() {
         assert_eq!(short_error("Spotify search failed"), "Spotify search failed");
-        let long = "x".repeat(200);
-        assert_eq!(short_error(&long).chars().count(), 98);
+        // 200 characters is still a full message: the limit was raised so a
+        // yt-dlp update hint fits. Only a longer one is trimmed.
+        let long = "x".repeat(400);
+        assert_eq!(short_error(&long).chars().count(), 198);
         assert!(short_error(&long).ends_with('…'));
     }
 }

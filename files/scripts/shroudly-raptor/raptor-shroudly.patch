@@ -2675,7 +2675,7 @@ index eacb5b6a..0eea56ff 100644
    if (o.quicBlock === false) args.push('--no-quic-block');
    if (o.udpFake === false) args.push('--no-udp-fake');
    if (Number(o.fakeRepeats) > 0) args.push('--fake-repeats', String(Math.floor(Number(o.fakeRepeats))));
-@@ -212,6 +222,36 @@ function buildArgs(o) {
+@@ -212,6 +222,39 @@ function buildArgs(o) {
    return args;
  }
  
@@ -3610,10 +3610,6 @@ index 44c71a59..8ce8fabd 100644
 + * for. */
 +const appModeSupported = () => AppEnv.supported() || !!flatpakEnv
 +  || (process.platform === 'linux' && !!(advanced && advanced.available()));
-+// Declared here so Games and apps mode can touch it; the app-proxy module
-+// does not exist in this build, so it stays null and Flatpak overrides are
-+// skipped, falling through to the UDP-only path.
-+let AppProxy = null;
  let siteList = null;
  // "Share my connection" (share.js).
  let share = null;
@@ -3999,7 +3995,7 @@ index 44c71a59..8ce8fabd 100644
  }
  
  /* The network can be beaten; a service that turns the user away itself (by
-@@ -2822,15 +2961,73 @@ function applyAppMode(on) {
+@@ -2822,15 +2961,80 @@ function applyAppMode(on) {
    return run;
  }
  
@@ -4074,8 +4070,8 @@ index 44c71a59..8ce8fabd 100644
 +    store.set('appMode', false);
      try { appEnv.clearSync(); } catch {}
      tellAppUsers();
-      if (flatpakEnv) { try { await flatpakEnv.clear(); } catch {} }
-      if (appProxy) appProxy.stop();
+     if (flatpakEnv) { try { await flatpakEnv.clear(); } catch {} }
+     appProxy.stop();
 -    store.set('appMode', false);
 +    await stopAppUdpEngine();
      appState.foreign = false;
@@ -4094,7 +4090,7 @@ index 44c71a59..8ce8fabd 100644
 +      setAt = Date.now();
 +    } catch (e) {
        addLog('error', `Games and apps: ${e.message}`);
-       if (appProxy) appProxy.stop();
+       appProxy.stop();
        appState.failed = true;
 @@ -2866,14 +3069,45 @@ async function applyAppModeNow(on) {
        return { success: false, code: 'edit_failed' };
@@ -4117,7 +4113,7 @@ index 44c71a59..8ce8fabd 100644
 +        sendAppState();
 +        return { success: false, code: 'udp_unavailable' };
 +      }
-       if (appProxy) appProxy.stop();
+       appProxy.stop();
 -      addLog('warning', 'Games and apps: none of the Flatpak programs Shroudly covers is installed, so there was nothing to point at it');
 -      appState.failed = true;
 +      appState.foreign = false;
