@@ -1211,6 +1211,15 @@ assert_contains files/scripts/shroudly-raptor/raptor-shroudly.patch '49152:65535
 assert_contains files/scripts/shroudly-raptor/install.sh 'shroudly-core-adv'
 assert_contains README.md 'ported version of upstream Shroudly'
 assert_contains README.md 'updated for compatibility by Cerberus'
+# The Shroudly patch is large and hand-edited, so a wrong hunk count or a
+# rewritten context line used to reach main and fail the 40-minute image
+# build first. The quality gate checks out the submodule, so apply the patch
+# in check mode here and fail this gate instead.
+if [[ -e files/scripts/shroudly-raptor/upstream/.git ]]; then
+    git -C files/scripts/shroudly-raptor/upstream apply --check \
+        "$PWD/files/scripts/shroudly-raptor/raptor-shroudly.patch"
+    echo "The Raptor Shroudly patch applies to the pinned upstream revision."
+fi
 # Raptor Shroudly UDP-only engine (2026-12-01): Games and apps mode runs the
 # packet engine for UDP only, so strict-UDP games get decoys without Advanced
 # mode. The engine installs no TCP rules in this mode.
