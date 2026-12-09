@@ -4488,10 +4488,10 @@ fn split_result<T>(result: Result<Vec<T>, String>) -> (Vec<T>, Option<String>) {
 /// Shortens a provider error for the status line.
 fn short_error(error: &str) -> String {
     let trimmed = error.trim();
-    if trimmed.chars().count() <= 100 {
+    if trimmed.chars().count() <= 200 {
         trimmed.to_owned()
     } else {
-        format!("{}…", trimmed.chars().take(97).collect::<String>())
+        format!("{}…", trimmed.chars().take(197).collect::<String>())
     }
 }
 
