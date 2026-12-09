@@ -1110,6 +1110,7 @@ assert_contains files/scripts/shroudly-raptor/raptor-shroudly.patch '--udp-check
 assert_contains files/scripts/shroudly-raptor/raptor-shroudly.patch 'udprelay_probe'
 assert_contains files/scripts/shroudly-raptor/raptor-shroudly.patch 'networkProxyRobloxTitle'
 assert_contains files/scripts/shroudly-raptor/raptor-shroudly.patch 'gameUdpCheck'
+assert_contains files/scripts/shroudly-raptor/raptor-shroudly.patch 'no proxy is set (or the one set is not running)'
 assert_contains files/scripts/shroudly-raptor/raptor-shroudly.patch 'advanced:gameUdp'
 assert_contains files/scripts/shroudly-raptor/raptor-shroudly.patch 'gameUdpInfo'
 assert_contains files/scripts/shroudly-raptor/raptor-shroudly.patch 'gameUdpLiveOk'
@@ -1145,6 +1146,13 @@ assert_contains files/scripts/shroudly-raptor/raptor-shroudly.patch 'udp_is_quic
 assert_contains files/scripts/shroudly-raptor/raptor-shroudly.patch 'directUdpNote'
 assert_contains files/scripts/shroudly-raptor/raptor-shroudly.patch 'a plain DNS query to a public resolver got an answer'
 assert_contains files/scripts/shroudly-raptor/raptor-shroudly.patch 'Check game UDP also says whether this network lets plain UDP out'
+# Raptor Shroudly no-proxy UDP check (2026-12-09): with no proxy set, or one
+# that is not running, the same check still answers the one question left —
+# whether this network lets a plain UDP datagram out — so DCPS blocking UDP is
+# visible without a proxy.
+assert_contains files/scripts/shroudly-raptor/raptor-shroudly.patch 'udprelay_probe_network'
+assert_contains files/scripts/shroudly-raptor/raptor-shroudly.patch 'UDP_PROBE_NETWORK'
+assert_contains files/scripts/shroudly-raptor/raptor-shroudly.patch 'this network blocks UDP without a proxy'
 # Raptor Shroudly Tor conflict (2026-12-07): the last way out (Tor) is off
 # until the user turns it on, and Shroudly's own Tor is never counted as
 # another bypass tool. Before this, one site that needed Tor made every later
