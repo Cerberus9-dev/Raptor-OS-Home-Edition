@@ -124,7 +124,7 @@ index e233bc07..c7c9d8f9 100644
      .catch(() => {});
    useEffect(() => {
      loadApps(true);
-@@ -761,10 +766,24 @@ export default function SettingsPanel({ active = false }) {
+@@ -761,10 +766,26 @@ export default function SettingsPanel({ active = false }) {
      })();
    }, []);
  
@@ -135,9 +135,11 @@ index e233bc07..c7c9d8f9 100644
 +      if (!i) return;
 +      setUdpInfo(i);
 +      // A live answer replaces an older one, and a live answer left over from
-+      // an engine that has since stopped is cleared; a one-off check's result
-+      // stays until the user runs another.
-+      setUdpResult((prev) => (i.live ? i.live : (prev && prev.live ? null : prev)));
++      // an engine that has since stopped is cleared. A one-off result stays
++      // until the user runs another, except a proxy's result once no proxy is
++      // set: it would describe a proxy the card no longer shows.
++      setUdpResult((prev) => (i.live ? i.live
++        : prev && (prev.live || (!i.proxy && prev.kind !== 'network')) ? null : prev));
 +    })
 +    .catch(() => {});
 +
@@ -149,7 +151,7 @@ index e233bc07..c7c9d8f9 100644
      });
      const off = window.electron?.onAutoNotice?.(() => {
        window.electron.advancedAvailable?.().then((i) => i && setAdvInfo(i)).catch(() => {});
-@@ -878,6 +897,21 @@ export default function SettingsPanel({ active = false }) {
+@@ -878,6 +899,21 @@ export default function SettingsPanel({ active = false }) {
  
    async function refreshAdv() {
      try { const i = await window.electron.advancedAvailable(); if (i) setAdvInfo(i); } catch {}
@@ -171,7 +173,7 @@ index e233bc07..c7c9d8f9 100644
    }
  
    async function enableAdvanced() {
-@@ -1143,6 +1177,70 @@ export default function SettingsPanel({ active = false }) {
+@@ -1143,6 +1179,68 @@ export default function SettingsPanel({ active = false }) {
                        checked={settings.advancedAtLaunch === true} onChange={(v) => save('advancedAtLaunch', v)} />
              </div>
            )}
@@ -215,26 +217,24 @@ index e233bc07..c7c9d8f9 100644
 +                  {t('gameUdpRetry', { why: udpInfo.proxy.why || '—' })}
 +                </p>
 +              )}
-+              {(!udpInfo.proxy || udpInfo.proxy.ok) && (
-+                <button type="button" onClick={checkUdp} disabled={udpBusy}
-+                        aria-busy={udpBusy}
-+                        className="btn btn-ghost inline-flex items-center gap-1.5 rounded-[9px] px-3 py-1.5 text-[12.5px] font-semibold">
-+                  {udpBusy ? <SpinnerIcon className="spin h-3.5 w-3.5" /> : <SearchIcon className="h-3.5 w-3.5" />}
-+                  <span>{udpBusy ? t('testing') : t('gameUdpCheck')}</span>
-+                </button>
-+              )}
-+              {(!udpInfo.proxy || udpInfo.proxy.ok) && udpResult && (
++              <button type="button" onClick={checkUdp} disabled={udpBusy}
++                      aria-busy={udpBusy}
++                      className="btn btn-ghost inline-flex items-center gap-1.5 rounded-[9px] px-3 py-1.5 text-[12.5px] font-semibold">
++                {udpBusy ? <SpinnerIcon className="spin h-3.5 w-3.5" /> : <SearchIcon className="h-3.5 w-3.5" />}
++                <span>{udpBusy ? t('testing') : t('gameUdpCheck')}</span>
++              </button>
++              {udpResult && (
 +                <p aria-live="polite" className="min-w-0 flex-[1_1_220px] text-[12px] leading-snug"
 +                   style={{ color: udpResult.kind === 'ok' || udpResult.kind === 'live'
 +                     || (udpResult.kind === 'network' && udpResult.direct === 1) ? 'var(--ok)' : 'var(--warn)' }}>
 +                  {udpResult.kind === 'network' ? udpResult.why
 +                    : udpResult.kind === 'live' ? t('gameUdpLiveOk')
 +                    : udpResult.kind === 'relay_idle' ? t('gameUdpRelayIdle')
-+                      : udpResult.kind === 'relay_noreply' ? t('gameUdpRelayNoReply')
-+                        : udpResult.kind === 'ok' ? t('gameUdpOk')
-+                          : udpResult.kind === 'no' ? t('gameUdpNo', { why: udpResult.why || '—' })
-+                            : udpResult.kind === 'retry' ? t('gameUdpRetry', { why: udpResult.why || '—' })
-+                              : t('gameUdpPartial', { why: udpResult.why || '—' })}
++                    : udpResult.kind === 'relay_noreply' ? t('gameUdpRelayNoReply')
++                      : udpResult.kind === 'ok' ? t('gameUdpOk')
++                        : udpResult.kind === 'no' ? t('gameUdpNo', { why: udpResult.why || '—' })
++                          : udpResult.kind === 'retry' ? t('gameUdpRetry', { why: udpResult.why || '—' })
++                            : t('gameUdpPartial', { why: udpResult.why || '—' })}
 +                </p>
 +              )}
 +            </div>
@@ -1854,7 +1854,7 @@ new file mode 100644
 index 00000000..d68138f3
 --- /dev/null
 +++ b/core/src/udprelay.h
-@@ -0,0 +1,127 @@
+@@ -0,0 +1,129 @@
 +#ifndef SHROUDLY_UDPRELAY_H
 +#define SHROUDLY_UDPRELAY_H
 +
@@ -1951,6 +1951,8 @@ index 00000000..d68138f3
 + *                          carry a game's datagrams at all.
 + *   UDP_PROBE_UNREACHABLE  nothing answered, or the UDP relay could not be
 + *                          reached: the proxy may simply not be running yet.
++ *   UDP_PROBE_NETWORK      there was no proxy to ask: the network's own answer
++ *                          (udprelay_probe_network), in out->direct.
 + * `out->why` has a few words for the window when it did not answer OK. `user`
 + * and `pass` may be NULL. */
 +enum {
@@ -2710,7 +2712,7 @@ index eacb5b6a..0eea56ff 100644
  /* One argument as Windows reads it back (CommandLineToArgvW, the C runtime):
   * left alone when it has no space, tab or quote; otherwise quoted, with the
   * backslashes before a quote doubled and the quote escaped, and backslashes
-@@ -255,6 +295,93 @@ function launcherArgs(bin, args) {
+@@ -255,6 +295,94 @@ function launcherArgs(bin, args) {
    return ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-EncodedCommand', encoded];
  }
  
@@ -2735,8 +2737,9 @@ index eacb5b6a..0eea56ff 100644
 +}
 +
 +/* The one-off check's states (core/src/udprelay.h: 1 OK, 2 no reply, 3 not a
-+ * SOCKS5 proxy or it refused UDP, 4 not reachable) as the window says them.
-+ * Pure, so the mapping can be tested without starting anything. */
++ * SOCKS5 proxy or it refused UDP, 4 not reachable, 5 no proxy to ask, so the
++ * answer is the network's own) as the window says them. Pure, so the mapping
++ * can be tested without starting anything. */
 +const PROBE_KINDS = { 1: 'ok', 2: 'partial', 3: 'no', 4: 'retry', 5: 'network' };
 +/* What a network that will not carry game UDP through its proxy still does
 + * with a plain datagram (core/src/udprelay.c, the check's own direct probe):
@@ -2755,7 +2758,7 @@ index eacb5b6a..0eea56ff 100644
 + * frame for it, so the sentence is here, as the engine's reasons already are. */
 +function networkUdpNote(direct) {
 +  if (Number(direct) === 1) return 'Yes: a plain UDP datagram to a public resolver went out and came back, so this network carries UDP without a proxy.';
-+  if (Number(direct) === 0) return 'No: a plain UDP datagram to a public resolver got no answer, so this network blocks UDP without a proxy.';
++  if (Number(direct) === 0) return 'No answer came back from a public DNS resolver sent straight out, so this network looks like it blocks plain UDP without a proxy (a network that allows only its own DNS looks the same).';
 +  return 'Not known: no UDP socket could be opened on this computer.';
 +}
 +function probeCheckResult(state, why, direct) {
@@ -2804,7 +2807,7 @@ index eacb5b6a..0eea56ff 100644
  /* A program that could not be started at all (ENOENT...) or ran out of
   * time says so in stderr: "PowerShell exited with -1" alone told nobody why. */
  function run(cmd, args, timeout) {
-@@ -275,6 +402,7 @@ class AdvancedMode {
+@@ -275,6 +403,7 @@ class AdvancedMode {
      // Windows' version (os.release()): error 577 means another thing on 7.
      this.osRelease = require('os').release();
      this.active = false;
@@ -2812,7 +2815,7 @@ index eacb5b6a..0eea56ff 100644
      this.dir = null;
      this.statusFile = null;
      this.child = null;      // pkexec / direct child on Linux; none on Windows
-@@ -283,6 +411,14 @@ class AdvancedMode {
+@@ -283,6 +412,14 @@ class AdvancedMode {
      this.alive = alive;     // the tests bring their own
      this.aliveCheckMs = ALIVE_CHECK_MS;
      this.monitor = null;
@@ -2827,7 +2830,7 @@ index eacb5b6a..0eea56ff 100644
      // An installed Shroudly: Advanced mode's files are always part of it
      // where it has Advanced mode (release.yml builds them for Windows x64
      // and Linux), so one gone was taken, most likely by an antivirus.
-@@ -350,6 +486,8 @@ class AdvancedMode {
+@@ -350,6 +487,8 @@ class AdvancedMode {
      try { text = fs.readFileSync(this.statusFile, 'utf8'); } catch { return { ready: null, stopped: false, errors: [] }; }
      let ready = null;
      let stopped = false;
@@ -2836,7 +2839,7 @@ index eacb5b6a..0eea56ff 100644
      const errors = [];
      // The last error that carries Windows' own code (core/src/raw_windows.c):
      // what SecurityBlock.classifyWinDivert reads.
-@@ -366,6 +504,8 @@ class AdvancedMode {
+@@ -366,6 +505,8 @@ class AdvancedMode {
        try {
          const m = JSON.parse(line);
          if (m.type === 'raw_ready') ready = m;
@@ -2845,7 +2848,7 @@ index eacb5b6a..0eea56ff 100644
          else if (m.type === 'stopped') stopped = true;
          else if (m.type === 'driver' && m.stale != null) stale = Math.max(stale || 0, Number(m.stale) === 1 ? 1 : 0);
          else if (m.type === 'driver' && m.copy != null) copy = Number(m.copy) === 1 ? 1 : 0;
-@@ -375,7 +515,42 @@ class AdvancedMode {
+@@ -375,7 +516,42 @@ class AdvancedMode {
          }
        } catch { errors.push(line); }
      }
@@ -2889,7 +2892,7 @@ index eacb5b6a..0eea56ff 100644
    }
  
    /* The engine ended before it was ready: why, as an AdvError. A WinDivert
-@@ -527,6 +702,14 @@ class AdvancedMode {
+@@ -527,6 +703,14 @@ class AdvancedMode {
      return this._starting;
    }
  
@@ -2904,7 +2907,7 @@ index eacb5b6a..0eea56ff 100644
    async _start(fakeTtl, opts) {
      if (this.active) return { success: true, alreadyActive: true };
      const code = this.reasonCode();
-@@ -545,7 +728,7 @@ class AdvancedMode {
+@@ -545,7 +729,7 @@ class AdvancedMode {
      this._escalateTold = new Set();
      const args = buildArgs({
        ttl, statusFile: this.statusFile, parentPid: process.pid, platform: this.platform,
@@ -2913,7 +2916,7 @@ index eacb5b6a..0eea56ff 100644
      });
  
      this.log('info', 'Advanced mode: asking for administrator permission');
-@@ -557,7 +740,12 @@ class AdvancedMode {
+@@ -557,7 +741,12 @@ class AdvancedMode {
        const fixedBy = this._readStatus();
        if (fixedBy.stale === 1) this.log('info', 'Advanced mode: a WinDivert service that could not start (left behind by another program, or by an earlier try) was removed, so Shroudly\'s own driver could start');
        if (fixedBy.copy === 1) this.log('info', 'Advanced mode: Windows could not load the driver from Shroudly\'s folder, so it now starts from a copy in Common Files\\Shroudly');
@@ -2927,7 +2930,7 @@ index eacb5b6a..0eea56ff 100644
        // The engine takes only the first datagrams of a call where the
        // system's packet filter can look inside them (udpdpi.h); where it
        // cannot, every datagram on the voice ports passes through the engine.
-@@ -565,6 +753,20 @@ class AdvancedMode {
+@@ -565,6 +754,20 @@ class AdvancedMode {
          this.log('info', 'Advanced mode: the packet filter here cannot look inside UDP datagrams, so calls on the voice ports pass through the engine');
        }
        if (o.dropRst && o.autottl) this.log('info', 'Advanced mode also drops injected resets and measures the decoy TTL');
@@ -2948,7 +2951,7 @@ index eacb5b6a..0eea56ff 100644
        if (ready.dns_gate === 1) this.log('info', 'Advanced mode also answers the DNS of programs that ignore the proxy with encrypted DNS');
        // Windows: TCP timestamps on (as Linux and macOS have them), so the
        // stronger way's decoys are kept from servers by them (raw_windows.c).
-@@ -573,6 +775,7 @@ class AdvancedMode {
+@@ -573,6 +776,7 @@ class AdvancedMode {
        return { success: true };
      } catch (e) {
        // main.js logs the failure ("Advanced mode failed: ...")
@@ -2956,7 +2959,7 @@ index eacb5b6a..0eea56ff 100644
        await this._requestStop();
        this._removeDir();
        throw e;
-@@ -590,6 +793,22 @@ class AdvancedMode {
+@@ -590,6 +794,22 @@ class AdvancedMode {
        const look = !!this.pid && Date.now() - looked >= this.aliveCheckMs;
        if (look) looked = Date.now();
        const gone = look && !s.stopped && this.childExit === null && !this.alive(this.pid);
@@ -2979,7 +2982,7 @@ index eacb5b6a..0eea56ff 100644
        if (s.stopped || this.childExit !== null || gone) {
          this.active = false;
          clearInterval(this.monitor);
-@@ -631,9 +850,12 @@ class AdvancedMode {
+@@ -631,9 +851,12 @@ class AdvancedMode {
    async stop() {
      clearInterval(this.monitor);
      await this._requestStop();
@@ -2993,7 +2996,7 @@ index eacb5b6a..0eea56ff 100644
      return { success: true };
    }
  
-@@ -695,6 +917,9 @@ class AdvancedMode {
+@@ -695,6 +918,9 @@ class AdvancedMode {
  
  module.exports = AdvancedMode;
  module.exports.buildArgs = buildArgs;
@@ -3003,7 +3006,7 @@ index eacb5b6a..0eea56ff 100644
  module.exports.winQuoteArg = winQuoteArg;
  /* The TCP options' own name for the same argv (fakeTtl, opts). */
  module.exports.buildAdvancedArgs = ({ fakeTtl, opts, ...rest }) => buildArgs({ ...rest, ttl: fakeTtl, opts });
-@@ -703,3 +928,8 @@ module.exports.AdvError = AdvError;
+@@ -703,3 +929,8 @@ module.exports.AdvError = AdvError;
  module.exports.wrongBuild = wrongBuild;
  module.exports.launcherArgs = launcherArgs;
  module.exports.workBase = workBase;
@@ -6884,8 +6887,8 @@ index 05908e94..0979d76f 100644
 +t.ok(parseUdpCheck('{"type":"udp_check","state":5,"why":"","direct":0}').state === 5,
 +  'the check with no proxy to ask is its own state');
 +const noProxyBlocked = probeCheckResult(5, '', 0);
-+t.ok(noProxyBlocked.kind === 'network' && /blocks UDP without a proxy/.test(noProxyBlocked.why) && noProxyBlocked.ok === true,
-+  'no proxy, no answer straight out: the network blocks UDP, said in full');
++t.ok(noProxyBlocked.kind === 'network' && /looks like it blocks plain UDP/.test(noProxyBlocked.why) && noProxyBlocked.ok === true,
++  'no proxy, no answer straight out: said as what was tested, not as proof');
 +const noProxyOpen = probeCheckResult(5, '', 1);
 +t.ok(noProxyOpen.kind === 'network' && /carries UDP without a proxy/.test(noProxyOpen.why) && noProxyOpen.direct === 1,
 +  'no proxy, an answer straight out: the network does carry UDP');
