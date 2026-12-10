@@ -2675,7 +2675,7 @@ index eacb5b6a..0eea56ff 100644
    if (o.quicBlock === false) args.push('--no-quic-block');
    if (o.udpFake === false) args.push('--no-udp-fake');
    if (Number(o.fakeRepeats) > 0) args.push('--fake-repeats', String(Math.floor(Number(o.fakeRepeats))));
-@@ -212,6 +222,36 @@ function buildArgs(o) {
+@@ -212,6 +222,39 @@ function buildArgs(o) {
    return args;
  }
  
@@ -2693,14 +2693,14 @@ index eacb5b6a..0eea56ff 100644
 +/* Raptor: wait for an in-flight start, then clear a UDP-only engine so the
 + * full Advanced engine can take the queue. Returns whether it stopped one, so
 + * the caller can put it back if the full start fails. */
-+async function handoffFromAppUdp(advanced) {
++async function handoffFromAppUdp(advanced, appModeOn = false) {
 +  if (!advanced) return false;
 +  if (advanced._starting) { try { await advanced._starting; } catch {} }
 +  const appUdp = !!(advanced.active && advanced.mode === 'udp-only');
 +  // Do not stop Games and apps mode's UDP engine when that mode is enabled:
 +  // game UDP (Roblox and the like) needs it, and Advanced mode's full engine
 +  // cannot carry game UDP unless it has an upstream proxy with SOCKS5 UDP.
-+  if (appUdp && store.get('appMode') !== true) { try { await advanced.stop(); } catch {} }
++  if (appUdp && !appModeOn) { try { await advanced.stop(); } catch {} }
 +  return appUdp;
 +}
 +
@@ -3610,10 +3610,6 @@ index 44c71a59..8ce8fabd 100644
 + * for. */
 +const appModeSupported = () => AppEnv.supported() || !!flatpakEnv
 +  || (process.platform === 'linux' && !!(advanced && advanced.available()));
-+// Declared here so Games and apps mode can touch it; the app-proxy module
-+// does not exist in this build, so it stays null and Flatpak overrides are
-+// skipped, falling through to the UDP-only path.
-+let AppProxy = null;
  let siteList = null;
  // "Share my connection" (share.js).
  let share = null;
@@ -3999,7 +3995,7 @@ index 44c71a59..8ce8fabd 100644
  }
  
  /* The network can be beaten; a service that turns the user away itself (by
-@@ -2822,15 +2961,73 @@ function applyAppMode(on) {
+@@ -2822,15 +2961,80 @@ function applyAppMode(on) {
    return run;
  }
  
@@ -4074,8 +4070,8 @@ index 44c71a59..8ce8fabd 100644
 +    store.set('appMode', false);
      try { appEnv.clearSync(); } catch {}
      tellAppUsers();
-      if (flatpakEnv) { try { await flatpakEnv.clear(); } catch {} }
-      if (appProxy) appProxy.stop();
+     if (flatpakEnv) { try { await flatpakEnv.clear(); } catch {} }
+     appProxy.stop();
 -    store.set('appMode', false);
 +    await stopAppUdpEngine();
      appState.foreign = false;
@@ -4094,7 +4090,7 @@ index 44c71a59..8ce8fabd 100644
 +      setAt = Date.now();
 +    } catch (e) {
        addLog('error', `Games and apps: ${e.message}`);
-       if (appProxy) appProxy.stop();
+       appProxy.stop();
        appState.failed = true;
 @@ -2866,14 +3069,45 @@ async function applyAppModeNow(on) {
        return { success: false, code: 'edit_failed' };
@@ -4117,7 +4113,7 @@ index 44c71a59..8ce8fabd 100644
 +        sendAppState();
 +        return { success: false, code: 'udp_unavailable' };
 +      }
-       if (appProxy) appProxy.stop();
+       appProxy.stop();
 -      addLog('warning', 'Games and apps: none of the Flatpak programs Shroudly covers is installed, so there was nothing to point at it');
 -      appState.failed = true;
 +      appState.foreign = false;
@@ -4232,7 +4228,7 @@ index 44c71a59..8ce8fabd 100644
 +    // Raptor: a UDP-only engine, or a start still waiting for the permission
 +    // prompt, may own the queue. Wait for that answer, then stop the UDP-only
 +    // engine so the full one can take over.
-+    appUdp = await AdvancedMode.handoffFromAppUdp(advanced);
++    appUdp = await AdvancedMode.handoffFromAppUdp(advanced, store.get('appMode') === true);
      const r = await advanced.start(ttl, opts);
      addLog('success', 'Advanced mode enabled');
 +    if (priorProxy) addLog('info', `Advanced mode: this network already had a proxy set, so system DNS is left alone${quicChoice === true ? '; browser QUIC stays on because you chose it' : ' and browser QUIC is left alone'}. Game UDP goes through that proxy when it accepts SOCKS5 UDP. Roblox needs Games and apps mode on a network like this: that mode carries its HTTPS through the proxy and, when the proxy accepts SOCKS5 UDP, its game UDP too; Advanced mode on its own still sends HTTPS straight out.`);
@@ -6851,7 +6847,7 @@ index 05908e94..0979d76f 100644
 +const priorChosen = networkOptions({ kind: 'manual' }, true, 5353);
 +t.ok(priorChosen.quicBlock === true && priorChosen.dnsGate === 0, 'an explicit QUIC choice wins over the proxy default');
 +const direct = networkOptions(null, undefined, 5353);
-+t.ok(direct.quicBlock === true && direct.dnsGate === 5353, 'without a proxy, Advanced keeps its QUIC and DNS');
++t.ok(direct.quicBlock === false && direct.dnsGate === 5353, 'without a proxy, Advanced leaves QUIC alone and keeps its DNS forwarder');
 +const chosen = networkOptions(null, false, 0);
 +t.ok(chosen.quicBlock === false && chosen.dnsGate === 0, 'the user can still turn them off');
 +
