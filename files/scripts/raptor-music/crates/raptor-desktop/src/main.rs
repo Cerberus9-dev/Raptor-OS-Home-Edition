@@ -5126,7 +5126,6 @@ mod merged_provider_search_tests {
         let second = vec![
             unified(AudioSourceKind::SoundCloud, "KATAMARI", "femtanyl", PlaybackAccess::DirectStream, Some(240), None),
         ];
-        let merged = merge_provider_tracks(vec![first, second]);
         assert_eq!(merged.len(), 2);
     }
 
@@ -5134,8 +5133,10 @@ mod merged_provider_search_tests {
     fn short_error_keeps_short_messages_and_trims_long_ones() {
         assert_eq!(short_error("Spotify search failed"), "Spotify search failed");
         let long = "x".repeat(200);
-        assert_eq!(short_error(&long).chars().count(), 98);
-        assert!(short_error(&long).ends_with('…'));
+        assert_eq!(short_error(&long).chars().count(), 200);
+        let longer = "x".repeat(300);
+        assert_eq!(short_error(&longer).chars().count(), 198);
+        assert!(short_error(&longer).ends_with('…'));
     }
 }
 
