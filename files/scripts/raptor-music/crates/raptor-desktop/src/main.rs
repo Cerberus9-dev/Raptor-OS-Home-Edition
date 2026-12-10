@@ -5126,6 +5126,7 @@ mod merged_provider_search_tests {
         let second = vec![
             unified(AudioSourceKind::SoundCloud, "KATAMARI", "femtanyl", PlaybackAccess::DirectStream, Some(240), None),
         ];
+        let merged = merge_provider_tracks(vec![first, second]);
         assert_eq!(merged.len(), 2);
     }
 
