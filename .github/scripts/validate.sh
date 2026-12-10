@@ -1180,6 +1180,17 @@ assert_contains files/system_files/raptor-browser-choice.sh 'Floorp'
 assert_contains files/system_files/raptor-browser-choice.sh 'Waterfox'
 assert_not_contains files/system_files/raptor-browser-choice.sh 'Helium'
 
+# The image build applies this patch to the pinned upstream checkout. Check it
+# here too, so a corrupt or stale patch fails the fast quality gate instead of
+# a long image build.
+echo "=== Checking the Raptor Shroudly patch applies ==="
+if ! git -C files/scripts/shroudly-raptor/upstream apply --check \
+    "$PWD/files/scripts/shroudly-raptor/raptor-shroudly.patch"; then
+    echo "FAIL: raptor-shroudly.patch does not apply to the pinned upstream revision"
+    exit 1
+fi
+echo "OK: raptor-shroudly.patch"
+
 echo "=== Checking original Shroudly desktop integration ==="
 assert_contains .github/workflows/build-images.yml 'submodules: recursive'
 assert_contains .github/workflows/build-images.yml 'Build original Shroudly desktop app'
