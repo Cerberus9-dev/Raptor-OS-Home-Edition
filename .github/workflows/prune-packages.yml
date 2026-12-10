@@ -51,7 +51,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Delete old versions
-        uses: actions/github-script@v7
+        uses: actions/github-script@v9
         env:
           OWNER: ${{ github.repository_owner }}
           PACKAGE: ${{ inputs.package }}
