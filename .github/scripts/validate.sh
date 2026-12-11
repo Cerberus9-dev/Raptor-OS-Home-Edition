@@ -620,6 +620,8 @@ assert_contains .github/workflows/build-iso.yml 'genisoimage'
 assert_contains .github/workflows/build-iso.yml 'ksvalidator -v F44'
 assert_contains .github/workflows/build-iso.yml 'continue-on-error: true'
 assert_contains .github/workflows/build-iso.yml 'timeout-minutes: 5'
+assert_contains .github/workflows/build-iso.yml 'Kickstart preflight passed.'
+assert_contains .github/workflows/build-iso.yml '::warning::Kickstart preflight failed'
 assert_contains .github/workflows/build-iso.yml 'El Torito'
 assert_contains .github/workflows/build-iso.yml 'images/pxeboot/vmlinuz'
 assert_contains .github/workflows/build-iso.yml 'boot-from-iso.sh'
@@ -629,6 +631,7 @@ assert_contains .github/iso/boot-from-iso.sh 'inst.stage2=hd:LABEL=${CDLABEL_REF
 assert_contains .github/iso/boot-from-iso.sh 'loopback loop'
 assert_contains .github/iso/boot-from-iso.sh 'grub2-mkconfig'
 assert_contains .github/iso/boot-from-iso.sh 'the only disk'
+assert_contains .github/iso/boot-from-iso.sh 'not LVM'
 test -x .github/iso/boot-from-iso.sh
 assert_not_contains .github/workflows/build-iso.yml 'mkksiso'
 assert_not_contains .github/workflows/build-iso.yml 'Fedora-Everything-netinst'
@@ -669,6 +672,7 @@ assert_contains README.md "built by bootc-image-builder"
 assert_contains README.md "image embedded"
 assert_contains README.md "Install without a USB stick"
 assert_contains README.md "only one disk"
+assert_contains README.md "plain, unencrypted"
 assert_contains README.md "erases every disk"
 assert_contains README.md "### Requirements by image"
 assert_contains README.md "| Component | Plasma | Xfce |"

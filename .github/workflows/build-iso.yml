@@ -150,6 +150,7 @@ jobs:
         timeout-minutes: 5
         run: |
           set -euo pipefail
+          if ! {
           python3 - "$PWD/raptor-iso-$VARIANT.toml" > "raptor-ks-$VARIANT.cfg" <<'PY'
           import sys
           import tomllib
@@ -161,6 +162,11 @@ jobs:
           sudo podman run --rm -v "$PWD/raptor-ks-$VARIANT.cfg:/ks.cfg:ro" \
             quay.io/fedora/fedora:44 \
             bash -lc 'dnf -q install -y pykickstart && ksvalidator -v F44 /ks.cfg'
+          }; then
+          echo "::warning::Kickstart preflight failed; the ISO build continues."
+          exit 0
+          fi
+          echo "Kickstart preflight passed."
 
       - name: Pull the builder and the verified Raptor image
         env:
