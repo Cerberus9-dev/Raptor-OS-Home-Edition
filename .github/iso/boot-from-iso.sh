@@ -6,6 +6,7 @@
 # every other disk it can see, but it must not erase the disk that holds the
 # running ISO. This helper writes a copy of the kickstart with
 # `ignoredisk` for the ISO's disk, so use a second disk for the install target.
+# On a one-disk machine the script stops and explains why.
 #
 # Usage:
 #   sudo ./boot-from-iso.sh /path/to/raptor-os-home-edition.iso
@@ -38,6 +39,14 @@ REL="${ISO#"$MNT"}"
 [[ "$REL" == /* ]] || REL="/$REL"
 ISO_DISK="$(lsblk -no PKNAME "$SOURCE" 2>/dev/null | head -n1 || true)"
 [[ -n "$ISO_DISK" ]] || ISO_DISK="$(basename "$SOURCE")"
+
+# The installer reads its packages from this ISO. If the ISO is on the only
+# disk, erasing that disk also erases the install source, so stop with a clear
+# reason instead of booting an installer that has no target.
+OTHER_DISKS="$(lsblk -dno NAME,TYPE | awk '$2 == "disk" { print $1 }' | grep -vx "$ISO_DISK" || true)"
+if [[ -z "$OTHER_DISKS" ]]; then
+    die "the ISO is on /dev/${ISO_DISK}, the only disk. The installer reads its packages from the ISO file, so it cannot erase that disk. Use a USB stick, or add a second disk, and run this again."
+fi
 
 CHECK_DIR="$(mktemp -d)"
 cleanup() {

@@ -141,10 +141,13 @@ jobs:
             .github/iso/raptor-iso.toml > "raptor-iso-$VARIANT.toml"
           cat "raptor-iso-$VARIANT.toml"
 
-      - name: Validate the Raptor kickstart
-        # Catch a broken clearpart/autopart section before the 20-30 minute
-        # bootc-image-builder run. The rendered blueprint carries the same
-        # kickstart that BIB embeds in the ISO.
+      - name: Check the installer kickstart (advisory)
+        # This preflight is advisory. A missing container, a download failure
+        # or a validator error must not stop the ISO build. bootc-image-builder
+        # still validates the kickstart when it builds the ISO, and the local
+        # quality gate checks the static directives.
+        continue-on-error: true
+        timeout-minutes: 5
         run: |
           set -euo pipefail
           python3 - "$PWD/raptor-iso-$VARIANT.toml" > "raptor-ks-$VARIANT.cfg" <<'PY'
