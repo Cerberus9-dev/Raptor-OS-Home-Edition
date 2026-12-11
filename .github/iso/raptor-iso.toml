@@ -1,7 +1,7 @@
-# Raptor OS Home Edition (@VARIANT@) - interactive installation.
-# The image is embedded in this ISO. No partitioning directive is supplied,
-# so Anaconda asks for the target disk and partitioning; one disk is
-# supported by the bootc payload.
+# Raptor OS Home Edition (@VARIANT@) - clean installation.
+# The image is embedded in this ISO. The installer erases every disk and
+# writes a fresh btrfs layout; back up all data first. One disk is supported
+# by the bootc payload.
 [customizations.installer.kickstart]
 contents = """
 graphical
@@ -9,6 +9,11 @@ lang en_US.UTF-8
 keyboard us
 rootpw --lock
 network --bootproto=dhcp --device=link --activate
+# Destructive clean install: wipe every disk and create the default layout.
+# Multi-disk layouts and custom mount points are not supported by the bootc
+# payload yet.
+clearpart --all --initlabel
+autopart --type=btrfs --noswap
 
 %post --interpreter=/bin/bash --log=/tmp/raptor-origin.log
 set -euo pipefail
