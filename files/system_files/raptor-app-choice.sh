@@ -3,6 +3,8 @@
 # First-boot optional-app selection dialog.
 # v2.0: fixed declare -A, user stamp path, Wayland-safe (no DISPLAY requirement),
 #       additive-only (does NOT re-offer apps already installed by default).
+# v2.1: graphical sudo askpass for the RPM entries (the first-boot service has
+#       no tty), and the launcher is grouped under Raptor OS in the menu.
 #
 # Runs as a user service (raptor-firstboot.service) once the desktop session is up.
 # Stamp at ~/.local/share/raptor/app-choice-done prevents re-running.
@@ -30,7 +32,7 @@ Comment=Browse and install optional Raptor OS applications
 Exec=/usr/bin/raptor-app-choice.sh --reopen
 Icon=system-software-install
 Terminal=false
-Categories=System;Settings;
+Categories=X-RaptorOS;System;Settings;
 StartupNotify=true
 DESKTOP
 command -v kbuildsycoca6 >/dev/null 2>&1 && kbuildsycoca6 --noincremental >/dev/null 2>&1 || true
@@ -51,6 +53,19 @@ if ! command -v flatpak &>/dev/null; then
     err "Flatpak is unavailable — app selection deferred; it will retry on the next login."
     exit 0
 fi
+
+# ── Graphical sudo helper ─────────────────────────────────────────────────────
+# The first-boot service runs without a terminal, so plain `sudo` has no tty
+# to prompt on. `sudo -A` reads the password from this zenity askpass instead.
+# The helper lives in the user's runtime dir and is removed on exit.
+SUDO_ASKPASS_SCRIPT="$(mktemp "${XDG_RUNTIME_DIR:-/tmp}/raptor-sudo-askpass.XXXXXX")"
+cat > "${SUDO_ASKPASS_SCRIPT}" <<'ASKPASS'
+#!/bin/bash
+exec zenity --password --title="Raptor OS — Administrator password"
+ASKPASS
+chmod 0700 "${SUDO_ASKPASS_SCRIPT}"
+trap 'rm -f "${SUDO_ASKPASS_SCRIPT}"' EXIT
+sudo_run() { SUDO_ASKPASS="${SUDO_ASKPASS_SCRIPT}" sudo -A "$@"; }
 
 # ── Per-user app configuration ─────────────────────────────────────────────────
 # Runs unconditionally — even if the user clicks Skip on the app selection
@@ -540,7 +555,7 @@ for sel_id in "${TO_INSTALL[@]}"; do
                 # Writes /etc/yum.repos.d/VSCodium.repo. rpm-ostree does read
                 # repo files from that directory, so this is the supported way
                 # to reach a third-party repo.
-                if ! sudo dnf config-manager addrepo \
+                if ! sudo_run dnf config-manager addrepo \
                         --id=VSCodium \
                         --set=name=VSCodium \
                         --set=baseurl=https://paulcarroty.gitlab.io/vscodium-deb-rpm-repo/rpms/ \
@@ -559,13 +574,13 @@ for sel_id in "${TO_INSTALL[@]}"; do
                 # will not see a repo added a moment ago without this refresh.
                 # Skipping it is why this step used to fail with "no package
                 # matched" while /etc/yum.repos.d/VSCodium.repo was present.
-                if ! sudo rpm-ostree cleanup -m >> /tmp/raptor-app-install.log 2>&1; then
+                if ! sudo_run rpm-ostree cleanup -m >> /tmp/raptor-app-install.log 2>&1; then
                     err "rpm-ostree metadata refresh failed — see /tmp/raptor-app-install.log"
                     FAILED+=("${app_name}")
                     continue
                 fi
 
-                if sudo rpm-ostree install --idempotent --allow-inactive "${RPM_NAME}" \
+                if sudo_run rpm-ostree install --idempotent --allow-inactive "${RPM_NAME}" \
                         >> /tmp/raptor-app-install.log 2>&1; then
                     NEEDS_REBOOT=1
                     log "OK (rpm-ostree, native): ${app_name}"
@@ -576,7 +591,7 @@ for sel_id in "${TO_INSTALL[@]}"; do
                 ;;
             *)
                 # shellcheck disable=SC2086
-                if sudo rpm-ostree install --idempotent --allow-inactive ${RPM_PKG} \
+                if sudo_run rpm-ostree install --idempotent --allow-inactive ${RPM_PKG} \
                         >> "${INSTALL_LOG}" 2>&1; then
                     NEEDS_REBOOT=1
                     log "OK (rpm-ostree): ${app_name}"

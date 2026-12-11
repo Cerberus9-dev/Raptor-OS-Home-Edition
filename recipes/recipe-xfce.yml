@@ -35,6 +35,12 @@ modules:
       # runs once and then stays quiet.
       - source: ../files/system_files/raptor-firstboot-autostart.desktop
         destination: /etc/xdg/autostart/raptor-firstboot.desktop
+      # Apply the RaptorOS-GTK theme on first login. The theme is installed
+      # system-wide by raptor-xfce-theme; this entry sets it only while the
+      # user still has the stock Adwaita/Greybird default, so a later theme
+      # choice wins. xfce4-session starts autostart entries after xfsettingsd.
+      - source: ../files/system_files/raptor-xfce-theme-apply.desktop
+        destination: /etc/xdg/autostart/raptor-xfce-theme-apply.desktop
       # Xfce power-manager defaults, ported from the PowerDevil battery/AC
       # profiles (blank/DPMS timing, lid and inactivity actions, critical
       # battery hibernate). System-wide xfconf default; a user's own
@@ -214,6 +220,11 @@ modules:
         # package name is lowercase; NetworkManager-applet does not exist.
         - gnome-calculator
         - network-manager-applet
+        # GNOME Disks is the GTK port of the Plasma image's
+        # kde-partitionmanager: partition editing, disk health and image
+        # writing without a KDE app. GParted stays an optional App Picker
+        # entry for advanced partitioning.
+        - gnome-disk-utility
 
         # ── NVIDIA 470 legacy driver (Kepler / GTX 780) ────────────────────────
         # The 470 driver is the only path to full 3D on Kepler: it can reclock
@@ -282,11 +293,13 @@ modules:
         # for its thumbnails (bundled wallpapers are SVG, 2026-12-01).
         - librsvg2
 
-        # Theming — Qt6 only (for the Qt Raptor apps: Cortex, Music).
-        # kvantum styles Qt apps; kde-partitionmanager is a KDE app and is
-        # NOT installed on the Xfce image (GNOME Disks and GParted are
-        # offered in the first-run App Picker instead). kvantum-qt5/qt5-qtbase
-        # are not installed anywhere: no Raptor app or base app uses Qt5.
+        # Theming — Qt6 support for any Qt app on the image. No Raptor app
+        # here uses Kvantum (Cortex is GTK4, Music is Slint); the package is
+        # kept because the base image's Qt apps expect a style plugin.
+        # kde-partitionmanager is a KDE app and is NOT installed on the Xfce
+        # image; GNOME Disks is installed as its GTK port, and GParted stays
+        # an optional App Picker entry. kvantum-qt5/qt5-qtbase are not
+        # installed anywhere: no Raptor app or base app uses Qt5.
         - kvantum
         - jetbrains-mono-fonts
 
