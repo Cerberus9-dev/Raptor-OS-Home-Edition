@@ -141,6 +141,24 @@ jobs:
             .github/iso/raptor-iso.toml > "raptor-iso-$VARIANT.toml"
           cat "raptor-iso-$VARIANT.toml"
 
+      - name: Validate the Raptor kickstart
+        # Catch a broken clearpart/autopart section before the 20-30 minute
+        # bootc-image-builder run. The rendered blueprint carries the same
+        # kickstart that BIB embeds in the ISO.
+        run: |
+          set -euo pipefail
+          python3 - "$PWD/raptor-iso-$VARIANT.toml" > "raptor-ks-$VARIANT.cfg" <<'PY'
+          import sys
+          import tomllib
+
+          with open(sys.argv[1], "rb") as fh:
+              blueprint = tomllib.load(fh)
+          sys.stdout.write(blueprint["customizations"]["installer"]["kickstart"]["contents"])
+          PY
+          sudo podman run --rm -v "$PWD/raptor-ks-$VARIANT.cfg:/ks.cfg:ro" \
+            quay.io/fedora/fedora:44 \
+            bash -lc 'dnf -q install -y pykickstart && ksvalidator -v F44 /ks.cfg'
+
       - name: Pull the builder and the verified Raptor image
         env:
           IMAGE_DIGEST: ${{ steps.image.outputs.digest }}

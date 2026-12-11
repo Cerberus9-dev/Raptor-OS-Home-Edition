@@ -76,7 +76,7 @@ KS_SRC=""
 if [[ -n "$KS_PATH" && -f "$CHECK_DIR$KS_PATH" ]]; then
     KS_SRC="$CHECK_DIR$KS_PATH"
 else
-    KS_SRC="$(find "$CHECK_DIR" -maxdepth 2 -type f \( -name '*.ks' -o -name 'ks.cfg' \) -print -quit)"
+    KS_SRC="$(find "$CHECK_DIR" -maxdepth 2 -type f \( -name '*.ks' -o -name 'ks.cfg' \) -exec grep -l 'ghcr.io/cerberus9-dev' {} + 2>/dev/null | sed -n '1p')"
 fi
 
 # Copy the kickstart next to the ISO and ignore the ISO's disk. The installer

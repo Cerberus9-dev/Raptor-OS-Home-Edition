@@ -12,6 +12,8 @@ network --bootproto=dhcp --device=link --activate
 # Destructive clean install: wipe every disk and create the default layout.
 # Multi-disk layouts and custom mount points are not supported by the bootc
 # payload yet.
+# Initialize disks with an old or unknown partition table before clearing.
+zerombr
 clearpart --all --initlabel
 autopart --type=btrfs --noswap
 
