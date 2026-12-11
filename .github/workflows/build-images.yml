@@ -100,7 +100,9 @@ jobs:
     if: ${{ needs.check-latest-push.outputs.should_build == 'true' }}
     name: Build and test Raptor Music
     runs-on: ubuntu-latest
-    timeout-minutes: 25
+    # A cold build (no target cache) is the slowest case, and the build and
+    # tests always run, so leave room for the full compile.
+    timeout-minutes: 45
     permissions:
       contents: read
     steps:
@@ -112,29 +114,11 @@ jobs:
           # built in its own job.
           submodules: false
 
-      # Hash every tracked Raptor Music file, not just the Cargo manifests:
-      # a Slint UI or bundled asset change must also rebuild the binary, and
-      # Cargo.lock is tracked so dependency resolution is part of the hash too.
-      - name: Hash Raptor Music sources
-        id: music-src
-        run: |
-          echo "hash=$(git ls-files -s files/scripts/raptor-music | sha256sum | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
-
-      # Skip the build, tests and staging step when every tracked source file
-      # is identical to a run that already passed them. Bump the v1 segment
-      # when the build or test commands change.
-      - name: Restore the built Raptor Music binary
-        id: music-cache
-        uses: actions/cache/restore@v4
-        with:
-          path: files/staging/raptor-music
-          key: raptor-music-bin-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.music-src.outputs.hash }}
-          restore-keys: raptor-music-bin-v1-${{ runner.os }}-${{ runner.arch }}-
-
-      # Keep a target/ cache as well: a cache miss caused by a source edit
-      # then rebuilds incrementally instead of from scratch.
+      # The Cargo target directory is only a compile cache. It never replaces
+      # the build or the tests: every run compiles the current source and runs
+      # the workspace tests, so a source-only change cannot ship a stale
+      # binary. The cache only makes that rebuild incremental.
       - name: Cache Raptor Music build artifacts
-        if: steps.music-cache.outputs.cache-hit != 'true'
         uses: actions/cache@v4
         with:
           path: files/scripts/raptor-music/target
@@ -142,7 +126,6 @@ jobs:
           restore-keys: raptor-music-target-${{ runner.os }}-${{ runner.arch }}-
 
       - name: Install Raptor Music build dependencies
-        if: steps.music-cache.outputs.cache-hit != 'true'
         run: |
           set -euo pipefail
           sudo apt-get -o Acquire::Retries=5 -o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30 update
@@ -161,20 +144,33 @@ jobs:
           done
 
       - name: Build Raptor Music
-        if: steps.music-cache.outputs.cache-hit != 'true'
         run: |
           set -euo pipefail
           cargo build --release --workspace --manifest-path files/scripts/raptor-music/Cargo.toml
           install -Dm755 files/scripts/raptor-music/target/release/raptor-desktop files/staging/raptor-music
 
       - name: Test Raptor Music workspace
-        if: steps.music-cache.outputs.cache-hit != 'true'
-        run: cargo test --workspace --manifest-path files/scripts/raptor-music/Cargo.toml
+        run: |
+          set -euo pipefail
+          cargo test --workspace --manifest-path files/scripts/raptor-music/Cargo.toml
 
       - name: Verify the staged Raptor Music binary
         run: |
           set -euo pipefail
           test -x files/staging/raptor-music
+          test -s files/staging/raptor-music
+          # A failed or truncated compile must fail here, not ship a file that
+          # only happens to have the executable bit.
+          size="$(stat -c%s files/staging/raptor-music)"
+          if (( size < 1000000 )); then
+            echo "::error::The staged Raptor Music binary is only $size bytes; the build did not produce a real executable."
+            exit 1
+          fi
+          magic="$(od -An -tx1 -N4 files/staging/raptor-music | tr -d ' \n')"
+          if [[ "$magic" != "7f454c46" ]]; then
+            echo "::error::The staged Raptor Music file is not an ELF executable (magic: $magic)."
+            exit 1
+          fi
 
       - name: Upload Raptor Music payload
         uses: actions/upload-artifact@v4
@@ -185,22 +181,14 @@ jobs:
           compression-level: 6
           retention-days: 1
 
-      # Save only after the build, tests and staging checks all passed, so a
-      # failed run can never poison the next run with a half-built binary.
-      - name: Save the built Raptor Music binary
-        if: steps.music-cache.outputs.cache-hit != 'true'
-        continue-on-error: true
-        uses: actions/cache/save@v4
-        with:
-          path: files/staging/raptor-music
-          key: ${{ steps.music-cache.outputs.cache-primary-key }}
-
   prepare-shroudly:
     needs: check-latest-push
     if: ${{ needs.check-latest-push.outputs.should_build == 'true' }}
     name: Build and stage Raptor Shroudly
     runs-on: ubuntu-latest
-    timeout-minutes: 40
+    # A cold Electron build is the slowest case; the build is never skipped,
+    # so this must fit a full npm ci, both engines, the UI build and the tests.
+    timeout-minutes: 50
     permissions:
       contents: read
     steps:
@@ -210,32 +198,20 @@ jobs:
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
           submodules: recursive
 
-      - name: Resolve the upstream Shroudly revision
-        id: upstream
+      - name: Record the upstream Shroudly revision
         run: |
-          echo "sha=$(git -C files/scripts/shroudly-raptor/upstream rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+          echo "Upstream Shroudly revision: $(git -C files/scripts/shroudly-raptor/upstream rev-parse HEAD)"
 
-      # Always verify the patch against the checked-out upstream revision, even
-      # on a cache hit: a stale patch must fail loudly, not be hidden by cache.
+      # Verify the patch against the checked-out upstream revision before the
+      # build. A stale patch fails loudly; no saved output can hide it.
       - name: Check the Raptor patch applies
         working-directory: files/scripts/shroudly-raptor/upstream
         run: git apply --check "$GITHUB_WORKSPACE/files/scripts/shroudly-raptor/raptor-shroudly.patch"
 
-      # The Electron build is the slowest part of the pipeline (about 15
-      # minutes). Cache the unpacked app for the exact upstream revision plus
-      # patch and lockfile, so recipe/script-only changes reuse it and only a
-      # Shroudly change rebuilds. The cache is written only after test:net and
-      # check:translations passed for those exact inputs. Bump the v1 segment
-      # when the build flags or Node major version change.
-      - name: Restore the built Shroudly app
-        id: shroudly-dist
-        uses: actions/cache/restore@v4
-        with:
-          path: files/scripts/shroudly-raptor/upstream/dist/linux-unpacked
-          key: shroudly-dist-v1-${{ runner.os }}-${{ runner.arch }}-node22-${{ steps.upstream.outputs.sha }}-${{ hashFiles('files/scripts/shroudly-raptor/raptor-shroudly.patch', 'files/scripts/shroudly-raptor/upstream/package-lock.json') }}
-
+      # The app is rebuilt and tested on every run. Only the Electron binaries
+      # and the Next.js build cache are reused; a saved unpacked app is never
+      # used in place of building the current source.
       - name: Cache Electron downloads
-        if: steps.shroudly-dist.outputs.cache-hit != 'true'
         uses: actions/cache@v4
         with:
           path: |
@@ -245,7 +221,6 @@ jobs:
           restore-keys: electron-builder-${{ runner.os }}-${{ runner.arch }}-
 
       - name: Cache the Next.js build cache
-        if: steps.shroudly-dist.outputs.cache-hit != 'true'
         uses: actions/cache@v4
         with:
           path: files/scripts/shroudly-raptor/upstream/.next/cache
@@ -253,7 +228,6 @@ jobs:
           restore-keys: shroudly-next-${{ runner.os }}-${{ runner.arch }}-
 
       - name: Set up Node.js for upstream Shroudly
-        if: steps.shroudly-dist.outputs.cache-hit != 'true'
         uses: actions/setup-node@v7
         with:
           node-version: 22
@@ -261,7 +235,6 @@ jobs:
           cache-dependency-path: files/scripts/shroudly-raptor/upstream/package-lock.json
 
       - name: Build original Shroudly desktop app
-        if: steps.shroudly-dist.outputs.cache-hit != 'true'
         working-directory: files/scripts/shroudly-raptor/upstream
         env:
           NEXT_TELEMETRY_DISABLED: 1
@@ -368,14 +341,6 @@ jobs:
           test -s "$STAGE/raptor-shroudly-policy"
           test -s "$STAGE/raptor-shroudly-notice"
           echo "Staged Shroudly payload successfully"
-
-      - name: Save the built Shroudly app
-        if: steps.shroudly-dist.outputs.cache-hit != 'true'
-        continue-on-error: true
-        uses: actions/cache/save@v4
-        with:
-          path: files/scripts/shroudly-raptor/upstream/dist/linux-unpacked
-          key: ${{ steps.shroudly-dist.outputs.cache-primary-key }}
 
       - name: Upload Raptor Shroudly payload
         uses: actions/upload-artifact@v4
@@ -774,7 +739,7 @@ jobs:
             pull_attempt=$((pull_attempt + 1))
           done
 
-          docker run --rm --entrypoint /bin/bash "$IMAGE_REF" -lc '
+          docker run --rm -e IMAGE="$IMAGE" --entrypoint /bin/bash "$IMAGE_REF" -lc '
             set -euo pipefail
 
             check_file() {
@@ -787,9 +752,84 @@ jobs:
               echo "VERIFIED: $path"
             }
 
-            check_file x /usr/bin/raptor-music
-            check_file x /usr/bin/raptor-shroudly
-            check_file s /usr/lib/raptor-shroudly/resources/app.asar
+            # Every shared Raptor app must ship in both variants. Raptor Wine
+            # and Raptor Proton are part of that set: the wrappers and their
+            # menu entries exist before the optional Wine RPMs are installed.
+            for path in \
+              /usr/bin/raptor-cortex \
+              /usr/bin/raptor-cortex-launcher \
+              /usr/bin/raptor-update \
+              /usr/bin/raptor-update-launcher \
+              /usr/bin/raptor-tasks \
+              /usr/bin/raptor-wallpaper \
+              /usr/bin/raptor-wallpaper-launch \
+              /usr/bin/raptor-cheatsheet \
+              /usr/bin/raptor-wine \
+              /usr/bin/raptor-wine-proton \
+              /usr/bin/raptor-wine-open \
+              /usr/bin/raptor-proton-open \
+              /usr/bin/raptor-wine-manager \
+              /usr/bin/raptor-proton-manager \
+              /usr/bin/raptor-wine-doctor \
+              /usr/bin/raptor-wine-associations \
+              /usr/bin/raptor-proton-register-apps \
+              /usr/bin/raptor-proton-launch-installed \
+              /usr/bin/raptor-proton-prefix-manager \
+              /usr/bin/raptor-proton-prefix-open \
+              /usr/bin/raptor-music \
+              /usr/bin/raptor-shroudly; do
+              check_file x "$path"
+            done
+
+            for path in \
+              /usr/lib/raptor-shroudly/resources/app.asar \
+              /usr/lib/raptor-shroudly/resources/app.asar.unpacked/electron/tools/core/linux-x64/shroudly-core-adv \
+              /usr/share/applications/raptor-cortex.desktop \
+              /usr/share/applications/io.github.cerberus9dev.RaptorUpdate.desktop \
+              /usr/share/applications/io.github.cerberus9dev.RaptorTasks.desktop \
+              /usr/share/applications/raptor-wallpaper.desktop \
+              /usr/share/applications/raptor-cheatsheet.desktop \
+              /usr/share/applications/raptor-music.desktop \
+              /usr/share/applications/raptor-shroudly.desktop \
+              /usr/share/applications/raptor-wine-manager.desktop \
+              /usr/share/applications/raptor-proton-manager.desktop \
+              /usr/share/applications/raptor-proton-prefix-manager.desktop \
+              /usr/share/desktop-directories/raptor-os.directory \
+              /etc/xdg/menus/applications-merged/raptor-os.menu; do
+              check_file s "$path"
+            done
+
+            # Every Raptor menu entry must land in the Raptor OS category,
+            # including the Wine and Proton entries.
+            for path in \
+              /usr/share/applications/raptor-cortex.desktop \
+              /usr/share/applications/io.github.cerberus9dev.RaptorUpdate.desktop \
+              /usr/share/applications/io.github.cerberus9dev.RaptorTasks.desktop \
+              /usr/share/applications/raptor-wallpaper.desktop \
+              /usr/share/applications/raptor-cheatsheet.desktop \
+              /usr/share/applications/raptor-music.desktop \
+              /usr/share/applications/raptor-shroudly.desktop \
+              /usr/share/applications/raptor-wine-manager.desktop \
+              /usr/share/applications/raptor-proton-manager.desktop \
+              /usr/share/applications/raptor-proton-prefix-manager.desktop; do
+              grep -q "^Categories=.*X-RaptorOS" "$path" \
+                || { echo "MISSING_RAPTOR_CATEGORY: $path" >&2; exit 1; }
+              echo "VERIFIED Raptor OS category: $path"
+            done
+
+            # The desktop-specific port must exist too. Raptor HUD is the
+            # Plasma shell; Xfce gets its GTK theme, Thunar actions and menu.
+            if [[ "$IMAGE" == "raptor-os-xfce" ]]; then
+              check_file x /usr/bin/raptor-xfce-theme-apply.sh
+              check_file s /etc/xdg/Thunar/uca.xml
+              check_file s /etc/xdg/autostart/raptor-firstboot.desktop
+              grep -q "Run with Raptor Wine" /etc/xdg/Thunar/uca.xml
+              grep -q "Run with Raptor Proton" /etc/xdg/Thunar/uca.xml
+            else
+              check_file s /usr/share/color-schemes/RaptorOS.colors
+              check_file s /usr/share/aurorae/themes/RaptorOS/RaptorOSrc
+              check_file s /usr/share/plasma/desktoptheme/raptor-flightdeck/metadata.json
+            fi
           '
 
-          echo "Published image contains both custom Raptor app payloads."
+          echo "Published image contains every shared Raptor app, the Wine/Proton menu entries, the Raptor OS category and the desktop-specific port."

@@ -106,7 +106,7 @@ Bazzite's legacy proprietary driver covers Pascal, Maxwell and Volta, and its mo
 
 Kepler cards stop at Vulkan 1.2. Modern Proton, DXVK 2.x and VKD3D-Proton need Vulkan 1.3, so they do not run on Kepler. Native Linux and OpenGL games, older Proton with DXVK 1.10, and Wine through OpenGL do run. The 470 driver needs X11, and Plasma 6.8 no longer ships an X11 session, which is why the 470 driver lives on the Xfce image. On the Plasma image Kepler cards use Nouveau, which handles the desktop and light games but is slow for 3D because it cannot reclock.
 
-Raptor OS (Xfce) uses Xfce on X11 instead of Plasma on Wayland. It ships Thunar, the Xfce terminal, Mousepad and Ristretto instead of the KDE apps, and it does not include the Plasma-only Raptor HUD shell. The Raptor apps, the Wine menu entries, the battery and AC defaults, the GameMode compositor toggle, the window behaviour, the RaptorOS-GTK theme and the Raptor OS menu category carry over. GNOME Disks replaces KDE Partition Manager. The Wallpaper app sets the Xfce backdrop through xfconf, and the lock-screen button works.
+Raptor OS (Xfce) uses Xfce on X11 instead of Plasma on Wayland. It ships Thunar, the Xfce terminal, Mousepad and Ristretto instead of the KDE apps, and it does not include the Plasma-only Raptor HUD shell. Every shared Raptor app carries over: Cortex, Wallpaper, Update Manager, Tasks, Cheatsheet, Music and Shroudly, plus Raptor Wine and Raptor Proton. The Wine and Proton right-click entries run from Thunar instead of Dolphin, and both menu entries join the Raptor OS category. The battery and AC defaults, the GameMode compositor toggle, the window behaviour, the RaptorOS-GTK theme and the Raptor OS menu category also carry over. GNOME Disks replaces KDE Partition Manager. The Wallpaper app sets the Xfce backdrop through xfconf, and the lock-screen button works.
 
 Raptor is x86-64 only, so ARM Chromebooks are unsupported. Bazzite's gaming baseline is a quad-core 2 GHz CPU and 8 GB RAM, and the Plasma image keeps that 8 GB minimum. The Xfce image lowers the memory floor to 4 GB while keeping the same i3-class x86-64-v2 CPU floor, with the tuning above. Gaming at 4 GB is not promised; 8 GB remains the practical floor for modern games. Compatible x86-64 Chromebooks still need UEFI, a supported Wi-Fi device and Vulkan 1.3 graphics. Support is model-specific and not guaranteed, and Vulkan support alone does not mean games will run well.
 
@@ -177,7 +177,7 @@ A one-time **Welcome to Raptor OS Home** dialog comes before the browser, chat-c
 | **Gaming** | ProtonUp-Qt, Steam (from the Bazzite base) |
 | **Media** | mpv (lightweight playback) |
 | **System** | htop, KDE Partition Manager, Plasma System Monitor, Gwenview, KCalc, Fastfetch, p7zip |
-| **Raptor Apps** | Raptor Cortex, Raptor Wallpaper, Raptor Update Manager, Raptor Tasks, Raptor Music, and **Raptor Shroudly** — grouped under their own **Raptor OS** category in the app menu |
+| **Raptor Apps** | Raptor Cortex, Raptor Wallpaper, Raptor Update Manager, Raptor Tasks, Raptor Music, **Raptor Shroudly**, **Raptor Wine** and **Raptor Proton** — grouped under their own **Raptor OS** category in the app menu on both Plasma and Xfce |
 
 | **Overlays** | MangoHud (green palette, Shift+F12), Gamemode |
 
@@ -278,7 +278,7 @@ It routes the traffic of the apps it supports through the Shroudly engine. Games
 Wine is not in the base image. Install **Wine** from Raptor App Picker and reboot once; that entry brings Wine Mono, Gecko, Winetricks, Protontricks and UMU. Everything below applies after it is installed.
 
 - **Normal Wine is the default.** `wine program.exe`, `winecfg`, `wineboot`, `wineserver` and `winetricks` behave as you'd expect, and `~/.wine` is still the prefix. There's no mandatory profile manager, wizard, storefront setup or custom prefix.
-- **Simple desktop integration.** Opening a Windows executable can launch it with Wine, MSI installers go to `wine msiexec /i`, and Dolphin's context menu has **Open with Raptor Wine**.
+- **Simple desktop integration.** Opening a Windows executable can launch it with Wine, MSI installers go to `wine msiexec /i`, and the file manager's context menu has **Run with Raptor Wine** and **Run with Raptor Proton** — Dolphin on Plasma, Thunar on Xfce. Both menu entries are in the **Raptor OS** category.
 - **Optional Proton for games.** **Run with Raptor Proton** uses UMU to launch a Windows executable with Proton, its game patches and DXVK/VKD3D in the Steam Linux Runtime. You don't need the Steam client. UMU may download its runtime and Proton pieces on first use. MSI installers stay on the Wine path; the Proton helper is for game executables.
 - **Keep the layers apart.** Desktop applications stay on Wine unless you pick Proton for something that benefits from it. Existing Wine commands and your own `WINEPREFIX` values keep working.
 - **What's included.** Wine Mono, Gecko and Winetricks cover the common dependencies. No global DLL overrides, no forced esync or fsync.
