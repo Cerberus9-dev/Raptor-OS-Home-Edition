@@ -46,6 +46,13 @@ jobs:
       - name: Install Cosign
         uses: sigstore/cosign-installer@v3
 
+      - name: Install ISO inspection tools
+        # isoinfo reads the finished ISO so the workflow can prove that it
+        # boots from USB and that the file-boot kernel and initrd are present.
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends genisoimage xorriso
+
       # The image, the builder store and the finished ISO do not fit next to
       # the preinstalled SDKs. Remove the ones this job never uses. This is
       # the cleanup the upstream bootc-image-builder template uses.
@@ -182,14 +189,37 @@ jobs:
           fi
           SIZE="$(stat -c '%s' "$ISO_PATH")"
           # A 3 GB floor still catches a truncated ISO without guessing the
-          # ISO's compression ratio.
+          # ISO's compression ratio. The old netinst workflow produced 1.2 GB
+          # network installers with no Raptor payload; this gate keeps that
+          # failure from coming back.
           if (( SIZE < 3000000000 )); then
             echo "::error::ISO is unexpectedly small (${SIZE} bytes)."
             exit 1
           fi
-          if ! file "$ISO_PATH" | grep -q 'ISO 9660'; then
+          FILE_INFO="$(file -b "$ISO_PATH")"
+          if ! grep -q 'ISO 9660' <<<"$FILE_INFO"; then
             echo "::error::The build output is not an ISO 9660 image."
-            file "$ISO_PATH"
+            printf '%s\n' "$FILE_INFO"
+            exit 1
+          fi
+          # USB boot needs an El Torito boot record. UEFI boot needs an EFI
+          # loader, and the no-USB helper needs the pxeboot kernel and initrd.
+          if ! xorriso -indev "$ISO_PATH" -report_el_torito plain 2>/dev/null | grep -qi 'El Torito'; then
+            echo "::error::The ISO has no El Torito boot record; it cannot boot from USB."
+            exit 1
+          fi
+          if ! ISO_FILES="$(isoinfo -R -f -i "$ISO_PATH" 2>/dev/null)"; then
+            echo "::error::isoinfo could not list the finished ISO."
+            exit 1
+          fi
+          for required in /images/pxeboot/vmlinuz /images/pxeboot/initrd.img; do
+            if ! grep -qxF "$required" <<<"$ISO_FILES"; then
+              echo "::error::The ISO is missing $required; boot from a file cannot work."
+              exit 1
+            fi
+          done
+          if ! grep -qiE '^/EFI/BOOT/.*\.efi$' <<<"$ISO_FILES"; then
+            echo "::error::The ISO has no UEFI boot loader under /EFI/BOOT."
             exit 1
           fi
           mv "$ISO_PATH" "output/$ISO_NAME"
@@ -200,7 +230,10 @@ jobs:
           ( cd output && sha256sum "$BASE_NAME" > "$BASE_NAME.sha256" )
           cat "output/$ISO_NAME.sha256"
           printf '%s\n' "$IMAGE_DIGEST" > "output/raptor-os-${VARIANT}-image-digest.txt"
-          ls -lh "output/$ISO_NAME" "output/$ISO_NAME.sha256" "output/raptor-os-${VARIANT}-image-digest.txt"
+          # The helper installs a GRUB entry that boots this ISO from a disk
+          # file, so a machine without a USB stick can still install Raptor OS.
+          install -m 0755 .github/iso/boot-from-iso.sh "output/raptor-os-${VARIANT}-boot-from-iso.sh"
+          ls -lh "output/$ISO_NAME" "output/$ISO_NAME.sha256" "output/raptor-os-${VARIANT}-image-digest.txt" "output/raptor-os-${VARIANT}-boot-from-iso.sh"
 
       - name: Upload ISO, checksum and image digest
         uses: actions/upload-artifact@v4
@@ -210,6 +243,7 @@ jobs:
             output/${{ matrix.iso }}
             output/${{ matrix.iso }}.sha256
             output/raptor-os-${{ matrix.variant }}-image-digest.txt
+            output/raptor-os-${{ matrix.variant }}-boot-from-iso.sh
           if-no-files-found: error
           retention-days: 14
           # The ISO is already compressed; recompressing it wastes time.

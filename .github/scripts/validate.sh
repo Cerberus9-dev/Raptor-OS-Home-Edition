@@ -605,8 +605,8 @@ assert_contains .github/workflows/build-iso.yml "iso: raptor-os-home-edition.iso
 assert_contains .github/workflows/build-iso.yml "iso: raptor-os-xfce-edition.iso"
 assert_contains .github/workflows/build-iso.yml "image: raptor-os-xfce"
 # The ISO is a full installer: bootc-image-builder embeds the verified image,
-# the blueprint keeps the disk picker, and the installed system is switched to
-# the mutable :latest tag so updates keep working.
+# the blueprint erases the target disks, and the installed system is switched
+# to the mutable :latest tag so updates keep working.
 assert_contains .github/workflows/build-iso.yml "quay.io/centos-bootc/bootc-image-builder:latest"
 assert_contains .github/workflows/build-iso.yml "--type anaconda-iso"
 assert_contains .github/workflows/build-iso.yml '.github/iso/raptor-iso.toml'
@@ -614,6 +614,15 @@ assert_contains .github/workflows/build-iso.yml 'ghcr.io/cerberus9-dev/${IMAGE}@
 assert_contains .github/workflows/build-iso.yml "cosign verify --key cosign.pub --output json"
 assert_contains .github/workflows/build-iso.yml 'sha256sum "$BASE_NAME" > "$BASE_NAME.sha256"'
 assert_contains .github/workflows/build-iso.yml 'retention-days: 14'
+assert_contains .github/workflows/build-iso.yml 'genisoimage'
+assert_contains .github/workflows/build-iso.yml 'El Torito'
+assert_contains .github/workflows/build-iso.yml 'images/pxeboot/vmlinuz'
+assert_contains .github/workflows/build-iso.yml 'boot-from-iso.sh'
+assert_contains .github/iso/boot-from-iso.sh 'iso-scan/filename'
+assert_contains .github/iso/boot-from-iso.sh 'inst.stage2=hd:LABEL=${cd_label}'
+assert_contains .github/iso/boot-from-iso.sh 'loopback loop'
+assert_contains .github/iso/boot-from-iso.sh 'grub2-mkconfig'
+test -x .github/iso/boot-from-iso.sh
 assert_not_contains .github/workflows/build-iso.yml 'mkksiso'
 assert_not_contains .github/workflows/build-iso.yml 'Fedora-Everything-netinst'
 assert_not_contains .github/workflows/build-iso.yml 'ostreecontainer --url'
@@ -621,6 +630,8 @@ assert_not_contains .github/workflows/build-iso.yml 'ostreecontainer --url'
 iso_blueprint=.github/iso/raptor-iso.toml
 test -s "$iso_blueprint"
 assert_contains "$iso_blueprint" '[customizations.installer.kickstart]'
+assert_contains "$iso_blueprint" 'clearpart --all --initlabel'
+assert_contains "$iso_blueprint" 'autopart --type=btrfs'
 assert_contains "$iso_blueprint" 'org.fedoraproject.Anaconda.Modules.Storage'
 assert_contains "$iso_blueprint" 'restorecon -R "$path"'
 assert_contains "$iso_blueprint" '@IMAGE@'
@@ -637,7 +648,8 @@ with open(sys.argv[1], "rb") as fh:
 kickstart = blueprint["customizations"]["installer"]["kickstart"]["contents"]
 assert "bootc switch --mutate-in-place --transport registry ghcr.io/cerberus9-dev/raptor-os:latest" in kickstart
 assert 'restorecon -R "$path"' in kickstart
-assert "clearpart" not in kickstart and "autopart" not in kickstart
+assert "clearpart --all --initlabel" in kickstart
+assert "autopart --type=btrfs" in kickstart
 assert blueprint["customizations"]["installer"]["modules"]["enable"]
 ISO_BLUEPRINT_PY
 rm -f "$iso_blueprint_tmp"
@@ -646,6 +658,8 @@ assert_contains .github/workflows/build-images.yml "chmod 0755 files/staging/rap
 assert_contains README.md "raptor-os-xfce-edition.iso"
 assert_contains README.md "built by bootc-image-builder"
 assert_contains README.md "image embedded"
+assert_contains README.md "Install without a USB stick"
+assert_contains README.md "erases every disk"
 assert_contains README.md "### Requirements by image"
 assert_contains README.md "| Component | Plasma | Xfce |"
 assert_contains README.md "**Minimum:**"
