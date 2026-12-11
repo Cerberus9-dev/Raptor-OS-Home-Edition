@@ -4,7 +4,7 @@
 
 Raptor OS is a Bazzite-based Linux distribution I maintain. It's an atomic image with KDE Plasma, plus the tools I actually want on a desktop: updates, hardware controls, local music, and tasks.
 
-> **Before installing:** Back up important files. Test Raptor OS in a virtual machine or on a separate drive first. Allow at least 50 GB for a dual-boot installation. The installer currently expects one disk; multi-disk layouts and custom mount points are not supported by Anaconda's bootc install path yet. The OCI image build and fresh-install ISO build are separate; use only an ISO and checksum published on the official release page.
+> **Before installing:** Back up important files. Test Raptor OS in a virtual machine or on a separate drive first. Allow at least 50 GB for a dual-boot installation. The installer erases the target disk and expects one disk; multi-disk layouts and custom mount points are not supported by Anaconda's bootc install path yet. The OCI image build and fresh-install ISO build are separate; use only an ISO and checksum published on the official release page.
 
 ## What I'm going for
 
@@ -124,13 +124,23 @@ Raptor Wallpaper can set the desktop and lock-screen image separately.
 
 ## Installation
 
-**Official downloads:** [Raptor OS on Internet Archive](https://archive.org/details/raptor-os_202605). Use an ISO only when the release page lists it with its matching SHA-256 checksum. The image and ISO builds are separate; build artifacts are not stable release downloads. The installer leaves disk selection and partitioning interactive on one disk and does not automatically erase a drive.
+**Official downloads:** [Raptor OS on Internet Archive](https://archive.org/details/raptor-os_202605). Use an ISO only when the release page lists it with its matching SHA-256 checksum. The image and ISO builds are separate; build artifacts are not stable release downloads. The USB installer leaves disk selection and partitioning interactive on one disk. The no-USB helper adds the wipe directive because it must erase the disk that holds the ISO.
 
 After downloading the ISO, flash it to a USB drive with one of these:
 
 - **[Rufus](https://rufus.ie/en/)** — select **DD image mode** + **GPT** partition scheme
 - **[Ventoy](https://www.ventoy.net)** — copy ISO to Ventoy USB, boot and select it
 - **[Fedora Media Writer](https://github.com/FedoraQt/MediaWriter)** — write the ISO to a USB drive
+
+### Install without a USB drive
+
+If the machine has no spare USB drive, download the ISO to the disk you want to replace and run the helper that ships in the same artifact:
+
+```bash
+sudo ./raptor-os-home-edition-boot-from-iso.sh /path/to/raptor-os-home-edition.iso
+```
+
+The helper adds a one-time GRUB entry and a kickstart next to the ISO. Reboot, choose **Raptor OS Installer (from ISO file)**, and confirm. The installer copies the ISO into RAM before it erases the disk, so it can overwrite the running system on a single disk. This path needs about 8 GB of RAM and a plain ext4, btrfs, xfs or vfat partition; LVM, RAID, LUKS and loop devices are refused. The ISO file and everything else on the target disk are erased.
 
 ### Rebase from Bazzite (no reinstall)
 
@@ -238,7 +248,7 @@ A first track starts from an HTTP range stream so playback can begin after a sma
 
 The **Build Raptor OS** job publishes both signed OCI images from one matrix run, Plasma (`raptor-os`) and Xfce (`raptor-os-xfce`), for existing installations and Raptor Update Manager. It does not create an installer ISO.
 
-The separate **Build Raptor OS ISOs** build produces both installer ISOs from those published images in one run, with the Plasma and Xfce jobs running in parallel: `raptor-os-home-edition.iso` for Plasma and `raptor-os-xfce-edition.iso` for Xfce. Each ISO is a full installer with the image embedded, built by bootc-image-builder, so the installer does not pull the OS payload. Each ISO is uploaded as its own workflow artifact with a SHA-256 checksum and the pinned image digest, under `raptor-os-plasma-iso-<run>` and `raptor-os-xfce-iso-<run>`. Download the artifact you want, unzip it, and flash the ISO. The installer is interactive: it asks for the target disk and partitioning and never erases a disk without confirmation. The build verifies the image's cosign signature, installs that digest, and points the installed system at the mutable `:latest` tag in a final network step, so updates keep arriving through Raptor Update Manager. Publish the ISOs and checksums to the Internet Archive release page before treating them as public releases.
+The separate **Build Raptor OS ISOs** build produces both installer ISOs from those published images in one run, with the Plasma and Xfce jobs running in parallel: `raptor-os-home-edition.iso` for Plasma and `raptor-os-xfce-edition.iso` for Xfce. Each ISO is a full installer with the image embedded as an OCI archive, built from Fedora 45's netinst with mkksiso, so the installer does not pull the OS payload. Each ISO is uploaded as its own workflow artifact with a SHA-256 checksum, the pinned image digest and the no-USB helper, under `raptor-os-plasma-iso-<run>` and `raptor-os-xfce-iso-<run>`. Download the artifact you want, unzip it, and flash the ISO or run the helper. The USB installer is interactive: it asks for the target disk and partitioning. The no-USB helper adds the wipe directive because it must erase the disk that holds the ISO. The build verifies the image's cosign signature, embeds that digest, and points the installed system at the mutable `:latest` tag, so updates keep arriving through Raptor Update Manager. Publish the ISOs and checksums to the Internet Archive release page before treating them as public releases.
 
 ## Discord alternatives
 
