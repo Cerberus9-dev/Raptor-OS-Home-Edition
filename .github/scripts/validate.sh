@@ -271,7 +271,10 @@ assert_not_contains files/system_files/raptor-firstboot.service "SuccessExitStat
 
 echo "=== Checking Update Manager contracts ==="
 assert_contains files/scripts/raptor-update/install.sh "from queue import Queue, Empty"
-assert_contains files/scripts/raptor-update/install.sh 'flatpak", "update", "--user'
+# The update manager updates system Flatpaks through the privileged helper;
+# user Flatpaks are updated by the GUI as the logged-in user.
+assert_contains files/scripts/raptor-update/install.sh 'exec flatpak update --system --noninteractive --assumeyes'
+assert_contains files/scripts/raptor-update/install.sh 'FLATPAK_UPDATE_HELPER = "/usr/lib/raptor/flatpak-update-helper"'
 assert_contains files/scripts/raptor-update/install.sh "rpm-ostree update 2>&1 | tee"
 assert_not_contains files/scripts/raptor-update/install.sh "RAPTOR_UPDATE_MAX_ATTEMPTS"
 assert_not_contains files/scripts/raptor-update/install.sh "check_network"
@@ -285,7 +288,6 @@ assert_contains files/scripts/raptor-update/install.sh 'self._countdown(REBOOT_C
 assert_contains files/scripts/raptor-update/install.sh "start_new_session=True"
 assert_contains files/scripts/raptor-update/install.sh "os.killpg"
 assert_contains files/scripts/raptor-update/install.sh "timeout=3 * 60 * 60"
-assert_contains files/scripts/raptor-update/install.sh "timeout=900"
 assert_contains files/scripts/raptor-update/install.sh 'rpm-ostree update 2>&1 | tee "$out"'
 assert_contains files/scripts/raptor-update/install.sh 'No upgrade available'
 assert_contains files/scripts/raptor-update/install.sh 'No change'
