@@ -19,7 +19,7 @@ ISO="$1"
 ISO="$(readlink -f "$ISO")"
 [[ $EUID -eq 0 ]] || { echo "Run this helper as root." >&2; exit 1; }
 
-if ! file "$ISO" | grep -q 'ISO 9660'; then
+if ! dd if="$ISO" bs=1 skip=32769 count=5 status=none | grep -q 'CD001'; then
     echo "Not an ISO 9660 image: $ISO" >&2
     exit 1
 fi
