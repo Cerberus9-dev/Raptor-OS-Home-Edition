@@ -599,29 +599,51 @@ assert_contains files/scripts/raptor-cortex/install.sh 'GLib.timeout_add_seconds
 echo "=== Checking ISO and requirements documentation ==="
 assert_not_contains .github/workflows/build-iso.yml "jasonn3/build-container-installer"
 assert_contains .github/workflows/build-iso.yml "cosign verify --key cosign.pub"
-assert_contains .github/workflows/build-iso.yml "mkksiso --ks"
 assert_contains .github/workflows/build-iso.yml "iso: raptor-os-home-edition.iso"
 assert_contains .github/workflows/build-iso.yml "iso: raptor-os-xfce-edition.iso"
 assert_contains .github/workflows/build-iso.yml "image: raptor-os-xfce"
-# The ISO must keep its verified trust chain: Fedora's signed CHECKSUM is
-# pinned to the Fedora 44 key, the image is installed by digest through
-# Anaconda's bootc command, and the installed system records the mutable
-# :latest tag as its update target.
-assert_contains .github/workflows/build-iso.yml "releases/\${FEDORA_RELEASE}/Everything/\${FEDORA_ARCH}/iso"
-assert_contains .github/workflows/build-iso.yml 'FEDORA_GPG_FINGERPRINT: "36F612DCF27F7D1A48A835E4DBFCF71C6D9F90A6"'
-assert_contains .github/workflows/build-iso.yml "gpgv --keyring ./fedora.gpg --status-fd 1"
-assert_contains .github/workflows/build-iso.yml 'bootc --source-imgref=registry:ghcr.io/cerberus9-dev/${IMAGE}@${IMAGE_DIGEST}'
-assert_contains .github/workflows/build-iso.yml '--target-imgref=ghcr.io/cerberus9-dev/${IMAGE}:latest'
-assert_not_contains .github/workflows/build-iso.yml 'ostreecontainer --url'
-assert_not_contains .github/workflows/build-iso.yml 'bootc switch --mutate-in-place'
+# The ISO is a full installer: bootc-image-builder embeds the verified image,
+# the blueprint keeps the disk picker, and the installed system is switched to
+# the mutable :latest tag so updates keep working.
+assert_contains .github/workflows/build-iso.yml "quay.io/centos-bootc/bootc-image-builder:latest"
+assert_contains .github/workflows/build-iso.yml "--type anaconda-iso"
+assert_contains .github/workflows/build-iso.yml '.github/iso/raptor-iso.toml'
+assert_contains .github/workflows/build-iso.yml 'ghcr.io/cerberus9-dev/${IMAGE}@${IMAGE_DIGEST}'
 assert_contains .github/workflows/build-iso.yml "cosign verify --key cosign.pub --output json"
-assert_contains .github/workflows/build-iso.yml "dnf install -y lorax xorriso isomd5sum pykickstart"
-assert_contains .github/workflows/build-iso.yml 'xorriso -osirrox on -indev "$OUT_PATH"'
 assert_contains .github/workflows/build-iso.yml 'sha256sum "$BASE_NAME" > "$BASE_NAME.sha256"'
 assert_contains .github/workflows/build-iso.yml 'retention-days: 14'
+assert_not_contains .github/workflows/build-iso.yml 'mkksiso'
+assert_not_contains .github/workflows/build-iso.yml 'Fedora-Everything-netinst'
+assert_not_contains .github/workflows/build-iso.yml 'ostreecontainer --url'
+
+iso_blueprint=.github/iso/raptor-iso.toml
+test -s "$iso_blueprint"
+assert_contains "$iso_blueprint" '[customizations.installer.kickstart]'
+assert_contains "$iso_blueprint" 'org.fedoraproject.Anaconda.Modules.Storage'
+assert_contains "$iso_blueprint" 'restorecon -R "$path"'
+assert_contains "$iso_blueprint" '@IMAGE@'
+# Render the blueprint exactly as the workflow does and parse it, so a broken
+# template fails the gate instead of the manual ISO build.
+iso_blueprint_tmp="$(mktemp --suffix=.toml)"
+sed -e 's|@IMAGE@|raptor-os|g' -e 's|@VARIANT@|plasma|g' "$iso_blueprint" > "$iso_blueprint_tmp"
+python3 - "$iso_blueprint_tmp" <<'ISO_BLUEPRINT_PY'
+import sys
+import tomllib
+
+with open(sys.argv[1], "rb") as fh:
+    blueprint = tomllib.load(fh)
+kickstart = blueprint["customizations"]["installer"]["kickstart"]["contents"]
+assert "bootc switch --mutate-in-place --transport registry ghcr.io/cerberus9-dev/raptor-os:latest" in kickstart
+assert 'restorecon -R "$path"' in kickstart
+assert "clearpart" not in kickstart and "autopart" not in kickstart
+assert blueprint["customizations"]["installer"]["modules"]["enable"]
+ISO_BLUEPRINT_PY
+rm -f "$iso_blueprint_tmp"
 # The image build must restore the modes that upload-artifact drops.
 assert_contains .github/workflows/build-images.yml "chmod 0755 files/staging/raptor-music files/staging/raptor-shroudly"
 assert_contains README.md "raptor-os-xfce-edition.iso"
+assert_contains README.md "built by bootc-image-builder"
+assert_contains README.md "image embedded"
 assert_contains README.md "### Requirements by image"
 assert_contains README.md "| Component | Plasma | Xfce |"
 assert_contains README.md "**Minimum:**"

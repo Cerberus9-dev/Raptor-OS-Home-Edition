@@ -1,0 +1,55 @@
+# Raptor OS Home Edition (@VARIANT@) - interactive installation.
+# The image is embedded in this ISO. No partitioning directive is supplied,
+# so Anaconda asks for the target disk and partitioning; one disk is
+# supported by the bootc payload.
+[customizations.installer.kickstart]
+contents = """
+graphical
+lang en_US.UTF-8
+keyboard us
+rootpw --lock
+network --bootproto=dhcp --device=link --activate
+
+%post --interpreter=/bin/bash --log=/tmp/raptor-origin.log
+set -euo pipefail
+# The ISO installs the verified digest. Point the installed system at the
+# mutable tag so rpm-ostree and Raptor Update Manager follow the published
+# image instead of freezing on this build. Retry, but do not fail a complete
+# install when the network is unavailable: the verified digest still boots.
+for attempt in 1 2 3; do
+    if bootc switch --mutate-in-place --transport registry ghcr.io/cerberus9-dev/@IMAGE@:latest; then
+        exit 0
+    fi
+    sleep 10
+done
+echo "WARNING: could not point the installed system at :latest; it stays on the verified digest. Run 'bootc switch --mutate-in-place --transport registry ghcr.io/cerberus9-dev/@IMAGE@:latest' after first boot." >&2
+exit 0
+%end
+
+%post --interpreter=/bin/bash --erroronfail --log=/tmp/raptor-selinux.log
+set -euo pipefail
+# Bazzite's targeted relabel: a full /.autorelabel costs minutes on first
+# boot, while only these trees can carry unlabeled content.
+setenforce 0 || true
+for path in /etc/selinux /var/lib/flatpak; do
+    if [[ -d "$path" ]]; then
+        restorecon -R "$path"
+    fi
+done
+%end
+"""
+
+[customizations.installer.modules]
+enable = [
+  "org.fedoraproject.Anaconda.Modules.Storage",
+  "org.fedoraproject.Anaconda.Modules.Runtime",
+  "org.fedoraproject.Anaconda.Modules.Network",
+  "org.fedoraproject.Anaconda.Modules.Security",
+  "org.fedoraproject.Anaconda.Modules.Services",
+  "org.fedoraproject.Anaconda.Modules.Users",
+  "org.fedoraproject.Anaconda.Modules.Timezone",
+  "org.fedoraproject.Anaconda.Modules.Localization",
+]
+disable = [
+  "org.fedoraproject.Anaconda.Modules.Subscription",
+]
