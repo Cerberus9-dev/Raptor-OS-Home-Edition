@@ -604,48 +604,55 @@ assert_contains .github/workflows/build-iso.yml "cosign verify --key cosign.pub"
 assert_contains .github/workflows/build-iso.yml "iso: raptor-os-home-edition.iso"
 assert_contains .github/workflows/build-iso.yml "iso: raptor-os-xfce-edition.iso"
 assert_contains .github/workflows/build-iso.yml "image: raptor-os-xfce"
-# The ISO is a full installer: bootc-image-builder embeds the verified image,
-# the blueprint keeps the disk picker, and the installed system is switched to
-# the mutable :latest tag so updates keep working.
-assert_contains .github/workflows/build-iso.yml "quay.io/centos-bootc/bootc-image-builder:latest"
-assert_contains .github/workflows/build-iso.yml "--type anaconda-iso"
-assert_contains .github/workflows/build-iso.yml '.github/iso/raptor-iso.toml'
+# The ISO is a full installer built from Fedora's netinst with mkksiso. The
+# verified image is embedded as an OCI archive, so the install is offline.
+assert_contains .github/workflows/build-iso.yml "mkksiso --add"
+assert_contains .github/workflows/build-iso.yml "oci-archive:"
+assert_contains .github/workflows/build-iso.yml 'FEDORA_GPG_FINGERPRINT: "4F50A6114CD5C6976A7F1179655A4B02F577861E"'
+assert_contains .github/workflows/build-iso.yml "gpgv --keyring ./fedora.gpg --status-fd 1"
 assert_contains .github/workflows/build-iso.yml 'ghcr.io/cerberus9-dev/${IMAGE}@${IMAGE_DIGEST}'
 assert_contains .github/workflows/build-iso.yml "cosign verify --key cosign.pub --output json"
 assert_contains .github/workflows/build-iso.yml 'sha256sum "$BASE_NAME" > "$BASE_NAME.sha256"'
 assert_contains .github/workflows/build-iso.yml 'retention-days: 14'
-assert_not_contains .github/workflows/build-iso.yml 'mkksiso'
-assert_not_contains .github/workflows/build-iso.yml 'Fedora-Everything-netinst'
+assert_contains .github/workflows/build-iso.yml "boot-from-iso.sh"
+assert_not_contains .github/workflows/build-iso.yml "quay.io/centos-bootc/bootc-image-builder"
 assert_not_contains .github/workflows/build-iso.yml 'ostreecontainer --url'
 
-iso_blueprint=.github/iso/raptor-iso.toml
-test -s "$iso_blueprint"
-assert_contains "$iso_blueprint" '[customizations.installer.kickstart]'
-assert_contains "$iso_blueprint" 'org.fedoraproject.Anaconda.Modules.Storage'
-assert_contains "$iso_blueprint" 'restorecon -R "$path"'
-assert_contains "$iso_blueprint" '@IMAGE@'
-# Render the blueprint exactly as the workflow does and parse it, so a broken
-# template fails the gate instead of the manual ISO build.
-iso_blueprint_tmp="$(mktemp --suffix=.toml)"
-sed -e 's|@IMAGE@|raptor-os|g' -e 's|@VARIANT@|plasma|g' "$iso_blueprint" > "$iso_blueprint_tmp"
-python3 - "$iso_blueprint_tmp" <<'ISO_BLUEPRINT_PY'
-import sys
-import tomllib
+iso_kickstart=.github/iso/raptor-ks.cfg
+test -s "$iso_kickstart"
+assert_contains "$iso_kickstart" "bootc --source-imgref=oci-archive:/run/install/repo/@OCI_ARCHIVE@:raptor"
+assert_contains "$iso_kickstart" "--target-imgref=ghcr.io/cerberus9-dev/@IMAGE@:latest"
+assert_contains "$iso_kickstart" "%pre"
+assert_contains "$iso_kickstart" "mount -t tmpfs"
+assert_contains "$iso_kickstart" "umount -l /run/install/repo"
+assert_contains "$iso_kickstart" "losetup -d"
+assert_contains "$iso_kickstart" 'restorecon -R "$path"'
+assert_contains "$iso_kickstart" "@VARIANT@"
+assert_contains "$iso_kickstart" "@IMAGE@"
+assert_contains "$iso_kickstart" "@OCI_ARCHIVE@"
+# The USB path stays interactive: the helper adds the wipe directives for
+# the one-disk file-boot path.
+assert_not_contains "$iso_kickstart" "clearpart"
+assert_not_contains "$iso_kickstart" "autopart"
 
-with open(sys.argv[1], "rb") as fh:
-    blueprint = tomllib.load(fh)
-kickstart = blueprint["customizations"]["installer"]["kickstart"]["contents"]
-assert "bootc switch --mutate-in-place --transport registry ghcr.io/cerberus9-dev/raptor-os:latest" in kickstart
-assert 'restorecon -R "$path"' in kickstart
-assert "clearpart" not in kickstart and "autopart" not in kickstart
-assert blueprint["customizations"]["installer"]["modules"]["enable"]
-ISO_BLUEPRINT_PY
-rm -f "$iso_blueprint_tmp"
+iso_helper=.github/iso/boot-from-iso.sh
+test -s "$iso_helper"
+assert_contains "$iso_helper" "inst.stage2=hd:UUID="
+assert_contains "$iso_helper" "inst.repo=hd:UUID="
+assert_contains "$iso_helper" "inst.ks=hd:UUID="
+assert_contains "$iso_helper" "loopback loop"
+assert_contains "$iso_helper" "grub2-mkconfig"
+assert_contains "$iso_helper" "raptor-ks-@VARIANT@.cfg"
+assert_contains "$iso_helper" "clearpart --all --initlabel"
+assert_contains "$iso_helper" "autopart --type=btrfs --noswap"
+assert_not_contains "$iso_helper" "second disk"
 # The image build must restore the modes that upload-artifact drops.
 assert_contains .github/workflows/build-images.yml "chmod 0755 files/staging/raptor-music files/staging/raptor-shroudly"
 assert_contains README.md "raptor-os-xfce-edition.iso"
-assert_contains README.md "built by bootc-image-builder"
+assert_contains README.md "built from Fedora 45's netinst"
 assert_contains README.md "image embedded"
+assert_contains README.md "Install without a USB drive"
+assert_contains README.md "boot-from-iso.sh"
 assert_contains README.md "### Requirements by image"
 assert_contains README.md "| Component | Plasma | Xfce |"
 assert_contains README.md "**Minimum:**"
