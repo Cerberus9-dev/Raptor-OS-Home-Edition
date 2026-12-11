@@ -7,11 +7,15 @@ export struct TrackData {
     artist: string,
     album: string,
     duration: string,
+    // Source tag shown as a small chip: "YT", "SP", "LOCAL", "PODCAST", "VIDEO"
+    source: string,
     // `has-cover` is computed in Rust from the on-disk cache, so the UI never
     // guesses whether an empty image means "still loading" or "no artwork".
     has_cover: bool,
     initial: string,
     cover: image,
+    // Dominant color extracted from cover art, used for tinting row accents.
+    accent: color,
 }
 
 export struct PlaylistData {
@@ -21,6 +25,7 @@ export struct PlaylistData {
     has_cover: bool,
     initial: string,
     cover: image,
+    accent: color,
 }
 
 export struct ImportedProfileData {
@@ -133,10 +138,12 @@ component Cover inherits Rectangle {
     in property <string> placeholder: "♫";
     in property <length> size: 44px;
     in property <bool> round: false;
+    // Dominant color from cover art; used to tint the missing-artwork tile.
+    in property <color> accent: #2b3628;
     width: root.size;
     height: root.size;
     border-radius: root.round ? root.size / 2 : 7px;
-    background: root.has-cover ? #2b3628 : @linear-gradient(140deg, #3a4b31 0%, #20281c 100%);
+    background: root.has-cover ? #2b3628 : root.accent;
     clip: true;
     // A letter tile is a fallback, never a substitute for real artwork: it is
     // only shown when Rust says the image cache has nothing for this row.
@@ -144,8 +151,8 @@ component Cover inherits Rectangle {
         visible: !root.has-cover;
         text: root.fallback != "" ? root.fallback : root.placeholder;
         color: #d7e9b8;
-        font-size: root.size * 0.4;
-        font-weight: 700;
+        font-size: root.size * 0.45;
+        font-weight: 800;
         horizontal-alignment: center;
         vertical-alignment: center;
     }
@@ -169,31 +176,67 @@ component TrackRow inherits Rectangle {
     in property <bool> selected: false;
     in property <bool> playing: false;
     in property <bool> show-album: true;
+    // Source tag: "YT", "SP", "LOCAL", "PODCAST", "VIDEO" — shown as a small chip.
+    in property <string> source: "LOCAL";
+    // Dominant color extracted from cover art, used for subtle row tinting.
+    in property <color> accent: #2b3628;
     callback activated;
     callback menu;
     callback queue;
-    height: 56px;
-    border-radius: 8px;
-    background: root.selected ? #2b3a27 : transparent;
+    height: 70px;
+    border-radius: 10px;
+    background: root.selected ? root.accent : (root.playing ? #2b3a27 : transparent);
     TouchArea {
         mouse-cursor: pointer;
         clicked => { root.activated(); }
     }
     HorizontalLayout {
-        padding-left: 10px;
-        padding-right: 8px;
-        spacing: 12px;
-        Cover { size: 38px; source: root.cover; has-cover: root.has-cover; fallback: root.initial; }
+        padding-left: 14px;
+        padding-right: 12px;
+        spacing: 16px;
+        Cover {
+            size: 48px;
+            source: root.cover;
+            has-cover: root.has-cover;
+            fallback: root.initial;
+            accent: root.accent;
+        }
         VerticalLayout {
             horizontal-stretch: 1;
-            spacing: 2px;
+            spacing: 4px;
             alignment: center;
-            Text {
-                text: root.title;
-                color: root.selected ? #d9f0b6 : #eef4ea;
-                font-size: 13px;
-                font-weight: 600;
-                overflow: elide;
+            HorizontalLayout {
+                alignment: center;
+                spacing: 8px;
+                Text {
+                    text: root.title;
+                    color: root.selected ? #d9f0b6 : #eef4ea;
+                    font-size: 13px;
+                    font-weight: 600;
+                    overflow: elide;
+                }
+                // Source chip: YT / SP / LOCAL / PODCAST / VIDEO
+                Rectangle {
+                    height: 18px;
+                    border-radius: 9px;
+                    background: root.source == "YT" ? #ff0000 :
+                                root.source == "SP" ? #1db954 :
+                                root.source == "LOCAL" ? #4a5568 :
+                                root.source == "PODCAST" ? #512da8 :
+                                root.source == "VIDEO" ? #ff6f00 :
+                                #666666;
+                    Text {
+                        text: root.source;
+                        color: #ffffff;
+                        font-size: 9px;
+                        font-weight: 700;
+                        horizontal-alignment: center;
+                        vertical-alignment: center;
+                        width: parent.width;
+                        height: parent.height;
+                    }
+                }
+                Rectangle { horizontal-stretch: 1; }
             }
             Text {
                 text: root.artist;
@@ -207,7 +250,7 @@ component TrackRow inherits Rectangle {
             text: root.album;
             color: #8e9b8d;
             font-size: 11px;
-            width: 150px;
+            width: 170px;
             vertical-alignment: center;
             overflow: elide;
         }
@@ -215,8 +258,8 @@ component TrackRow inherits Rectangle {
             visible: root.playing;
             text: "▶";
             color: #b4d66d;
-            font-size: 12px;
-            width: 14px;
+            font-size: 13px;
+            width: 18px;
             horizontal-alignment: center;
             vertical-alignment: center;
         }
@@ -239,34 +282,37 @@ component PlaylistCard inherits Rectangle {
     in property <image> cover;
     in property <bool> has-cover: false;
     in property <string> initial: "♫";
+    // Dominant color extracted from cover art, used for subtle card tinting.
+    in property <color> accent: #2b3628;
     callback clicked;
-    height: 168px;
-    border-radius: 11px;
-    background: #171d17;
+    height: 180px;
+    border-radius: 12px;
+    background: root.accent;
     border-width: 1px;
-    border-color: #283228;
+    border-color: root.accent;
     VerticalLayout {
-        padding: 12px;
-        spacing: 8px;
+        padding: 14px;
+        spacing: 10px;
         HorizontalLayout {
             alignment: center;
             Cover {
                 source: root.cover;
                 has-cover: root.has-cover;
                 fallback: root.initial;
-                size: 92px;
+                size: 100px;
+                accent: root.accent;
             }
         }
         Text {
             text: root.name;
-            color: #eef4ea;
-            font-size: 13px;
+            color: #f4f8ef;
+            font-size: 14px;
             font-weight: 700;
             overflow: elide;
         }
         Text {
             text: root.count == 1 ? "1 track" : "\{root.count} tracks";
-            color: #8e9b8d;
+            color: #c8d6c8;
             font-size: 11px;
         }
     }
