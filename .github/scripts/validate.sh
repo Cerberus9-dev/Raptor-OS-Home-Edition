@@ -174,6 +174,34 @@ assert_contains files/scripts/raptor-wine/install.sh "wine --version"
 assert_contains files/scripts/raptor-wine/install.sh "umu-run --version"
 assert_contains files/scripts/raptor-wine/install.sh "stat -Lc 'Permissions: %A (%a)  Size: %s bytes'"
 
+echo "=== Checking Plasma/Xfce Raptor app parity ==="
+# Every shared Raptor app must be installed by both recipes. Desktop-only
+# scripts (Raptor HUD, Dolphin stability, Xfce setup/theme/Thunar) stay in
+# their own recipe; the apps themselves are shared.
+for app in \
+    raptor-cortex \
+    raptor-gpu-profile \
+    raptor-gaming \
+    raptor-update \
+    raptor-wallpaper-manager \
+    raptor-wine \
+    raptor-cheatsheet \
+    raptor-tasks \
+    raptor-gaming-devices \
+    raptor-hardware-fixes \
+    raptor-music \
+    shroudly-raptor; do
+    assert_contains recipes/recipe.yml "- $app/install.sh"
+    assert_contains recipes/recipe-xfce.yml "- $app/install.sh"
+done
+# Raptor Wine and Raptor Proton are Raptor OS menu entries on both desktops.
+assert_contains files/scripts/raptor-wine/install.sh 'Categories=X-RaptorOS;System;Utility;'
+assert_contains files/scripts/raptor-wine/install.sh 'Categories=X-RaptorOS;Game;'
+assert_contains files/scripts/raptor-wine/install.sh '"Categories=X-RaptorOS;" + category'
+# The Thunar port launches the same wrappers as Dolphin's servicemenu.
+assert_contains files/scripts/raptor-xfce-thunar-actions/install.sh 'raptor-wine-open %F'
+assert_contains files/scripts/raptor-xfce-thunar-actions/install.sh 'raptor-proton-open %F'
+
 echo "=== Checking Raptor Music wrapper adapters and Rodio backend ==="
 assert_contains files/scripts/raptor-music/crates/raptor-audio/src/adapters/spotify.rs 'https://api-partner.spotify.com/pathfinder/v1/query'
 assert_contains files/scripts/raptor-music/crates/raptor-audio/src/adapters/spotify.rs 'PlaybackAccess::ExternalHandoff'
@@ -536,6 +564,25 @@ assert_contains .github/workflows/build-images.yml 'test -x files/staging/raptor
 assert_contains .github/workflows/build-images.yml 'test -x files/staging/raptor-shroudly'
 assert_contains .github/workflows/build-images.yml 'Verify both apps inside the published image'
 assert_not_contains .github/workflows/build-images.yml 'validation only: built Raptor Music without staging it into the image.'
+# A cached app is not proof that the current source was built. The build and
+# the tests must run on every image build; only compile and download caches
+# stay, so a source-only change can never ship a stale binary.
+assert_not_contains .github/workflows/build-images.yml 'cache-hit'
+assert_not_contains .github/workflows/build-images.yml 'actions/cache/restore@v4'
+assert_not_contains .github/workflows/build-images.yml 'actions/cache/save@v4'
+assert_contains .github/workflows/build-images.yml 'npm run check:translations'
+assert_contains .github/workflows/build-images.yml 'npm run test:net'
+assert_contains .github/workflows/build-images.yml 'npm run build:core:advanced'
+# The published image check covers every shared Raptor app, not only the two
+# compiled payloads, plus the Raptor OS category and the desktop-specific port.
+for app in raptor-cortex raptor-update raptor-tasks raptor-wallpaper raptor-cheatsheet raptor-wine raptor-wine-proton raptor-proton-open raptor-music raptor-shroudly; do
+    assert_contains .github/workflows/build-images.yml "/usr/bin/$app"
+done
+assert_contains .github/workflows/build-images.yml 'MISSING_RAPTOR_CATEGORY'
+assert_contains .github/workflows/build-images.yml '/usr/share/applications/raptor-wine-manager.desktop'
+assert_contains .github/workflows/build-images.yml 'raptor-os-xfce'
+assert_contains .github/workflows/build-images.yml '/etc/xdg/Thunar/uca.xml'
+assert_contains .github/workflows/build-images.yml '/usr/share/color-schemes/RaptorOS.colors'
 assert_not_contains files/scripts/raptor-update/install.sh "for line in user_proc.stdout"
 assert_not_contains files/scripts/raptor-update/install.sh "for line in fp_proc.stdout"
 
@@ -1363,7 +1410,8 @@ assert_contains files/scripts/raptor-wine/install.sh 'Name=Raptor Proton'
 assert_contains files/scripts/raptor-wine/install.sh 'Name=Raptor Wine'
 assert_contains files/scripts/raptor-wine/install.sh 'MimeType=application/x-ms-dos-executable;application/vnd.microsoft.portable-executable;application/x-msdownload;application/x-msi;'
 assert_contains files/scripts/raptor-wine/install.sh 'UMU_RUNTIME_UPDATE=0'
-assert_contains files/scripts/raptor-wine/install.sh 'Categories=Game;'
+assert_contains files/scripts/raptor-wine/install.sh 'Categories=X-RaptorOS;Game;'
+assert_contains files/scripts/raptor-wine/install.sh 'Categories=X-RaptorOS;System;Utility;'
 assert_not_contains files/scripts/raptor-wine/install.sh 'Name=Run with Raptor Proton'
 assert_contains files/system_files/zram-generator.conf 'compression-algorithm = lz4'
 
