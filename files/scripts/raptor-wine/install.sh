@@ -509,7 +509,7 @@ body = "\n".join([
     "Icon=" + icon,
     "Terminal=false",
     "StartupNotify=false",
-    "Categories=" + category + ";",
+    "Categories=X-RaptorOS;" + category + ";",
     "",
 ])
 with open(path, "w", encoding="utf-8") as stream:
@@ -1056,7 +1056,7 @@ desktop_exec_quote() {
   printf 'Exec=/usr/bin/raptor-proton-prefix-open %s %s\n' \
     "$choice" "$(desktop_exec_quote "$exe")"
   printf '%s\n' 'TryExec=/usr/bin/raptor-proton-prefix-open' \
-    'Icon=applications-games' 'Terminal=false' 'StartupNotify=false' 'Categories=Game;Utility;'
+    'Icon=applications-games' 'Terminal=false' 'StartupNotify=false' 'Categories=X-RaptorOS;Game;Utility;'
 } > "$desktop"
 chmod 0644 "$desktop"
 command -v update-desktop-database >/dev/null 2>&1 && update-desktop-database "$dir" >/dev/null 2>&1 || true
@@ -1083,7 +1083,7 @@ Comment=Choose and run a Windows application with Wine
 Exec=raptor-wine-manager
 Icon=application-x-ms-dos-executable
 Terminal=false
-Categories=System;Utility;
+Categories=X-RaptorOS;System;Utility;
 DESKTOP
 cat <<'PROTONDESKTOP' > /usr/share/applications/raptor-proton-manager.desktop
 [Desktop Entry]
@@ -1095,7 +1095,7 @@ Comment=Choose and run a Windows game with Proton
 Exec=raptor-proton-manager
 Icon=applications-games
 Terminal=false
-Categories=Game;
+Categories=X-RaptorOS;Game;
 PROTONDESKTOP
 cat <<'PREFIXDESKTOP' > /usr/share/applications/raptor-proton-prefix-manager.desktop
 [Desktop Entry]
@@ -1107,7 +1107,7 @@ Comment=Add a program installed in a Steam/Proton prefix to application search
 Exec=raptor-proton-prefix-manager
 Icon=applications-games
 Terminal=false
-Categories=Game;
+Categories=X-RaptorOS;Game;
 PREFIXDESKTOP
 cat <<'OPENHANDLER' > /usr/share/applications/raptor-wine-open.desktop
 [Desktop Entry]
