@@ -4231,6 +4231,14 @@ index 44c71a59..8ce8fabd 100644
 +    appUdp = await AdvancedMode.handoffFromAppUdp(advanced, store.get('appMode') === true);
      const r = await advanced.start(ttl, opts);
      addLog('success', 'Advanced mode enabled');
++    // Raptor: Games and apps mode's UDP engine is what carries Roblox game
++    // UDP through the proxy. Advanced mode's full engine cannot do that
++    // unless the proxy accepts SOCKS5 UDP. When both modes are on, UDP-only
++    // wins for game traffic: stop Advanced and put UDP-only back.
++    if (store.get('appMode') === true) {
++      try { await advanced.stop(); advancedState(false); } catch {}
++      await startAppUdpEngine();
++    }
 +    if (priorProxy) addLog('info', `Advanced mode: this network already had a proxy set, so system DNS is left alone${quicChoice === true ? '; browser QUIC stays on because you chose it' : ' and browser QUIC is left alone'}. Game UDP goes through that proxy when it accepts SOCKS5 UDP. Roblox needs Games and apps mode on a network like this: that mode carries its HTTPS through the proxy and, when the proxy accepts SOCKS5 UDP, its game UDP too; Advanced mode on its own still sends HTTPS straight out.`);
 +    // The relay's own verdict is logged by advanced-mode.js from the engine's
 +    // ready line; here only the case it never got one.
