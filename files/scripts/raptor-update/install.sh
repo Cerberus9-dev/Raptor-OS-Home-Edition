@@ -2834,14 +2834,13 @@ class RaptorUpdateWindow(Adw.ApplicationWindow):
             heading = "Install Update and Reboot?"
             body = (
                 "Save your work — this will reboot when the update stages. "
-                "Flatpak apps update without a reboot; a system update needs "
-                "one to take effect. Continue?"
+                "A system update needs one to take effect. Continue?"
             )
             go_label = "Update & Reboot"
         else:
-            heading = "Update System and Apps?"
+            heading = "Update System and Reboot?"
             body = (
-                "This runs rpm-ostree update and updates any Flatpak apps. "
+                "This runs rpm-ostree update. "
                 "The computer restarts only if a system update is staged. Continue?"
             )
             go_label = "Update"
@@ -2914,75 +2913,11 @@ class RaptorUpdateWindow(Adw.ApplicationWindow):
         GLib.idle_add(_scroll)
 
     def _run_update(self):
-        # ── Step 1: Flatpak (no reboot, run first) ────────────────────────────
-        fp_rc = 0
-        sys_rc = 0
-        user_rc = 0
-        user_skipped = False
-        if self._flatpak_has_update:
-            GLib.idle_add(self._append_log, "── Updating Flatpak apps ──\n")
-            GLib.idle_add(self._set_row_status,
-                          self.flatpak_row, self.flatpak_icon,
-                          "Updating…", "emblem-synchronizing-symbolic", "accent")
-            try:
-                # System-scoped refs require elevation.
-                fp_proc = run_privileged(FLATPAK_UPDATE_HELPER, action_id=FLATPAK_ACTION)
-                sys_rc = stream_process(
-                    fp_proc,
-                    lambda line: GLib.idle_add(self._append_log, ANSI_ESCAPE.sub("", line)),
-                    timeout=900,
-                )
-                fp_rc = sys_rc
-            except Exception as e:
-                sys_rc = -1
-                fp_rc = -1
-                GLib.idle_add(self._append_log, f"\nSystem Flatpak update error: {e}\n")
-            if sys_rc != 0:
-                # A failed system pass means the install is already in a bad
-                # state; skip the user pass and say so instead of letting a
-                # later success overwrite the failure.
-                user_skipped = True
-                GLib.idle_add(self._append_log,
-                              f"\nSystem Flatpak update failed (exit {sys_rc}); skipping user Flatpaks.\n")
-            else:
-                try:
-                    # User-scoped refs belong to the logged-in account. Running
-                    # flatpak update as root cannot update them, so do this second
-                    # pass without elevation in the desktop session.
-                    GLib.idle_add(self._append_log, "\n── Updating user Flatpaks ──\n")
-                    user_proc = subprocess.Popen(
-                        ["flatpak", "update", "--user", "--noninteractive", "--assumeyes"],
-                        stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                        text=True, bufsize=1, start_new_session=True,
-                    )
-                    user_rc = stream_process(
-                        user_proc,
-                        lambda line: GLib.idle_add(self._append_log, ANSI_ESCAPE.sub("", line)),
-                        timeout=900,
-                    )
-                    if user_rc != 0:
-                        fp_rc = user_rc
-                except Exception as e:
-                    user_rc = -1
-                    fp_rc = -1
-                    GLib.idle_add(self._append_log, f"\nUser Flatpak update error: {e}\n")
-            if fp_rc == 0:
-                GLib.idle_add(self._set_row_status,
-                              self.flatpak_row, self.flatpak_icon,
-                              "Flatpak apps updated.", "emblem-ok-symbolic", "success")
-                GLib.idle_add(self._append_log, "✓ Flatpak update complete.\n\n")
-            else:
-                detail = f"system exit {sys_rc}, user exit {'skipped' if user_skipped else user_rc}"
-                GLib.idle_add(self._set_row_status,
-                              self.flatpak_row, self.flatpak_icon,
-                              f"Flatpak update failed ({detail}).",
-                              "dialog-warning-symbolic", "warning")
-
-        # ── Step 2: rpm-ostree (reboot needed) ───────────────────────────────
-        # Always run the real command. The check is a convenience, not a gate:
-        # on container images the check-only path can miss a newer published
-        # image, and Update must do the same thing the terminal does.
-        flatpaks_updated = self._flatpak_has_update
+        # Run rpm-ostree update only. Flatpak apps are not touched by this
+        # button; they update independently via Flatpak's own daemon.
+        # A successful update stages a deployment, then the system reboots
+        # automatically to apply it.
+        self.update_spinner.start()
         GLib.idle_add(self._append_log, "── Applying system update ──\n")
         try:
             proc = run_privileged(UPDATE_HELPER, action_id=UPDATE_ACTION)
@@ -2991,8 +2926,6 @@ class RaptorUpdateWindow(Adw.ApplicationWindow):
             GLib.idle_add(self._on_update_error, -1, str(e))
             return
         try:
-            # A wedged helper can no longer hang the GUI; the output is
-            # streamed while the update runs.
             rc = stream_process(
                 proc,
                 lambda line: GLib.idle_add(self._append_log, ANSI_ESCAPE.sub("", line)),
@@ -3006,12 +2939,7 @@ class RaptorUpdateWindow(Adw.ApplicationWindow):
             GLib.idle_add(self._on_update_success)
         elif rc == 77:
             # rpm-ostree had nothing to stage, so there is no reboot to offer.
-            if fp_rc != 0:
-                GLib.idle_add(self._on_flatpak_only_error, fp_rc)
-            elif flatpaks_updated:
-                GLib.idle_add(self._on_flatpak_only_success)
-            else:
-                GLib.idle_add(self._on_nothing_to_update)
+            GLib.idle_add(self._on_nothing_to_update)
         else:
             GLib.idle_add(self._on_update_error, rc)
 
