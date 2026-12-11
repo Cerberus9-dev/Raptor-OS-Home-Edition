@@ -139,7 +139,8 @@ have no spare USB stick.
 
 1. Download the ISO and the matching `raptor-os-<variant>-boot-from-iso.sh`
    helper from the same workflow artifact.
-2. Put the ISO on an unencrypted ext2/3/4, XFS or Btrfs partition.
+2. Put the ISO on a plain, unencrypted ext2/3/4, XFS or Btrfs partition.
+   Do not use LVM, RAID, a mapped device or a loop device.
 3. Run the helper as root:
    `sudo ./raptor-os-plasma-boot-from-iso.sh /path/to/raptor-os-home-edition.iso`
 4. Reboot and choose **Raptor OS Installer (boot from ISO file)** in the GRUB
