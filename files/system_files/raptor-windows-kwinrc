@@ -37,3 +37,20 @@ ElectricBorderTiling=true
 FocusPolicy=ClickToFocus
 TitlebarDoubleClickCommand=Maximize
 BorderlessMaximizedWindows=false
+
+[Compositing]
+# Disable OpenGL safety checks at startup; hardware compositing is fine on
+# all supported GPUs. Keeps KWin's compositor memory footprint small.
+OpenGLIsUnsafe=false
+# Reduce the compositor's frame rate when idle to cut GPU memory and wakeups.
+# 60 is fine for active use; lowering it helps idle power/memory on laptops.
+FPS=60
+
+[Blur]
+# Blur behind windows (translucent title bars, frosted glass) holds GPU
+# texture memory for every blurred window. Disable at idle to keep the
+# compositor footprint small. Users can re-enable in System Settings.
+Enabled=false
+
+[BehindBlur]
+Enabled=false

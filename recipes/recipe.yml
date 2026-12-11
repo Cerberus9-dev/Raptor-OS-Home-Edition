@@ -276,6 +276,16 @@ modules:
         # things that do not exist on Plasma 6 and never worked. Cores are
         # still collected; only the popup path is stopped.
         - drkonqi-coredump-processor@.service
+        # Baloo file indexer: content indexing is already disabled via
+        # baloofilerc (staged by recipe.yml files module), but the service
+        # unit can still spawn and hold RAM at idle. Mask it so nothing
+        # restarts it. Users who want file search can unmask it manually.
+        - baloo_file.service
+        - baloo_file_extractor.service
+        # KDE Connect: only needed if the user pairs an Android phone. Mask
+        # at build so it does not hold a D-Bus name and resident memory at
+        # idle on machines that never use it.
+        - kdeconnectd.service
     user:
       enabled:
         - raptor-firstboot.service
