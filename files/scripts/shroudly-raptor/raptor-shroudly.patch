@@ -4210,7 +4210,7 @@ index 44c71a59..8ce8fabd 100644
        // Split the ClientHello's TLS record for networks that reassemble the TCP
        // stream before they inspect (Türkiye's Superonline, #48). OPT-IN, not a
        // default: Advanced mode's broadened capture would otherwise also catch
-@@ -3356,14 +3613,27 @@ async function startAdvanced() {
+@@ -3356,14 +3613,39 @@ async function startAdvanced() {
        // Decoys carry the names of large sites in the user's country (a network
        // that lets only allowed sites through keeps those open).
        decoyNames: engine ? engine.decoyNames() : [],
@@ -4241,8 +4241,8 @@ index 44c71a59..8ce8fabd 100644
 +    // prompt, may own the queue. Wait for that answer, then stop the UDP-only
 +    // engine so the full one can take over.
 +    appUdp = await AdvancedMode.handoffFromAppUdp(advanced, false);
-+    const r = await advanced.start(ttl, opts);
-+    addLog('success', 'Advanced mode enabled');
+     const r = await advanced.start(ttl, opts);
+     addLog('success', 'Advanced mode enabled');
 +    if (priorProxy) addLog('info', `Advanced mode: this network already had a proxy set, so system DNS is left alone${quicChoice === true ? '; browser QUIC stays on because you chose it' : ' and browser QUIC is left alone'}. Game UDP goes through that proxy when it accepts SOCKS5 UDP. Roblox needs Games and apps mode on a network like this: that mode carries its HTTPS through the proxy and, when the proxy accepts SOCKS5 UDP, its game UDP too; Advanced mode on its own still sends HTTPS straight out.`);
 +    // The relay's own verdict is logged by advanced-mode.js from the engine's
 +    // ready line; here only the case it never got one.
