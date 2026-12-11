@@ -435,7 +435,7 @@ jobs:
       - check-latest-push
       - prepare-apps
     if: ${{ needs.check-latest-push.outputs.should_build == 'true' }}
-    name: Build & Push ${{ matrix.label }} Image
+    name: Build and push Raptor OS image
     runs-on: ubuntu-latest
     timeout-minutes: 75
     permissions:
