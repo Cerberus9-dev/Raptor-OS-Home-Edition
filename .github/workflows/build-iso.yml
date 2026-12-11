@@ -61,7 +61,9 @@ jobs:
       - name: Maximize build space
         uses: ublue-os/remove-unwanted-software@695eb75bc387dbcd9685a8e72d23439d8686cba6
         with:
-          remove-codeql: true
+          # Use the action's documented input. An unknown key only produces a
+          # warning and is ignored, so keep this name exact.
+          extra-squeeze: true
 
       # GitHub-hosted runners ship with Podman storage that the image pull
       # cannot use (overlay-on-overlay). Start from a known overlay store.
