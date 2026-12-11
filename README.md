@@ -150,6 +150,11 @@ next to the ISO. That copy tells Anaconda to ignore the ISO's disk, so the
 installer never erases the disk it is booting from. Use a second disk for the
 install target; every other disk is erased.
 
+On a machine with only one disk, the helper stops with an error. The installer
+reads its packages from the ISO file, so erasing that disk would erase the
+install source. Use a USB stick on a one-disk machine: the USB is the source
+and the internal disk is the target.
+
 ### Rebase from Bazzite (no reinstall)
 
 ```bash
