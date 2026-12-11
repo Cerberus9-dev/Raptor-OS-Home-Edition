@@ -617,11 +617,13 @@ assert_contains .github/workflows/build-iso.yml 'retention-days: 14'
 assert_contains .github/workflows/build-iso.yml 'extra-squeeze: true'
 assert_not_contains .github/workflows/build-iso.yml 'remove-codeql'
 assert_contains .github/workflows/build-iso.yml 'genisoimage'
+assert_contains .github/workflows/build-iso.yml 'ksvalidator -v F44'
 assert_contains .github/workflows/build-iso.yml 'El Torito'
 assert_contains .github/workflows/build-iso.yml 'images/pxeboot/vmlinuz'
 assert_contains .github/workflows/build-iso.yml 'boot-from-iso.sh'
 assert_contains .github/iso/boot-from-iso.sh 'iso-scan/filename'
-assert_contains .github/iso/boot-from-iso.sh 'inst.stage2=hd:LABEL=${cd_label}'
+assert_contains .github/iso/boot-from-iso.sh "CDLABEL_REF='\${cd_label}'"
+assert_contains .github/iso/boot-from-iso.sh 'inst.stage2=hd:LABEL=${CDLABEL_REF}'
 assert_contains .github/iso/boot-from-iso.sh 'loopback loop'
 assert_contains .github/iso/boot-from-iso.sh 'grub2-mkconfig'
 test -x .github/iso/boot-from-iso.sh
@@ -632,6 +634,7 @@ assert_not_contains .github/workflows/build-iso.yml 'ostreecontainer --url'
 iso_blueprint=.github/iso/raptor-iso.toml
 test -s "$iso_blueprint"
 assert_contains "$iso_blueprint" '[customizations.installer.kickstart]'
+assert_contains "$iso_blueprint" 'zerombr'
 assert_contains "$iso_blueprint" 'clearpart --all --initlabel'
 assert_contains "$iso_blueprint" 'autopart --type=btrfs'
 assert_contains "$iso_blueprint" 'org.fedoraproject.Anaconda.Modules.Storage'
@@ -650,6 +653,7 @@ with open(sys.argv[1], "rb") as fh:
 kickstart = blueprint["customizations"]["installer"]["kickstart"]["contents"]
 assert "bootc switch --mutate-in-place --transport registry ghcr.io/cerberus9-dev/raptor-os:latest" in kickstart
 assert 'restorecon -R "$path"' in kickstart
+assert "zerombr" in kickstart
 assert "clearpart --all --initlabel" in kickstart
 assert "autopart --type=btrfs" in kickstart
 assert blueprint["customizations"]["installer"]["modules"]["enable"]
