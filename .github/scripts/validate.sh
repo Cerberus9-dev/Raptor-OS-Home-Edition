@@ -264,6 +264,11 @@ assert_contains files/system_files/raptor-app-choice.sh 'if [[ -f "${STAMP_FILE}
 assert_contains files/system_files/raptor-app-choice.sh 'if [[ "${REOPEN}" -ne 1 ]]; then touch "${STAMP_FILE}"; fi'
 assert_contains files/system_files/raptor-app-choice.sh '--search-column=3'
 assert_contains files/system_files/raptor-app-choice.sh 'org.kde.kdeconnect'
+# The picker's own launcher belongs in the Raptor OS menu on both desktops.
+assert_contains files/system_files/raptor-app-choice.sh 'Categories=X-RaptorOS;System;Settings;'
+# The first-boot service has no tty; sudo must use the zenity askpass.
+assert_contains files/system_files/raptor-app-choice.sh 'SUDO_ASKPASS'
+assert_contains files/system_files/raptor-app-choice.sh 'sudo_run()'
 assert_not_contains files/system_files/raptor-browser-choice.sh "Writing stamp to avoid loop"
 assert_not_contains files/system_files/raptor-chat-choice.sh "Writing stamp to avoid loop"
 assert_not_contains files/system_files/raptor-app-choice.sh "Writing stamp to avoid loop"
@@ -2550,6 +2555,13 @@ assert_contains recipes/recipe-xfce.yml "- xfconf"
 assert_contains recipes/recipe-xfce.yml "- raptor-xfce-theme/install.sh"
 test -f files/system_files/raptor-firstboot-autostart.desktop
 test -f files/scripts/raptor-xfce-theme/install.sh
+# The RaptorOS-GTK theme is applied on first login, not just installed.
+assert_contains recipes/recipe-xfce.yml "raptor-xfce-theme-apply.desktop"
+test -f files/system_files/raptor-xfce-theme-apply.desktop
+assert_contains files/system_files/raptor-xfce-theme-apply.desktop "OnlyShowIn=XFCE;"
+assert_contains files/scripts/raptor-xfce-theme/install.sh "raptor-xfce-theme-apply.sh"
+# GNOME Disks is the Xfce port of the Plasma image's kde-partitionmanager.
+assert_contains recipes/recipe-xfce.yml "- gnome-disk-utility"
 assert_contains files/system_files/raptor-firstboot-autostart.desktop "OnlyShowIn=XFCE;"
 assert_contains files/system_files/raptor-firstboot-autostart.desktop "systemctl --user start raptor-firstboot.service"
 assert_not_contains files/system_files/raptor-firstboot.service "plasma-plasmashell"
