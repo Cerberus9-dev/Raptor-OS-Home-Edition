@@ -235,7 +235,9 @@ jobs:
             quay.io/fedora/fedora:45 \
             bash -lc '
               set -euo pipefail
-              dnf install -y lorax xorriso isomd5sum pykickstart skopeo
+              # syslinux supplies /usr/share/syslinux/isohdpfx.bin, which
+              # the mkksiso x86_64 hybrid-ISO path requires.
+              dnf install -y lorax xorriso isomd5sum pykickstart skopeo syslinux
               if ! command -v mkksiso >/dev/null 2>&1; then
                 dnf install -y lorax-mkksiso
               fi
