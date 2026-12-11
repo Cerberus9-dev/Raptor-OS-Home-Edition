@@ -1934,6 +1934,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                     has_cover: artwork_url_has_cover(album.artwork_url.as_deref()),
                     initial: track_initial(&album.title).into(),
                     cover: load_track_artwork(album.artwork_url.as_deref()),
+                    source: "OTHER".into(),
+                    accent: source_accent(raptor_core::models::AudioSourceKind::Other),
                 }).collect::<Vec<_>>();
                 ui.set_artist_profile_bio("Tracks by this artist from the current search results, across every provider.".into());
                 ui.set_artist_profile_stats(format!("{} tracks · {} albums", rows.len(), albums.len()).into());
@@ -1993,6 +1995,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                                     has_cover: artwork_url_has_cover(album.artwork_url.as_deref()),
                                     initial: track_initial(&album.title).into(),
                                     cover: load_track_artwork(album.artwork_url.as_deref()),
+                                    source: "OTHER".into(),
+                                    accent: source_accent(raptor_core::models::AudioSourceKind::Other),
                                 }).collect::<Vec<_>>();
                                 let rows = tracks_to_slint(&tracks_for_ui);
                                 ui.set_online_collection_list(slint::ModelRc::new(slint::VecModel::from(album_rows)));
@@ -6119,6 +6123,8 @@ fn recent_album_rows(albums: &[HomeAlbum]) -> Vec<TrackData> {
         has_cover: artwork_url_has_cover(album.artwork_url.as_deref()),
         initial: track_initial(&album.title).into(),
         cover: load_track_artwork(album.artwork_url.as_deref()),
+        source: "LOCAL".into(),
+        accent: source_accent(raptor_core::models::AudioSourceKind::Local),
     }).collect()
 }
 
@@ -6251,6 +6257,8 @@ fn unified_tracks_to_slint(tracks: &[UnifiedTrack]) -> Vec<TrackData> {
             has_cover: unified_track_has_cover(track),
             initial: track_initial(&track.title).into(),
             cover: unified_track_cover(track),
+            source: source_tag(track.source).into(),
+            accent: source_accent(track.source),
         }
     }).collect()
 }
@@ -6264,6 +6272,19 @@ fn tracks_to_slint(tracks: &[Track]) -> Vec<TrackData> {
         };
         let has_cover = matches!(&track.source, PlaybackSource::LocalFile { path }
             if local_artwork::cover_path_for_audio_file(path).is_some());
+        let kind = match &track.source {
+            PlaybackSource::LocalFile { .. } => raptor_core::models::AudioSourceKind::Local,
+            PlaybackSource::RemoteStream { provider_id, .. } => {
+                if provider_id == "youtube" || provider_id == "ytmusic" {
+                    raptor_core::models::AudioSourceKind::YouTube
+                } else if provider_id == "spotify" {
+                    raptor_core::models::AudioSourceKind::Spotify
+                } else {
+                    raptor_core::models::AudioSourceKind::Other
+                }
+            }
+            PlaybackSource::Unknown { .. } => raptor_core::models::AudioSourceKind::Other,
+        };
         TrackData {
             id: track.id.to_string().into(),
             title: track.title.clone().into(),
@@ -6273,6 +6294,8 @@ fn tracks_to_slint(tracks: &[Track]) -> Vec<TrackData> {
             has_cover,
             initial: track_initial(&track.title).into(),
             cover,
+            source: source_tag(kind).into(),
+            accent: source_accent(kind),
         }
     }).collect()
 }
@@ -6285,6 +6308,42 @@ fn track_initial(name: &str) -> String {
         .find(|value| value.is_alphanumeric())
         .map(|value| value.to_uppercase().collect::<String>())
         .unwrap_or_else(|| "♫".to_string())
+}
+
+/// Human-readable source tag for a row: "YT", "SP", "LOCAL", "PODCAST",
+/// "VIDEO" or "OTHER". Shown as a small chip next to the track title.
+fn source_tag(kind: raptor_core::models::AudioSourceKind) -> &'static str {
+    match kind {
+        raptor_core::models::AudioSourceKind::YouTube => "YT",
+        raptor_core::models::AudioSourceKind::Spotify => "SP",
+        raptor_core::models::AudioSourceKind::Local => "LOCAL",
+        raptor_core::models::AudioSourceKind::Bandcamp => "BC",
+        raptor_core::models::AudioSourceKind::SoundCloud => "SC",
+        raptor_core::models::AudioSourceKind::AppleMusic => "AM",
+        raptor_core::models::AudioSourceKind::Tidal => "TI",
+        raptor_core::models::AudioSourceKind::Audius => "AD",
+        raptor_core::models::AudioSourceKind::Jamendo => "JM",
+        raptor_core::models::AudioSourceKind::MusicBrainz => "MB",
+        raptor_core::models::AudioSourceKind::Other => "OTHER",
+    }
+}
+
+/// Accent color for a source chip, used to tint TrackRow backgrounds and
+/// missing-cover tiles. Kept desaturated so rows stay readable at a glance.
+fn source_accent(kind: raptor_core::models::AudioSourceKind) -> slint::Color {
+    match kind {
+        raptor_core::models::AudioSourceKind::YouTube => slint::Color::from_rgb(0xff, 0x00, 0x00),
+        raptor_core::models::AudioSourceKind::Spotify => slint::Color::from_rgb(0x1d, 0xb9, 0x54),
+        raptor_core::models::AudioSourceKind::Local => slint::Color::from_rgb(0x74, 0x85, 0xa4),
+        raptor_core::models::AudioSourceKind::Bandcamp => slint::Color::from_rgb(0x28, 0x28, 0x28),
+        raptor_core::models::AudioSourceKind::SoundCloud => slint::Color::from_rgb(0xff, 0x77, 0x00),
+        raptor_core::models::AudioSourceKind::AppleMusic => slint::Color::from_rgb(0xfa, 0x2c, 0x55),
+        raptor_core::models::AudioSourceKind::Tidal => slint::Color::from_rgb(0x00, 0xaf, 0x99),
+        raptor_core::models::AudioSourceKind::Audius => slint::Color::from_rgb(0x8b, 0x5c, 0xf6),
+        raptor_core::models::AudioSourceKind::Jamendo => slint::Color::from_rgb(0x1a, 0x7a, 0x8c),
+        raptor_core::models::AudioSourceKind::MusicBrainz => slint::Color::from_rgb(0x23, 0x4e, 0x7d),
+        raptor_core::models::AudioSourceKind::Other => slint::Color::from_rgb(0x66, 0x66, 0x66),
+    }
 }
 
 fn is_local_unified(track: &UnifiedTrack) -> bool {
@@ -6362,6 +6421,8 @@ fn collection_track_rows(collections: &[AudiusCollection]) -> Vec<TrackData> {
         has_cover: artwork_url_has_cover(item.artwork_url.as_deref()),
         initial: track_initial(&item.title).into(),
         cover: load_track_artwork(item.artwork_url.as_deref()),
+        source: "OTHER".into(),
+        accent: source_accent(raptor_core::models::AudioSourceKind::Other),
     }).collect()
 }
 
@@ -6379,6 +6440,8 @@ fn artist_track_rows(artists: &[AudiusArtist]) -> Vec<TrackData> {
         has_cover: artwork_url_has_cover(artist.artwork_url.as_deref()),
         initial: track_initial(&artist.name).into(),
         cover: load_track_artwork(artist.artwork_url.as_deref()),
+        source: "OTHER".into(),
+        accent: source_accent(raptor_core::models::AudioSourceKind::Other),
     }).collect()
 }
 
@@ -6392,6 +6455,8 @@ fn podcast_track_rows(podcasts: &[PodcastShow]) -> Vec<TrackData> {
         has_cover: artwork_url_has_cover(show.artwork_url.as_deref()),
         initial: track_initial(&show.title).into(),
         cover: load_track_artwork(show.artwork_url.as_deref()),
+        source: "PODCAST".into(),
+        accent: source_accent(raptor_core::models::AudioSourceKind::Other),
     }).collect()
 }
 
