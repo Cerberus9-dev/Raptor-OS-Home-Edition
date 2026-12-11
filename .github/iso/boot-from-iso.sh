@@ -11,8 +11,9 @@
 # Usage:
 #   sudo ./boot-from-iso.sh /path/to/raptor-os-home-edition.iso
 #
-# Put the ISO on an unencrypted ext2/3/4, XFS or Btrfs partition that GRUB can
-# read. The helper keeps the ISO's own installer arguments, including inst.ks,
+# Put the ISO on a plain, unencrypted ext2/3/4, XFS or Btrfs partition that
+# GRUB can read. LVM, RAID, mapped and loop devices are not supported. The
+# helper keeps the ISO's own installer arguments, including inst.ks,
 # so the Raptor kickstart and its wipe directives still apply.
 set -euo pipefail
 
@@ -37,8 +38,19 @@ case "$FSTYPE" in
 esac
 REL="${ISO#"$MNT"}"
 [[ "$REL" == /* ]] || REL="/$REL"
-ISO_DISK="$(lsblk -no PKNAME "$SOURCE" 2>/dev/null | head -n1 || true)"
-[[ -n "$ISO_DISK" ]] || ISO_DISK="$(basename "$SOURCE")"
+SOURCE_TYPE="$(lsblk -dno TYPE "$SOURCE" 2>/dev/null || true)"
+case "$SOURCE_TYPE" in
+    part)
+        ISO_DISK="$(lsblk -no PKNAME "$SOURCE" 2>/dev/null | head -n1 || true)"
+        ;;
+    disk)
+        ISO_DISK="$(basename "$SOURCE")"
+        ;;
+    *)
+        die "the ISO must be on a plain partition or disk, not LVM, RAID, loop or a mapped device: $SOURCE"
+        ;;
+esac
+[[ -n "$ISO_DISK" ]] || die "cannot find the disk that holds $ISO"
 
 # The installer reads its packages from this ISO. If the ISO is on the only
 # disk, erasing that disk also erases the install source, so stop with a clear
