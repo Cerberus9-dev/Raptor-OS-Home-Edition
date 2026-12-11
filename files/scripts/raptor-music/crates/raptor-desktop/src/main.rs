@@ -6332,17 +6332,17 @@ fn source_tag(kind: raptor_core::models::AudioSourceKind) -> &'static str {
 /// missing-cover tiles. Kept desaturated so rows stay readable at a glance.
 fn source_accent(kind: raptor_core::models::AudioSourceKind) -> slint::Color {
     match kind {
-        raptor_core::models::AudioSourceKind::YouTube => slint::Color::from_rgb(0xff, 0x00, 0x00),
-        raptor_core::models::AudioSourceKind::Spotify => slint::Color::from_rgb(0x1d, 0xb9, 0x54),
-        raptor_core::models::AudioSourceKind::Local => slint::Color::from_rgb(0x74, 0x85, 0xa4),
-        raptor_core::models::AudioSourceKind::Bandcamp => slint::Color::from_rgb(0x28, 0x28, 0x28),
-        raptor_core::models::AudioSourceKind::SoundCloud => slint::Color::from_rgb(0xff, 0x77, 0x00),
-        raptor_core::models::AudioSourceKind::AppleMusic => slint::Color::from_rgb(0xfa, 0x2c, 0x55),
-        raptor_core::models::AudioSourceKind::Tidal => slint::Color::from_rgb(0x00, 0xaf, 0x99),
-        raptor_core::models::AudioSourceKind::Audius => slint::Color::from_rgb(0x8b, 0x5c, 0xf6),
-        raptor_core::models::AudioSourceKind::Jamendo => slint::Color::from_rgb(0x1a, 0x7a, 0x8c),
-        raptor_core::models::AudioSourceKind::MusicBrainz => slint::Color::from_rgb(0x23, 0x4e, 0x7d),
-        raptor_core::models::AudioSourceKind::Other => slint::Color::from_rgb(0x66, 0x66, 0x66),
+        raptor_core::models::AudioSourceKind::YouTube => slint::Color::from_rgb_u8(0xff, 0x00, 0x00),
+        raptor_core::models::AudioSourceKind::Spotify => slint::Color::from_rgb_u8(0x1d, 0xb9, 0x54),
+        raptor_core::models::AudioSourceKind::Local => slint::Color::from_rgb_u8(0x74, 0x85, 0xa4),
+        raptor_core::models::AudioSourceKind::Bandcamp => slint::Color::from_rgb_u8(0x28, 0x28, 0x28),
+        raptor_core::models::AudioSourceKind::SoundCloud => slint::Color::from_rgb_u8(0xff, 0x77, 0x00),
+        raptor_core::models::AudioSourceKind::AppleMusic => slint::Color::from_rgb_u8(0xfa, 0x2c, 0x55),
+        raptor_core::models::AudioSourceKind::Tidal => slint::Color::from_rgb_u8(0x00, 0xaf, 0x99),
+        raptor_core::models::AudioSourceKind::Audius => slint::Color::from_rgb_u8(0x8b, 0x5c, 0xf6),
+        raptor_core::models::AudioSourceKind::Jamendo => slint::Color::from_rgb_u8(0x1a, 0x7a, 0x8c),
+        raptor_core::models::AudioSourceKind::MusicBrainz => slint::Color::from_rgb_u8(0x23, 0x4e, 0x7d),
+        raptor_core::models::AudioSourceKind::Other => slint::Color::from_rgb_u8(0x66, 0x66, 0x66),
     }
 }
 
@@ -6496,6 +6496,7 @@ fn playlist_rows(playlists: Vec<Playlist>, counts: &HashMap<Uuid, usize>) -> Vec
             initial: track_initial(&playlist.name).into(),
             has_cover,
             cover,
+            accent: slint::Color::from_rgb_u8(0x2b, 0x36, 0x28),
         }
     }).collect()
 }
