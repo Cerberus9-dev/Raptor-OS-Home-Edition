@@ -614,6 +614,8 @@ assert_contains .github/workflows/build-iso.yml 'ghcr.io/cerberus9-dev/${IMAGE}@
 assert_contains .github/workflows/build-iso.yml "cosign verify --key cosign.pub --output json"
 assert_contains .github/workflows/build-iso.yml 'sha256sum "$BASE_NAME" > "$BASE_NAME.sha256"'
 assert_contains .github/workflows/build-iso.yml 'retention-days: 14'
+assert_contains .github/workflows/build-iso.yml 'extra-squeeze: true'
+assert_not_contains .github/workflows/build-iso.yml 'remove-codeql'
 assert_contains .github/workflows/build-iso.yml 'genisoimage'
 assert_contains .github/workflows/build-iso.yml 'El Torito'
 assert_contains .github/workflows/build-iso.yml 'images/pxeboot/vmlinuz'
