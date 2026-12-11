@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=Raptor Theme
+Comment=Apply the RaptorOS-GTK theme on first login
+Exec=/usr/bin/raptor-xfce-theme-apply.sh
+Icon=preferences-desktop-theme
+Terminal=false
+NoDisplay=true
+OnlyShowIn=XFCE;
+X-XFCE-Autostart-enabled=true

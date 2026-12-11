@@ -9,10 +9,9 @@ set -euo pipefail
 #
 #   - RaptorOS-GTK, the dark GTK theme (plain GTK CSS). Without it every GTK
 #     Raptor app on Xfce renders in stock Adwaita instead of matching the
-#     Plasma image. The theme is installed, not forced: pick it in
-#     Settings -> Appearance. Forcing it as the default needs an xfconf
-#     default, which has to be checked against what xfce4-settings already
-#     ships — that is a follow-up, not part of this change.
+#     Plasma image. The theme is installed system-wide and applied on first
+#     login by raptor-xfce-theme-apply.sh, which replaces the stock
+#     Adwaita/Greybird default once; a later theme choice wins.
 #   - The "Raptor OS" launcher category, a standard XDG menu merge file.
 #     Whisker Menu reads the merge directory, so the X-RaptorOS apps group
 #     together instead of scattering into generic categories.
@@ -115,10 +114,45 @@ cat << 'MENUEOF' > /etc/xdg/menus/applications-merged/raptor-os.menu
 </Menu>
 MENUEOF
 
+# ── First-login theme apply ───────────────────────────────────────────────────
+# The theme is installed system-wide, but xfce4-settings keeps the user's
+# choice in xfconf. This runs once from /etc/xdg/autostart on Xfce and only
+# replaces the stock default, so a user who picked another theme keeps it.
+cat > /usr/bin/raptor-xfce-theme-apply.sh <<'APPLY'
+#!/bin/bash
+set -euo pipefail
+
+STAMP="${XDG_DATA_HOME:-$HOME/.local/share}/raptor/xfce-theme-applied"
+[[ -e "$STAMP" ]] && exit 0
+command -v xfconf-query >/dev/null 2>&1 || exit 0
+
+current="$(xfconf-query -c xsettings -p /Net/ThemeName 2>/dev/null || true)"
+if [[ -z "$current" || "$current" == "Adwaita" || "$current" == "Greybird" ]]; then
+    xfconf-query -c xsettings -p /Net/ThemeName -n -t string -s RaptorOS-GTK 2>/dev/null \
+        || xfconf-query -c xsettings -p /Net/ThemeName -s RaptorOS-GTK 2>/dev/null || true
+fi
+
+# Papirus-Dark matches the Plasma image's icon set. Only set it when the
+# icon theme is still the stock default and Papirus-Dark is installed.
+if [[ -d /usr/share/icons/Papirus-Dark ]]; then
+    icon_current="$(xfconf-query -c xsettings -p /Net/IconThemeName 2>/dev/null || true)"
+    if [[ -z "$icon_current" || "$icon_current" == "Adwaita" ]]; then
+        xfconf-query -c xsettings -p /Net/IconThemeName -n -t string -s Papirus-Dark 2>/dev/null \
+            || xfconf-query -c xsettings -p /Net/IconThemeName -s Papirus-Dark 2>/dev/null || true
+    fi
+fi
+
+mkdir -p "$(dirname "$STAMP")"
+touch "$STAMP"
+APPLY
+chmod 0755 /usr/bin/raptor-xfce-theme-apply.sh
+bash -n /usr/bin/raptor-xfce-theme-apply.sh
+
 # Self-check: every file this installer owns must exist and be non-empty.
 test -s /usr/share/themes/RaptorOS-GTK/gtk-3.0/gtk.css
 test -s /usr/share/themes/RaptorOS-GTK/gtk-4.0/gtk.css
 test -s /usr/share/themes/RaptorOS-GTK/index.theme
 test -s /usr/share/desktop-directories/raptor-os.directory
 test -s /etc/xdg/menus/applications-merged/raptor-os.menu
-echo "RAPTOR_XFCE_THEME_READY: RaptorOS-GTK theme and Raptor OS menu category installed"
+test -x /usr/bin/raptor-xfce-theme-apply.sh
+echo "RAPTOR_XFCE_THEME_READY: RaptorOS-GTK theme, first-login apply helper and Raptor OS menu category installed"

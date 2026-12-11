@@ -36,10 +36,11 @@ StandardError=journal
 # them (raptor-app-choice.sh's sudo requirement) even though the welcome and
 # browser/chat scripts alone wouldn't need it:
 #
-#   NoNewPrivileges  — NOT SET: raptor-app-choice.sh calls `sudo rpm-ostree
-#     install` for a handful of optional packages (gcc/make/cmake, gh,
-#     btop, variety). sudo is a setuid binary; NoNewPrivileges blocks the
-#     exact privilege transition sudo depends on.
+#   NoNewPrivileges  — NOT SET: raptor-app-choice.sh calls `sudo -A
+#     rpm-ostree install` for the optional system packages (Wine, GParted,
+#     VSCodium Native, GitHub CLI, Neovim, the C/C++ toolchain, btop). sudo
+#     is a setuid binary; NoNewPrivileges blocks the exact privilege
+#     transition sudo depends on.
 #
 #   PrivateTmp        — NOT SET: all three scripts write install logs to
 #     /tmp/raptor-*-install.log specifically so the user can check them
