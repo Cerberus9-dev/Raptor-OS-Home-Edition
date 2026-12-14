@@ -74,13 +74,13 @@ GameMode runs when a game asks for it, or when you launch with `gamemoderun %com
 
 ## System Requirements
 
-Raptor OS comes as two images. Both are x86-64 and UEFI only, and legacy BIOS/CSM does not boot them. The Plasma image follows Bazzite's 8 GB minimum. KDE Plasma itself can run in less, but 8 GB is the supported baseline for the Plasma gaming image. The Xfce image is the 4 GB low-memory option, for older GPUs, Kepler cards, and machines where X11 fits better; the section below explains that tuning and what has not been tested yet. Pick the image that matches the machine, then use its columns.
+Raptor OS comes as two images. Both are x86-64 and UEFI only, and legacy BIOS/CSM does not boot them. The Plasma image follows Bazzite's 8 GB minimum. KDE Plasma itself can run in less, but 8 GB is the supported baseline for the Plasma gaming image. The Xfce image is the 4 GB low-memory option, for older GPUs, Kepler cards, and machines where X11 fits better; the section below explains that tuning and what has not been tested yet. For an Intel Processor N200 or N100, an older i3 and a 4 GB machine, pick the Xfce image: it is the one built for that class of hardware. Pick the image that matches the machine, then use its columns.
 
 ### Requirements by image
 
 | Component | Plasma | Xfce |
 |---|---|---|
-| **CPU / architecture** | **Minimum:** x86-64-v2. Intel Core i3 (2C/4T, 2010 or newer) or AMD FX-4300 / Ryzen 3 equivalent. Core 2, Phenom II and older cannot boot it. Examples: Intel Core i3-6100, AMD FX-4300.<br>**Recommended:** 6-core Ryzen 5 3600 or Intel Core i5-10400 class or newer. | **Minimum:** x86-64-v2. Intel Core i3 (2C/4T, 2010 or newer) or AMD FX-4300 / Ryzen 3 equivalent. Core 2, Phenom II and older cannot boot it. Examples: Intel Core i3-6100, AMD FX-4300.<br>**Recommended:** 4-core Intel Core i5-8250U or AMD Ryzen 3 2200G class or newer. |
+| **CPU / architecture** | **Minimum:** x86-64-v2. Intel Core i3 (2C/4T, 2010 or newer), Intel Processor N200/N100 (4C/4T) or AMD FX-4300 / Ryzen 3 equivalent. Core 2, Phenom II and older cannot boot it. Examples: Intel Core i3-6100, Intel Processor N200, AMD FX-4300.<br>**Recommended:** 6-core Ryzen 5 3600 or Intel Core i5-10400 class or newer. | **Minimum:** x86-64-v2. Intel Core i3 (2C/4T, 2010 or newer), Intel Processor N200/N100 (4C/4T) or AMD FX-4300 / Ryzen 3 equivalent. Core 2, Phenom II and older cannot boot it. The Xfce image is the one to pick for a 4 GB machine or a low-power N-series chip. Examples: Intel Core i3-6100, Intel Processor N200, AMD FX-4300.<br>**Recommended:** 4-core Intel Core i5-8250U or AMD Ryzen 3 2200G class or newer. |
 | **Memory** | **Minimum:** 8 GB. Bazzite's baseline for the Plasma image.<br>**Recommended:** 16 GB or more for gaming, browsers and multitasking. | **Minimum:** 4 GB. Shared low-memory profile; 8 GB is the practical floor for gaming and many tabs.<br>**Recommended:** 8 GB or more. |
 | **Graphics API** | **Minimum:** Vulkan 1.3+. Intel graphics older than Skylake do not meet this; use Xfce.<br>**Recommended:** A modern discrete or integrated GPU with a current Mesa or vendor driver. | **Minimum:** OpenGL on X11 for the desktop. Vulkan 1.2 on Kepler with the 470 driver. Vulkan 1.3 for modern Proton, DXVK 2.x and VKD3D-Proton.<br>**Recommended:** A card with Vulkan 1.3 for modern games. |
 | **AMD GPU** | **Minimum:** GCN 1/2 (HD 7000, R9 200/300) or newer with `amdgpu` and a current RADV; Polaris (RX 460/560) and Vega are the practical baseline. Pre-GCN is OpenGL only.<br>**Recommended:** RX 5000 series, RDNA or newer. | **Minimum:** Any working Mesa driver for the desktop. Vulkan 1.3 works on GCN 1/2 or newer with `amdgpu` and a current RADV; Polaris (RX 460/560) and newer is the safer baseline. Pre-GCN is OpenGL only.<br>**Recommended:** RX 5000 series, RDNA or newer. |
@@ -100,7 +100,7 @@ Both images ship the same low-memory profile, but the 4 GB floor is specific to 
 - **Heavy optional apps are not in the base.** Wine, Krita, VLC, Thunderbird and the rest live in the app picker, and nothing is preselected, so a 4 GB install is not carrying software you did not choose.
 - **`systemd-oomd` stays off.** The kernel OOM killer is the last resort. Cortex can reclaim memory when you run One-Click Boost or enable the scheduled cleanup, but nothing kills processes early just for using RAM.
 
-These are desktop minimums. Plasma still needs a Vulkan 1.3 GPU; an older i3 with Broadwell or older integrated graphics should use the Xfce image, which runs the desktop on OpenGL. The journal cap, slow-disk service timeouts and the rest of the general tuning are under [Memory & Low-RAM Tuning](#memory--low-ram-tuning).
+These are desktop minimums. Plasma still needs a Vulkan 1.3 GPU; an older i3 with Broadwell or older integrated graphics should use the Xfce image, which runs the desktop on OpenGL. The N200's UHD graphics meets Vulkan 1.3, so either desktop can start on it; at 4 GB use Xfce, which does less work per frame. The journal cap, slow-disk service timeouts and the rest of the general tuning are under [Memory & Low-RAM Tuning](#memory--low-ram-tuning).
 
 Bazzite's legacy proprietary driver covers Pascal, Maxwell and Volta, and its modern open driver covers Turing and newer. Raptor has to be built or rebased on the matching NVIDIA base image; the generic base does not include every NVIDIA driver. The Xfce image installs the 470 driver itself.
 
@@ -111,6 +111,16 @@ Raptor OS (Xfce) uses Xfce on X11 instead of Plasma on Wayland. It ships Thunar,
 Raptor is x86-64 only, so ARM Chromebooks are unsupported. Bazzite's gaming baseline is a quad-core 2 GHz CPU and 8 GB RAM, and the Plasma image keeps that 8 GB minimum. The Xfce image lowers the memory floor to 4 GB while keeping the same i3-class x86-64-v2 CPU floor, with the tuning above. Gaming at 4 GB is not promised; 8 GB remains the practical floor for modern games. Compatible x86-64 Chromebooks still need UEFI, a supported Wi-Fi device and Vulkan 1.3 graphics. Support is model-specific and not guaranteed, and Vulkan support alone does not mean games will run well.
 
 The Xfce image starts with its compositor off and ships `xfce4-taskmanager` and `xfce4-screenshooter`; the Bluetooth headset fix also applies there.
+
+### What to expect on 4 GB and low-power CPUs
+
+Raptor is built for 4 GB and a low-power CPU on the Xfce image; that is the floor, not a promise of Windows-beating speed. On an Intel Processor N200 (4 cores, 6 W) or an older 2-core i3 with 4 GB, expect:
+
+- **Desktop and the Raptor apps:** Xfce, Thunar, Raptor Tasks, Music, Wallpaper, Cheatsheet and Cortex run normally. The desktop is the light part.
+- **Browsing:** one browser with a few tabs is comfortable. Many heavy tabs or a second browser will push into ZRAM and slow down. Firefox already starts with the low-memory values above.
+- **Gaming:** native Linux and light games work. Modern 3D games through Proton want more RAM and a stronger GPU; 8 GB is the practical floor there.
+- **Replacing Windows:** Raptor can replace Windows for browsing, files, media, office and most Steam games. Check the two things that still stop a full switch before you erase Windows: your games' anti-cheat support, and any Windows-only program you cannot replace. Test on a spare disk or in a VM first.
+- **What is not measured yet:** boot time, idle memory use and frame rates on an N200, an i3 or 4 GB have not been benchmarked on real hardware. Treat the numbers in the table as requirements, not results.
 
 Hardware baseline follows [Bazzite's published gaming requirements](https://docs.bazzite.gg/Gaming/Hardware_compatibility_for_gaming/) and [GPU support notes](https://docs.bazzite.gg/General/FAQ/). The GPU examples are API floors, not promises about frame rates: see Intel's [Vulkan support matrix](https://www.intel.com/content/www/us/en/support/articles/000005524/graphics.html), AMD's [Vulkan 1.3 compatibility notes](https://www.amd.com/en/resources/support-articles/release-notes/RN-RAD-WIN-22-1-2-VULKAN-1-3.html), the [Mesa RADV hardware/API matrix](https://docs.mesa3d.org/drivers/radv.html), and NVIDIA's [Vulkan driver support](https://developer.nvidia.com/vulkan-driver).
 
@@ -124,23 +134,39 @@ Raptor Wallpaper can set the desktop and lock-screen image separately.
 
 ## Installation
 
-**Official downloads:** [Raptor OS on Internet Archive](https://archive.org/details/raptor-os_202605). Use an ISO only when the release page lists it with its matching SHA-256 checksum. The image and ISO builds are separate; build artifacts are not stable release downloads. The USB installer leaves disk selection and partitioning interactive on one disk. The no-USB helper adds the wipe directive because it must erase the disk that holds the ISO.
+**Official downloads:** [Raptor OS on Internet Archive](https://archive.org/details/raptor-os_202605). Use an ISO only when the release page lists it with its matching SHA-256 checksum. The image and ISO builds are separate; build artifacts are not stable release downloads. Each download is one single ISO file. Everything the installer needs is inside it: the system image, the Raptor kickstart and the script for installing without a USB drive. The USB installer leaves disk selection and partitioning interactive on one disk. The no-USB script adds the wipe directive because it must erase the disk that holds the ISO.
 
-After downloading the ISO, flash it to a USB drive with one of these:
+Write the ISO to a USB drive with one of these:
 
 - **[Rufus](https://rufus.ie/en/)** — select **DD image mode** + **GPT** partition scheme
-- **[Ventoy](https://www.ventoy.net)** — copy ISO to Ventoy USB, boot and select it
+- **[Ventoy](https://www.ventoy.net)** — copy the ISO to the Ventoy drive, boot it and select the ISO
 - **[Fedora Media Writer](https://github.com/FedoraQt/MediaWriter)** — write the ISO to a USB drive
+- **`dd`** on Linux — replace `/dev/sdX` with the USB drive; this erases the drive:
+  ```bash
+  sudo dd if=raptor-os-home-edition.iso of=/dev/sdX bs=4M status=progress oflag=sync
+  ```
+
+Then boot the USB drive. The boot menu offers **Install Raptor OS Home Edition**; choose it and continue in the installer. It asks for the target disk and erases that disk. Choose the internal disk. Do not choose the USB stick that holds the ISO.
+
+A virtual DVD in a virtual machine works too, but it needs about 8 GB of RAM: the installer copies an ISO from an optical drive into memory. Use the USB path in a VM if the machine has 4 GB.
 
 ### Install without a USB drive
 
-If the machine has no spare USB drive, download the ISO to the disk you want to replace and run the helper that ships in the same artifact:
+Put the ISO on the disk you want to replace, open the ISO with your file manager, and run `install-raptor.sh` from the top of the ISO. The script asks for your password, adds a one-time GRUB entry and asks you to type `ERASE`.
 
 ```bash
-sudo ./raptor-os-home-edition-boot-from-iso.sh /path/to/raptor-os-home-edition.iso
+# From the mounted ISO: the script finds the ISO file itself.
+sudo bash /run/media/$USER/RAPTOR_OS/install-raptor.sh
+
+# Or copy install-raptor.sh out and pass the ISO path.
+sudo bash install-raptor.sh /path/to/raptor-os-home-edition.iso
+# Pick the folder for the ISO copy yourself:
+sudo bash install-raptor.sh /path/to/raptor-os-home-edition.iso /boot
 ```
 
-The helper adds a one-time GRUB entry and a kickstart next to the ISO. Reboot, choose **Raptor OS Installer (from ISO file)**, and confirm. The installer copies the ISO into RAM before it erases the disk, so it can overwrite the running system on a single disk. This path needs about 8 GB of RAM and a plain ext4, btrfs, xfs or vfat partition; LVM, RAID, LUKS and loop devices are refused. The ISO file and everything else on the target disk are erased.
+Reboot and choose **Install Raptor OS (from ISO file)**. The installer copies the ISO into RAM before it erases the disk, so it can overwrite the running system on one SATA, NVMe or USB disk.
+
+GRUB must be able to read the ISO. If the ISO sits on an LVM, RAID or LUKS partition, the script copies it to a plain ext4, btrfs, xfs or fat partition that GRUB can read, and it picks `/boot` when that has room. This path needs about the ISO size plus 1 GB of RAM, and room for a second copy of the ISO. The ISO file and everything else on the target disk are erased.
 
 ### Rebase from Bazzite (no reinstall)
 
