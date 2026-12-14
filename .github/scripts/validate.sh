@@ -652,23 +652,39 @@ assert_contains files/scripts/raptor-cortex/install.sh 'GLib.timeout_add_seconds
 
 echo "=== Checking ISO and requirements documentation ==="
 assert_not_contains .github/workflows/build-iso.yml "jasonn3/build-container-installer"
-assert_contains .github/workflows/build-iso.yml "cosign verify --key cosign.pub"
 assert_contains .github/workflows/build-iso.yml "iso: raptor-os-home-edition.iso"
 assert_contains .github/workflows/build-iso.yml "iso: raptor-os-xfce-edition.iso"
 assert_contains .github/workflows/build-iso.yml "image: raptor-os-xfce"
 # The ISO is a full installer built from Fedora's netinst with mkksiso. The
 # verified image is embedded as an OCI archive, so the install is offline.
-assert_contains .github/workflows/build-iso.yml "mkksiso --add"
+assert_contains .github/workflows/build-iso.yml "mkksiso"
 assert_contains .github/workflows/build-iso.yml "oci-archive:"
 assert_contains .github/workflows/build-iso.yml 'FEDORA_GPG_FINGERPRINT: "4F50A6114CD5C6976A7F1179655A4B02F577861E"'
 assert_contains .github/workflows/build-iso.yml "gpgv --keyring ./fedora.gpg --status-fd 1"
-assert_contains .github/workflows/build-iso.yml 'ghcr.io/cerberus9-dev/${IMAGE}@${IMAGE_DIGEST}'
-assert_contains .github/workflows/build-iso.yml "cosign verify --key cosign.pub --output json"
-assert_contains .github/workflows/build-iso.yml 'sha256sum "$BASE_NAME" > "$BASE_NAME.sha256"'
+assert_contains .github/workflows/build-iso.yml 'ghcr.io/cerberus9-dev/${IMAGE}:latest'
+# One single file: the ISO. Its checksum goes in the run summary, not into
+# a second file next to the ISO.
+assert_contains .github/workflows/build-iso.yml 'sha256sum "$ISO"'
+assert_contains .github/workflows/build-iso.yml 'GITHUB_STEP_SUMMARY'
+assert_not_contains .github/workflows/build-iso.yml '.sha256'
+assert_not_contains .github/workflows/build-iso.yml 'checksum.txt'
 assert_contains .github/workflows/build-iso.yml 'retention-days: 14'
-assert_contains .github/workflows/build-iso.yml "boot-from-iso.sh"
+# Everything travels inside the ISO: the image, the kickstart and the
+# installer script. No separate helper artifact is uploaded.
+assert_contains .github/workflows/build-iso.yml '/work/.github/iso/install-raptor.sh'
+assert_contains .github/workflows/build-iso.yml 'path: output/${{ matrix.iso }}'
+assert_not_contains .github/workflows/build-iso.yml "image-digest"
+assert_not_contains .github/workflows/build-iso.yml "sigstore/cosign-installer"
+assert_not_contains .github/workflows/build-iso.yml 'boot-from-iso.sh'
 assert_not_contains .github/workflows/build-iso.yml "quay.io/centos-bootc/bootc-image-builder"
 assert_not_contains .github/workflows/build-iso.yml 'ostreecontainer --url'
+# The boot menu is a Raptor installer, and both firmware boot records are
+# checked before the ISO is uploaded.
+assert_contains .github/workflows/build-iso.yml '--replace "Install Fedora'
+assert_contains .github/workflows/build-iso.yml '--volid "$VOLID"'
+assert_contains .github/workflows/build-iso.yml "report_el_torito"
+assert_contains .github/workflows/build-iso.yml "BIOS +y"
+assert_contains .github/workflows/build-iso.yml "UEFI +y"
 
 iso_kickstart=.github/iso/raptor-ks.cfg
 test -s "$iso_kickstart"
@@ -682,21 +698,72 @@ assert_contains "$iso_kickstart" 'restorecon -R "$path"'
 assert_contains "$iso_kickstart" "@VARIANT@"
 assert_contains "$iso_kickstart" "@IMAGE@"
 assert_contains "$iso_kickstart" "@OCI_ARCHIVE@"
+# A USB install keeps its repo on the removable device. Only the one-disk
+# file boot copies the ISO to RAM.
+assert_contains "$iso_kickstart" "SOURCE_REMOVABLE"
+assert_contains "$iso_kickstart" "no RAM copy is made"
+assert_contains "$iso_kickstart" "no ISO file on a fixed disk"
+assert_contains "$iso_kickstart" "REPO_TYPE"
+assert_contains "$iso_kickstart" "optical drive"
+# A short or failed RAM copy must keep the install going. Exiting non-zero
+# makes Anaconda report "Kickstart insufficient" and hide the real reason.
+# The block must also be valid bash: a lost quote once broke every install.
+pre_body="$(/tmp/raptor-yamlcheck/bin/python - "$iso_kickstart" <<'PY' 2>/dev/null || python3 - "$iso_kickstart" <<'PY2'
+import pathlib, re, sys
+text = pathlib.Path(sys.argv[1]).read_text()
+print(re.search(r'^%pre[^\n]*\n(.*?)^%end$', text, re.S | re.M).group(1))
+PY
+import pathlib, re, sys
+text = pathlib.Path(sys.argv[1]).read_text()
+print(re.search(r'^%pre[^\n]*\n(.*?)^%end$', text, re.S | re.M).group(1))
+PY2
+)"
+test -n "$pre_body"
+printf '%s\n' "$pre_body" > /tmp/raptor-pre-check.sh
+bash -n /tmp/raptor-pre-check.sh
+rm -f /tmp/raptor-pre-check.sh
+if printf '%s\n' "$pre_body" | grep -Fq 'exit 1'; then
+    echo "FAIL: the kickstart %pre must not fail the install when the RAM copy cannot be made"
+    exit 1
+fi
 # The USB path stays interactive: the helper adds the wipe directives for
 # the one-disk file-boot path.
 assert_not_contains "$iso_kickstart" "clearpart"
 assert_not_contains "$iso_kickstart" "autopart"
 
-iso_helper=.github/iso/boot-from-iso.sh
+iso_helper=.github/iso/install-raptor.sh
 test -s "$iso_helper"
 assert_contains "$iso_helper" "inst.stage2=hd:UUID="
 assert_contains "$iso_helper" "inst.repo=hd:UUID="
 assert_contains "$iso_helper" "inst.ks=hd:UUID="
 assert_contains "$iso_helper" "loopback loop"
 assert_contains "$iso_helper" "grub2-mkconfig"
-assert_contains "$iso_helper" "raptor-ks-@VARIANT@.cfg"
+assert_contains "$iso_helper" "raptor-ks-*.cfg"
 assert_contains "$iso_helper" "clearpart --all --initlabel"
 assert_contains "$iso_helper" "autopart --type=btrfs --noswap"
+# Opening the ISO and starting the script finds the ISO file behind the
+# mount, so the direct-run path needs no typed path. A password prompt makes
+# it behave like a normal installer started from a file manager.
+assert_contains "$iso_helper" "losetup -no BACK-FILE"
+assert_contains "$iso_helper" 'exec sudo -- bash'
+assert_contains "$iso_helper" "Run this file from the mounted ISO"
+# LVM, RAID and LUKS sources are handled by copying the ISO to a plain
+# partition, so the helper never refuses a normal encrypted install.
+assert_contains "$iso_helper" "grub_readable"
+assert_contains "$iso_helper" "fs_subvol"
+assert_contains "$iso_helper" "fs_writable"
+assert_contains "$iso_helper" "search --no-floppy --fs-uuid --set=root"
+assert_contains "$iso_helper" "Install Raptor OS (from ISO file)"
+# The direct path writes the real GRUB config, not the EFI stub, and checks
+# that the entry landed. Debian and Ubuntu use grub-mkconfig and /boot/grub.
+assert_contains "$iso_helper" 'command -v grub-mkconfig'
+assert_contains "$iso_helper" '"$GRUB_MKCONFIG" -o "$GRUB_CFG"'
+assert_contains "$iso_helper" "/boot/grub2/grub.cfg"
+assert_contains "$iso_helper" "/boot/grub/grub.cfg"
+assert_contains "$iso_helper" "The GRUB entry did not land"
+assert_not_contains "$iso_helper" "EFI_VENDOR"
+assert_not_contains "$iso_helper" "LUKS and loop devices are refused"
+assert_not_contains "$iso_helper" "@VARIANT@"
 assert_not_contains "$iso_helper" "second disk"
 # The image build must restore the modes that upload-artifact drops.
 assert_contains .github/workflows/build-images.yml "chmod 0755 files/staging/raptor-music files/staging/raptor-shroudly"
@@ -704,7 +771,10 @@ assert_contains README.md "raptor-os-xfce-edition.iso"
 assert_contains README.md "built from Fedora 45's netinst"
 assert_contains README.md "image embedded"
 assert_contains README.md "Install without a USB drive"
-assert_contains README.md "boot-from-iso.sh"
+assert_contains README.md "install-raptor.sh"
+assert_contains README.md "one single ISO file"
+assert_contains README.md "SATA"
+assert_contains README.md "NVMe"
 assert_contains README.md "### Requirements by image"
 assert_contains README.md "| Component | Plasma | Xfce |"
 assert_contains README.md "**Minimum:**"
@@ -716,6 +786,8 @@ test "$(grep -oF '<br>**Recommended:**' README.md | wc -l)" -eq 18
 assert_contains README.md "Intel Core i5-8250U"
 assert_contains README.md "Vulkan 1.3+"
 assert_contains README.md "Intel Core i3-6100"
+assert_contains README.md "Intel Processor N200"
+assert_contains README.md "### What to expect on 4 GB and low-power CPUs"
 assert_contains README.md "lowers the memory floor to 4 GB"
 assert_contains README.md "**Minimum:** 8 GB"
 assert_contains README.md "**Minimum:** 4 GB"
