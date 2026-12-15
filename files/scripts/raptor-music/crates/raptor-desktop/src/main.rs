@@ -174,8 +174,13 @@ fn set_track_rows(ui: &App, tracks: &[Track]) {
         .iter()
         .map(|t| matches!(t.source, PlaybackSource::RemoteStream { .. }))
         .collect();
+    let albums: Vec<slint::SharedString> = tracks
+        .iter()
+        .map(|t| t.album.as_deref().unwrap_or("").into())
+        .collect();
     ui.set_track_titles(slint::ModelRc::new(slint::VecModel::from(titles)));
     ui.set_track_artists(slint::ModelRc::new(slint::VecModel::from(artists)));
+    ui.set_track_albums(slint::ModelRc::new(slint::VecModel::from(albums)));
     ui.set_track_remote(slint::ModelRc::new(slint::VecModel::from(remote)));
 }
 
@@ -736,74 +741,34 @@ fn remote_search(
         });
     });
 
-    // Spotify: report whether credentials are configured; searching is wired
-    // to the same library path once a provider search is triggered from the UI.
+    // Spotify: log in (or reuse a session) and verify the token.
     let ui_sp = ui.as_weak();
     let st_sp = Arc::clone(&state);
-    ui.on_connect_spotify(move || {
+    ui.on_login_spotify(move || {
         let st = Arc::clone(&st_sp);
         let ui_weak = ui_sp.clone();
         std::thread::spawn(move || {
-            // If a valid session already exists, just confirm; otherwise run
-            // the PKCE login (browser + loopback).
-            let client = {
-                let guard = st.spotify.lock().unwrap();
-                match guard.as_ref() {
-                    Some(c) if c.is_connected() => c.clone(),
-                    _ => match ensure_spotify_client(&st.spotify) {
-                        Ok(c) => c,
-                        Err(e) => {
-                            let ui = ui_weak.upgrade();
-                            if let Some(ui) = ui {
-                                ui.set_connector_status(format!("Spotify: {e}").into());
-                            }
-                            return;
+            let result = ensure_spotify_client(&st.spotify);
+            match result {
+                Ok(client) => match client.search("test", "track", 1) {
+                    Ok(_) => {
+                        if let Some(ui) = ui_weak.upgrade() {
+                            ui.set_connector_status("Spotify: logged in".into());
+                            ui.set_spotify_connected(true);
                         }
-                    },
-                }
-            };
-            // Verify the token works with a lightweight call.
-            match client.search("test", "track", 1) {
-                Ok(_) => {
-                    let ui = ui_weak.upgrade();
-                    if let Some(ui) = ui {
-                        ui.set_connector_status("Spotify: connected".into());
                     }
-                }
+                    Err(e) => {
+                        if let Some(ui) = ui_weak.upgrade() {
+                            ui.set_connector_status(format!("Spotify: {e}").into());
+                        }
+                    }
+                },
                 Err(e) => {
-                    let ui = ui_weak.upgrade();
-                    if let Some(ui) = ui {
+                    if let Some(ui) = ui_weak.upgrade() {
                         ui.set_connector_status(format!("Spotify: {e}").into());
                     }
                 }
             }
-            let _ = client;
-        });
-    });
-
-    // YouTube Music: requires yt-dlp; report readiness.
-    let ui_yt = ui.as_weak();
-    let st_yt = Arc::clone(&state);
-    ui.on_connect_ytmusic(move || {
-        let st = Arc::clone(&st_yt);
-        let ui_weak = ui_yt.clone();
-        std::thread::spawn(move || {
-            let provider = raptor_core::connectors::YouTubeProvider;
-            match provider.search("raptor") {
-                Ok(hits) => {
-                    let ui = ui_weak.upgrade();
-                    if let Some(ui) = ui {
-                        ui.set_connector_status(format!("YouTube: ready ({} hits)", hits.len()).into());
-                    }
-                }
-                Err(e) => {
-                    let ui = ui_weak.upgrade();
-                    if let Some(ui) = ui {
-                        ui.set_connector_status(format!("YouTube: {e}").into());
-                    }
-                }
-            }
-            let _ = st;
         });
     });
 
