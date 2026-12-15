@@ -25,11 +25,14 @@ export component App inherits Window {
     in-out property <[string]> track_artists: [];
     in-out property <[string]> track_albums: [];
     in-out property <[bool]> track_remote: [];
+    in-out property <[string]> track_entity_id: [];
+    in-out property <[string]> track_entity_kind: [];
     in-out property <[string]> queue_titles: [];
     in-out property <string> search_query: "";
     in-out property <string> search_status: "Scan a folder or search a catalog.";
     in-out property <string> search_scope: "local";
     in-out property <string> nav_view: "search";
+    in-out property <string> search_category: "all";
 
     // --- equalizer / connectors ---
     in-out property <string> eq_preset: "Spotify";
@@ -51,6 +54,8 @@ export component App inherits Window {
     callback login_spotify();
     callback connect_discord();
     callback play_all();
+    callback set_search_category(string);
+    callback open_item(int);
 
     VerticalBox {
         spacing: 0px;
@@ -119,6 +124,16 @@ export component App inherits Window {
                     Button { text: "YT Music"; clicked => { set_search_scope("youtube"); } enabled: search_scope != "youtube"; }
                 }
 
+                // category tabs (Spotify-like)
+                HorizontalBox {
+                    spacing: 6px;
+                    Button { text: "All"; clicked => { set_search_category("all"); } enabled: search_category != "all"; }
+                    Button { text: "Songs"; clicked => { set_search_category("songs"); } enabled: search_category != "songs"; }
+                    Button { text: "Artists"; clicked => { set_search_category("artists"); } enabled: search_category != "artists"; }
+                    Button { text: "Albums"; clicked => { set_search_category("albums"); } enabled: search_category != "albums"; }
+                    Button { text: "Playlists"; clicked => { set_search_category("playlists"); } enabled: search_category != "playlists"; }
+                }
+
                 Text { text: search_status; font-size: 12px; color: #b3b3b3; }
 
                 // queue (compact: count + next up)
@@ -132,7 +147,15 @@ export component App inherits Window {
                     HorizontalBox {
                         spacing: 10px;
                         TouchArea {
-                            clicked => { play_row(idx); }
+                            clicked => {
+                                // Entity rows (albums/artists/playlists) open their
+                                // contents; song rows play directly.
+                                if track_entity_kind[idx] != "" {
+                                    open_item(idx);
+                                } else {
+                                    play_row(idx);
+                                }
+                            }
                         }
                         Rectangle {
                             background: #2a2a2a;
@@ -150,7 +173,13 @@ export component App inherits Window {
                         }
                         Button {
                             text: "＋";
-                            clicked => { add_to_queue(idx); }
+                            clicked => {
+                                if track_entity_kind[idx] != "" {
+                                    open_item(idx);
+                                } else {
+                                    add_to_queue(idx);
+                                }
+                            }
                         }
                     }
                 }

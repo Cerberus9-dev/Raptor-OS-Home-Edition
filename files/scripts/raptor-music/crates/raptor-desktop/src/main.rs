@@ -27,6 +27,10 @@ struct AppState {
     discord: Mutex<Option<raptor_core::discord::RpcClient<raptor_core::discord::UnixTransport>>>,
     /// Authenticated Spotify client, when the user has logged in.
     spotify: Mutex<Option<raptor_core::spotify_auth::SpotifyClient>>,
+    /// Latest unified Spotify search results (songs/albums/artists/playlists).
+    search_items: Mutex<Vec<raptor_core::spotify_auth::SearchItem>>,
+    /// Currently selected search category: "all", "songs", "artists", "albums", "playlists".
+    search_category: Mutex<String>,
 }
 
 fn fmt_time(secs: u64) -> String {
@@ -164,7 +168,11 @@ fn discord_client_id() -> String {
 
 /// Build the parallel string/bool arrays the Slint list expects. The index in
 /// these arrays is the row index that `play_row`/`add_to_queue` receive.
-fn set_track_rows(ui: &App, tracks: &[Track]) {
+/// Build the parallel arrays the Slint list expects. The index in these arrays
+/// is the row index that `play_row`/`add_to_queue`/`open_item` receive.
+/// Entity rows (albums/artists/playlists) carry their id/kind in the last two
+/// arrays; song rows have empty entity fields.
+fn set_track_rows(ui: &App, tracks: &[Track], entity_ids: &[String], entity_kinds: &[String]) {
     let titles: Vec<slint::SharedString> = tracks.iter().map(|t| t.title.as_str().into()).collect();
     let artists: Vec<slint::SharedString> = tracks
         .iter()
@@ -182,6 +190,71 @@ fn set_track_rows(ui: &App, tracks: &[Track]) {
     ui.set_track_artists(slint::ModelRc::new(slint::VecModel::from(artists)));
     ui.set_track_albums(slint::ModelRc::new(slint::VecModel::from(albums)));
     ui.set_track_remote(slint::ModelRc::new(slint::VecModel::from(remote)));
+    ui.set_track_entity_id(slint::ModelRc::new(slint::VecModel::from(
+        entity_ids.iter().map(|s| s.as_str().into()).collect::<Vec<_>>(),
+    )));
+    ui.set_track_entity_kind(slint::ModelRc::new(slint::VecModel::from(
+        entity_kinds.iter().map(|s| s.as_str().into()).collect::<Vec<_>>(),
+    )));
+}
+
+/// Build display rows (tracks + entity placeholders) from unified search items
+/// for a category. Songs become playable tracks; albums/artists/playlists
+/// become entity rows that load their contents when opened.
+fn items_to_rows(
+    items: &[raptor_core::spotify_auth::SearchItem],
+    category: &str,
+) -> (Vec<Track>, Vec<String>, Vec<String>) {
+    let matches = |k: &str| match category {
+        "songs" => matches!(k, "track"),
+        "artists" => matches!(k, "artist"),
+        "albums" => matches!(k, "album"),
+        "playlists" => matches!(k, "playlist"),
+        _ => true,
+    };
+    let mut tracks = Vec::new();
+    let mut ids = Vec::new();
+    let mut kinds = Vec::new();
+    for item in items {
+        if !matches(item.kind_name()) {
+            continue;
+        }
+        match item.kind {
+            raptor_core::spotify_auth::SearchKind::Track => {
+                let track = raptor_core::providers::track_from_hit(
+                    "spotify",
+                    &raptor_core::providers::SearchHit::new(
+                        item.title.clone(),
+                        item.subtitle.clone(),
+                        format!("spotify:track:{}", item.id),
+                    ),
+                );
+                tracks.push(track);
+                ids.push(String::new());
+                kinds.push(String::new());
+            }
+            _ => {
+                // Entity placeholder track; the source is never played directly,
+                // open_item handles it.
+                let label = match item.kind {
+                    raptor_core::spotify_auth::SearchKind::Album => format!("Album: {}", item.title),
+                    raptor_core::spotify_auth::SearchKind::Artist => format!("Artist: {}", item.title),
+                    _ => format!("Playlist: {}", item.title),
+                };
+                tracks.push(Track {
+                    id: Uuid::new_v4(),
+                    title: label,
+                    artist: item.subtitle.clone(),
+                    album: None,
+                    duration_secs: None,
+                    source: PlaybackSource::Unknown { raw_type: "entity".into() },
+                });
+                ids.push(item.id.clone());
+                kinds.push(item.kind_name().to_string());
+            }
+        }
+    }
+    (tracks, ids, kinds)
 }
 
 fn set_queue_rows(ui: &App, queue: &[QueueEntry], tracks: &[Track]) {
@@ -301,6 +374,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         spotify: Mutex::new(Some(raptor_core::spotify_auth::SpotifyClient::new(
             std::env::var("SPOTIFY_CLIENT_ID").unwrap_or_default(),
         ))),
+        search_items: Mutex::new(Vec::new()),
+        search_category: Mutex::new("all".into()),
     });
 
     let ui = App::new()?;
@@ -312,7 +387,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     ui.set_progress(0.0);
     ui.set_position_label("0:00".into());
     ui.set_duration_label("--:--".into());
-    set_track_rows(&ui, &tracks);
+    set_track_rows(&ui, &tracks, &[], &[]);
     set_queue_rows(&ui, &queue, &tracks);
 
     // Apply the persisted equalizer preset to the player.
@@ -340,7 +415,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             drop(db);
             let ui = ui_weak.upgrade();
             if let Some(ui) = ui {
-                set_track_rows(&ui, &updated);
+                set_track_rows(&ui, &updated, &[], &[]);
             }
         });
     });
@@ -465,22 +540,62 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     .cloned()
                     .collect()
             };
-            set_track_rows(&ui, &filtered);
+            set_track_rows(&ui, &filtered, &[], &[]);
             ui.set_search_status(format!("{} result(s)", filtered.len()).as_str().into());
+        } else if scope == "spotify" {
+            // Unified Spotify search (songs/albums/artists/playlists) with
+            // category tabs.
+            let category = ui.get_search_category();
+            let st = Arc::clone(&st_search);
+            spotify_search(&ui, &st, &query, &category);
         } else {
-            // Remote catalog: search the provider, resolve and store results.
+            // YT Music: search, resolve and store playable tracks.
             let st_remote = Arc::clone(&st_search);
-            // Pass an authenticated Spotify client when logged in; otherwise
-            // remote_search falls back per its own logic.
-            let spotify = {
-                let guard = st_search.spotify.lock().unwrap();
-                guard.as_ref()
-                    .filter(|c| c.is_connected())
-                    .cloned()
-            };
-            remote_search(&ui, &st_remote, &query, &scope, spotify);
+            remote_search(&ui, &st_remote, &query, &scope, None);
         }
     });
+
+    /// Spotify unified search: returns items and populates the UI list for the
+    /// active category (songs -> playable tracks; albums/artists/playlists ->
+    /// entity rows that load their contents when opened). Stores items so the
+    /// category tabs can re-filter without re-querying.
+    fn spotify_search(
+        ui: &App,
+        st: &Arc<AppState>,
+        query: &str,
+        category: &str,
+    ) {
+        let client = match st.spotify.lock().unwrap().as_ref() {
+            Some(c) if c.is_connected() => c.clone(),
+            _ => {
+                let ui_weak = ui.as_weak();
+                if let Some(ui) = ui_weak.upgrade() {
+                    ui.set_search_status("Spotify not logged in — log in to search your catalog (public search needs credentials)".into());
+                }
+                return;
+            }
+        };
+        let ui_weak = ui.as_weak();
+        let st = Arc::clone(st);
+        let query = query.to_string();
+        let category = category.to_string();
+        std::thread::spawn(move || {
+            let ui = match ui_weak.upgrade() { Some(u) => u, None => return };
+            match client.search_all(&query, 20) {
+                Ok(items) => {
+                    *st.search_items.lock().unwrap() = items.clone();
+                    let (tracks, ids, kinds) = items_to_rows(&items, &category);
+                    set_track_rows(&ui, &tracks, &ids, &kinds);
+                    ui.set_search_status(
+                        format!("{} result(s) — show {} with the tabs", items.len(), category).as_str().into(),
+                    );
+                }
+                Err(e) => {
+                    ui.set_search_status(format!("Spotify search failed: {e}").as_str().into());
+                }
+            }
+        });
+    }
 
     /// Search a remote catalog (Spotify / YouTube), resolve hits to direct stream
 /// URLs, upsert them into the library, and show the filtered results. Runs
@@ -578,7 +693,7 @@ fn remote_search(
                         .cloned()
                         .collect()
                 };
-                set_track_rows(&ui, &filtered);
+                set_track_rows(&ui, &filtered, &[], &[]);
                 ui.set_search_status(
                     format!("{} catalog result(s) from {}", filtered.len(), scope).as_str().into(),
                 );
@@ -784,6 +899,93 @@ fn remote_search(
                         ui.set_connector_status(format!("Spotify: {e}").into());
                     }
                 }
+            }
+        });
+    });
+
+    // ---- search category tabs: re-filter the stored unified results ----
+    let ui_cat = ui.as_weak();
+    let st_cat = Arc::clone(&state);
+    ui.on_set_search_category(move |category: slint::SharedString| {
+        let ui = match ui_cat.upgrade() { Some(u) => u, None => return };
+        let st = Arc::clone(&st_cat);
+        let category = category.to_string();
+        ui.set_search_category(category.as_str().into());
+        let items = st.search_items.lock().unwrap().clone();
+        if items.is_empty() {
+            return;
+        }
+        let (tracks, ids, kinds) = items_to_rows(&items, &category);
+        set_track_rows(&ui, &tracks, &ids, &kinds);
+    });
+
+    // ---- open an entity row (album/artist/playlist) to load its tracks ----
+    let ui_open = ui.as_weak();
+    let st_open = Arc::clone(&state);
+    ui.on_open_item(move |row: i32| {
+        let ui = match ui_open.upgrade() { Some(u) => u, None => return };
+        let st = Arc::clone(&st_open);
+        let row = row.max(0) as usize;
+        let items = st.search_items.lock().unwrap().clone();
+        let category = ui.get_search_category().to_string();
+        let (tracks, ids, kinds) = items_to_rows(&items, &category);
+        let Some(entity_id) = ids.get(row).filter(|id| !id.is_empty()).cloned() else { return };
+        let kind = kinds.get(row).cloned().unwrap_or_default();
+        // Fetch the entity's tracks and show them (songs category).
+        let client = match st.spotify.lock().unwrap().as_ref() {
+            Some(c) if c.is_connected() => c.clone(),
+            _ => {
+                ui.set_search_status("Log in to Spotify to open albums/artists/playlists".into());
+                return;
+            }
+        };
+        let ui_weak = ui.as_weak();
+        let st2 = Arc::clone(&st);
+        std::thread::spawn(move || {
+            let ui = match ui_weak.upgrade() { Some(u) => u, None => return };
+            let result: Result<Vec<SearchHit>, raptor_core::providers::ProviderError> = match kind.as_str() {
+                "album" => client.album_tracks(&entity_id),
+                "playlist" => client.playlist_tracks(&entity_id),
+                "artist" => {
+                    // Artist: resolve their top tracks via a filtered search.
+                    match client.search(&format!("artist:{}", entity_id), "track", 50) {
+                        Ok(json) => {
+                            let mut hits = Vec::new();
+                            if let Some(arr) = json.pointer("/tracks/items").and_then(|t| t.as_array()) {
+                                for t in arr {
+                                    let title = t.get("name").and_then(|x| x.as_str()).unwrap_or("").to_string();
+                                    let artist = t.pointer("/artists/0/name").and_then(|x| x.as_str()).unwrap_or("").to_string();
+                                    let uri = t.get("uri").and_then(|x| x.as_str()).unwrap_or("").to_string();
+                                    if !uri.is_empty() {
+                                        hits.push(SearchHit::new(title, artist, uri));
+                                    }
+                                }
+                            }
+                            Ok(hits)
+                        }
+                        Err(e) => Err(e),
+                    }
+                }
+                _ => Ok(Vec::new()),
+            };
+            match result {
+                Ok(hits) => {
+                    let tracks: Vec<Track> = hits
+                        .iter()
+                        .map(|h| raptor_core::providers::track_from_hit("spotify", h))
+                        .collect();
+                    set_track_rows(&ui, &tracks, &[], &[]);
+                    ui.set_search_status(
+                        format!("{} track(s) from {}:", tracks.len(), kind).as_str().into(),
+                    );
+                    // Persist them into the library so they're playable/queueable.
+                    if let Ok(mut db) = st2.db.lock() {
+                        for t in &tracks {
+                            let _ = db.upsert_track(t);
+                        }
+                    }
+                }
+                Err(e) => ui.set_search_status(format!("failed to open {}: {e}", kind).as_str().into()),
             }
         });
     });
