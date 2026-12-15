@@ -418,9 +418,9 @@ def save_config(cfg: dict) -> bool:
         fill_mode = 2
     if fill_mode not in {value for _, value in FILL_MODES}:
         fill_mode = 2
-    convert_mode = cfg.get("convert_mode", "crop")
+    convert_mode = cfg.get("convert_mode", DEFAULT_CONVERT_MODE)
     if convert_mode not in {value for _, value in CONVERT_MODES}:
-        convert_mode = "crop"
+        convert_mode = DEFAULT_CONVERT_MODE
     # An old value says which renderer made the applied PNG. Keep it until
     # _migrate_saved_conversion has actually rebuilt that PNG; otherwise the
     # FillMode migration below would mark the new renderer done without it.
@@ -2499,7 +2499,7 @@ class RaptorWallpaperWindow(Adw.ApplicationWindow):
         cfg = load_config()
         self._cfg = cfg
         self._fill_mode = cfg.get("fill_mode", 2)
-        self._convert_mode = cfg.get("convert_mode", "crop")
+        self._convert_mode = cfg.get("convert_mode", DEFAULT_CONVERT_MODE)
         for index, (_name, value) in enumerate(FILL_MODES):
             if value == self._fill_mode:
                 self.fill_row.set_selected(index)
@@ -2741,7 +2741,7 @@ class RaptorWallpaperWindow(Adw.ApplicationWindow):
         # Keep the preview in the same aspect ratio as the screen that will
         # receive the final wallpaper (ultrawide panels are not 16:9).
         screen_width, screen_height = self._screen_size
-        preview_width = 1280
+        preview_width = 1920
         preview_height = max(1, round(preview_width * screen_height / screen_width))
 
         def worker():
@@ -2947,7 +2947,7 @@ def main():
         image_path = os.path.abspath(sys.argv[2])
         cfg = load_config()
         fill_mode = _parse_fill_mode_arg(sys.argv, cfg.get("fill_mode", 2))
-        convert_mode = cfg.get("convert_mode", "crop")
+        convert_mode = cfg.get("convert_mode", DEFAULT_CONVERT_MODE)
         ok, msg = apply_wallpaper(
             image_path, fill_mode, convert_mode, screen_size()
         )
@@ -2977,7 +2977,7 @@ def main():
                 index = -1
             choice = images[(index + 1) % len(images)]
         fill_mode = cfg.get("fill_mode", 2)
-        convert_mode = cfg.get("convert_mode", "crop")
+        convert_mode = cfg.get("convert_mode", DEFAULT_CONVERT_MODE)
         ok, msg = apply_wallpaper(
             choice, fill_mode, convert_mode, screen_size()
         )
@@ -3015,10 +3015,8 @@ log="$state_dir/wallpaper-$(date +%Y%m%d-%H%M%S)-$$.log"
 status=$?
 if (( status != 0 )); then
     summary="$(tail -n 5 "$log" | tr '\n' ' ' | cut -c1-220)"
-    command -v notify-send >/dev/null 2>&1 && notify-send --app-name="Raptor OS" --urgency=critical "Raptor Wallpaper could not start" "${summary:-Exit code $status. Full log: $log}"
-    if command -v zenity >/dev/null 2>&1; then
-        zenity --error --no-markup --width=620 --title="Raptor Wallpaper could not start" \
-            --text="Raptor Wallpaper stopped with an error (exit code $status):\\n\\n${summary:-See the log for details.}\\n\\nFull log: $log" 2>/dev/null
+    if command -v notify-send >/dev/null 2>&1 && [[ "${RAPTOR_WALLPAPER_BLOCK_ON_ERROR:-0}" != "1" ]]; then
+        notify-send --app-name="Raptor OS" --urgency=critical "Raptor Wallpaper could not start" "${summary:-Exit code $status. Full log: $log}"
     fi
 fi
 exit "$status"
