@@ -666,7 +666,7 @@ section_start = next(
 if section_start is None:
     if lines and lines[-1].strip():
         lines.append("")
-    lines.extend(["[Daemon]", "AutomaticUpdatePolicy=check"])
+    lines.extend(["[Daemon]", "AutomaticUpdatePolicy=disabled"])
 else:
     section_end = next(
         (index for index in range(section_start + 1, len(lines))
@@ -678,28 +678,24 @@ else:
     for line in lines[section_start:section_end]:
         if re.match(r"^\s*#?\s*AutomaticUpdatePolicy\s*=", line, re.IGNORECASE):
             if not inserted:
-                updated.append("AutomaticUpdatePolicy=check")
+                updated.append("AutomaticUpdatePolicy=disabled")
                 inserted = True
             continue
         updated.append(line)
     if not inserted:
-        updated.insert(1, "AutomaticUpdatePolicy=check")
+        updated.insert(1, "AutomaticUpdatePolicy=disabled")
     lines[section_start:section_end] = updated
 
 config.parent.mkdir(parents=True, exist_ok=True)
 config.write_text("\n".join(lines).rstrip() + "\n", encoding="utf-8")
 RAPTOR_OSTREE_CONFIG
-# During image build systemd is not running, so `enable` can fail and — with
-# `set -e` at the top of this script — take the whole build down with it.
-# Enable anyway when possible, warn loudly when not, and start the timer
-# right away when a live systemd is actually there (otherwise it only starts
-# after the first reboot).
-systemctl enable rpm-ostreed-automatic.timer \
-    || echo "WARNING: could not enable rpm-ostreed-automatic.timer" >&2
-if systemctl is-system-running >/dev/null 2>&1; then
-    systemctl start rpm-ostreed-automatic.timer \
-        || echo "WARNING: could not start rpm-ostreed-automatic.timer" >&2
-fi
+# Automatic updates are DISABLED by design: the system only updates when the
+# user presses Update in this manager, and only reboots when they press the
+# Reboot button that appears afterwards. Make sure no automatic timer can
+# stage or apply updates in the background.
+systemctl disable --now rpm-ostreed-automatic.timer 2>/dev/null \
+    || true
+systemctl stop rpm-ostreed-automatic.timer 2>/dev/null || true
 
 # ── Python GUI ────────────────────────────────────────────────────────────────
 cat << 'PYEOF' > /usr/bin/raptor-update
@@ -1990,7 +1986,7 @@ class RaptorUpdateWindow(Adw.ApplicationWindow):
         self._reboot_pending    = False
         # Every check carries a generation. A check that was already running
         # when the user staged a rollback must not overwrite the rollback's
-        # Reboot Now action with an older "Update" result.
+        # staged state (and its Reboot button) with an older "Update" result.
         self._check_generation  = 0
         self._update_log_capture = ""
         # Set on close-request. Worker threads keep running to completion,
@@ -2227,12 +2223,23 @@ class RaptorUpdateWindow(Adw.ApplicationWindow):
         self.history_btn.connect("clicked", self.on_update_history_clicked)
         btn_box.append(self.history_btn)
 
-        self.update_btn = Gtk.Button(label="Update & Reboot")
+        self.update_btn = Gtk.Button(label="Update")
         self.update_btn.add_css_class("suggested-action")
         self.update_btn.add_css_class("pill")
         self.update_btn.set_sensitive(False)
         self.update_btn.connect("clicked", self.on_update_clicked)
         btn_box.append(self.update_btn)
+
+        # Separate, manual reboot action. It stays hidden until a system
+        # deployment is staged (after an update or rollback), and only reboots
+        # when the user presses it — never automatically.
+        self.reboot_btn = Gtk.Button(label="Reboot Now")
+        self.reboot_btn.add_css_class("suggested-action")
+        self.reboot_btn.add_css_class("pill")
+        self.reboot_btn.set_sensitive(False)
+        self.reboot_btn.set_visible(False)
+        self.reboot_btn.connect("clicked", self.on_reboot_clicked)
+        btn_box.append(self.reboot_btn)
 
         self.cancel_reboot_btn = Gtk.Button(label="Cancel Reboot")
         self.cancel_reboot_btn.add_css_class("pill")
@@ -2371,12 +2378,8 @@ class RaptorUpdateWindow(Adw.ApplicationWindow):
             self.subtitle.set_text("Rollback is ready; restart when you are ready.")
             self.rollback_btn.set_sensitive(False)
             # A successful rollback is a staged deployment just like an
-            # update. Reuse the existing Reboot Now + countdown/cancel flow
-            # instead of leaving the user with no next action.
-            self._reboot_pending = True
-            self.update_btn.set_label("Reboot Now")
-            self.update_btn.set_sensitive(True)
-            self.cancel_reboot_btn.set_visible(False)
+            # update: reveal the manual Reboot button (no auto countdown).
+            self._show_reboot_button()
         else:
             self._append_console(f"\nRollback failed: {error or f'exit {rc}'}.\n")
             self._set_status(
@@ -2569,16 +2572,20 @@ class RaptorUpdateWindow(Adw.ApplicationWindow):
 
         # The check is a convenience, not a gate. On container images the
         # check-only answer can miss a newer published image, so Update always
-        # runs the real command the terminal would run. Reset the label even
-        # when nothing was found: the button starts as Update & Reboot.
+        # runs the real command the terminal would run. Reset the label to
+        # "Update" even when nothing was found.
         self.update_btn.set_sensitive(True)
-        self.update_btn.set_label(
-            "Update & Reboot" if ostree_has else "Update")
+        self.update_btn.set_label("Update")
         self.whats_new_btn.set_sensitive(True)
         if self._reboot_pending:
-            # An update is already staged and waiting for a reboot; the
-            # button reboots instead of re-running the whole update.
-            self.update_btn.set_label("Reboot Now")
+            # A deployment is staged and waiting for a reboot: reveal the
+            # manual Reboot button and disable Update (nothing new to install).
+            self._show_reboot_button()
+        else:
+            # Nothing staged: hide Reboot and re-enable Update.
+            self.reboot_btn.set_visible(False)
+            self.reboot_btn.set_sensitive(False)
+            self.update_btn.set_label("Update")
             self.update_btn.set_sensitive(True)
 
     def _set_row_status(self, row, icon, subtitle, icon_name, css):
@@ -2815,33 +2822,24 @@ class RaptorUpdateWindow(Adw.ApplicationWindow):
         if self._update_running or self._rollback_running:
             return
         if self._reboot_pending:
-            # The update is already staged; this button just reboots.
+            # A deployment is already staged; the dedicated Reboot button is
+            # the way to apply it. Nothing to install here.
             self.update_btn.set_sensitive(False)
-            self.check_btn.set_sensitive(False)
-            self.update_spinner.start()
-            self._set_status(
-                "Restarting to apply the staged deployment.",
-                "emblem-ok-symbolic", "success")
-            self.subtitle.set_text("Restarting to apply the staged deployment.")
-            self._start_reboot_countdown()
             return
-        # A successful system update reboots automatically once rpm-ostree
-        # has staged the deployment, so confirm first — same pattern as
-        # the rollback dialog below. The action always runs the system
-        # command too, so the dialog says the reboot depends on whether a
-        # deployment was staged.
+        # A successful system update is staged but does NOT reboot on its own;
+        # the user presses the separate Reboot button that appears afterwards.
         if self._ostree_has_update:
-            heading = "Install Update and Reboot?"
+            heading = "Install Update?"
             body = (
-                "Save your work — this will reboot when the update stages. "
-                "A system update needs one to take effect. Continue?"
+                "Save your work — this installs the staged system update. "
+                "You can reboot whenever you're ready using the Reboot button."
             )
-            go_label = "Update & Reboot"
+            go_label = "Update"
         else:
-            heading = "Update System and Reboot?"
+            heading = "Update System?"
             body = (
                 "This runs rpm-ostree update. "
-                "The computer restarts only if a system update is staged. Continue?"
+                "The computer will not restart by itself."
             )
             go_label = "Update"
         try:
@@ -3012,36 +3010,24 @@ class RaptorUpdateWindow(Adw.ApplicationWindow):
         self._set_status(
             "Update installed.",
             "emblem-ok-symbolic", "success")
-        self.subtitle.set_text("Restarting to apply the update.")
-        self._start_reboot_countdown()
-
-    def _start_reboot_countdown(self):
-        """Begin the 30-second reboot countdown (with a working Cancel)."""
-        self._reboot_cancelled = False
+        self.subtitle.set_text("Update installed — press Reboot when you're ready.")
+        # Stage the reboot button; do NOT reboot or start a countdown. The
+        # reboot only happens when the user presses the Reboot button.
         self._reboot_pending = True
-        self.cancel_reboot_btn.set_visible(True)
-        self.update_btn.set_sensitive(False)
-        self._countdown(REBOOT_COUNTDOWN_SECS)
+        self._show_reboot_button()
 
-    def _countdown(self, secs):
-        if self._destroyed or self._reboot_cancelled:
-            return
-        if secs <= 0:
-            # Hand off to a worker thread: _do_reboot blocks on the helper.
-            threading.Thread(target=self._do_reboot, daemon=True).start()
-            return
-        self._set_status(
-            f"Rebooting in {secs} second{'s' if secs != 1 else ''} — "
-            "click Cancel Reboot to stop",
-            "emblem-ok-symbolic", "success")
-        GLib.timeout_add_seconds(1, self._tick_countdown, secs - 1)
+    def _show_reboot_button(self):
+        """Show the manual Reboot button (a deployment is staged).
 
-    def _tick_countdown(self, secs):
-        """One-shot GLib timeout callback that advances the countdown."""
-        if self._destroyed:
-            return False
-        self._countdown(secs)
-        return False  # do not repeat
+        There is deliberately no countdown: the system is left staged until
+        the user presses Reboot Now.
+        """
+        self._reboot_pending = True
+        self.reboot_btn.set_sensitive(True)
+        self.reboot_btn.set_visible(True)
+        self.cancel_reboot_btn.set_visible(False)
+        self.update_btn.set_label("Update")
+        self.update_btn.set_sensitive(False)  # staged; nothing new to install
 
     def _clear_sycoca_cache(self):
         # Clear the sycoca cache and deployment hash AFTER the reboot has
@@ -3101,30 +3087,45 @@ class RaptorUpdateWindow(Adw.ApplicationWindow):
         self.update_spinner.stop()
         self.cancel_reboot_btn.set_visible(False)
         self.check_btn.set_sensitive(True)
-        # The update is staged, so offer the reboot again instead of
-        # leaving the user with a dead Cancel button and no way forward.
-        self.update_btn.set_label("Retry Reboot")
-        self.update_btn.set_sensitive(True)
+        # The update is still staged: re-show the manual Reboot button so the
+        # user can try again (or restart when ready).
+        self.reboot_btn.set_sensitive(True)
+        self.reboot_btn.set_visible(True)
+        self.update_btn.set_label("Update")
+        self.update_btn.set_sensitive(False)
         self._set_status(
-            "The system change is staged, but the reboot did not start. Try again, or restart when ready.",
+            "The system change is staged, but the reboot did not start. Press Reboot Now to try again, or restart when ready.",
             "dialog-warning-symbolic", "warning")
         self.subtitle.set_text("System change staged; the reboot did not start.")
         self._append_log(f"\nReboot error: {detail}\n")
 
+    def on_reboot_clicked(self, btn):
+        """Manual reboot: only happens when the user presses this button."""
+        if self._destroyed or self._update_running or self._rollback_running:
+            return
+        if not self._reboot_pending:
+            return
+        self.reboot_btn.set_sensitive(False)
+        self.cancel_reboot_btn.set_visible(False)
+        self.update_spinner.start()
+        self._set_status(
+            "Restarting to apply the staged deployment.",
+            "emblem-ok-symbolic", "success")
+        self.subtitle.set_text("Restarting to apply the staged deployment.")
+        threading.Thread(target=self._do_reboot, daemon=True).start()
+
     def on_cancel_reboot(self, btn):
         if self._destroyed:
             return
-        self._reboot_cancelled = True
+        # No countdown runs any more, so there is nothing to cancel; just keep
+        # the staged deployment in place and leave the Reboot button available.
+        self._reboot_cancelled = False
         self.cancel_reboot_btn.set_visible(False)
-        self._update_running = False
-        self.update_spinner.stop()
+        self.reboot_btn.set_sensitive(True)
         self._set_status(
-            "Reboot cancelled — the system change is staged. Reboot whenever you're ready.",
+            "System change is staged. Press Reboot Now when you're ready.",
             "emblem-ok-symbolic", "success")
         self.subtitle.set_text("System change staged; restart when ready.")
-        self.update_btn.set_label("Reboot Now")
-        self.update_btn.set_sensitive(True)
-        self.check_btn.set_sensitive(True)
 
     def _on_update_error(self, code, detail=""):
         if self._destroyed:
