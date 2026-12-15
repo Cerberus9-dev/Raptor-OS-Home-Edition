@@ -8,6 +8,7 @@ use crate::channel::convert_channels;
 use crossbeam_channel::{unbounded, Receiver, Sender, TryRecvError};
 use std::sync::{Arc, Mutex};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use std::path::PathBuf;
 use std::thread;
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use cpal::FromSample;
@@ -112,6 +113,50 @@ impl AudioPlayer {
         events
     }
 
+    /// Resolve a PlaybackSource to a local path that can be handed to
+    /// `AudioDecoder`. Local files pass through; a `RemoteStream` tagged with
+    /// provider_id "url" carries the stream URL in `provider_track_id` and is
+    /// downloaded to a temp file first. Returns the temp path (caller must not
+    /// delete it while playback runs).
+    pub fn resolve_playable_path(source: &PlaybackSource) -> Result<PathBuf, String> {
+        match source {
+            PlaybackSource::LocalFile { path } => Ok(path.clone()),
+            PlaybackSource::RemoteStream {
+                provider_id,
+                provider_track_id,
+            } if provider_id == "url" => Self::download_to_temp(provider_track_id),
+            PlaybackSource::RemoteStream { provider_id, .. } => Err(format!(
+                "remote provider '{}' is not configured",
+                provider_id
+            )),
+            PlaybackSource::Unknown { raw_type } => Err(format!("unknown source type '{raw_type}'")),
+        }
+    }
+
+    /// Download `url` to a temp file and return its path. Requires network
+    /// access; a non-2xx response or IO failure is returned as an error string.
+    fn download_to_temp(url: &str) -> Result<PathBuf, String> {
+        let resp = reqwest::blocking::get(url)
+            .map_err(|e| format!("request failed: {e}"))?;
+        if !resp.status().is_success() {
+            return Err(format!("download returned {}", resp.status()));
+        }
+        let bytes = resp
+            .bytes()
+            .map_err(|e| format!("reading body failed: {e}"))?;
+        let ext = url
+            .rsplit_once('.')
+            .and_then(|(_, e)| e.split('?').next())
+            .filter(|e| e.len() <= 5 && e.chars().all(|c| c.is_ascii_alphanumeric()))
+            .map(|e| e.to_string())
+            .unwrap_or_else(|| "bin".to_string());
+        let id = uuid::Uuid::new_v4();
+        let mut path = std::env::temp_dir();
+        path.push(format!("raptor_remote_{id}.{ext}"));
+        std::fs::write(&path, &bytes).map_err(|e| format!("writing temp file failed: {e}"))?;
+        Ok(path)
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn audio_worker_loop(
         rx: Receiver<PlayerCommand>,
@@ -179,13 +224,16 @@ impl AudioPlayer {
                     }
                 };
 
-                let path = match &active_source {
-                    PlaybackSource::LocalFile { path } => path.clone(),
-                    _ => {
+                // Resolve the source to a playable local path: local files pass
+                // through, remote provider streams with provider_id "url" are
+                // downloaded to a temp file first.
+                let path = match Self::resolve_playable_path(&active_source) {
+                    Ok(p) => p,
+                    Err(e) => {
                         *state.lock().unwrap() = PlayerState::Error;
                         let _ = event_tx.send(PlayerEvent::PlaybackFailed {
                             session_token,
-                            error_message: "Unsupported playback source".into(),
+                            error_message: e,
                         });
                         let _ = event_tx.send(PlayerEvent::SessionTerminated { session_token });
                         active_session_token = None;
