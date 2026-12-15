@@ -53,11 +53,16 @@ by `install.sh` from a staging payload).
 4. Queue shows upcoming tracks; play/pause/seek/volume behave like a typical
    music client.
 
-## Notes
+## Playback model (Spotify-like, via YouTube)
 
-- Seek restarts the session and discards the head up to the target
-  (seek-by-discard), so there is a short delay proportional to the seek point.
-- Spotify audio is DRM-protected and cannot be streamed by a third-party desktop
-  client without Spotify's own SDK/contract; the app therefore integrates Spotify
-  fully via the Web API (login, search, browse, queue) and plays what it can
-  resolve to a local stream, skipping DRM-only tracks cleanly.
+- **Catalog** comes from Spotify (Web API: search, albums, artists, playlists,
+  and your library when logged in) and YouTube/YT Music.
+- **Playback is wrapped through YouTube**: a Spotify track is matched on YouTube
+  ("Title Artist") and the first available result's direct stream is played
+  locally. This is fast, ad-free (no YouTube ads in the app), bypasses Spotify's
+  DRM streaming limitation, and also covers artists/tracks that exist **only on
+  YouTube**. Unavailable top hits are skipped and the next result is used.
+- Spotify login (PKCE, browser + loopback) is optional but unlocks your personal
+  playlist/library catalog; YouTube needs `yt-dlp` on `PATH`.
+
+## Notes
