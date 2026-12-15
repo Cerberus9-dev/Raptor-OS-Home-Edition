@@ -891,8 +891,6 @@ systemctl --global enable raptor-cortex-mode.service 2>/dev/null || true
 
 # ── Python GUI ────────────────────────────────────────────────────────────────
 cat << 'PYEOF' > /usr/bin/raptor-cortex
-
-
 #!/usr/bin/env python3
 """Raptor Cortex v4.3 — Unified memory & performance management for Raptor OS"""
 
