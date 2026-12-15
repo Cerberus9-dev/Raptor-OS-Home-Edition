@@ -461,27 +461,23 @@ impl SpotifyClient {
         Ok(hits)
     }
 
-    /// Convert a Spotify track URI into a playable source if possible. Spotify
-    /// audio is DRM-protected; this returns `Ok(None)` when the stream cannot be
-    /// resolved by the local extractor, which the caller surfaces as "Spotify
-    /// only (requires Spotify app)" instead of storing a broken track.
+    /// Resolve a Spotify track to a playable source by wrapping it through
+    /// YouTube (search "Title Artist", take the top result's direct stream).
+    /// Spotify audio is DRM-protected and cannot be streamed directly, so this
+    /// is what lets the Spotify catalog play through YouTube ad-free, and it
+    /// also covers artists/tracks that only exist on YouTube. Returns
+    /// `Ok(None)` if no YouTube match could be resolved (caller skips it).
     pub fn resolve_for_playback(
         &self,
         hit: &SearchHit,
     ) -> Result<Option<PlaybackSource>, ProviderError> {
-        let page = hit.provider_track_id.trim_start_matches("spotify:track:");
-        let web_url = format!("https://open.spotify.com/track/{page}");
-        match crate::connectors::yt_dlp_extract_url(&web_url) {
-            Ok(url) => Ok(Some(PlaybackSource::RemoteStream {
-                provider_id: "url".into(),
-                provider_track_id: url,
-            })),
-            Err(e) => {
-                // DRM or extraction failure — not an error worth failing the
-                // whole queue; the caller decides how to surface it.
-                let _ = e;
-                Ok(None)
-            }
+        let query = format!("{} {}", hit.title, hit.artist)
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ");
+        match crate::connectors::youtube_resolve_query(&query) {
+            Ok(source) => Ok(Some(source)),
+            Err(_) => Ok(None),
         }
     }
 }
