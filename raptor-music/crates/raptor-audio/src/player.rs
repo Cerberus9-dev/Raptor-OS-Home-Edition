@@ -1,5 +1,7 @@
 use raptor_core::models::{PlaybackSource, PlayerState, PlayerEvent};
 use crate::decoder::AudioDecoder;
+use crate::eq::{Equalizer, Normalizer};
+use raptor_core::models::AudioTuning;
 use crate::ringbuf::{make_spsc, push_frames, pop_frames};
 use crate::resample::LinearResampler;
 use crate::channel::convert_channels;
@@ -8,6 +10,7 @@ use std::sync::{Arc, Mutex};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::thread;
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
+use cpal::FromSample;
 use uuid::Uuid;
 
 #[derive(Debug)]
@@ -23,6 +26,12 @@ pub struct AudioPlayer {
     event_rx: Receiver<PlayerEvent>,
     state: Arc<Mutex<PlayerState>>,
     position_secs: Arc<Mutex<u64>>,
+    /// Tracks the total duration of the currently loaded session so the UI can
+    /// show a real "1:23 / 3:45" instead of "--:--" forever.
+    duration_secs: Arc<Mutex<Option<u64>>>,
+    /// Rings a flag when the queue has more tracks so the caller can advance.
+    session_generation: Arc<AtomicU64>,
+    tuning: Arc<Mutex<AudioTuning>>,
 }
 
 impl AudioPlayer {
@@ -31,15 +40,29 @@ impl AudioPlayer {
         let (event_tx, event_rx) = unbounded();
         let state = Arc::new(Mutex::new(PlayerState::Idle));
         let position_secs = Arc::new(Mutex::new(0));
+        let duration_secs = Arc::new(Mutex::new(None));
+        let session_generation = Arc::new(AtomicU64::new(0));
+        let tuning = Arc::new(Mutex::new(AudioTuning::default()));
+        let tuning_for_thread = Arc::clone(&tuning);
 
         let state_clone = Arc::clone(&state);
         let pos_clone = Arc::clone(&position_secs);
+        let dur_clone = Arc::clone(&duration_secs);
+        let gen_clone = Arc::clone(&session_generation);
 
         thread::spawn(move || {
-            Self::audio_worker_loop(command_rx, event_tx, state_clone, pos_clone);
+            Self::audio_worker_loop(
+                command_rx,
+                event_tx,
+                state_clone,
+                pos_clone,
+                dur_clone,
+                gen_clone,
+                tuning_for_thread,
+            );
         });
 
-        Self { command_tx, event_rx, state, position_secs }
+        Self { command_tx, event_rx, state, position_secs, duration_secs, session_generation, tuning }
     }
 
     pub fn play(&self, source: PlaybackSource, track_id: Uuid, queue_entry_id: Uuid, session_token: Uuid) -> Result<(), String> {
@@ -69,6 +92,18 @@ impl AudioPlayer {
         *self.position_secs.lock().unwrap()
     }
 
+    pub fn set_tuning(&self, tuning: AudioTuning) {
+        *self.tuning.lock().unwrap() = tuning;
+    }
+
+    pub fn get_duration_secs(&self) -> Option<u64> {
+        *self.duration_secs.lock().unwrap()
+    }
+
+    pub fn current_session_generation(&self) -> u64 {
+        self.session_generation.load(Ordering::SeqCst)
+    }
+
     pub fn poll_events(&self) -> Vec<PlayerEvent> {
         let mut events = Vec::new();
         while let Ok(ev) = self.event_rx.try_recv() {
@@ -77,11 +112,15 @@ impl AudioPlayer {
         events
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn audio_worker_loop(
         rx: Receiver<PlayerCommand>,
         event_tx: Sender<PlayerEvent>,
         state: Arc<Mutex<PlayerState>>,
         position_secs: Arc<Mutex<u64>>,
+        duration_secs: Arc<Mutex<Option<u64>>>,
+        _session_generation: Arc<AtomicU64>,
+        tuning: Arc<Mutex<AudioTuning>>,
     ) {
         let host = cpal::default_host();
         let is_paused_shared = Arc::new(AtomicBool::new(false));
@@ -124,6 +163,7 @@ impl AudioPlayer {
                 *state.lock().unwrap() = PlayerState::Loading;
                 is_paused_shared.store(false, Ordering::Release);
                 *position_secs.lock().unwrap() = 0;
+                *duration_secs.lock().unwrap() = None;
 
                 let device = match host.default_output_device() {
                     Some(d) => d,
@@ -154,7 +194,13 @@ impl AudioPlayer {
                 };
 
                 let mut decoder = match AudioDecoder::new(&path) {
-                    Ok(dec) => dec,
+                    Ok(mut dec) => {
+                        let known = dec.duration_secs();
+                        if let Some(d) = known {
+                            *duration_secs.lock().unwrap() = Some(d);
+                        }
+                        dec
+                    }
                     Err(e) => {
                         *state.lock().unwrap() = PlayerState::Error;
                         let _ = event_tx.send(PlayerEvent::PlaybackFailed { session_token, error_message: e });
@@ -179,6 +225,20 @@ impl AudioPlayer {
                 let target_sample_rate = config.sample_rate().0;
                 let decoder_sample_rate = decoder.sample_rate();
                 let decoder_channels = decoder.channels();
+
+                let tuning_now = {
+                    let t = tuning.lock().unwrap();
+                    t.clone()
+                };
+                let mut equalizer = Equalizer::new(target_sample_rate, tuning_now.eq_db);
+                // Loudness normalisation uses a running estimate: the first chunk
+                // sets the gain, later chunks refine it, so short tracks still get
+                // a sensible level. When normalisation is off the gain stays 1.0.
+                let normalize_gain: Arc<Mutex<Option<f32>>> =
+                    Arc::new(Mutex::new(if tuning_now.normalize_rms_db.is_some() { None } else { None }));
+                let normalize_target = tuning_now.normalize_rms_db;
+                let normalize_ceiling = tuning_now.normalize_ceiling_db;
+                let preamp = 10f32.powf(tuning_now.preamp_db / 20.0);
 
                 let mut resampler = match LinearResampler::new(decoder_channels, decoder_sample_rate, target_sample_rate) {
                     Ok(r) => r,
@@ -255,7 +315,7 @@ impl AudioPlayer {
                                             break;
                                         }
                                         for i in 0..n {
-                                            data[offset + i] = cpal::Sample::from(&temp_buf[i]);
+                                            data[offset + i] = <i16 as cpal::FromSample<f32>>::from_sample_(temp_buf[i]);
                                         }
                                         offset += n;
                                         total_read += n;
@@ -293,7 +353,7 @@ impl AudioPlayer {
                                             break;
                                         }
                                         for i in 0..n {
-                                            data[offset + i] = cpal::Sample::from(&temp_buf[i]);
+                                            data[offset + i] = <u16 as cpal::FromSample<f32>>::from_sample_(temp_buf[i]);
                                         }
                                         offset += n;
                                         total_read += n;
@@ -409,16 +469,9 @@ impl AudioPlayer {
 
                     if !eof_reached {
                         match decoder.next_packet_samples() {
-                            Ok(Some(decoded)) => {
-                                let mut sample_buf = symphonia::core::audio::SampleBuffer::<f32>::new(
-                                    decoded.capacity() as u64,
-                                    *decoded.spec(),
-                                );
-                                sample_buf.copy_interleaved_ref(decoded);
-                                let raw_samples = sample_buf.samples();
-
+                            Ok(Some(raw_samples)) => {
                                 let mut resampled = Vec::new();
-                                if let Err(e) = resampler.process(raw_samples, &mut resampled) {
+                                if let Err(e) = resampler.process(&raw_samples, &mut resampled) {
                                     *state.lock().unwrap() = PlayerState::Error;
                                     let _ = event_tx.send(PlayerEvent::PlaybackFailed { session_token, error_message: e });
                                     let _ = event_tx.send(PlayerEvent::SessionTerminated { session_token });
@@ -437,7 +490,37 @@ impl AudioPlayer {
 
                                 let frame_size = target_channels;
                                 let aligned_len = (mapped.len() / frame_size) * frame_size;
-                                let final_chunk = &mapped[..aligned_len];
+                                let mut final_chunk: Vec<f32> = mapped[..aligned_len].to_vec();
+                                // EQ per sample.
+                                for sample in final_chunk.iter_mut() {
+                                    *sample = equalizer.process(*sample);
+                                }
+                                // Loudness gain: estimate from this chunk, update the
+                                // running gain, then apply preamp + gain.
+                                if let Some(target_db) = normalize_target {
+                                    let rms = {
+                                        let n = final_chunk.len().max(1) as f32;
+                                        (final_chunk.iter().map(|s| s * s).sum::<f32>() / n).sqrt()
+                                    };
+                                    let peak = final_chunk.iter().map(|s| s.abs()).fold(0f32, f32::max);
+                                    let target = 10f32.powf(target_db / 20.0);
+                                    let ceiling = 10f32.powf(normalize_ceiling / 20.0);
+                                    let mut gain = if rms > 1e-6 { (target / rms).ln() } else { 0.0 };
+                                    if peak > 1e-6 {
+                                        gain = gain.min((ceiling / peak).ln());
+                                    }
+                                    let mut g = normalize_gain.lock().unwrap();
+                                    // Smooth toward the measured gain to avoid jumps.
+                                    let measured = gain.exp();
+                                    *g = Some(match *g {
+                                        Some(prev) => (prev * 0.7 + measured * 0.3).clamp(0.25, 4.0),
+                                        None => measured.clamp(0.25, 4.0),
+                                    });
+                                }
+                                let gain = normalize_gain.lock().unwrap().unwrap_or(1.0);
+                                for sample in final_chunk.iter_mut() {
+                                    *sample *= gain * preamp;
+                                }
 
                                 let mut pushed = 0;
                                 while pushed < final_chunk.len() {
@@ -616,9 +699,10 @@ impl AudioPlayer {
                             }
                         }
 
-                        let written = samples_written.load(Ordering::Relaxed);
-                        let read = samples_read.load(Ordering::Relaxed);
-                        if read >= written {
+                        // The decoder produced its last packet. Only report EOF
+                        // once the ring is fully drained, otherwise the tail is
+                        // cut short and playback stops before the track ends.
+                        if eof_reached && samples_read.load(Ordering::Relaxed) >= samples_written.load(Ordering::Relaxed) && samples_read.load(Ordering::Relaxed) > 0 {
                             thread::sleep(std::time::Duration::from_millis(60));
                             let _ = event_tx.send(PlayerEvent::NaturalEof { session_token, queue_entry_id: active_queue_entry_id });
                             let _ = event_tx.send(PlayerEvent::SessionTerminated { session_token });

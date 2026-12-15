@@ -254,52 +254,41 @@ impl LibraryDatabase {
 
     pub fn get_all_tracks(&self) -> Result<Vec<Track>, LibraryError> {
         let mut stmt = self.conn.prepare("SELECT id, title, artist, album, duration_secs, source_type, source_uri, provider_id, provider_track_id FROM tracks ORDER BY created_at ASC, id ASC")?;
-        let track_iter = stmt.query_map([], |row| {
-            let id_str: String = row.get(0)?;
-            let title: String = row.get(1)?;
-            let artist: String = row.get(2)?;
-            let album: Option<String> = row.get(3)?;
-            let duration_secs: Option<u64> = row.get(4)?;
-            let source_type: String = row.get(5)?;
-            let source_uri: Option<String> = row.get(6)?;
-            let provider_id: Option<String> = row.get(7)?;
-            let provider_track_id: Option<String> = row.get(8)?;
-
-            let source = if source_type == "local" {
-                PlaybackSource::LocalFile { path: PathBuf::from(source_uri.unwrap_or_default()) }
-            } else if source_type == "remote" {
-                PlaybackSource::RemoteStream {
-                    provider_id: provider_id.unwrap_or_else(|| "unknown".into()),
-                    provider_track_id: provider_track_id.unwrap_or_default(),
-                }
-            } else {
-                PlaybackSource::Unknown { raw_type: source_type }
-            };
-
-            let id = Uuid::parse_str(&id_str)?;
-
-            Ok(Track {
-                id,
-                title,
-                artist,
-                album,
-                duration_secs,
-                source,
-            })
-        })?;
-
         let mut tracks = Vec::new();
-        for t in track_iter {
-            tracks.push(t.map_err(|e| match e {
-                rusqlite::Error::FromSqlConversionFailure(_, _, boxed) => {
-                    if let Ok(uuid_err) = boxed.downcast::<uuid::Error>() {
-                        LibraryError::Uuid(*uuid_err)
-                    } else {
-                        LibraryError::Sqlite(e)
+        {
+            let mut rows = stmt.query([])?;
+            while let Some(row) = rows.next()? {
+                let id_str: String = row.get(0)?;
+                let title: String = row.get(1)?;
+                let artist: String = row.get(2)?;
+                let album: Option<String> = row.get(3)?;
+                let duration_secs: Option<u64> = row.get(4)?;
+                let source_type: String = row.get(5)?;
+                let source_uri: Option<String> = row.get(6)?;
+                let provider_id: Option<String> = row.get(7)?;
+                let provider_track_id: Option<String> = row.get(8)?;
+
+                let source = if source_type == "local" {
+                    PlaybackSource::LocalFile { path: PathBuf::from(source_uri.unwrap_or_default()) }
+                } else if source_type == "remote" {
+                    PlaybackSource::RemoteStream {
+                        provider_id: provider_id.unwrap_or_else(|| "unknown".into()),
+                        provider_track_id: provider_track_id.unwrap_or_default(),
                     }
-                }
-                other => LibraryError::Sqlite(other),
-            })?);
+                } else {
+                    PlaybackSource::Unknown { raw_type: source_type }
+                };
+
+                let id = Uuid::parse_str(&id_str).map_err(LibraryError::Uuid)?;
+                tracks.push(Track {
+                    id,
+                    title,
+                    artist,
+                    album,
+                    duration_secs,
+                    source,
+                });
+            }
         }
         Ok(tracks)
     }
@@ -319,30 +308,21 @@ impl LibraryDatabase {
 
     pub fn get_queue(&self) -> Result<Vec<QueueEntry>, LibraryError> {
         let mut stmt = self.conn.prepare("SELECT queue_entry_id, track_id, position FROM persistent_queue ORDER BY position ASC, queue_entry_id ASC")?;
-        let rows = stmt.query_map([], |row| {
-            let qid: String = row.get(0)?;
-            let tid: String = row.get(1)?;
-            let pos: i32 = row.get(2)?;
-            let queue_entry_id = Uuid::parse_str(&qid)?;
-            let track_id = Uuid::parse_str(&tid)?;
-            Ok(QueueEntry {
-                queue_entry_id,
-                track_id,
-                position: pos,
-            })
-        })?;
         let mut queue = Vec::new();
-        for r in rows {
-            queue.push(r.map_err(|e| match e {
-                rusqlite::Error::FromSqlConversionFailure(_, _, boxed) => {
-                    if let Ok(uuid_err) = boxed.downcast::<uuid::Error>() {
-                        LibraryError::Uuid(*uuid_err)
-                    } else {
-                        LibraryError::Sqlite(e)
-                    }
-                }
-                other => LibraryError::Sqlite(other),
-            })?);
+        {
+            let mut rows = stmt.query([])?;
+            while let Some(row) = rows.next()? {
+                let qid: String = row.get(0)?;
+                let tid: String = row.get(1)?;
+                let pos: i32 = row.get(2)?;
+                let queue_entry_id = Uuid::parse_str(&qid).map_err(LibraryError::Uuid)?;
+                let track_id = Uuid::parse_str(&tid).map_err(LibraryError::Uuid)?;
+                queue.push(QueueEntry {
+                    queue_entry_id,
+                    track_id,
+                    position: pos,
+                });
+            }
         }
         Ok(queue)
     }

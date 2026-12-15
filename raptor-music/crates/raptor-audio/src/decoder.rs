@@ -37,7 +37,7 @@ impl AudioDecoder {
             .format(&hint, mss, &FormatOptions::default(), &MetadataOptions::default())
             .map_err(|e| format!("Failed to probe format: {}", e))?;
 
-        let format_reader = probed.format;
+        let mut format_reader = probed.format;
         let track = format_reader
             .tracks()
             .iter()
@@ -89,7 +89,7 @@ impl AudioDecoder {
             .format(&hint, mss, &FormatOptions::default(), &MetadataOptions::default())
             .map_err(|e| format!("Unsupported format or decode error: {}", e))?;
 
-        let format_reader = probed.format;
+        let mut format_reader = probed.format;
         let track = format_reader
             .tracks()
             .iter()
@@ -129,7 +129,13 @@ impl AudioDecoder {
         self.duration_secs
     }
 
-    pub fn next_packet_samples(&mut self) -> Result<Option<AudioBufferRef<'_>>, String> {
+    /// Decode the next packet into an owned interleaved `f32` buffer.
+    ///
+    /// Returns `Ok(None)` at end of stream. Owning the samples here avoids
+    /// borrowing the decoder (and the format reader) for the duration of the
+    /// returned buffer, which the playback loop needs to do work between
+    /// calls (resample, EQ, push to the output ring).
+    pub fn next_packet_samples(&mut self) -> Result<Option<Vec<f32>>, String> {
         loop {
             let packet = match self.format_reader.next_packet() {
                 Ok(packet) => packet,
@@ -150,7 +156,14 @@ impl AudioDecoder {
             }
 
             match self.decoder.decode(&packet) {
-                Ok(decoded) => return Ok(Some(decoded)),
+                Ok(decoded) => {
+                    let mut buf = symphonia::core::audio::SampleBuffer::<f32>::new(
+                        decoded.capacity() as u64,
+                        *decoded.spec(),
+                    );
+                    buf.copy_interleaved_ref(decoded);
+                    return Ok(Some(buf.samples().to_vec()));
+                }
                 Err(SymphoniaError::DecodeError(_)) => continue,
                 Err(SymphoniaError::IoError(err)) => {
                     if err.kind() == std::io::ErrorKind::UnexpectedEof {
@@ -162,6 +175,7 @@ impl AudioDecoder {
             }
         }
     }
+
 }
 
 fn syms_codecs_null() -> symphonia::core::codecs::CodecType {

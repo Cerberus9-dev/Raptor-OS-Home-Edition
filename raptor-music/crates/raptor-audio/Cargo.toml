@@ -8,5 +8,6 @@ raptor-core = { path = "../raptor-core" }
 symphonia = { version = "0.5", features = ["aac", "alac", "flac", "mp3", "ogg", "pcm", "all"] }
 cpal = "0.15"
 crossbeam-channel = "0.5"
+uuid = { version = "1.6", features = ["v4"] }
 thiserror = "1.0"
 ringbuf = "0.3"

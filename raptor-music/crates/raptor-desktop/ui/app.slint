@@ -1,0 +1,37 @@
+import { Button, VerticalBox, HorizontalBox, Slider } from "std-widgets.slint";
+
+// Raptor Music - minimal slint 1.19 UI.
+export component App inherits Window {
+    in-out property <string> now_title: "Nothing playing";
+    in-out property <string> now_artist: "";
+    in-out property <bool> playing: false;
+    in-out property <float> volume: 0.8;
+    in-out property <float> progress: 0.0;
+
+    callback toggle_play();
+    callback next();
+    callback previous();
+    callback seek(float);
+    callback set_volume(float);
+    callback scan_directory();
+    callback play_selected();
+
+    VerticalBox {
+        spacing: 12px;
+        padding: 16px;
+        Text { text: "RAPTOR"; font-size: 20px; font-weight: 800; }
+        Text { text: now_title; font-size: 16px; }
+        Text { text: now_artist; font-size: 12px; }
+        HorizontalBox {
+            width: 100%;
+            spacing: 8px;
+            Button { text: "\u{23EA}"; clicked => { previous(); } }
+            Button { text: playing ? "\u{275A}\u{275A}" : "\u{25B6}"; clicked => { toggle_play(); } }
+            Button { text: "\u{23E9}"; clicked => { next(); } }
+        }
+        Slider { minimum: 0.0; maximum: 100.0; value: progress; width: 100%; changed(v) => { seek(v); } }
+        Slider { minimum: 0.0; maximum: 1.0; value: volume; width: 100%; changed(v) => { set_volume(v); } }
+        Button { text: "Scan folder"; clicked => { scan_directory(); } }
+        Button { text: "Play selected"; clicked => { play_selected(); } }
+    }
+}
