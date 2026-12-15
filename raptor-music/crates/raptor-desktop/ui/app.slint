@@ -24,9 +24,12 @@ export component App inherits Window {
     // --- library / search (parallel arrays so rows stay index-aligned) ---
     in-out property <[string]> track_titles: [];
     in-out property <[string]> track_artists: [];
+    in-out property <[bool]> track_remote: [];
     in-out property <[string]> queue_titles: [];
     in-out property <string> search_query: "";
     in-out property <string> search_status: "Scan a folder to build your library.";
+    // Which source the current search targets: "local", "spotify", or "youtube".
+    in-out property <string> search_scope: "local";
 
     // --- equalizer presets ---
     in-out property <string> eq_preset: "Spotify";
@@ -44,6 +47,7 @@ export component App inherits Window {
     callback play_row(int);
     callback add_to_queue(int);
     callback search(string);
+    callback set_search_scope(string);
     callback set_eq_preset(string);
     callback connect_discord();
     callback connect_spotify();
@@ -69,8 +73,9 @@ export component App inherits Window {
 
                 Text { text: "Connectors"; font-size: 14px; font-weight: 700; color: #dddddd; }
                 Button { text: "Discord"; clicked => { connect_discord(); } }
-                Button { text: "Spotify"; clicked => { connect_spotify(); } }
-                Button { text: "YT Music"; clicked => { connect_ytmusic(); } }
+                Button { text: "Spotify search"; clicked => { set_search_scope("spotify"); } }
+                Button { text: "YT Music search"; clicked => { set_search_scope("youtube"); } }
+                Button { text: "Local only"; clicked => { set_search_scope("local"); } }
                 Text { text: connector_status; font-size: 11px; color: #aaaaaa; }
 
                 Text { text: "Equalizer"; font-size: 14px; font-weight: 700; color: #dddddd; }
@@ -94,12 +99,13 @@ export component App inherits Window {
                 HorizontalBox {
                     spacing: 8px;
                     LineEdit {
-                        placeholder-text: "Search library";
+                        placeholder-text: "Search library or catalog";
                         text: search_query;
-                        edited(text) => { search_query = text; search(text); }
+                        edited(text) => { search(text); }
                     }
                     Button { text: "Search"; clicked => { search(search_query); } }
                 }
+                Text { text: "Searching: " + search_scope; font-size: 11px; color: #888888; }
 
                 Text { text: search_status; font-size: 12px; color: #aaaaaa; }
 
@@ -112,7 +118,7 @@ export component App inherits Window {
                         clicked => { play_row(idx); }
                     }
                     VerticalBox {
-                        Text { text: t; font-size: 14px; color: #ffffff; }
+                        Text { text: (track_remote[idx] ? "🌐 " : "") + t; font-size: 14px; color: #ffffff; }
                         Text { text: track_artists[idx]; font-size: 11px; color: #aaaaaa; }
                     }
                     Button {

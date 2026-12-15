@@ -3,7 +3,7 @@
 use raptor_audio::player::AudioPlayer;
 use raptor_audio::decoder::AudioDecoder;
 use raptor_core::models::{AudioTuning, PlaybackSource, PlayerEvent, Track};
-use raptor_core::providers::Provider;
+use raptor_core::providers::{Provider, SearchHit};
 use raptor_library::{LibraryDatabase, QueueEntry};
 use std::path::Path;
 use std::sync::{Arc, Mutex};
@@ -39,7 +39,7 @@ fn discord_client_id() -> String {
         .unwrap_or_else(|_| "1300000000000000000".into())
 }
 
-/// Build the two parallel string arrays the Slint list expects. The index in
+/// Build the parallel string/bool arrays the Slint list expects. The index in
 /// these arrays is the row index that `play_row`/`add_to_queue` receive.
 fn set_track_rows(ui: &App, tracks: &[Track]) {
     let titles: Vec<slint::SharedString> = tracks.iter().map(|t| t.title.as_str().into()).collect();
@@ -47,8 +47,13 @@ fn set_track_rows(ui: &App, tracks: &[Track]) {
         .iter()
         .map(|t| if t.artist.is_empty() { "Unknown artist".into() } else { t.artist.as_str().into() })
         .collect();
+    let remote: Vec<bool> = tracks
+        .iter()
+        .map(|t| matches!(t.source, PlaybackSource::RemoteStream { .. }))
+        .collect();
     ui.set_track_titles(slint::ModelRc::new(slint::VecModel::from(titles)));
     ui.set_track_artists(slint::ModelRc::new(slint::VecModel::from(artists)));
+    ui.set_track_remote(slint::ModelRc::new(slint::VecModel::from(remote)));
 }
 
 fn set_queue_rows(ui: &App, queue: &[QueueEntry], tracks: &[Track]) {
@@ -80,13 +85,51 @@ fn lookup_track<'a>(tracks: &'a [Track], _queue: &[QueueEntry], entry: Option<&Q
     tracks.first().map(|t| (t.clone(), Uuid::new_v4()))
 }
 
+/// Convert a track's source into something the player can actually open.
+/// Local files pass through; a direct `url` stream passes through; any other
+/// remote provider (spotify/youtube) is resolved through its connector to a
+/// direct stream URL. Returns the source and an optional human-readable error.
+fn resolve_source(source: &PlaybackSource) -> Result<PlaybackSource, String> {
+    match source {
+        PlaybackSource::LocalFile { .. } => Ok(source.clone()),
+        PlaybackSource::RemoteStream { provider_id, provider_track_id } => {
+            if provider_id == "url" {
+                return Ok(source.clone());
+            }
+            let hit = SearchHit::new("", "", provider_track_id.clone());
+            let result = match provider_id.as_str() {
+                "spotify" => raptor_core::connectors::SpotifyProvider::from_env().resolve(&hit),
+                "youtube" | "ytmusic" => raptor_core::connectors::YouTubeProvider.resolve(&hit),
+                other => Err(raptor_core::providers::ProviderError::Failed(
+                    format!("unsupported provider '{other}'"),
+                )),
+            };
+            match result {
+                Ok(s) => Ok(s),
+                Err(e) => Err(e.to_string()),
+            }
+        }
+        PlaybackSource::Unknown { raw_type } => Err(format!("unknown source type '{raw_type}'")),
+    }
+}
+
 fn start_playback(
     st: &Arc<AppState>,
     ui: &App,
     track: &Track,
     queue_entry_id: Uuid,
 ) {
-    let source = track.source.clone();
+    // Resolve remote providers (spotify/youtube) to a direct stream URL the
+    // audio player can fetch, before handing off to the decoder.
+    let source = match resolve_source(&track.source) {
+        Ok(s) => s,
+        Err(e) => {
+            ui.set_now_title("Error".into());
+            ui.set_now_artist(e.as_str().into());
+            ui.set_playing(false);
+            return;
+        }
+    };
     let token = Uuid::new_v4();
     ui.set_now_title(track.title.as_str().into());
     ui.set_now_artist(track.artist.as_str().into());
@@ -230,25 +273,118 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let st_search = Arc::clone(&state);
     ui.on_search(move |query: slint::SharedString| {
         let ui = match ui_search.upgrade() { Some(u) => u, None => return };
-        let st = Arc::clone(&st_search);
-        let query = query.to_string();
-        let tracks = st.tracks.lock().unwrap().clone();
-        let q = query.to_lowercase();
-        let filtered: Vec<Track> = if q.is_empty() {
-            tracks.clone()
+        let scope = ui.get_search_scope();
+        if scope == "local" {
+            let st = Arc::clone(&st_search);
+            let query = query.to_string();
+            let tracks = st.tracks.lock().unwrap().clone();
+            let q = query.to_lowercase();
+            let filtered: Vec<Track> = if q.is_empty() {
+                tracks.clone()
+            } else {
+                tracks
+                    .iter()
+                    .filter(|t| {
+                        t.title.to_lowercase().contains(&q)
+                            || t.artist.to_lowercase().contains(&q)
+                            || t.album.as_deref().unwrap_or("").to_lowercase().contains(&q)
+                    })
+                    .cloned()
+                    .collect()
+            };
+            set_track_rows(&ui, &filtered);
+            ui.set_search_status(format!("{} result(s)", filtered.len()).as_str().into());
         } else {
-            tracks
-                .iter()
-                .filter(|t| {
-                    t.title.to_lowercase().contains(&q)
-                        || t.artist.to_lowercase().contains(&q)
-                        || t.album.as_deref().unwrap_or("").to_lowercase().contains(&q)
-                })
-                .cloned()
-                .collect()
-        };
-        set_track_rows(&ui, &filtered);
-        ui.set_search_status(format!("{} result(s)", filtered.len()).as_str().into());
+            // Remote catalog: search the provider, resolve and store results.
+            let st_remote = Arc::clone(&st_search);
+            remote_search(&ui, &st_remote, &query, &scope);
+        }
+    });
+
+    /// Search a remote catalog (Spotify / YouTube), resolve hits to direct stream
+/// URLs, upsert them into the library, and show the filtered results. Runs
+/// the network work on a worker thread and touches the UI on return.
+fn remote_search(
+    ui: &App,
+    st: &Arc<AppState>,
+    query: &str,
+    scope: &str,
+) {
+    let query = query.to_string();
+    let scope = scope.to_string();
+    let ui_weak = ui.as_weak();
+    let st = Arc::clone(st);
+    std::thread::spawn(move || {
+        let ui = match ui_weak.upgrade() { Some(u) => u, None => return };
+        let result: Result<Vec<Track>, String> = (|| {
+            let provider_hits = match scope.as_str() {
+                "spotify" => raptor_core::connectors::SpotifyProvider::from_env()
+                    .search(&query)
+                    .map_err(|e| e.to_string())?,
+                "youtube" | "ytmusic" => raptor_core::connectors::YouTubeProvider.search(&query)
+                    .map_err(|e| e.to_string())?,
+                _ => return Err("choose a connector to search its catalog".into()),
+            };
+            let mut tracks = Vec::new();
+            for hit in provider_hits {
+                let resolved = match scope.as_str() {
+                    "spotify" => raptor_core::connectors::SpotifyProvider::from_env().resolve(&hit),
+                    _ => raptor_core::connectors::YouTubeProvider.resolve(&hit),
+                };
+                let mut track = raptor_core::providers::track_from_hit("url", &hit);
+                track.source = resolved.unwrap_or(track.source);
+                track.title = hit.title.clone();
+                track.artist = hit.artist.clone();
+                track.album = hit.album.clone();
+                tracks.push(track);
+            }
+            Ok(tracks)
+        })();
+
+        match result {
+            Ok(tracks) => {
+                let mut db = match st.db.lock() {
+                    Ok(d) => d,
+                    Err(_) => return,
+                };
+                for t in &tracks {
+                    let _ = db.upsert_track(t);
+                }
+                let updated = db.get_all_tracks().unwrap_or_default();
+                if let Ok(mut guard) = st.tracks.lock() {
+                    *guard = updated.clone();
+                }
+                let q = query.to_lowercase();
+                let filtered: Vec<Track> = if q.is_empty() {
+                    updated.clone()
+                } else {
+                    updated.iter()
+                        .filter(|t| {
+                            t.title.to_lowercase().contains(&q)
+                                || t.artist.to_lowercase().contains(&q)
+                                || t.album.as_deref().unwrap_or("").to_lowercase().contains(&q)
+                        })
+                        .cloned()
+                        .collect()
+                };
+                set_track_rows(&ui, &filtered);
+                ui.set_search_status(
+                    format!("{} catalog result(s) from {}", filtered.len(), scope).as_str().into(),
+                );
+            }
+            Err(e) => {
+                ui.set_search_status(format!("Search failed: {e}").as_str().into());
+            }
+        }
+    });
+}
+
+    // ---- set which catalog the search targets ----
+    let ui_scope = ui.as_weak();
+    ui.on_set_search_scope(move |scope: slint::SharedString| {
+        if let Some(ui) = ui_scope.upgrade() {
+            ui.set_search_scope(scope.to_string().as_str().into());
+        }
     });
 
     // ---- play / pause ----
@@ -326,14 +462,20 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     });
 
     // ---- seek ----
-    // The audio engine reports position periodically; seeking restarts the
-    // track at the offset. Until the decoder supports a true seek, we restart
-    // at the beginning and nudge the position by re-playing from the offset
-    // when the backend gains seek support. For now we update the UI only.
-    ui.on_seek(move |_pct: f32| {
-        // Seek is applied by restarting playback with the new position once
-        // the decoder exposes seek; kept as a no-op stub with a clear TODO.
-        let _ = _pct;
+    // Restart the active session and discard the head until the target, so the
+    // first audio heard is the seek position. The slider is a fraction of the
+    // known duration; when the duration is unknown the seek is ignored.
+    let st_seek = Arc::clone(&state);
+    ui.on_seek(move |pct: f32| {
+        let st = Arc::clone(&st_seek);
+        let token = *st.active.lock().unwrap();
+        let dur = st.player.get_duration_secs().unwrap_or(0);
+        if let Some(token) = token {
+            if dur > 0 {
+                let secs = ((pct.clamp(0.0, 1.0)) * dur as f32) as u64;
+                st.player.seek(token, secs);
+            }
+        }
     });
 
     // ---- volume ----
