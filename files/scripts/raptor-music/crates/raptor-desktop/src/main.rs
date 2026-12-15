@@ -5,6 +5,7 @@ use raptor_audio::decoder::AudioDecoder;
 use raptor_core::models::{AudioTuning, PlaybackSource, PlayerEvent, Track};
 use raptor_core::providers::{Provider, SearchHit};
 use raptor_library::{LibraryDatabase, QueueEntry};
+use std::io::{Read, Write};
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 use uuid::Uuid;
@@ -24,10 +25,132 @@ struct AppState {
     /// Active Discord presence connection, if connected. Kept alive so the
     /// activity persists and can be refreshed with the playing track.
     discord: Mutex<Option<raptor_core::discord::RpcClient<raptor_core::discord::UnixTransport>>>,
+    /// Authenticated Spotify client, when the user has logged in.
+    spotify: Mutex<Option<raptor_core::spotify_auth::SpotifyClient>>,
 }
 
 fn fmt_time(secs: u64) -> String {
     format!("{}:{:02}", secs / 60, secs % 60)
+}
+
+/// Parse a query string into a map (minimal, for the OAuth redirect).
+fn parse_query(query: &str) -> Vec<(String, String)> {
+    query
+        .split('&')
+        .filter_map(|pair| {
+            let (k, v) = pair.split_once('=')?;
+            Some((urlencoding_decode(k), urlencoding_decode(v)))
+        })
+        .collect()
+}
+
+fn urlencoding_decode(s: &str) -> String {
+    // Percent-decode (+ as space) sufficient for OAuth params.
+    let bytes = s.as_bytes();
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i < bytes.len() {
+        match bytes[i] {
+            b'+' => out.push(b' '),
+            b'%' if i + 2 < bytes.len() => {
+                let hex = &s[i + 1..i + 3];
+                if let Ok(b) = u8::from_str_radix(hex, 16) {
+                    out.push(b);
+                    i += 2;
+                }
+            }
+            b => out.push(b),
+        }
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+/// Perform the Spotify PKCE login: build the authorize URL, open it in the
+/// default browser, capture the `code` from a loopback redirect, and exchange
+/// it for a stored session. Returns a human-readable status.
+fn spotify_login() -> Result<String, String> {
+    let client_id =
+        std::env::var("SPOTIFY_CLIENT_ID").map_err(|_| "set SPOTIFY_CLIENT_ID".to_string())?;
+    let client = raptor_core::spotify_auth::SpotifyClient::new(client_id);
+    let (auth_url, pkce) = client.authorize_url().map_err(|e| e.to_string())?;
+
+    // Listen on the redirect port before opening the browser so we're ready.
+    let listener = std::net::TcpListener::bind("127.0.0.1:8888")
+        .map_err(|e| format!("cannot bind loopback redirect port: {e}"))?;
+    let handle = std::thread::spawn(move || -> std::io::Result<String> {
+        // Accept one connection and return the query string.
+        let (mut stream, _) = listener.accept()?;
+        let mut buf = [0u8; 4096];
+        let n = stream.read(&mut buf)?;
+        let req = String::from_utf8_lossy(&buf);
+        let request_line = req.split("\r\n").next().unwrap_or("");
+        let target = request_line.split_whitespace().nth(1).unwrap_or("");
+        let query = target.split('?').nth(1).unwrap_or("");
+        // Respond so the browser shows a friendly page.
+        let body = "Raptor Music: Spotify authorized. You can close this tab.";
+        let response = format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nConnection: close\r\n\r\n{body}"
+        );
+        stream.write_all(response.as_bytes())?;
+        Ok(query.to_string())
+    });
+
+    // Open the browser.
+    let _ = std::process::Command::new("xdg-open").arg(&auth_url).spawn();
+    // Also try common alternatives if xdg-open is absent.
+    if std::process::Command::new("xdg-open").arg("--help").output().is_err() {
+        let _ = std::process::Command::new("gio").arg("open").arg(&auth_url).spawn();
+    }
+
+let joined = handle
+        .join()
+        .map_err(|_| "login thread panicked".to_string())?;
+    let query = joined.map_err(|e| format!("login redirect failed: {e}"))?;
+    let params = parse_query(&query);
+    let mut code = None;
+    let mut error = None;
+    for (k, v) in &params {
+        match k.as_str() {
+            "code" => code = Some(v.clone()),
+            "error" => error = Some(v.clone()),
+            _ => {}
+        }
+    }
+    if let Some(e) = error {
+        return Err(format!("Spotify login denied: {e}"));
+    }
+    let code = code.ok_or_else(|| "no authorization code received".to_string())?;
+
+    let tokens = client
+        .exchange_code(&code, &pkce.verifier)
+        .map_err(|e| e.to_string())?;
+    tokens.save().map_err(|e| e.to_string())?;
+    Ok("Spotify: logged in".to_string())
+}
+
+/// Get the Spotify client, logging in first if no valid session exists.
+fn ensure_spotify_client(
+    slot: &Mutex<Option<raptor_core::spotify_auth::SpotifyClient>>,
+) -> Result<raptor_core::spotify_auth::SpotifyClient, String> {
+    let guard = slot.lock().unwrap();
+    if let Some(c) = guard.as_ref() {
+        if c.is_connected() {
+            return Ok(c.clone());
+        }
+    }
+    drop(guard);
+    // Rebuild and attempt login.
+    let client = raptor_core::spotify_auth::SpotifyClient::new(
+        std::env::var("SPOTIFY_CLIENT_ID").unwrap_or_default(),
+    );
+    if client.is_connected() {
+        *slot.lock().unwrap() = Some(client.clone());
+        return Ok(client);
+    }
+    spotify_login()?;
+    *slot.lock().unwrap() = Some(client.clone());
+    Ok(client)
 }
 
 /// Discord Application ID for presence. Overridable via env for dev/testing;
@@ -170,6 +293,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         active: Mutex::new(None),
         playing_token: Mutex::new(None),
         discord: Mutex::new(None),
+        spotify: Mutex::new(Some(raptor_core::spotify_auth::SpotifyClient::new(
+            std::env::var("SPOTIFY_CLIENT_ID").unwrap_or_default(),
+        ))),
     });
 
     let ui = App::new()?;
@@ -297,7 +423,15 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         } else {
             // Remote catalog: search the provider, resolve and store results.
             let st_remote = Arc::clone(&st_search);
-            remote_search(&ui, &st_remote, &query, &scope);
+            // Pass an authenticated Spotify client when logged in; otherwise
+            // remote_search falls back per its own logic.
+            let spotify = {
+                let guard = st_search.spotify.lock().unwrap();
+                guard.as_ref()
+                    .filter(|c| c.is_connected())
+                    .cloned()
+            };
+            remote_search(&ui, &st_remote, &query, &scope, spotify);
         }
     });
 
@@ -309,6 +443,7 @@ fn remote_search(
     st: &Arc<AppState>,
     query: &str,
     scope: &str,
+    spotify: Option<raptor_core::spotify_auth::SpotifyClient>,
 ) {
     let query = query.to_string();
     let scope = scope.to_string();
@@ -318,9 +453,36 @@ fn remote_search(
         let ui = match ui_weak.upgrade() { Some(u) => u, None => return };
         let result: Result<Vec<Track>, String> = (|| {
             let provider_hits = match scope.as_str() {
-                "spotify" => raptor_core::connectors::SpotifyProvider::from_env()
-                    .search(&query)
-                    .map_err(|e| e.to_string())?,
+                "spotify" => {
+                    if let Some(client) = &spotify {
+                        // Authenticated: unified search across the user's
+                        // catalog plus public content via the Web API.
+                        let json = client
+                            .search(&query, "track,album,artist,playlist", 20)
+                            .map_err(|e| e.to_string())?;
+                        let mut hits = Vec::new();
+                        if let Some(items) = json.pointer("/tracks/items").and_then(|t| t.as_array()) {
+                            for item in items {
+                                let title = item.get("name").and_then(|t| t.as_str()).unwrap_or("unknown").to_string();
+                                let artist = item.pointer("/artists/0/name").and_then(|t| t.as_str()).unwrap_or("").to_string();
+                                let album = item.pointer("/album/name").and_then(|t| t.as_str()).map(|t| t.to_string());
+                                let uri = item.get("uri").and_then(|u| u.as_str()).unwrap_or("").to_string();
+                                if uri.is_empty() { continue; }
+                                let mut hit = SearchHit::new(title, artist, uri);
+                                hit.album = album;
+                                hits.push(hit);
+                            }
+                        }
+                        if hits.is_empty() {
+                            return Err("no Spotify tracks found".into());
+                        }
+                        hits
+                    } else {
+                        raptor_core::connectors::SpotifyProvider::from_env()
+                            .search(&query)
+                            .map_err(|e| e.to_string())?
+                    }
+                }
                 "youtube" | "ytmusic" => raptor_core::connectors::YouTubeProvider.search(&query)
                     .map_err(|e| e.to_string())?,
                 _ => return Err("choose a connector to search its catalog".into()),
@@ -329,11 +491,20 @@ fn remote_search(
             let mut unresolved = 0;
             for hit in provider_hits {
                 let resolved = match scope.as_str() {
-                    "spotify" => raptor_core::connectors::SpotifyProvider::from_env().resolve(&hit),
-                    _ => raptor_core::connectors::YouTubeProvider.resolve(&hit),
+                    "spotify" => {
+                        if let Some(client) = &spotify {
+                            client.resolve_for_playback(&hit).map_err(|e| e.to_string())?
+                        } else {
+                            match raptor_core::connectors::SpotifyProvider::from_env().resolve(&hit) {
+                                Ok(s) => Some(s),
+                                Err(_) => None,
+                            }
+                        }
+                    }
+                    _ => raptor_core::connectors::YouTubeProvider.resolve(&hit).ok(),
                 };
                 match resolved {
-                    Ok(source) => {
+                    Some(source) => {
                         if let PlaybackSource::RemoteStream { provider_id, .. } = &source {
                             if provider_id == "url" {
                                 let mut track = raptor_core::providers::track_from_hit("url", &hit);
@@ -349,12 +520,12 @@ fn remote_search(
                             unresolved += 1;
                         }
                     }
-                    Err(_) => unresolved += 1,
+                    None => unresolved += 1,
                 }
             }
-            if unresolved > 0 && tracks.is_empty() {
+            if tracks.is_empty() {
                 return Err(format!(
-                    "could not resolve any track ({unresolved} failed) — check yt-dlp/network/Spotify credentials"
+                    "could not resolve any track ({unresolved} failed) — Spotify tracks are DRM-protected and need the Spotify app/stream, or check yt-dlp/network"
                 ));
             }
             Ok(tracks)
@@ -573,10 +744,27 @@ fn remote_search(
         let st = Arc::clone(&st_sp);
         let ui_weak = ui_sp.clone();
         std::thread::spawn(move || {
-            let provider = raptor_core::connectors::SpotifyProvider::from_env();
-            match provider.search("") {
-                Ok(hits) => {
-                    drop(hits);
+            // If a valid session already exists, just confirm; otherwise run
+            // the PKCE login (browser + loopback).
+            let client = {
+                let guard = st.spotify.lock().unwrap();
+                match guard.as_ref() {
+                    Some(c) if c.is_connected() => c.clone(),
+                    _ => match ensure_spotify_client(&st.spotify) {
+                        Ok(c) => c,
+                        Err(e) => {
+                            let ui = ui_weak.upgrade();
+                            if let Some(ui) = ui {
+                                ui.set_connector_status(format!("Spotify: {e}").into());
+                            }
+                            return;
+                        }
+                    },
+                }
+            };
+            // Verify the token works with a lightweight call.
+            match client.search("test", "track", 1) {
+                Ok(_) => {
                     let ui = ui_weak.upgrade();
                     if let Some(ui) = ui {
                         ui.set_connector_status("Spotify: connected".into());
@@ -589,7 +777,7 @@ fn remote_search(
                     }
                 }
             }
-            let _ = st;
+            let _ = client;
         });
     });
 

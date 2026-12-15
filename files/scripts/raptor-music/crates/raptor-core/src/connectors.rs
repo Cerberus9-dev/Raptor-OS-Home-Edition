@@ -25,7 +25,7 @@ fn yt_dlp_available() -> bool {
 }
 
 /// Run yt-dlp and return the first direct media URL for the given input.
-fn yt_dlp_extract_url(input: &str) -> Result<String, ProviderError> {
+pub fn yt_dlp_extract_url(input: &str) -> Result<String, ProviderError> {
     let out = Command::new("yt-dlp")
         .args(["-g", "--no-warnings", "--no-playlist", input])
         .output()
