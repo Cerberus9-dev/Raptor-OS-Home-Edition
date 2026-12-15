@@ -7,7 +7,7 @@ use crate::resample::LinearResampler;
 use crate::channel::convert_channels;
 use crossbeam_channel::{unbounded, Receiver, Sender, TryRecvError};
 use std::sync::{Arc, Mutex};
-use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 use std::path::PathBuf;
 use std::thread;
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
@@ -33,6 +33,9 @@ pub struct AudioPlayer {
     /// Rings a flag when the queue has more tracks so the caller can advance.
     session_generation: Arc<AtomicU64>,
     tuning: Arc<Mutex<AudioTuning>>,
+    /// Playback volume as an integer 0..=1000 (1000 = unity). Shared with the
+    /// audio thread so the UI slider can change it without a queued command.
+    volume: Arc<AtomicU32>,
 }
 
 impl AudioPlayer {
@@ -45,6 +48,8 @@ impl AudioPlayer {
         let session_generation = Arc::new(AtomicU64::new(0));
         let tuning = Arc::new(Mutex::new(AudioTuning::default()));
         let tuning_for_thread = Arc::clone(&tuning);
+        let volume = Arc::new(AtomicU32::new(800));
+        let volume_for_thread = Arc::clone(&volume);
 
         let state_clone = Arc::clone(&state);
         let pos_clone = Arc::clone(&position_secs);
@@ -60,10 +65,11 @@ impl AudioPlayer {
                 dur_clone,
                 gen_clone,
                 tuning_for_thread,
+                volume_for_thread,
             );
         });
 
-        Self { command_tx, event_rx, state, position_secs, duration_secs, session_generation, tuning }
+        Self { command_tx, event_rx, state, position_secs, duration_secs, session_generation, tuning, volume }
     }
 
     pub fn play(&self, source: PlaybackSource, track_id: Uuid, queue_entry_id: Uuid, session_token: Uuid) -> Result<(), String> {
@@ -95,6 +101,17 @@ impl AudioPlayer {
 
     pub fn set_tuning(&self, tuning: AudioTuning) {
         *self.tuning.lock().unwrap() = tuning;
+    }
+
+    /// Set playback volume as a percentage 0..=100 (clamped). 100 = unity.
+    pub fn set_volume(&self, percent: u32) {
+        let clamped = percent.min(100);
+        self.volume.store(clamped * 10, Ordering::Release);
+    }
+
+    /// Current volume percentage 0..=100.
+    pub fn get_volume(&self) -> u32 {
+        self.volume.load(Ordering::Acquire) / 10
     }
 
     pub fn get_duration_secs(&self) -> Option<u64> {
@@ -166,6 +183,7 @@ impl AudioPlayer {
         duration_secs: Arc<Mutex<Option<u64>>>,
         _session_generation: Arc<AtomicU64>,
         tuning: Arc<Mutex<AudioTuning>>,
+        volume: Arc<AtomicU32>,
     ) {
         let host = cpal::default_host();
         let is_paused_shared = Arc::new(AtomicBool::new(false));
@@ -314,6 +332,7 @@ impl AudioPlayer {
                 let is_paused_cb = Arc::clone(&is_paused_shared);
                 let written_cb = Arc::clone(&samples_written);
                 let read_cb = Arc::clone(&samples_read);
+                let volume_cb = Arc::clone(&volume);
 
                 let frame_chunk_frames = 1024;
                 let sample_chunk_size = frame_chunk_frames * target_channels;
@@ -329,6 +348,12 @@ impl AudioPlayer {
                                     data.fill(0.0);
                                 } else {
                                     let read_count = pop_frames(&mut consumer, data, target_channels);
+                                    let gain = volume_cb.load(Ordering::Acquire) as f32 / 1000.0;
+                                    if gain != 1.0 {
+                                        for s in data.iter_mut().take(read_count) {
+                                            *s *= gain;
+                                        }
+                                    }
                                     data[read_count..].fill(0.0);
                                     if read_count > 0 {
                                         read_cb.fetch_add(read_count, Ordering::Relaxed);
@@ -346,6 +371,7 @@ impl AudioPlayer {
                         let acc_cb_i16 = Arc::clone(&consumed_fractional_accumulator);
                         let is_paused_i16 = Arc::clone(&is_paused_shared);
                         let read_cb_i16 = Arc::clone(&samples_read);
+                        let volume_cb_i16 = Arc::clone(&volume);
                         let mut temp_buf = vec![0.0f32; sample_chunk_size];
                         device.build_output_stream(
                             &cfg,
@@ -361,6 +387,12 @@ impl AudioPlayer {
                                         if n == 0 {
                                             data[offset..].fill(0);
                                             break;
+                                        }
+                                        let gain = volume_cb_i16.load(Ordering::Acquire) as f32 / 1000.0;
+                                        if gain != 1.0 {
+                                            for s in temp_buf.iter_mut().take(n) {
+                                                *s *= gain;
+                                            }
                                         }
                                         for i in 0..n {
                                             data[offset + i] = <i16 as cpal::FromSample<f32>>::from_sample_(temp_buf[i]);
@@ -384,6 +416,7 @@ impl AudioPlayer {
                         let acc_cb_u16 = Arc::clone(&consumed_fractional_accumulator);
                         let is_paused_u16 = Arc::clone(&is_paused_shared);
                         let read_cb_u16 = Arc::clone(&samples_read);
+                        let volume_cb_u16 = Arc::clone(&volume);
                         let mut temp_buf = vec![0.0f32; sample_chunk_size];
                         device.build_output_stream(
                             &cfg,
@@ -399,6 +432,12 @@ impl AudioPlayer {
                                         if n == 0 {
                                             data[offset..].fill(0);
                                             break;
+                                        }
+                                        let gain = volume_cb_u16.load(Ordering::Acquire) as f32 / 1000.0;
+                                        if gain != 1.0 {
+                                            for s in temp_buf.iter_mut().take(n) {
+                                                *s *= gain;
+                                            }
                                         }
                                         for i in 0..n {
                                             data[offset + i] = <u16 as cpal::FromSample<f32>>::from_sample_(temp_buf[i]);

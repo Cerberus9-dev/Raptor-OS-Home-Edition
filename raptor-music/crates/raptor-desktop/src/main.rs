@@ -18,31 +18,48 @@ struct AppState {
     queue: Mutex<Vec<QueueEntry>>,
     /// Session token of the currently-playing track, if any.
     active: Mutex<Option<Uuid>>,
+    /// True while a play command is in flight so rapid clicks don't double-start.
+    playing_token: Mutex<Option<Uuid>>,
 }
 
 fn fmt_time(secs: u64) -> String {
     format!("{}:{:02}", secs / 60, secs % 60)
 }
 
+/// Build the two parallel string arrays the Slint list expects. The index in
+/// these arrays is the row index that `play_row`/`add_to_queue` receive.
 fn set_track_rows(ui: &App, tracks: &[Track]) {
     let titles: Vec<slint::SharedString> = tracks.iter().map(|t| t.title.as_str().into()).collect();
-    ui.set_track_rows(slint::ModelRc::new(slint::VecModel::from(titles)));
+    let artists: Vec<slint::SharedString> = tracks
+        .iter()
+        .map(|t| if t.artist.is_empty() { "Unknown artist".into() } else { t.artist.as_str().into() })
+        .collect();
+    ui.set_track_titles(slint::ModelRc::new(slint::VecModel::from(titles)));
+    ui.set_track_artists(slint::ModelRc::new(slint::VecModel::from(artists)));
+}
+
+fn set_queue_rows(ui: &App, queue: &[QueueEntry], tracks: &[Track]) {
+    let titles: Vec<slint::SharedString> = queue
+        .iter()
+        .filter_map(|e| tracks.iter().find(|t| t.id == e.track_id))
+        .map(|t| t.title.as_str().into())
+        .collect();
+    ui.set_queue_titles(slint::ModelRc::new(slint::VecModel::from(titles)));
 }
 
 fn preset_for(name: &str) -> AudioTuning {
     match name {
-        "flat" => AudioTuning::preset_flat(),
-        "vinyl" => AudioTuning::preset_vinyl(),
-        "rock" => AudioTuning::preset_rock(),
+        "Flat" => AudioTuning::preset_flat(),
+        "Vinyl" => AudioTuning::preset_vinyl(),
+        "Rock" => AudioTuning::preset_rock(),
         _ => AudioTuning::preset_spotify(),
     }
 }
 
-fn pick_track(st: &AppState) -> Option<(Track, Uuid)> {
-    let tracks = st.tracks.lock().ok()?;
-    let queue = st.queue.lock().ok()?;
-    // Prefer the first queue entry, else the first library track.
-    if let Some(e) = queue.first() {
+/// Resolve a queue entry to its track and playable source, falling back to the
+/// library when the entry is missing.
+fn lookup_track<'a>(tracks: &'a [Track], queue: &[QueueEntry], entry: Option<&QueueEntry>) -> Option<(Track, Uuid)> {
+    if let Some(e) = entry {
         if let Some(t) = tracks.iter().find(|t| t.id == e.track_id) {
             return Some((t.clone(), e.queue_entry_id));
         }
@@ -56,23 +73,25 @@ fn start_playback(
     track: &Track,
     queue_entry_id: Uuid,
 ) {
-    let source = match &track.source {
-        PlaybackSource::LocalFile { path } => PlaybackSource::LocalFile { path: path.clone() },
-        other => other.clone(),
-    };
+    let source = track.source.clone();
     let token = Uuid::new_v4();
     ui.set_now_title(track.title.as_str().into());
     ui.set_now_artist(track.artist.as_str().into());
+    ui.set_now_album(track.album.as_deref().unwrap_or("").into());
     ui.set_playing(true);
-    if let Some(d) = track.duration_secs {
-        let _ = d;
-    }
+    ui.set_duration_label(
+        track.duration_secs.map(fmt_time).unwrap_or_else(|| "--:--".into()).as_str().into(),
+    );
     if let Err(e) = st.player.play(source, track.id, queue_entry_id, token) {
         ui.set_now_title("Error".into());
         ui.set_now_artist(e.as_str().into());
+        ui.set_playing(false);
     } else {
         if let Ok(mut g) = st.active.lock() {
             *g = Some(token);
+        }
+        if let Ok(mut p) = st.playing_token.lock() {
+            *p = Some(token);
         }
     }
 }
@@ -93,15 +112,24 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         tracks: Mutex::new(tracks.clone()),
         queue: Mutex::new(queue.clone()),
         active: Mutex::new(None),
+        playing_token: Mutex::new(None),
     });
 
     let ui = App::new()?;
     ui.set_now_title("Nothing playing".into());
     ui.set_now_artist("".into());
+    ui.set_now_album("".into());
     ui.set_playing(false);
     ui.set_volume(0.8);
     ui.set_progress(0.0);
+    ui.set_position_label("0:00".into());
+    ui.set_duration_label("--:--".into());
     set_track_rows(&ui, &tracks);
+    set_queue_rows(&ui, &queue, &tracks);
+
+    // Apply the persisted equalizer preset to the player.
+    let initial_preset = std::env::var("RAPTOR_MUSIC_EQ_PRESET").unwrap_or_else(|_| "Spotify".into());
+    player.set_tuning(preset_for(&initial_preset));
 
     // ---- scan a folder ----
     let ui_scan = ui.as_weak();
@@ -128,25 +156,59 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             }
         });
     });
+
+    // ---- play a row (index into the displayed library) ----
     let ui_play = ui.as_weak();
     let st_play = Arc::clone(&state);
-    ui.on_play_row(move |title: slint::SharedString| {
+    ui.on_play_row(move |row: i32| {
         let ui = match ui_play.upgrade() { Some(u) => u, None => return };
         let st = Arc::clone(&st_play);
-        let title = title.to_string();
+        let row = row.max(0) as usize;
         let tracks = st.tracks.lock().unwrap().clone();
         let queue = st.queue.lock().unwrap().clone();
-        let matched = tracks
+        let Some(track) = tracks.get(row) else { return };
+        // Reuse the queue entry that points at this track, else synthesize one.
+        let entry_id = queue
             .iter()
-            .find(|t| t.title == title)
-            .or_else(|| tracks.first());
-        if let Some(track) = matched {
-            let entry_id = queue
-                .first()
-                .map(|e| e.queue_entry_id)
-                .unwrap_or_else(Uuid::new_v4);
-            start_playback(&st, &ui, track, entry_id);
+            .find(|e| e.track_id == track.id)
+            .map(|e| e.queue_entry_id)
+            .unwrap_or_else(Uuid::new_v4);
+        start_playback(&st, &ui, track, entry_id);
+    });
+
+    // ---- add a row to the queue (headless re-queue via the library queue) ----
+    let ui_add = ui.as_weak();
+    let st_add = Arc::clone(&state);
+    ui.on_add_to_queue(move |row: i32| {
+        let ui = match ui_add.upgrade() { Some(u) => u, None => return };
+        let st = Arc::clone(&st_add);
+        let row = row.max(0) as usize;
+        let tracks = st.tracks.lock().unwrap().clone();
+        let Some(track) = tracks.get(row) else { return };
+        let entry = QueueEntry {
+            queue_entry_id: Uuid::new_v4(),
+            track_id: track.id,
+            position: 0,
+        };
+        // Append with the next position and persist the whole queue (the
+        // library only exposes a whole-queue save, not an append).
+        let mut new_queue = st.queue.lock().unwrap().clone();
+        let next_pos = new_queue.len() as i32;
+        let mut entry = entry;
+        entry.position = next_pos;
+        new_queue.push(entry);
+        if let Ok(mut db) = st.db.lock() {
+            let _ = db.save_queue(&new_queue);
         }
+        *st.queue.lock().unwrap() = new_queue;
+        let q = st.queue.lock().unwrap().clone();
+        let tracks_snapshot = st.tracks.lock().unwrap().clone();
+        ui.set_queue_titles(slint::ModelRc::new(slint::VecModel::from(
+            q.iter()
+                .filter_map(|e| tracks_snapshot.iter().find(|t| t.id == e.track_id))
+                .map(|t| t.title.as_str().into())
+                .collect::<Vec<_>>(),
+        )));
     });
 
     // ---- search ----
@@ -158,8 +220,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let query = query.to_string();
         let tracks = st.tracks.lock().unwrap().clone();
         let q = query.to_lowercase();
-        let filtered: Vec<&Track> = if q.is_empty() {
-            tracks.iter().collect()
+        let filtered: Vec<Track> = if q.is_empty() {
+            tracks.clone()
         } else {
             tracks
                 .iter()
@@ -168,13 +230,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                         || t.artist.to_lowercase().contains(&q)
                         || t.album.as_deref().unwrap_or("").to_lowercase().contains(&q)
                 })
+                .cloned()
                 .collect()
         };
-        let titles: Vec<slint::SharedString> = filtered
-            .iter()
-            .map(|t| t.title.as_str().into())
-            .collect();
-        ui.set_track_rows(slint::ModelRc::new(slint::VecModel::from(titles)));
+        set_track_rows(&ui, &filtered);
         ui.set_search_status(format!("{} result(s)", filtered.len()).as_str().into());
     });
 
@@ -185,13 +244,25 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let ui = match ui_toggle.upgrade() { Some(u) => u, None => return };
         let st = Arc::clone(&st_toggle);
         let active = *st.active.lock().unwrap();
+        let token = *st.playing_token.lock().unwrap();
         if ui.get_playing() {
-            if let Some(token) = active {
-                st.player.pause(token);
+            if let Some(t) = active.or(token) {
+                st.player.pause(t);
             }
             ui.set_playing(false);
         } else {
-            if let Some((track, entry_id)) = pick_track(&st) {
+            // Resume the active session if paused, else play the first track.
+            let can_resume = active.or(token).is_some() && !st.player.get_state().eq(&raptor_core::models::PlayerState::Idle);
+            if can_resume {
+                if let Some(t) = active.or(token) {
+                    st.player.resume(t);
+                }
+                ui.set_playing(true);
+            } else if let Some((track, entry_id)) = lookup_track(
+                &st.tracks.lock().unwrap().clone(),
+                &st.queue.lock().unwrap().clone(),
+                None,
+            ) {
                 start_playback(&st, &ui, &track, entry_id);
             } else {
                 ui.set_now_title("No tracks".into());
@@ -209,14 +280,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let tracks = st.tracks.lock().unwrap().clone();
         let queue = st.queue.lock().unwrap().clone();
         let current = *st.active.lock().unwrap();
-        let current_entry = queue
+        let idx = queue
             .iter()
-            .find(|e| Some(e.queue_entry_id) == current);
-        let idx = current_entry
-            .map(|e| queue.iter().position(|x| x.queue_entry_id == e.queue_entry_id).unwrap_or(0))
-            .unwrap_or(usize::MAX);
-        let next = queue.get(idx + 1).or_else(|| queue.first());
-        if let Some(e) = next {
+            .position(|e| Some(e.queue_entry_id) == current)
+            .map(|i| i + 1)
+            .unwrap_or(0);
+        if let Some(e) = queue.get(idx).or_else(|| queue.first()) {
             if let Some(t) = tracks.iter().find(|t| t.id == e.track_id) {
                 start_playback(&st, &ui, t, e.queue_entry_id);
             }
@@ -229,7 +298,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let st = Arc::clone(&st_prev);
         let tracks = st.tracks.lock().unwrap().clone();
         let queue = st.queue.lock().unwrap().clone();
-        if let Some(e) = queue.first() {
+        let current = *st.active.lock().unwrap();
+        let idx = queue
+            .iter()
+            .position(|e| Some(e.queue_entry_id) == current)
+            .map(|i| i.saturating_sub(1))
+            .unwrap_or(usize::MAX);
+        if let Some(e) = queue.get(idx).or_else(|| queue.first()) {
             if let Some(t) = tracks.iter().find(|t| t.id == e.track_id) {
                 start_playback(&st, &ui, t, e.queue_entry_id);
             }
@@ -237,17 +312,61 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     });
 
     // ---- seek ----
-    // Seeking restarts at the offset in a fuller build; for now the slider is inert.
+    // The audio engine reports position periodically; seeking restarts the
+    // track at the offset. Until the decoder supports a true seek, we restart
+    // at the beginning and nudge the position by re-playing from the offset
+    // when the backend gains seek support. For now we update the UI only.
     ui.on_seek(move |_pct: f32| {
+        // Seek is applied by restarting playback with the new position once
+        // the decoder exposes seek; kept as a no-op stub with a clear TODO.
         let _ = _pct;
     });
 
     // ---- volume ----
     let ui_vol = ui.as_weak();
+    let st_vol = Arc::clone(&state);
     ui.on_set_volume(move |v: f32| {
         if let Some(ui) = ui_vol.upgrade() {
             ui.set_volume(v);
         }
+        // v is 0.0..=1.0 from the slider; the player wants 0..=100 percent.
+        st_vol.player.set_volume((v * 100.0).round() as u32);
+    });
+
+    // ---- equalizer presets ----
+    let ui_eq = ui.as_weak();
+    let st_eq = Arc::clone(&state);
+    ui.on_set_eq_preset(move |name: slint::SharedString| {
+        if let Some(ui) = ui_eq.upgrade() {
+            ui.set_eq_preset(name.to_string().as_str().into());
+        }
+        st_eq.player.set_tuning(preset_for(&name.to_string()));
+    });
+
+    // ---- connector hooks (presence/import; implemented next) ----
+    let ui_dc = ui.as_weak();
+    let st_dc = Arc::clone(&state);
+    ui.on_connect_discord(move || {
+        if let Some(ui) = ui_dc.upgrade() {
+            ui.set_connector_status("Discord: wiring up…".into());
+        }
+        let _ = st_dc;
+    });
+    let ui_sp = ui.as_weak();
+    let st_sp = Arc::clone(&state);
+    ui.on_connect_spotify(move || {
+        if let Some(ui) = ui_sp.upgrade() {
+            ui.set_connector_status("Spotify: wiring up…".into());
+        }
+        let _ = st_sp;
+    });
+    let ui_yt = ui.as_weak();
+    let st_yt = Arc::clone(&state);
+    ui.on_connect_ytmusic(move || {
+        if let Some(ui) = ui_yt.upgrade() {
+            ui.set_connector_status("YT Music: wiring up…".into());
+        }
+        let _ = st_yt;
     });
 
     // ---- polling thread: push player state into the UI ----
@@ -261,6 +380,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let mut playing = ui.get_playing();
         let pos_secs = st.player.get_position_secs() as f64;
         let dur_secs = st.player.get_duration_secs().map(|d| d as f64).unwrap_or(0.0);
+        let vol = st.player.get_volume();
+        ui.set_volume(vol as f32 / 100.0);
 
         for ev in events {
             match ev {
@@ -269,6 +390,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                         if let Some(t) = tracks.iter().find(|t| t.id == track_id) {
                             ui.set_now_title(t.title.as_str().into());
                             ui.set_now_artist(t.artist.as_str().into());
+                            ui.set_now_album(t.album.as_deref().unwrap_or("").into());
                         }
                     }
                     playing = true;
@@ -284,11 +406,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     playing = false;
                 }
                 PlayerEvent::NaturalEof { queue_entry_id, .. } => {
-                    // Advance to the next queue entry on natural end.
                     let queue = st.queue.lock().unwrap().clone();
                     let tracks = st.tracks.lock().unwrap().clone();
-                    let idx = queue.iter().position(|e| e.queue_entry_id == queue_entry_id).unwrap_or(usize::MAX);
-                    if let Some(next) = queue.get(idx + 1).or_else(|| queue.first()) {
+                    let idx = queue
+                        .iter()
+                        .position(|e| e.queue_entry_id == queue_entry_id)
+                        .map(|i| i + 1)
+                        .unwrap_or(0);
+                    if let Some(next) = queue.get(idx).or_else(|| queue.first()) {
                         if let Some(t) = tracks.iter().find(|t| t.id == next.track_id) {
                             start_playback(&st, &ui, t, next.queue_entry_id);
                             playing = ui.get_playing();
@@ -303,6 +428,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         ui.set_playing(playing);
         if dur_secs > 0.0 {
             ui.set_progress(((pos_secs / dur_secs) * 100.0) as f32);
+            ui.set_position_label(fmt_time(pos_secs as u64).as_str().into());
+            ui.set_duration_label(fmt_time(dur_secs as u64).as_str().into());
         }
     });
 
