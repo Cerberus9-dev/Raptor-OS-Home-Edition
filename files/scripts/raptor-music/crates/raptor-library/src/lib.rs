@@ -146,18 +146,30 @@ impl LibraryDatabase {
                 )?;
             }
 
-            tx.execute(
+            tx.execute_batch(
                 r#"
-                CREATE UNIQUE INDEX IF NOT EXISTS idx_tracks_local 
+                CREATE UNIQUE INDEX IF NOT EXISTS idx_tracks_local
                 ON tracks(source_type, source_uri) WHERE source_type = 'local' AND source_uri IS NOT NULL;
 
-                CREATE UNIQUE INDEX IF NOT EXISTS idx_tracks_remote 
+                CREATE UNIQUE INDEX IF NOT EXISTS idx_tracks_remote
                 ON tracks(source_type, provider_id, provider_track_id) WHERE source_type = 'remote' AND provider_id IS NOT NULL AND provider_track_id IS NOT NULL;
                 "#,
-                [],
             )?;
 
             tx.execute("INSERT INTO schema_migrations (version) VALUES (2)", [])?;
+        }
+
+        if current_version < 3 {
+            // v2 created both indexes but via a single `execute` that only ran
+            // the first statement; ensure the remote dedupe index exists for
+            // databases that already recorded v2.
+            tx.execute_batch(
+                r#"
+                CREATE UNIQUE INDEX IF NOT EXISTS idx_tracks_remote
+                ON tracks(source_type, provider_id, provider_track_id) WHERE source_type = 'remote' AND provider_id IS NOT NULL AND provider_track_id IS NOT NULL;
+                "#,
+            )?;
+            tx.execute("INSERT INTO schema_migrations (version) VALUES (3)", [])?;
         }
 
         tx.commit()?;

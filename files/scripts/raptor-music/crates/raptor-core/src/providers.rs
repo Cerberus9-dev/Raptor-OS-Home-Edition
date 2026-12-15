@@ -174,7 +174,7 @@ impl Provider for LocalFileProvider {
         }
         Ok(hits)
     }
-    fn resolve(&self, hit: &SearchHit) -> Result<PlaybackSource, ProviderError> {
+    fn resolve(&self, _hit: &SearchHit) -> Result<PlaybackSource, ProviderError> {
         // The provider ids here are content hashes of the path; re-derive the
         // path from the id is not possible without the dir, so callers should
         // use `track_from_hit` with a source that carries the path. This
