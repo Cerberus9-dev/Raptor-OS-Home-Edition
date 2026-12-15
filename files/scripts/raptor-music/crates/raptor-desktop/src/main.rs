@@ -326,17 +326,36 @@ fn remote_search(
                 _ => return Err("choose a connector to search its catalog".into()),
             };
             let mut tracks = Vec::new();
+            let mut unresolved = 0;
             for hit in provider_hits {
                 let resolved = match scope.as_str() {
                     "spotify" => raptor_core::connectors::SpotifyProvider::from_env().resolve(&hit),
                     _ => raptor_core::connectors::YouTubeProvider.resolve(&hit),
                 };
-                let mut track = raptor_core::providers::track_from_hit("url", &hit);
-                track.source = resolved.unwrap_or(track.source);
-                track.title = hit.title.clone();
-                track.artist = hit.artist.clone();
-                track.album = hit.album.clone();
-                tracks.push(track);
+                match resolved {
+                    Ok(source) => {
+                        if let PlaybackSource::RemoteStream { provider_id, .. } = &source {
+                            if provider_id == "url" {
+                                let mut track = raptor_core::providers::track_from_hit("url", &hit);
+                                track.source = source;
+                                track.title = hit.title.clone();
+                                track.artist = hit.artist.clone();
+                                track.album = hit.album.clone();
+                                tracks.push(track);
+                            } else {
+                                unresolved += 1;
+                            }
+                        } else {
+                            unresolved += 1;
+                        }
+                    }
+                    Err(_) => unresolved += 1,
+                }
+            }
+            if unresolved > 0 && tracks.is_empty() {
+                return Err(format!(
+                    "could not resolve any track ({unresolved} failed) — check yt-dlp/network/Spotify credentials"
+                ));
             }
             Ok(tracks)
         })();
