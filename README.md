@@ -16,7 +16,7 @@ Raptor OS is a Bazzite-based Linux distribution I maintain. It's an atomic image
 - **You pick your apps.** You choose your browser, chat client and everything else. Nothing gets a big default bundle.
 - **Say what's tested.** Tested hardware and unfinished work are labelled as such.
 
-This README covers Home Edition. Security Edition has its own repository and configuration.
+This README covers Home Edition, both the Plasma and XFCE versions. Security Edition as well as any future editions has its own repository and configuration.
 
 ### How the apps are built
 
