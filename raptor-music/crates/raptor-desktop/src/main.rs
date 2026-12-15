@@ -554,7 +554,6 @@ fn remote_search(
         let st = Arc::clone(&st_sp);
         let ui_weak = ui_sp.clone();
         std::thread::spawn(move || {
-            let ui = match ui_weak.upgrade() { Some(u) => u, None => return };
             let provider = raptor_core::connectors::SpotifyProvider::from_env();
             match provider.search("") {
                 Ok(hits) => {
@@ -582,7 +581,6 @@ fn remote_search(
         let st = Arc::clone(&st_yt);
         let ui_weak = ui_yt.clone();
         std::thread::spawn(move || {
-            let ui = match ui_weak.upgrade() { Some(u) => u, None => return };
             let provider = raptor_core::connectors::YouTubeProvider;
             match provider.search("raptor") {
                 Ok(hits) => {

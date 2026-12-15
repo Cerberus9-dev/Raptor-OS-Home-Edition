@@ -1,6 +1,6 @@
 use raptor_core::models::{PlaybackSource, PlayerState, PlayerEvent};
 use crate::decoder::AudioDecoder;
-use crate::eq::{Equalizer, Normalizer};
+use crate::eq::Equalizer;
 use raptor_core::models::AudioTuning;
 use crate::ringbuf::{make_spsc, push_frames, pop_frames};
 use crate::resample::LinearResampler;
@@ -11,7 +11,6 @@ use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering}
 use std::path::PathBuf;
 use std::thread;
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
-use cpal::FromSample;
 use uuid::Uuid;
 
 #[derive(Debug)]
@@ -212,36 +211,27 @@ impl AudioPlayer {
         let mut last_play: Option<(PlaybackSource, Uuid, Uuid)> = None;
 
         while let Ok(cmd) = rx.recv() {
-            // Seek: restart the active track from the target by recording the
-            // skip and re-issuing a Play with a fresh session token.
-            if let PlayerCommand::Seek { session_token, secs } = &cmd {
-                if active_session_token == Some(*session_token) {
-                    *pending_skip.lock().unwrap() = Some(*secs);
-                    if let Some((source, track_id, entry)) = last_play.clone() {
-                        let new_token = Uuid::new_v4();
-                        let _ = event_tx.send(PlayerEvent::SessionTerminated { session_token: *session_token });
-                        // Re-queue a Play of the same source with the skip set.
-                        let _ = command_tx.send(PlayerCommand::Play {
-                            source,
-                            track_id,
-                            queue_entry_id: entry,
-                            session_token: new_token,
-                        });
-                        active_session_token = Some(new_token);
-                    }
-                    continue;
-                }
-            }
             let (mut active_source, mut active_track_id, mut active_queue_entry_id, session_token) = match cmd {
-                PlayerCommand::Seek { .. } => {
-                    // Handled by the pre-match block above; defensive no-op.
+                PlayerCommand::Seek { session_token: seek_token, secs } => {
+                    // Restart the active track from `secs` by re-queueing a Play
+                    // with the skip recorded, then continue the loop.
+                    if active_session_token == Some(seek_token) {
+                        *pending_skip.lock().unwrap() = Some(secs);
+                        if let Some((source, track_id, entry)) = last_play.clone() {
+                            let new_token = Uuid::new_v4();
+                            let _ = event_tx.send(PlayerEvent::SessionTerminated { session_token: seek_token });
+                            let _ = command_tx.send(PlayerCommand::Play {
+                                source,
+                                track_id,
+                                queue_entry_id: entry,
+                                session_token: new_token,
+                            });
+                            active_session_token = Some(new_token);
+                        }
+                    }
                     continue;
                 }
-                    PlayerCommand::Seek { .. } => {
-                        // Handled by the pre-match block above; defensive no-op.
-                        continue;
-                    }
-                    PlayerCommand::Play { source, track_id, queue_entry_id, session_token } => {
+                PlayerCommand::Play { source, track_id, queue_entry_id, session_token } => {
                     last_play = Some((source.clone(), track_id, queue_entry_id));
                     active_session_token = Some(session_token);
                     (source, track_id, queue_entry_id, session_token)
@@ -550,7 +540,7 @@ impl AudioPlayer {
 
                 let mut eof_reached = false;
 
-                'decode_loop: loop {
+                loop {
                     if let Ok(_err) = err_rx.try_recv() {
                         drop(stream);
                         *state.lock().unwrap() = PlayerState::Error;
@@ -671,20 +661,23 @@ impl AudioPlayer {
                                 }
 
 let mut pushed = 0;
-                // Seek-by-discard: don't feed the output until the decoded
-                // output reaches the seek target, then play from there.
+                // Seek-by-discard: drop decoded output until the cumulative
+                // produced frames reach the seek target, then push the rest.
                 let skip_target = skip_frames;
                 let produced = produced_frames.clone();
                 while pushed < final_chunk.len() {
-                    let chunk_len = final_chunk.len() - pushed;
                     let already = produced.load(Ordering::Relaxed);
                     if already < skip_target {
-                        // Count the whole chunk as produced but hold it back.
-                        produced.store(already + chunk_len as u64, Ordering::Relaxed);
-                        pushed += chunk_len;
+                        // Skip as much of this chunk as still needed to hit the
+                        // target, counting it as produced but not playing it.
+                        let remaining_target = skip_target - already;
+                        let chunk_len = final_chunk.len() - pushed;
+                        let skip_here = remaining_target.min(chunk_len as u64) as usize;
+                        produced.store(already + skip_here as u64, Ordering::Relaxed);
+                        pushed += skip_here;
                         continue;
                     }
-                                    if let Ok(_err) = err_rx.try_recv() {
+                    if let Ok(_err) = err_rx.try_recv() {
                                         drop(stream);
                                         *state.lock().unwrap() = PlayerState::Error;
                                         let _ = event_tx.send(PlayerEvent::PlaybackFailed { session_token, error_message: "Output stream error".into() });
@@ -705,8 +698,7 @@ let mut pushed = 0;
                                                 }
                                             }
                                             PlayerCommand::Seek { .. } => {}
-                                            PlayerCommand::Seek { .. } => {}
-                                PlayerCommand::Pause { session_token: cmd_token } => {
+                                            PlayerCommand::Pause { session_token: cmd_token } => {
                                                 if cmd_token == session_token {
                                                     is_paused_shared.store(true, Ordering::Release);
                                                     *state.lock().unwrap() = PlayerState::Paused;
