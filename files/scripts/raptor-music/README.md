@@ -28,14 +28,14 @@ by `install.sh` from a staging payload).
 - **YouTube / YT Music** — needs [`yt-dlp`](https://github.com/yt-dlp/yt-dlp) on
   `PATH`. Search and playback extract a direct stream URL with it. No account
   required.
-- **Spotify** — set two environment variables before launching:
-  - `SPOTIFY_CLIENT_ID`
-  - `SPOTIFY_CLIENT_SECRET`
-
-  Create a free app in the [Spotify Developer Dashboard](https://developer.spotify.com/dashboard)
-  and use the Client Credentials flow (no user login needed for search/metadata).
-  Playback resolves a direct stream via yt-dlp extraction of the track page; if
-  extraction is blocked, the track is skipped rather than stored broken.
+- **Spotify** — full OAuth PKCE login ("Log in to Spotify" in the app; browser
+  + loopback redirect). Creates/refreshes a session in `~/.config/raptor-music/`.
+  With a session, Spotify search uses the Web API (unified tracks/albums/artists/
+  playlists) and tracks are resolved to a local stream for playback. Because
+  Spotify audio is DRM-protected, Spotify-only tracks that can't be resolved to a
+  local stream are skipped (not stored broken); YouTube/YT Music playback works
+  directly via yt-dlp. Needs `SPOTIFY_CLIENT_ID` (and `SPOTIFY_CLIENT_SECRET`
+  only if you later use the client-credentials path).
 - **Discord presence** — optional. Set `RAPTOR_DISCORD_APP_ID` to your Discord
   application ID. Presence works over the local Discord IPC socket when Discord
   is running.
@@ -43,17 +43,21 @@ by `install.sh` from a staging payload).
 ## Using the app
 
 1. **Scan folder** to import local files into the library.
-2. Pick a search scope in the sidebar (**Local only**, **Spotify search**,
-   **YT Music search**) and hit Search. Remote results resolve to playable
-   streams and are stored in the library (marked with a globe), so they persist
-   and can be queued/played like local tracks.
-3. Use the now-playing bar for play/pause, next/previous, seek and volume; the
-   equalizer presets (Spotify/Flat/Vinyl/Rock) apply real DSP.
-4. **Discord** sets presence; Spotify/YT buttons report connector status.
+2. Pick a scope (**Local / Spotify / YT Music**) and search. Remote results
+   resolve to playable streams and are stored in the library (globe-marked), so
+   they persist and can be queued/played like local tracks. **Play all** queues
+   and starts the current results.
+3. Now-playing bar: play/pause, next/previous, seek, volume; equalizer presets
+   (Spotify/Flat/Vinyl/Rock) apply real DSP. **Log in to Spotify** for account
+   access; **Discord presence** sets your activity.
+4. Queue shows upcoming tracks; play/pause/seek/volume behave like a typical
+   music client.
 
 ## Notes
 
 - Seek restarts the session and discards the head up to the target
   (seek-by-discard), so there is a short delay proportional to the seek point.
-- Remote tracks are stored once resolved; if extraction fails at search time the
-  track is not saved (avoids broken entries).
+- Spotify audio is DRM-protected and cannot be streamed by a third-party desktop
+  client without Spotify's own SDK/contract; the app therefore integrates Spotify
+  fully via the Web API (login, search, browse, queue) and plays what it can
+  resolve to a local stream, skipping DRM-only tracks cleanly.
