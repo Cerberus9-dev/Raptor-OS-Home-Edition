@@ -245,6 +245,38 @@ impl SpotifyTokens {
     }
 }
 
+/// A single unified search result (song / album / artist / playlist).
+#[derive(Debug, Clone)]
+pub struct SearchItem {
+    pub kind: SearchKind,
+    pub title: String,
+    /// Artist (for tracks/albums) or "" for playlists/artists-as-entities.
+    pub subtitle: String,
+    /// Spotify id (track uri without prefix, album/artist/playlist id).
+    pub id: String,
+    /// Album name when this is a track, else empty.
+    pub album: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum SearchKind {
+    Track,
+    Album,
+    Artist,
+    Playlist,
+}
+
+impl SearchItem {
+    pub fn kind_name(&self) -> &'static str {
+        match self.kind {
+            SearchKind::Track => "song",
+            SearchKind::Album => "album",
+            SearchKind::Artist => "artist",
+            SearchKind::Playlist => "playlist",
+        }
+    }
+}
+
 /// A minimal Spotify Web API client with a PKCE-owned token.
 #[derive(Clone)]
 pub struct SpotifyClient {
@@ -381,6 +413,61 @@ impl SpotifyClient {
             "/search?q={encoded}&type={kinds}&limit={limit}",
         );
         self.get(&path)
+    }
+
+    /// Search and parse tracks, albums, artists and playlists into unified
+    /// items. The raw JSON is parsed here so the desktop can render Spotify-like
+    /// category tabs and act on each entity type.
+    pub fn search_all(&self, query: &str, limit: u32) -> Result<Vec<SearchItem>, ProviderError> {
+        if query.trim().is_empty() {
+            return Err(ProviderError::Failed("empty search query".into()));
+        }
+        let json = self.search(query, "track,album,artist,playlist", limit)?;
+        let mut items = Vec::new();
+
+        if let Some(tracks) = json.pointer("/tracks/items").and_then(|t| t.as_array()) {
+            for t in tracks {
+                let title = t.get("name").and_then(|x| x.as_str()).unwrap_or("").to_string();
+                let subtitle = t.pointer("/artists/0/name").and_then(|x| x.as_str()).unwrap_or("").to_string();
+                let album = t.pointer("/album/name").and_then(|x| x.as_str()).map(|x| x.to_string());
+                let id = t.get("uri").and_then(|x| x.as_str())
+                    .map(|u| u.trim_start_matches("spotify:track:").to_string())
+                    .unwrap_or_default();
+                if id.is_empty() { continue; }
+                items.push(SearchItem { kind: SearchKind::Track, title, subtitle, id, album });
+            }
+        }
+        if let Some(albums) = json.pointer("/albums/items").and_then(|t| t.as_array()) {
+            for a in albums {
+                let title = a.get("name").and_then(|x| x.as_str()).unwrap_or("").to_string();
+                let subtitle = a.pointer("/artists/0/name").and_then(|x| x.as_str()).unwrap_or("").to_string();
+                let id = a.get("id").and_then(|x| x.as_str()).unwrap_or("").to_string();
+                if id.is_empty() { continue; }
+                items.push(SearchItem { kind: SearchKind::Album, title, subtitle, id, album: None });
+            }
+        }
+        if let Some(artists) = json.pointer("/artists/items").and_then(|t| t.as_array()) {
+            for a in artists {
+                let title = a.get("name").and_then(|x| x.as_str()).unwrap_or("").to_string();
+                let id = a.get("id").and_then(|x| x.as_str()).unwrap_or("").to_string();
+                if id.is_empty() { continue; }
+                items.push(SearchItem { kind: SearchKind::Artist, title, subtitle: String::new(), id, album: None });
+            }
+        }
+        if let Some(pls) = json.pointer("/playlists/items").and_then(|t| t.as_array()) {
+            for p in pls {
+                let title = p.get("name").and_then(|x| x.as_str()).unwrap_or("").to_string();
+                let owner = p.pointer("/owner/display_name")
+                    .or_else(|| p.pointer("/owner/id"))
+                    .and_then(|x| x.as_str())
+                    .unwrap_or("")
+                    .to_string();
+                let id = p.get("id").and_then(|x| x.as_str()).unwrap_or("").to_string();
+                if id.is_empty() { continue; }
+                items.push(SearchItem { kind: SearchKind::Playlist, title, subtitle: owner, id, album: None });
+            }
+        }
+        Ok(items)
     }
 
     pub fn album_tracks(&self, album_id: &str) -> Result<Vec<SearchHit>, ProviderError> {
