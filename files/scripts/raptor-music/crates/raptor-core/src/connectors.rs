@@ -119,6 +119,22 @@ impl Provider for YouTubeProvider {
     }
 }
 
+/// Resolve a free-text query (e.g. "Track Artist") to a YouTube direct
+/// stream URL by trying the top results in order and skipping ones that are
+/// unavailable/removed, so a dead top hit doesn't block playback.
+pub fn youtube_resolve_query(query: &str) -> Result<PlaybackSource, ProviderError> {
+    let provider = YouTubeProvider;
+    let hits = provider.search(query)?;
+    let mut last_err = None;
+    for hit in hits.into_iter().take(10) {
+        match provider.resolve(&hit) {
+            Ok(source) => return Ok(source),
+            Err(e) => last_err = Some(e),
+        }
+    }
+    Err(last_err.unwrap_or_else(|| ProviderError::Failed("no YouTube results".into())))
+}
+
 /// Spotify connector using the Client Credentials flow.
 pub struct SpotifyProvider {
     client_id: Option<String>,
@@ -270,18 +286,20 @@ impl Provider for SpotifyProvider {
     }
 
     fn resolve(&self, hit: &SearchHit) -> Result<PlaybackSource, ProviderError> {
-        // The Web API does not expose free direct streams; extract a playable
-        // URL with yt-dlp from the track's open.spotify.com page when possible.
-        let page = hit.provider_track_id.trim_start_matches("spotify:track:");
-        let web_url = format!("https://open.spotify.com/track/{page}");
-        match yt_dlp_extract_url(&web_url) {
-            Ok(url) => Ok(PlaybackSource::RemoteStream {
-                provider_id: "url".into(),
-                provider_track_id: url,
-            }),
-            Err(e) => Err(ProviderError::Failed(format!(
-                "Spotify track metadata resolved but no direct stream: {e}"
-            ))),
+        // Spotify audio is DRM-protected; resolve through YouTube instead so
+        // the Spotify catalog plays ad-free via a local stream (and covers
+        // YT-only artists). Falls back to the Spotify page extraction if the
+        // YouTube lookup somehow yields nothing.
+        match crate::connectors::youtube_resolve_query(&format!("{} {}", hit.title, hit.artist)) {
+            Ok(source) => Ok(source),
+            Err(_) => {
+                let page = hit.provider_track_id.trim_start_matches("spotify:track:");
+                let web_url = format!("https://open.spotify.com/track/{page}");
+                yt_dlp_extract_url(&web_url).map(|url| PlaybackSource::RemoteStream {
+                    provider_id: "url".into(),
+                    provider_track_id: url,
+                })
+            }
         }
     }
 }
@@ -318,11 +336,48 @@ mod tests {
         };
         assert!(matches!(p.search("x"), Err(ProviderError::NotConfigured(_))));
     }
+
+    #[test]
+    #[ignore = "requires network and yt-dlp"]
+    fn youtube_resolve_query_returns_playable_url() {
+        if !yt_dlp_available() {
+            assert!(youtube_resolve_query("raptor os").is_err());
+            return;
+        }
+        match youtube_resolve_query("raptor os") {
+            Ok(PlaybackSource::RemoteStream { provider_id, provider_track_id }) => {
+                assert_eq!(provider_id, "url");
+                assert!(provider_track_id.starts_with("http"), "expected a media URL");
+            }
+            Ok(other) => panic!("expected remote url source, got {other:?}"),
+            Err(e) => panic!("youtube resolve failed: {e}"),
+        }
+    }
 }
 
 #[cfg(test)]
 mod live_tests {
     use super::*;
+
+    #[test]
+    #[ignore = "requires network and yt-dlp"]
+    fn spotify_hit_wraps_to_playable_youtube_url() {
+        // Simulate the app's playback resolution for a Spotify catalog track:
+        // resolve via YouTube wrap and return a playable stream URL.
+        let hit = SearchHit::new(
+            "Blinding Lights",
+            "The Weeknd",
+            String::from("spotify:track:0u6lUc7F0LZbIbIN04zsU2"),
+        );
+        match youtube_resolve_query(&format!("{} {}", hit.title, hit.artist)) {
+            Ok(PlaybackSource::RemoteStream { provider_id, provider_track_id }) => {
+                assert_eq!(provider_id, "url");
+                assert!(provider_track_id.starts_with("http"));
+            }
+            Ok(other) => panic!("expected url source, got {other:?}"),
+            Err(e) => panic!("wrap resolve failed: {e}"),
+        }
+    }
 
     #[test]
     #[ignore = "requires network and yt-dlp"]

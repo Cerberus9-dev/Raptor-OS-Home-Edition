@@ -535,45 +535,19 @@ fn remote_search(
                 _ => return Err("choose a connector to search its catalog".into()),
             };
             let mut tracks = Vec::new();
-            let mut unresolved = 0;
             for hit in provider_hits {
-                let resolved = match scope.as_str() {
-                    "spotify" => {
-                        if let Some(client) = &spotify {
-                            client.resolve_for_playback(&hit).map_err(|e| e.to_string())?
-                        } else {
-                            match raptor_core::connectors::SpotifyProvider::from_env().resolve(&hit) {
-                                Ok(s) => Some(s),
-                                Err(_) => None,
-                            }
-                        }
-                    }
-                    _ => raptor_core::connectors::YouTubeProvider.resolve(&hit).ok(),
-                };
-                match resolved {
-                    Some(source) => {
-                        if let PlaybackSource::RemoteStream { provider_id, .. } = &source {
-                            if provider_id == "url" {
-                                let mut track = raptor_core::providers::track_from_hit("url", &hit);
-                                track.source = source;
-                                track.title = hit.title.clone();
-                                track.artist = hit.artist.clone();
-                                track.album = hit.album.clone();
-                                tracks.push(track);
-                            } else {
-                                unresolved += 1;
-                            }
-                        } else {
-                            unresolved += 1;
-                        }
-                    }
-                    None => unresolved += 1,
-                }
+                // Store the hit with its provider id and resolve to a stream
+                // lazily at play time (YouTube-wrap for Spotify). This keeps
+                // search fast — no per-track yt-dlp extraction during search.
+                let provider_id = if scope == "spotify" { "spotify" } else { "youtube" };
+                let mut track = raptor_core::providers::track_from_hit(provider_id, &hit);
+                track.title = hit.title.clone();
+                track.artist = hit.artist.clone();
+                track.album = hit.album.clone();
+                tracks.push(track);
             }
             if tracks.is_empty() {
-                return Err(format!(
-                    "could not resolve any track ({unresolved} failed) — Spotify tracks are DRM-protected and need the Spotify app/stream, or check yt-dlp/network"
-                ));
+                return Err("no results".into());
             }
             Ok(tracks)
         })();
