@@ -6,7 +6,6 @@ use raptor_core::models::{AudioTuning, PlaybackSource, PlayerEvent, Track};
 use raptor_library::{LibraryDatabase, QueueEntry};
 use std::path::Path;
 use std::sync::{Arc, Mutex};
-use std::sync::atomic::{AtomicBool};
 use uuid::Uuid;
 
 // The generated UI module (from ui/app.slint via build.rs).
@@ -19,11 +18,15 @@ struct AppState {
     queue: Mutex<Vec<QueueEntry>>,
     /// Session token of the currently-playing track, if any.
     active: Mutex<Option<Uuid>>,
-    manual_stopped: Arc<AtomicBool>,
 }
 
 fn fmt_time(secs: u64) -> String {
     format!("{}:{:02}", secs / 60, secs % 60)
+}
+
+fn set_track_rows(ui: &App, tracks: &[Track]) {
+    let titles: Vec<slint::SharedString> = tracks.iter().map(|t| t.title.as_str().into()).collect();
+    ui.set_track_rows(slint::ModelRc::new(slint::VecModel::from(titles)));
 }
 
 fn preset_for(name: &str) -> AudioTuning {
@@ -90,7 +93,6 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         tracks: Mutex::new(tracks.clone()),
         queue: Mutex::new(queue.clone()),
         active: Mutex::new(None),
-        manual_stopped: Arc::new(AtomicBool::new(false)),
     });
 
     let ui = App::new()?;
@@ -99,13 +101,16 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     ui.set_playing(false);
     ui.set_volume(0.8);
     ui.set_progress(0.0);
+    set_track_rows(&ui, &tracks);
 
     // ---- scan a folder ----
+    let ui_scan = ui.as_weak();
     let st_scan = Arc::clone(&state);
     ui.on_scan_directory(move || {
         let Some(folder) = rfd::FileDialog::new().pick_folder() else { return };
         let db = Arc::clone(&st_scan.db);
         let st_thread = Arc::clone(&st_scan);
+        let ui_weak = ui_scan.clone();
         std::thread::spawn(move || {
             let mut db = match db.lock() {
                 Ok(d) => d,
@@ -117,18 +122,60 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 *guard = updated.clone();
             }
             drop(db);
+            let ui = ui_weak.upgrade();
+            if let Some(ui) = ui {
+                set_track_rows(&ui, &updated);
+            }
         });
     });
-
-    // ---- play selected ----
     let ui_play = ui.as_weak();
     let st_play = Arc::clone(&state);
-    ui.on_play_selected(move || {
+    ui.on_play_row(move |title: slint::SharedString| {
         let ui = match ui_play.upgrade() { Some(u) => u, None => return };
         let st = Arc::clone(&st_play);
-        if let Some((track, entry_id)) = pick_track(&st) {
-            start_playback(&st, &ui, &track, entry_id);
+        let title = title.to_string();
+        let tracks = st.tracks.lock().unwrap().clone();
+        let queue = st.queue.lock().unwrap().clone();
+        let matched = tracks
+            .iter()
+            .find(|t| t.title == title)
+            .or_else(|| tracks.first());
+        if let Some(track) = matched {
+            let entry_id = queue
+                .first()
+                .map(|e| e.queue_entry_id)
+                .unwrap_or_else(Uuid::new_v4);
+            start_playback(&st, &ui, track, entry_id);
         }
+    });
+
+    // ---- search ----
+    let ui_search = ui.as_weak();
+    let st_search = Arc::clone(&state);
+    ui.on_search(move |query: slint::SharedString| {
+        let ui = match ui_search.upgrade() { Some(u) => u, None => return };
+        let st = Arc::clone(&st_search);
+        let query = query.to_string();
+        let tracks = st.tracks.lock().unwrap().clone();
+        let q = query.to_lowercase();
+        let filtered: Vec<&Track> = if q.is_empty() {
+            tracks.iter().collect()
+        } else {
+            tracks
+                .iter()
+                .filter(|t| {
+                    t.title.to_lowercase().contains(&q)
+                        || t.artist.to_lowercase().contains(&q)
+                        || t.album.as_deref().unwrap_or("").to_lowercase().contains(&q)
+                })
+                .collect()
+        };
+        let titles: Vec<slint::SharedString> = filtered
+            .iter()
+            .map(|t| t.title.as_str().into())
+            .collect();
+        ui.set_track_rows(slint::ModelRc::new(slint::VecModel::from(titles)));
+        ui.set_search_status(format!("{} result(s)", filtered.len()).as_str().into());
     });
 
     // ---- play / pause ----
@@ -212,7 +259,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let st = Arc::clone(&st_poll);
         let events = st.player.poll_events();
         let mut playing = ui.get_playing();
-        let mut pos_secs = st.player.get_position_secs() as f64;
+        let pos_secs = st.player.get_position_secs() as f64;
         let dur_secs = st.player.get_duration_secs().map(|d| d as f64).unwrap_or(0.0);
 
         for ev in events {
