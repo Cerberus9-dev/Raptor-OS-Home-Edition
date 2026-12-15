@@ -309,7 +309,6 @@ APP_CATALOGUE=(
     "Graphics|Blender|org.blender.Blender|3D modelling, animation, rendering"
     "Graphics|Pinta|com.github.PintaProject.Pinta|Simple Paint-style image editor"
     "Graphics|Drawing|com.github.maoschanz.drawing|Basic drawing app"
-    "Graphics|Upscayl|org.upscayl.Upscayl|AI image upscaling"
     "Graphics|Simple Scan|org.gnome.SimpleScan|Scan documents and photos from a scanner or all-in-one printer"
     # Screenshots & Capture
     "Screenshots & Capture|Flameshot|org.flameshot.Flameshot|Capture, annotate and share screenshots"
