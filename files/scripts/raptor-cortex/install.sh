@@ -892,6 +892,7 @@ systemctl --global enable raptor-cortex-mode.service 2>/dev/null || true
 # ── Python GUI ────────────────────────────────────────────────────────────────
 cat << 'PYEOF' > /usr/bin/raptor-cortex
 
+
 #!/usr/bin/env python3
 """Raptor Cortex v4.3 — Unified memory & performance management for Raptor OS"""
 
@@ -1483,6 +1484,7 @@ def _snapshot_telemetry():
     return {
         "cpu": get_cpu_temp(),
         "gpu": get_gpu_temp(),
+        "freq": get_cpu_freq_mhz(),
     }
 
 
@@ -1523,6 +1525,9 @@ def format_boost_summary(gpu_profile, paused, freed, before, after, shader_freed
             fragment = _format_temp_delta(label, before.get(key), after.get(key))
             if fragment:
                 subtitle_parts.append(fragment)
+        before_freq, after_freq = before.get("freq"), after.get("freq")
+        if before_freq is not None and after_freq is not None and before_freq != after_freq:
+            subtitle_parts.append(f"CPU {before_freq} → {after_freq} MHz")
     subtitle_parts.append("Restores when the game exits — Restore Desktop any time")
     return title, " · ".join(subtitle_parts)
 
@@ -1548,6 +1553,80 @@ def get_cpu_freq_mhz():
             return int(f.read().strip()) // 1000
     except Exception:
         return None
+
+
+def get_cpu_usage_percent(window=0.2):
+    """Overall CPU busy percentage from /proc/stat, sampled twice over `window`."""
+    def _snap():
+        try:
+            with open("/proc/stat") as f:
+                parts = f.readline().split()
+            vals = [int(x) for x in parts[1:9]]
+            idle = vals[3] + vals[4]
+            total = sum(vals)
+            return total, idle
+        except Exception:
+            return None
+    a = _snap()
+    time.sleep(max(0.05, window))
+    b = _snap()
+    if not a or not b:
+        return None
+    dtotal = b[0] - a[0]
+    didle = b[1] - a[1]
+    if dtotal <= 0:
+        return None
+    return max(0.0, min(100.0, 100.0 * (dtotal - didle) / dtotal))
+
+
+def get_top_processes(n=5, window=0.3):
+    """Return the top-n processes by CPU% over a short window as display lines."""
+    clk = os.sysconf("SC_CLK_TCK")
+    def _snap():
+        snap = {}
+        try:
+            pids = [int(p) for p in os.listdir("/proc") if p.isdigit()]
+        except Exception:
+            return snap
+        for pid in pids:
+            try:
+                with open(f"/proc/{pid}/stat") as f:
+                    parts = f.read().split()
+                after = parts[parts.index(")") + 1:]
+                utime = int(after[11])
+                stime = int(after[12])
+                with open(f"/proc/{pid}/comm") as f:
+                    comm = f.read().strip()
+                rss = 0
+                try:
+                    with open(f"/proc/{pid}/status") as f:
+                        for line in f:
+                            if line.startswith("VmRSS:"):
+                                rss = int(line.split()[1]) // 1024
+                                break
+                except Exception:
+                    pass
+                snap[pid] = (utime + stime, comm, rss)
+            except Exception:
+                continue
+        return snap
+    a = _snap()
+    time.sleep(max(0.1, window))
+    b = _snap()
+    rows = []
+    for pid, (ticks, comm, rss) in b.items():
+        if pid not in a:
+            continue
+        dt = ticks - a[pid][0]
+        if dt < 0:
+            continue
+        cpu = 100.0 * (dt / clk) / max(window, 1e-6)
+        rows.append((cpu, comm, rss))
+    rows.sort(reverse=True)
+    out = []
+    for cpu, comm, rss in rows[:n]:
+        out.append(f"{comm[:28]:28} {cpu:5.1f}%  {rss} MB")
+    return out
 
 
 def format_relative_time(timestamp):
@@ -2029,6 +2108,8 @@ class RaptorCortexWindow(Adw.ApplicationWindow):
             ("cpu", "Processor"),
             ("gpu", "Graphics"),
             ("memory", "Memory"),
+            ("cpu_load", "CPU Load"),
+            ("procs", "Top Processes"),
         ):
             row = Adw.ActionRow(title=title)
             label = Gtk.Label(label="…")
@@ -2503,6 +2584,17 @@ class RaptorCortexWindow(Adw.ApplicationWindow):
             _fail(f"Performance mode failed: {err[:220]}")
             return
 
+        # Verify the profile actually took effect (PPD can be overridden by a
+        # stray power-profiles configuration or a competing daemon) and say so
+        # in the summary instead of assuming the boost did something.
+        profile_note = ""
+        try:
+            applied = read_power_profile_mode()
+        except Exception:
+            applied = None
+        if applied and applied != "performance":
+            profile_note = f" (power profile is '{applied}', not performance)"
+
         # Reclaim only the current user's cgroup, and only when MemAvailable
         # is genuinely low. Useful file/game caches and system services remain.
         memory = run_cortex_helper(*AUTO_MEMORY_ARGS)
@@ -2542,7 +2634,8 @@ class RaptorCortexWindow(Adw.ApplicationWindow):
                 shader_freed = 0
         GLib.idle_add(self._one_click_boost_done, True, before, total, freed,
                       "Performance mode and Game Mode are active. Optional indexers paused; "
-                      "memory reclaim was applied only if RAM pressure was high." + gpu_note,
+                      "memory reclaim was applied only if RAM pressure was high."
+                      + gpu_note + profile_note,
                       before_telemetry, _snapshot_telemetry(),
                       _count_paused_services(), get_gpu_profile(), shader_freed)
 
@@ -3220,6 +3313,8 @@ class RaptorCortexWindow(Adw.ApplicationWindow):
             "freq": (get_cpu_freq_mhz, None),
             "gpu_t": (get_gpu_temp, None),
             "gpu_info": (get_gpu_summary, "Telemetry unavailable — check the graphics driver"),
+            "cpu_usage": (get_cpu_usage_percent, None),
+            "procs": (get_top_processes, None),
         }
         busy = self.__dict__.setdefault("_stats_busy", set())
         for key, (fn, default) in readers.items():
@@ -3320,6 +3415,16 @@ class RaptorCortexWindow(Adw.ApplicationWindow):
             self._glance_freq = freq
             self.cpu_freq_label.set_text(
                 f"{freq} MHz ({freq/1000:.2f} GHz)" if freq else "N/A")
+
+        if "cpu_usage" in d and "cpu_load" in self.glance_rows:
+            usage = d["cpu_usage"]
+            self.glance_rows["cpu_load"].set_text(
+                f"{usage:.0f}% CPU" if usage is not None else "N/A")
+
+        if "procs" in d and "procs" in self.glance_rows:
+            procs = d["procs"] or []
+            self.glance_rows["procs"].set_text(
+                "  |  ".join(procs[:5]) if procs else "Reading…")
 
         self._refresh_glance_labels()
 
@@ -3552,6 +3657,7 @@ class GameEditDialog(Adw.Window):
 if __name__ == "__main__":
     app = RaptorCortexApp()
     sys.exit(app.run(sys.argv))
+
 
 PYEOF
 chmod +x /usr/bin/raptor-cortex
