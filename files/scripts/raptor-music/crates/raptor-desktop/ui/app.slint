@@ -50,6 +50,7 @@ export component App inherits Window {
     callback set_eq_preset(string);
     callback login_spotify();
     callback connect_discord();
+    callback play_all();
 
     VerticalBox {
         spacing: 0px;
@@ -106,6 +107,7 @@ export component App inherits Window {
                         width: 100%;
                     }
                     Button { text: "Search"; clicked => { search(search_query); } }
+                Button { text: "Play all"; clicked => { play_all(); } enabled: track_titles.length > 0; }
                 }
 
                 // scope selector

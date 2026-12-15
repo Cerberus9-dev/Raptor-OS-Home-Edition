@@ -399,6 +399,48 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         )));
     });
 
+    // ---- play all currently displayed tracks: queue them, then start the first ----
+    let ui_playall = ui.as_weak();
+    let st_playall = Arc::clone(&state);
+    ui.on_play_all(move || {
+        let ui = match ui_playall.upgrade() { Some(u) => u, None => return };
+        let st = Arc::clone(&st_playall);
+        let tracks = st.tracks.lock().unwrap().clone();
+        if tracks.is_empty() {
+            return;
+        }
+        // Build queue entries for all displayed tracks, persist, and play the first.
+        let mut new_queue = st.queue.lock().unwrap().clone();
+        for (i, t) in tracks.iter().enumerate() {
+            // Skip ones already queued to keep it idempotent-ish; append all for simplicity.
+            let entry = QueueEntry {
+                queue_entry_id: Uuid::new_v4(),
+                track_id: t.id,
+                position: new_queue.len() as i32,
+            };
+            new_queue.push(entry);
+        }
+        if let Ok(mut db) = st.db.lock() {
+            let _ = db.save_queue(&new_queue);
+        }
+        *st.queue.lock().unwrap() = new_queue;
+        let q = st.queue.lock().unwrap().clone();
+        let tracks_snapshot = st.tracks.lock().unwrap().clone();
+        ui.set_queue_titles(slint::ModelRc::new(slint::VecModel::from(
+            q.iter()
+                .filter_map(|e| tracks_snapshot.iter().find(|t| t.id == e.track_id))
+                .map(|t| t.title.as_str().into())
+                .collect::<Vec<_>>(),
+        )));
+        // Start playback of the first queued track.
+        let first_entry = st.queue.lock().unwrap().first().map(|e| (e.track_id, e.queue_entry_id));
+        if let Some((track_id, entry_id)) = first_entry {
+            if let Some(track) = tracks_snapshot.iter().find(|t| t.id == track_id) {
+                start_playback(&st, &ui, track, entry_id);
+            }
+        }
+    });
+
     // ---- search ----
     let ui_search = ui.as_weak();
     let st_search = Arc::clone(&state);
