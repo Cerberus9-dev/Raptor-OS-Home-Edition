@@ -2823,7 +2823,7 @@ index 89ef1a0..4fb499e 100644
 +const DEV_ALLOW = [
 +  'github.com', 'api.github.com', 'githubusercontent.com',
 +  'visualstudio.com', 'vsassets.io',
-+  'kilocode.ai', 'freebuff.com', 'codeshare.me',
++  'codeshare.me',
 +];
 +
  function cleanAllow(list) {
@@ -3212,8 +3212,8 @@ index b760ebd..2e110f8 100644
 + *           environment, inherited by programs the desktop starts from
 + *           then on), mirrored into the D-Bus activation environment.
 + *           Native programs that ignore the system proxy but read
-+ *           HTTPS_PROXY (Node-based editor extensions such as Kilo Code
-+ *           among them) get it this way; sandboxed Flatpak programs do
++ *           HTTPS_PROXY (Node-based editor extensions among them) get it
++ *           this way; sandboxed Flatpak programs do
 + *           not, so flatpak-env.js still points those through their own
 + *           override. Gone at logout; removed on stop/quit as below.
   *
@@ -4518,7 +4518,7 @@ index 44c71a5..585c0d6 100644
 -    // Flatpak ones are pointed at Shroudly through their own override.
 +    // Flatpak ones are pointed at Shroudly through their own override, and
 +    // native programs that ignore the system proxy but read HTTPS_PROXY
-+    // (Node-based editor extensions such as Kilo Code) through the session
++    // (Node-based editor extensions) through the session
 +    // environment (app-env.js). Both, not either.
      let done = [];
 -    try { done = await flatpakEnv.apply(AppProxy.proxyUrl(port)); setAt = Date.now(); } catch (e) {
