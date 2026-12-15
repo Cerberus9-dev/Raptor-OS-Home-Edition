@@ -82,7 +82,7 @@ fn spotify_login() -> Result<String, String> {
         // Accept one connection and return the query string.
         let (mut stream, _) = listener.accept()?;
         let mut buf = [0u8; 4096];
-        let n = stream.read(&mut buf)?;
+        let _n = stream.read(&mut buf)?;
         let req = String::from_utf8_lossy(&buf);
         let request_line = req.split("\r\n").next().unwrap_or("");
         let target = request_line.split_whitespace().nth(1).unwrap_or("");
