@@ -656,9 +656,36 @@ assert_contains .github/workflows/build-iso.yml "iso: raptor-os-home-edition.iso
 assert_contains .github/workflows/build-iso.yml "iso: raptor-os-xfce-edition.iso"
 assert_contains .github/workflows/build-iso.yml "image: raptor-os-xfce"
 # The ISO is a full installer built from Fedora's netinst with mkksiso. The
-# verified image is embedded as an OCI archive, so the install is offline.
+# verified image is embedded as an unpacked OCI layout directory, so the
+# install is offline and bootc does not unpack an archive into /var/tmp.
 assert_contains .github/workflows/build-iso.yml "mkksiso"
-assert_contains .github/workflows/build-iso.yml "oci-archive:"
+assert_contains .github/workflows/build-iso.yml "skopeo copy --all"
+assert_contains .github/workflows/build-iso.yml '"oci:/work/${OCI_DIR}:raptor"'
+assert_contains .github/workflows/build-iso.yml 'skopeo inspect --raw "oci:/work/${OCI_DIR}:raptor"'
+assert_contains .github/workflows/build-iso.yml '--add "/work/${OCI_DIR}"'
+assert_contains .github/workflows/build-iso.yml 'index.json'
+assert_contains .github/workflows/build-iso.yml 'oci-layout'
+assert_not_contains .github/workflows/build-iso.yml "oci-archive"
+assert_not_contains .github/workflows/build-iso.yml "OCI_ARCHIVE"
+# The container build script is wrapped in bash -lc '...'. A single quote
+# inside it closes the wrapper early and breaks the build after the long
+# ISO step, so check that the script has no single quote and is valid bash.
+iso_build_body="$(python3 - .github/workflows/build-iso.yml <<'PY'
+import pathlib, re, sys
+text = pathlib.Path(sys.argv[1]).read_text()
+match = re.search(r"bash -lc '\n(.*?)\n            '\n", text, re.S)
+if not match:
+    raise SystemExit("container build script not found")
+body = match.group(1)
+if "'" in body:
+    raise SystemExit("the container build script contains a single quote inside bash -lc '...'")
+print(body)
+PY
+)"
+test -n "$iso_build_body"
+printf '%s\n' "$iso_build_body" > /tmp/raptor-iso-build-check.sh
+bash -n /tmp/raptor-iso-build-check.sh
+rm -f /tmp/raptor-iso-build-check.sh
 assert_contains .github/workflows/build-iso.yml 'FEDORA_GPG_FINGERPRINT: "4F50A6114CD5C6976A7F1179655A4B02F577861E"'
 assert_contains .github/workflows/build-iso.yml "gpgv --keyring ./fedora.gpg --status-fd 1"
 assert_contains .github/workflows/build-iso.yml 'ghcr.io/cerberus9-dev/${IMAGE}:latest'
@@ -688,7 +715,8 @@ assert_contains .github/workflows/build-iso.yml "UEFI +y"
 
 iso_kickstart=.github/iso/raptor-ks.cfg
 test -s "$iso_kickstart"
-assert_contains "$iso_kickstart" "bootc --source-imgref=oci-archive:/run/install/repo/@OCI_ARCHIVE@:raptor"
+assert_contains "$iso_kickstart" "bootc --source-imgref=oci:/run/install/repo/@OCI_DIR@:raptor"
+assert_not_contains "$iso_kickstart" "oci-archive"
 assert_contains "$iso_kickstart" "--target-imgref=ghcr.io/cerberus9-dev/@IMAGE@:latest"
 assert_contains "$iso_kickstart" "%pre"
 assert_contains "$iso_kickstart" "mount -t tmpfs"
@@ -697,7 +725,8 @@ assert_contains "$iso_kickstart" "losetup -d"
 assert_contains "$iso_kickstart" 'restorecon -R "$path"'
 assert_contains "$iso_kickstart" "@VARIANT@"
 assert_contains "$iso_kickstart" "@IMAGE@"
-assert_contains "$iso_kickstart" "@OCI_ARCHIVE@"
+assert_contains "$iso_kickstart" "@OCI_DIR@"
+assert_not_contains "$iso_kickstart" "@OCI_ARCHIVE@"
 # A USB install keeps its repo on the removable device. Only the one-disk
 # file boot copies the ISO to RAM.
 assert_contains "$iso_kickstart" "SOURCE_REMOVABLE"
@@ -726,10 +755,14 @@ if printf '%s\n' "$pre_body" | grep -Fq 'exit 1'; then
     echo "FAIL: the kickstart %pre must not fail the install when the RAM copy cannot be made"
     exit 1
 fi
-# The USB path stays interactive: the helper adds the wipe directives for
-# the one-disk file-boot path.
-assert_not_contains "$iso_kickstart" "clearpart"
-assert_not_contains "$iso_kickstart" "autopart"
+# The ISO kickstart is an automated kickstart, so Anaconda shows
+# "Kickstart insufficient" until it has a root device. Give it the
+# clear-and-autopart layout so the hub does not show that status before
+# the user picks the disk. The user still chooses the disk in the
+# storage spoke.
+assert_contains "$iso_kickstart" "zerombr"
+assert_contains "$iso_kickstart" "clearpart --all --initlabel"
+assert_contains "$iso_kickstart" "autopart --type=btrfs --noswap"
 
 iso_helper=.github/iso/install-raptor.sh
 test -s "$iso_helper"
@@ -739,8 +772,10 @@ assert_contains "$iso_helper" "inst.ks=hd:UUID="
 assert_contains "$iso_helper" "loopback loop"
 assert_contains "$iso_helper" "grub2-mkconfig"
 assert_contains "$iso_helper" "raptor-ks-*.cfg"
-assert_contains "$iso_helper" "clearpart --all --initlabel"
-assert_contains "$iso_helper" "autopart --type=btrfs --noswap"
+# The helper no longer adds a second copy of the wipe directives: the ISO
+# kickstart has them.
+assert_not_contains "$iso_helper" "clearpart --all --initlabel"
+assert_not_contains "$iso_helper" "autopart --type=btrfs --noswap"
 # Opening the ISO and starting the script finds the ISO file behind the
 # mount, so the direct-run path needs no typed path. A password prompt makes
 # it behave like a normal installer started from a file manager.
