@@ -1,5 +1,5 @@
 diff --git a/app/layout.js b/app/layout.js
-index c448c954..469b81ba 100644
+index c448c95..469b81b 100644
 --- a/app/layout.js
 +++ b/app/layout.js
 @@ -2,7 +2,7 @@ import './globals.css'
@@ -12,7 +12,7 @@ index c448c954..469b81ba 100644
  }
  
 diff --git a/app/page.js b/app/page.js
-index a09d0142..54f8d2ec 100644
+index a09d014..54f8d2e 100644
 --- a/app/page.js
 +++ b/app/page.js
 @@ -36,6 +36,7 @@ function Footer({ t }) {
@@ -33,7 +33,7 @@ index a09d0142..54f8d2ec 100644
                <span className="num truncate text-[11px]" dir="ltr" style={{ color: 'var(--text-faint)' }}>v{version}</span>
              )}
 diff --git a/components/ControlPanel.js b/components/ControlPanel.js
-index 2bd765fa..5b65c8f2 100644
+index 2bd765f..5b65c8f 100644
 --- a/components/ControlPanel.js
 +++ b/components/ControlPanel.js
 @@ -29,6 +29,7 @@ export default function ControlPanel({ dpiStatus, onStatusChange, onSupport }) {
@@ -91,7 +91,7 @@ index 2bd765fa..5b65c8f2 100644
  
          {/* Primary action, and under it, quietly, the way to support
 diff --git a/components/SettingsPanel.js b/components/SettingsPanel.js
-index e233bc07..c7c9d8f9 100644
+index e233bc0..8cd8e61 100644
 --- a/components/SettingsPanel.js
 +++ b/components/SettingsPanel.js
 @@ -654,6 +654,11 @@ export default function SettingsPanel({ active = false }) {
@@ -262,7 +262,7 @@ index e233bc07..c7c9d8f9 100644
  
            {active && (
 diff --git a/components/TitleBar.js b/components/TitleBar.js
-index 958be94d..418f5c58 100644
+index 958be94..418f5c5 100644
 --- a/components/TitleBar.js
 +++ b/components/TitleBar.js
 @@ -29,7 +29,7 @@ export default function TitleBar() {
@@ -275,7 +275,7 @@ index 958be94d..418f5c58 100644
      </div>
    );
 diff --git a/contexts/LanguageContext.js b/contexts/LanguageContext.js
-index 328d7d00..c6b8d017 100644
+index 328d7d0..c6b8d01 100644
 --- a/contexts/LanguageContext.js
 +++ b/contexts/LanguageContext.js
 @@ -177,7 +177,7 @@ export function LanguageProvider({ children }) {
@@ -288,7 +288,7 @@ index 328d7d00..c6b8d017 100644
  
    const value = useMemo(() => ({
 diff --git a/core/Makefile b/core/Makefile
-index 9d911de6..e71d7b3c 100644
+index 9d911de..e71d7b3 100644
 --- a/core/Makefile
 +++ b/core/Makefile
 @@ -24,9 +24,9 @@ ENGINE_DEPS = src/platform.c src/proto.c src/strategy.c src/desync.c src/fake.c
@@ -323,8 +323,54 @@ index 9d911de6..e71d7b3c 100644
  	$(CC) -std=c11 -O1 -g -fsanitize=address,undefined -Wall -Wextra -pthread \
  		-o /tmp/shroudly_test_adblock_asan src/adblock.c src/platform.c test/test_adblock.c $(LDLIBS)
  	ASAN_OPTIONS=halt_on_error=1 /tmp/shroudly_test_adblock_asan
+diff --git a/core/src/doh.c b/core/src/doh.c
+index cde6f9f..1b9400d 100644
+--- a/core/src/doh.c
++++ b/core/src/doh.c
+@@ -240,6 +240,12 @@ static int is_bogon_v4(uint32_t ip /*host order*/) {
+   if (a == 172 && b >= 16 && b <= 31) return 1;
+   if (a == 192 && b == 168) return 1;
+   if (a == 100 && b >= 64 && b <= 127) return 1;
++  /* Documentation and benchmarking ranges: no public name has one, and a
++   * forging resolver answering with them was taken for the real address. */
++  if (a == 192 && b == 0 && ((ip >> 8) & 0xff) == 2) return 1;    /* 192.0.2.0/24 */
++  if (a == 198 && b == 51 && ((ip >> 8) & 0xff) == 100) return 1; /* 198.51.100.0/24 */
++  if (a == 203 && b == 0 && ((ip >> 8) & 0xff) == 113) return 1;  /* 203.0.113.0/24 */
++  if (a == 198 && (b == 18 || b == 19)) return 1;                 /* 198.18.0.0/15 */
+   if (a >= 224) return 1;                 /* multicast / reserved */
+   if (ip == 0xFFFFFFFFu) return 1;
+   return 0;
+@@ -303,6 +309,7 @@ static int is_bogon_v6(const uint8_t a[16]) {
+   if (a[0] == 0xfe && (a[1] & 0xc0) == 0x80) return 1;
+   if ((a[0] & 0xfe) == 0xfc) return 1;
+   if (a[0] == 0xff) return 1;
++  if (a[0] == 0x20 && a[1] == 0x01 && a[2] == 0x0d && a[3] == 0xb8) return 1; /* 2001:db8::/32 documentation */
+   static const uint8_t mapped[12] = { 0,0,0,0,0,0,0,0,0,0,0xff,0xff };
+   if (memcmp(a, mapped, 12) == 0) {
+     uint32_t ip = ((uint32_t)a[12] << 24) | ((uint32_t)a[13] << 16) | ((uint32_t)a[14] << 8) | a[15];
+diff --git a/core/src/engine.c b/core/src/engine.c
+index a20a973..cb4fa65 100644
+--- a/core/src/engine.c
++++ b/core/src/engine.c
+@@ -3623,6 +3623,7 @@ static int udp_dns_blocked(udp_assoc *u, const sudp_dst *d, const uint8_t *hdr,
+   int n = adb_dns_answer(q, qend, out + d->hdr_len, sizeof(out) - d->hdr_len);
+   if (n < 0) return 0;
+   adblock_count(); conns_ad(name);
++  { char h[256]; json_host(h, sizeof(h), name); engine_printf("{\"type\":\"adblock_hit\",\"host\":\"%s\"}\n", h); }
+   sendto(u->relay, (const char *)out, (int)d->hdr_len + n, 0,
+          (struct sockaddr *)&u->client, sizeof(u->client));
+   u->last = now_ms();
+@@ -4552,7 +4553,7 @@ static int nd_lookup(const char *host, char *out, size_t cap, int wait_ms) {
+ /* A connection refused by name: by the ad and tracker list (counted
+  * there), or by the user's own blocks (conns.h, counted in its list). */
+ static void refuse_named(sock_t client, socks_req *rq, uint8_t *buf, int flen, int ad, const char *name) {
+-  if (ad) { adblock_count(); conns_ad(name); }
++  if (ad) { adblock_count(); conns_ad(name); char h[256]; json_host(h, sizeof(h), name); engine_printf("{\"type\":\"adblock_hit\",\"host\":\"%s\"}\n", h); }
+   if (flen < 0) {
+     if (socks_reply(client, rq, 1) != 0) return;
+     flen = first_payload(client, SOCK_INVALID, rq, buf, RELAY_BUF);
 diff --git a/core/src/main.c b/core/src/main.c
-index 91874ecf..24371c14 100644
+index 91874ec..ebf0163 100644
 --- a/core/src/main.c
 +++ b/core/src/main.c
 @@ -41,6 +41,8 @@
@@ -436,7 +482,7 @@ index 91874ecf..24371c14 100644
      rawscope_counters_reset();
      sup_set_report(rawscope_stats_print, 60000);
 diff --git a/core/src/raw_desync.h b/core/src/raw_desync.h
-index 77424462..be64bb53 100644
+index 7742446..be64bb5 100644
 --- a/core/src/raw_desync.h
 +++ b/core/src/raw_desync.h
 @@ -46,6 +46,22 @@ typedef struct {
@@ -476,7 +522,7 @@ index 77424462..be64bb53 100644
  
  #endif
 diff --git a/core/src/raw_linux.c b/core/src/raw_linux.c
-index 5c2d2fbf..dcbef2e8 100644
+index 5c2d2fb..9add255 100644
 --- a/core/src/raw_linux.c
 +++ b/core/src/raw_linux.c
 @@ -91,6 +91,7 @@
@@ -558,7 +604,7 @@ index 5c2d2fbf..dcbef2e8 100644
    if (u32) { argv[n++] = "-m"; argv[n++] = "u32"; argv[n++] = "--u32"; argv[n++] = (char *)u32; }
    char *tail[] = { "-m", "mark", "!", "--mark", mark, "-j", "NFQUEUE", "--queue-num", q, "--queue-bypass" };
    for (size_t i = 0; i < sizeof(tail) / sizeof(tail[0]); i++) argv[n++] = tail[i];
-@@ -186,22 +199,60 @@ static int iptables_udp_rule(const char *op, int which) {
+@@ -186,22 +199,59 @@ static int iptables_udp_rule(const char *op, int which) {
    return run_quiet(argv);
  }
  
@@ -601,19 +647,18 @@ index 5c2d2fbf..dcbef2e8 100644
 +     * ports-alone rule after the tested ones, with an explicit rule number:
 +     * -A would land behind any user ACCEPT already in OUTPUT, which would
 +     * bypass game UDP while the engine still reported itself active. */
-+    if (g_cfg.udp_only || g_udp_relay) {
-+      /* Games and apps mode queues the whole range; Advanced does too once a
-+       * proxy's relay is carrying it, so the game's datagrams reach the loop
-+       * instead of going straight out unused. */
++    if (g_udp_fake || g_udp_relay) {
++      /* Games and apps mode queues the whole game-port range, and so does
++       * full Advanced: it is a superset of UDP-only, not a different mode.
++       * Keeping Advanced to the tested rules only left RakNet datagrams
++       * (no payload test matches them) going straight out untreated while
++       * the window said Advanced was on. */
 +      int tested = (g_quic_block ? 1 : 0) + (g_udp_fake ? 2 : 0) + game443;
 +      if (iptables_udp_rule_pos("-I", UDPR_PORTS, tested + 1) == 0) {
 +        g_udp_match = 1;
 +        return 1;
 +      }
 +    } else {
-+      /* Advanced mode keeps the tested rules only: queueing every UDP port
-+       * there would change traffic it never inspected before the Raptor
-+       * game-UDP path existed. */
 +      g_udp_match = 1;
 +      return 1;
 +    }
@@ -625,7 +670,7 @@ index 5c2d2fbf..dcbef2e8 100644
  }
  
  /* INBOUND rule: queue inbound tcp from 80/443 whose flags match `flags`/`mask`
-@@ -270,6 +321,20 @@ static void ipt_clean_all(void) {
+@@ -270,6 +320,20 @@ static void ipt_clean_all(void) {
  static int install_rule(void) {
    build_udp_ports();
    ipt_clean_all();
@@ -646,7 +691,7 @@ index 5c2d2fbf..dcbef2e8 100644
    if (ipt_out("-I") == 0) {
      g_rule = RULE_IPTABLES;
      if (g_cfg.tlsrec)   ipt_in_all443("-I");      /* every inbound 443 segment, for ack translation */
-@@ -288,10 +353,12 @@ static int install_rule(void) {
+@@ -288,10 +352,12 @@ static int install_rule(void) {
    nft("delete table ip shroudly");
    if (nft("add table ip shroudly") != 0) return -1;
    if (nft("add chain ip shroudly out { type filter hook output priority -150 ; }") != 0) { nft("delete table ip shroudly"); return -1; }
@@ -663,7 +708,7 @@ index 5c2d2fbf..dcbef2e8 100644
    if (g_cfg.dns_gate > 0) {
      snprintf(rule, sizeof(rule),
        "add rule ip shroudly out udp dport 53 ip daddr != 127.0.0.0/8 meta mark and 0x%x == 0 queue num %d bypass",
-@@ -320,14 +387,46 @@ static int install_rule(void) {
+@@ -320,14 +386,46 @@ static int install_rule(void) {
          SHROUDLY_FWMARK, g_queue_num);
        ok = ok && nft(rule) == 0;
      }
@@ -686,9 +731,9 @@ index 5c2d2fbf..dcbef2e8 100644
 +       * ports too (games), after the tested rules, so a datagram no test
 +       * matches still reaches the loop. If nft refuses the catch-all, fail
 +       * instead of saying the engine is ready with games left uncovered. */
-+      if (g_cfg.udp_only || g_udp_relay) {
++      if (g_udp_fake || g_udp_relay) {
 +        /* Raptor: Games and apps mode queues the whole game-port range, and
-+         * so does Advanced once the proxy's UDP relay is carrying it. */
++         * so does full Advanced (a superset of UDP-only; see iptables). */
 +        snprintf(rule, sizeof(rule),
 +          "add rule ip shroudly out udp dport { %s } meta mark and 0x%x == 0 queue num %d bypass",
 +          g_udp_nft, SHROUDLY_FWMARK, g_queue_num);
@@ -712,7 +757,7 @@ index 5c2d2fbf..dcbef2e8 100644
    if (nft("add chain ip shroudly in { type filter hook input priority -150 ; }") != 0) {
      if (g_cfg.drop_rst || g_cfg.autottl || g_cfg.tlsrec) { nft("delete table ip shroudly"); return -1; }
    } else if (g_cfg.tlsrec) {
-@@ -562,6 +661,92 @@ static int handle_outbound(const struct iphdr *ip, const struct tcphdr *tcp,
+@@ -562,8 +660,96 @@ static int handle_outbound(const struct iphdr *ip, const struct tcphdr *tcp,
   * server (the measured one when this address answered a TCP handshake lately,
   * else the fixed one). They carry SHROUDLY_FWMARK (SO_MARK on g_raw_fd), so
   * the NFQUEUE rule skips them. */
@@ -803,9 +848,27 @@ index 5c2d2fbf..dcbef2e8 100644
 +}
 +
  static void send_udp_decoys(const struct iphdr *ip, const struct udphdr *udp, int plen) {
-   if (g_raw_fd < 0 || plen <= 0 || plen > 1400) return;
+-  if (g_raw_fd < 0 || plen <= 0 || plen > 1400) return;
++  /* 1472: RakNet pads its first handshake datagram to the MTU; a 1400 cap
++   * left exactly that datagram with no decoys at all. */
++  if (g_raw_fd < 0 || plen <= 0 || plen > 1472) return;
    uint8_t buf[1600];
-@@ -771,9 +956,11 @@ static uint32_t judge(const nfq_packet *q) {
+   struct sockaddr_in dst;
+   memset(&dst, 0, sizeof(dst));
+@@ -576,8 +762,11 @@ static void send_udp_decoys(const struct iphdr *ip, const struct udphdr *udp, in
+     uint16_t ipid = (uint16_t)(t + (uint32_t)i * 7u + 1u);
+     uint32_t seed = ip->saddr ^ (ip->daddr << 1) ^ ((uint32_t)udp->source << 3) ^
+                     ((uint32_t)udp->dest << 5) ^ (uint32_t)i * 2654435761u ^ t;
++    /* Rotate the TTL across repeats: one fixed TTL dies before a filter
++     * that sits further out than it, and then every decoy was for nothing.
++     * The payload is harmless noise if a longer one ever arrives. */
+     int n = udp_build_decoy(buf, (int)sizeof(buf), ip->saddr, ip->daddr,
+-                            udp->source, udp->dest, plen, ttl, ipid, seed);
++                            udp->source, udp->dest, plen, ttl + (i % 4), ipid, seed);
+     if (n <= 0) break;
+     if (sendto(g_raw_fd, buf, (size_t)n, 0, (struct sockaddr *)&dst, sizeof(dst)) == n)
+       rawscope_count(RAWSCOPE_UDP_DECOYS);
+@@ -771,9 +960,11 @@ static uint32_t judge(const nfq_packet *q) {
  
      /* (1) QUIC: drop the Initial so the browser falls back to TCP (which the
       * proxy handles). Everything else on 443, and any QUIC to a local
@@ -820,7 +883,7 @@ index 5c2d2fbf..dcbef2e8 100644
          if (!local) {
            rawscope_count(RAWSCOPE_QUIC_DROPPED);
            /* Dropped, and answered back to the program as from the server
-@@ -787,6 +974,26 @@ static uint32_t judge(const nfq_packet *q) {
+@@ -787,6 +978,26 @@ static uint32_t judge(const nfq_packet *q) {
        return NF_ACCEPT;
      }
  
@@ -847,7 +910,7 @@ index 5c2d2fbf..dcbef2e8 100644
      /* (2) Discord voice / STUN: decoys ahead of the first datagrams of a flow,
       * never toward a local address; the real datagram is always accepted
       * unchanged. */
-@@ -795,6 +1002,17 @@ static uint32_t judge(const nfq_packet *q) {
+@@ -795,6 +1006,17 @@ static uint32_t judge(const nfq_packet *q) {
        else if (udp_flow_note(&g_flows, ip->saddr, udp->source, ip->daddr, udp->dest, (uint32_t)now_ms()))
          send_udp_decoys(ip, udp, plen);
      }
@@ -865,7 +928,7 @@ index 5c2d2fbf..dcbef2e8 100644
      return NF_ACCEPT;
    }
  
-@@ -822,6 +1040,10 @@ int raw_linux_start(int queue_num, const raw_config *cfg) {
+@@ -822,6 +1044,10 @@ int raw_linux_start(int queue_num, const raw_config *cfg) {
    rawscope_nodecoy_reset();
    rawscope_escalate_reset();
  
@@ -876,7 +939,7 @@ index 5c2d2fbf..dcbef2e8 100644
    g_raw_fd = socket(AF_INET, SOCK_RAW, IPPROTO_RAW);
    if (g_raw_fd < 0) { perror("raw socket"); return -1; }
    int one = 1;
-@@ -833,10 +1055,36 @@ int raw_linux_start(int queue_num, const raw_config *cfg) {
+@@ -833,10 +1059,36 @@ int raw_linux_start(int queue_num, const raw_config *cfg) {
      perror("SO_MARK"); close(g_raw_fd); g_raw_fd = -1; return -1;
    }
  
@@ -914,7 +977,7 @@ index 5c2d2fbf..dcbef2e8 100644
      return -1;
    }
  
-@@ -846,8 +1094,9 @@ int raw_linux_start(int queue_num, const raw_config *cfg) {
+@@ -846,8 +1098,9 @@ int raw_linux_start(int queue_num, const raw_config *cfg) {
    int fd = g_nfq;
    /* A whole packet (up to the 64 KB copied) and its headers, at once. */
    static uint8_t buf[65536 + 4096] __attribute__((aligned));
@@ -926,7 +989,7 @@ index 5c2d2fbf..dcbef2e8 100644
    fflush(stdout);
    while (g_run) {
      int rv = recv(fd, buf, sizeof(buf), 0);
-@@ -861,6 +1110,8 @@ int raw_linux_start(int queue_num, const raw_config *cfg) {
+@@ -861,6 +1114,8 @@ int raw_linux_start(int queue_num, const raw_config *cfg) {
  
  void raw_linux_stop(void) {
    g_run = 0;
@@ -936,7 +999,7 @@ index 5c2d2fbf..dcbef2e8 100644
    raw_linux_teardown();
    if (g_nfq >= 0) { nfq_close_queue(g_nfq, (uint16_t)g_queue_num); g_nfq = -1; }
 diff --git a/core/src/rawscope.c b/core/src/rawscope.c
-index b68b5c3a..8a28d206 100644
+index b68b5c3..8a28d20 100644
 --- a/core/src/rawscope.c
 +++ b/core/src/rawscope.c
 @@ -374,13 +374,15 @@ int rawscope_stats_json(char *buf, size_t cap) {
@@ -966,7 +1029,7 @@ index b68b5c3a..8a28d206 100644
      printf("%s\n", line);
      fflush(stdout);
 diff --git a/core/src/rawscope.h b/core/src/rawscope.h
-index e2493c90..4b97c9e9 100644
+index e2493c9..4b97c9e 100644
 --- a/core/src/rawscope.h
 +++ b/core/src/rawscope.h
 @@ -204,6 +204,9 @@ enum {
@@ -994,7 +1057,7 @@ index e2493c90..4b97c9e9 100644
   * no-decoy and the stronger ones included.)
   * Returns its length, or 0 when it does not fit cap. */
 diff --git a/core/src/udpdpi.c b/core/src/udpdpi.c
-index 24ea8493..19d42398 100644
+index 24ea849..f6ce298 100644
 --- a/core/src/udpdpi.c
 +++ b/core/src/udpdpi.c
 @@ -43,6 +43,26 @@ int quic_version_negotiation(const uint8_t *p, int len, uint8_t *out, int cap) {
@@ -1033,7 +1096,49 @@ index 24ea8493..19d42398 100644
    if (dport_host == 3478) return 1;             /* STUN */
    if (dport_host >= 19302 && dport_host <= 19309) return 1; /* Google STUN */
    return 0;
-@@ -239,3 +259,42 @@ int quic_vn_ipv4_reply(const uint8_t *pkt, int len, uint8_t *out, int cap) {
+@@ -126,6 +146,9 @@ int udp_flow_note(udp_flow_table *t, uint32_t saddr, uint16_t sport,
+       continue;
+     }
+     if (flow_match(e, saddr, sport, daddr, dport)) {
++      /* Expiry runs from the last datagram, not the first: an active flow
++       * must not re-burst decoys every expiry window for its whole life. */
++      e->ts = now_ms;
+       if (e->count >= UDP_FLOW_FIRST_N) return 0;
+       e->count++;
+       return 1;
+@@ -196,6 +219,31 @@ int udp_build_decoy(uint8_t *buf, int cap, uint32_t saddr, uint32_t daddr,
+     x ^= x << 13; x ^= x >> 17; x ^= x << 5;
+     u[8 + i] = (uint8_t)(x & 0xff);
+   }
++  /* Shape rotation: a filter fingerprinting one protocol ignores pure noise
++   * and classifies the real datagram next. A third of decoys wear a RakNet
++   * offline-message shape (magic included, the rest noise, so no server
++   * would accept it) and a third a STUN binding shape. */
++  if (payload_len >= 20) {
++    switch (rng_seed % 3) {
++      case 1: {
++        static const uint8_t magic[16] = {
++          0x00, 0xff, 0xff, 0x00, 0xfe, 0xfe, 0xfe, 0xfe,
++          0xfd, 0xfd, 0xfd, 0xfd, 0x12, 0x34, 0x56, 0x78,
++        };
++        u[8] = 0x05;                       /* RakNet OpenConnectionRequest1 */
++        memcpy(u + 9, magic, 16);
++        if (payload_len > 25) u[25] = 0x0b; /* protocol version byte */
++        break;
++      }
++      case 2:
++        u[8] = 0x00; u[9] = 0x01;          /* STUN Binding request */
++        put16(u + 10, (uint16_t)((payload_len - 20) & ~3));
++        u[12] = 0x21; u[13] = 0x12; u[14] = 0xa4; u[15] = 0x42;
++        break;
++      default:
++        break;
++    }
++  }
+ 
+   /* UDP checksum over the pseudo-header + UDP header + payload */
+   uint32_t sum = 0;
+@@ -239,3 +287,42 @@ int quic_vn_ipv4_reply(const uint8_t *pkt, int len, uint8_t *out, int cap) {
    put16(o + 6, ck == 0 ? 0xffff : ck);
    return total;
  }
@@ -1077,7 +1182,7 @@ index 24ea8493..19d42398 100644
 +  return total;
 +}
 diff --git a/core/src/udpdpi.h b/core/src/udpdpi.h
-index 5d10259d..c1b2a6da 100644
+index 5d10259..8bd4c25 100644
 --- a/core/src/udpdpi.h
 +++ b/core/src/udpdpi.h
 @@ -43,6 +43,16 @@ int quic_version_negotiation(const uint8_t *p, int len, uint8_t *out, int cap);
@@ -1137,6 +1242,15 @@ index 5d10259d..c1b2a6da 100644
  enum { UDP_PREFILTER_PORTS = 0, UDP_PREFILTER_PAYLOAD = 1 };
  
  /* The UDP part of a WinDivert filter for the features that are on (quic:
+@@ -108,7 +131,7 @@ int udp_windivert_clause(char *buf, size_t cap, int quic, int voice, int how);
+  */
+ #define UDP_FLOW_MAX        256    /* hard cap on tracked flows */
+ #define UDP_FLOW_EXPIRE_MS  10000  /* a flow older than this is forgotten */
+-#define UDP_FLOW_FIRST_N    2      /* decoys only for the first N datagrams */
++#define UDP_FLOW_FIRST_N    8      /* decoys only for the first N datagrams: a game handshake is several distinct packets, not two */
+ 
+ typedef struct {
+   int      used;
 @@ -145,4 +168,17 @@ int udp_build_decoy(uint8_t *buf, int cap, uint32_t saddr, uint32_t daddr,
                      uint16_t sport, uint16_t dport, int payload_len,
                      int ttl, uint16_t ip_id, uint32_t rng_seed);
@@ -1157,7 +1271,7 @@ index 5d10259d..c1b2a6da 100644
  #endif
 diff --git a/core/src/udprelay.c b/core/src/udprelay.c
 new file mode 100644
-index 00000000..c34775a6
+index 0000000..f0e1636
 --- /dev/null
 +++ b/core/src/udprelay.c
 @@ -0,0 +1,688 @@
@@ -1851,7 +1965,7 @@ index 00000000..c34775a6
 +}
 diff --git a/core/src/udprelay.h b/core/src/udprelay.h
 new file mode 100644
-index 00000000..d68138f3
+index 0000000..40652fb
 --- /dev/null
 +++ b/core/src/udprelay.h
 @@ -0,0 +1,129 @@
@@ -1985,7 +2099,7 @@ index 00000000..d68138f3
 +
 +#endif
 diff --git a/core/test/test_rawscope.c b/core/test/test_rawscope.c
-index dfb57368..524c1b00 100644
+index dfb5736..524c1b0 100644
 --- a/core/test/test_rawscope.c
 +++ b/core/test/test_rawscope.c
 @@ -502,11 +502,11 @@ static void test_escalate(void) {
@@ -2042,7 +2156,7 @@ index dfb57368..524c1b00 100644
    CHECK(rawscope_stats_json(big, sizeof big) > 0 && strlen(big) + RAWSCOPE_NCOUNTERS * 19 < sizeof big);
    CHECK(rawscope_stats_json(line, 10) == 0 && line[0] == 0);  /* too small: nothing */
 diff --git a/core/test/test_udpdpi.c b/core/test/test_udpdpi.c
-index 6d34fdbe..49392dd9 100644
+index 6d34fdb..977c244 100644
 --- a/core/test/test_udpdpi.c
 +++ b/core/test/test_udpdpi.c
 @@ -18,6 +18,46 @@ static uint16_t verify_csum(const uint8_t *d, int len, uint32_t init) {
@@ -2103,7 +2217,47 @@ index 6d34fdbe..49392dd9 100644
    CHECK(discord_voice_port(3478) == 1);
    CHECK(discord_voice_port(3479) == 0);
    CHECK(discord_voice_port(19302) == 1);
-@@ -432,7 +474,49 @@ static void test_quic_vn_ipv4(void) {
+@@ -151,16 +193,18 @@ static void test_flow(void) {
+   uint16_t sp = 0x1234, dp = 0x9876;
+ 
+   /* first UDP_FLOW_FIRST_N datagrams trigger, the rest do not */
+-  CHECK(udp_flow_note(&t, A, sp, B, dp, 1000) == 1);
+-  CHECK(udp_flow_note(&t, A, sp, B, dp, 1001) == 1);
+-  CHECK(udp_flow_note(&t, A, sp, B, dp, 1002) == 0);
+-  CHECK(udp_flow_note(&t, A, sp, B, dp, 1003) == 0);
++  for (int i = 0; i < UDP_FLOW_FIRST_N; i++)
++    CHECK(udp_flow_note(&t, A, sp, B, dp, 1000 + (uint32_t)i) == 1);
++  CHECK(udp_flow_note(&t, A, sp, B, dp, 2000) == 0);
++  CHECK(udp_flow_note(&t, A, sp, B, dp, 2001) == 0);
+ 
+   /* a different flow is independent */
+-  CHECK(udp_flow_note(&t, A, 0x5555, B, dp, 1004) == 1);
++  CHECK(udp_flow_note(&t, A, 0x5555, B, dp, 2002) == 1);
+ 
+-  /* after expiry the same flow starts over */
+-  CHECK(udp_flow_note(&t, A, sp, B, dp, 1002 + UDP_FLOW_EXPIRE_MS + 1) == 1);
++  /* expiry runs from the last datagram: an active flow does not start
++   * over, a quiet one does */
++  CHECK(udp_flow_note(&t, A, sp, B, dp, 2001 + UDP_FLOW_EXPIRE_MS - 1) == 0);
++  CHECK(udp_flow_note(&t, A, sp, B, dp, 2001 + 2 * UDP_FLOW_EXPIRE_MS) == 1);
+ 
+   /* bounded: fill the table with distinct flows, then one more still works */
+   udp_flow_init(&t);
+@@ -169,9 +213,10 @@ static void test_flow(void) {
+   }
+   /* table full of live flows; a brand-new flow evicts the oldest and triggers */
+   CHECK(udp_flow_note(&t, A, 0xffff, B, dp, 2001) == 1);
+-  /* and it is now tracked (its 2nd datagram triggers, 3rd does not) */
+-  CHECK(udp_flow_note(&t, A, 0xffff, B, dp, 2002) == 1);
+-  CHECK(udp_flow_note(&t, A, 0xffff, B, dp, 2003) == 0);
++  /* and it is now tracked (the rest of its first N trigger, then no) */
++  for (int i = 1; i < UDP_FLOW_FIRST_N; i++)
++    CHECK(udp_flow_note(&t, A, 0xffff, B, dp, 2001 + (uint32_t)i) == 1);
++  CHECK(udp_flow_note(&t, A, 0xffff, B, dp, 2100) == 0);
+ }
+ 
+ /* ── Decoy builder ─────────────────────────────────────────────────────── */
+@@ -432,7 +477,49 @@ static void test_quic_vn_ipv4(void) {
    CHECK(quic_vn_ipv4_reply(pkt, 20, out, sizeof(out)) == 0);
  }
  
@@ -2153,7 +2307,7 @@ index 6d34fdbe..49392dd9 100644
    test_quic();
    test_quic_vn();
    test_quic_vn_ipv4();
-@@ -441,6 +525,7 @@ int main(void) {
+@@ -441,6 +528,7 @@ int main(void) {
    test_ports();
    test_flow();
    test_builder();
@@ -2163,7 +2317,7 @@ index 6d34fdbe..49392dd9 100644
    printf("%d TEST(S) FAILED\n", fails);
 diff --git a/core/test/test_udprelay.c b/core/test/test_udprelay.c
 new file mode 100644
-index 00000000..f55d6cc5
+index 0000000..f55d6cc
 --- /dev/null
 +++ b/core/test/test_udprelay.c
 @@ -0,0 +1,487 @@
@@ -2654,8 +2808,35 @@ index 00000000..f55d6cc5
 +  printf("%d TEST(S) FAILED\n", fails);
 +  return 1;
 +}
+diff --git a/electron/adblock.js b/electron/adblock.js
+index 89ef1a0..4fb499e 100644
+--- a/electron/adblock.js
++++ b/electron/adblock.js
+@@ -29,6 +29,16 @@ const TIMEOUT_MS = 90 * 1000;
+ 
+ /* The user's exceptions, as written in Settings: one domain each, any case,
+  * "www."/"*." and a path or port left out; what is not a domain is dropped. */
++/* Developer and AI-tool domains the combined list must never take: the
++ * aggressive tiers list exactly this kind of host, and a blocked one reads
++ * as "the tool does not work" with no hint why. Merged into the user's own
++ * exceptions by engine-manager; only ever unblocks. */
++const DEV_ALLOW = [
++  'github.com', 'api.github.com', 'githubusercontent.com',
++  'visualstudio.com', 'vsassets.io',
++  'kilocode.ai', 'codeshare.me',
++];
++
+ function cleanAllow(list) {
+   const out = [];
+   for (const raw of Array.isArray(list) ? list : []) {
+@@ -177,4 +187,4 @@ class AdblockList {
+   }
+ }
+ 
+-module.exports = { AdblockList, cleanAllow, dechunk, SOURCE, REFRESH_MS, RETRY_MS };
++module.exports = { AdblockList, cleanAllow, DEV_ALLOW, dechunk, SOURCE, REFRESH_MS, RETRY_MS };
 diff --git a/electron/advanced-mode.js b/electron/advanced-mode.js
-index eacb5b6a..0eea56ff 100644
+index eacb5b6..bc183d5 100644
 --- a/electron/advanced-mode.js
 +++ b/electron/advanced-mode.js
 @@ -196,6 +196,16 @@ function buildArgs(o) {
@@ -2715,7 +2896,7 @@ index eacb5b6a..0eea56ff 100644
  /* One argument as Windows reads it back (CommandLineToArgvW, the C runtime):
   * left alone when it has no space, tab or quote; otherwise quoted, with the
   * backslashes before a quote doubled and the quote escaped, and backslashes
-@@ -255,6 +295,94 @@ function launcherArgs(bin, args) {
+@@ -255,6 +298,94 @@ function launcherArgs(bin, args) {
    return ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-EncodedCommand', encoded];
  }
  
@@ -2810,7 +2991,7 @@ index eacb5b6a..0eea56ff 100644
  /* A program that could not be started at all (ENOENT...) or ran out of
   * time says so in stderr: "PowerShell exited with -1" alone told nobody why. */
  function run(cmd, args, timeout) {
-@@ -275,6 +403,7 @@ class AdvancedMode {
+@@ -275,6 +406,7 @@ class AdvancedMode {
      // Windows' version (os.release()): error 577 means another thing on 7.
      this.osRelease = require('os').release();
      this.active = false;
@@ -2818,7 +2999,7 @@ index eacb5b6a..0eea56ff 100644
      this.dir = null;
      this.statusFile = null;
      this.child = null;      // pkexec / direct child on Linux; none on Windows
-@@ -283,6 +412,14 @@ class AdvancedMode {
+@@ -283,6 +415,14 @@ class AdvancedMode {
      this.alive = alive;     // the tests bring their own
      this.aliveCheckMs = ALIVE_CHECK_MS;
      this.monitor = null;
@@ -2833,7 +3014,7 @@ index eacb5b6a..0eea56ff 100644
      // An installed Shroudly: Advanced mode's files are always part of it
      // where it has Advanced mode (release.yml builds them for Windows x64
      // and Linux), so one gone was taken, most likely by an antivirus.
-@@ -350,6 +487,8 @@ class AdvancedMode {
+@@ -350,6 +490,8 @@ class AdvancedMode {
      try { text = fs.readFileSync(this.statusFile, 'utf8'); } catch { return { ready: null, stopped: false, errors: [] }; }
      let ready = null;
      let stopped = false;
@@ -2842,7 +3023,7 @@ index eacb5b6a..0eea56ff 100644
      const errors = [];
      // The last error that carries Windows' own code (core/src/raw_windows.c):
      // what SecurityBlock.classifyWinDivert reads.
-@@ -366,6 +505,8 @@ class AdvancedMode {
+@@ -366,6 +508,8 @@ class AdvancedMode {
        try {
          const m = JSON.parse(line);
          if (m.type === 'raw_ready') ready = m;
@@ -2851,7 +3032,7 @@ index eacb5b6a..0eea56ff 100644
          else if (m.type === 'stopped') stopped = true;
          else if (m.type === 'driver' && m.stale != null) stale = Math.max(stale || 0, Number(m.stale) === 1 ? 1 : 0);
          else if (m.type === 'driver' && m.copy != null) copy = Number(m.copy) === 1 ? 1 : 0;
-@@ -375,7 +516,42 @@ class AdvancedMode {
+@@ -375,7 +519,42 @@ class AdvancedMode {
          }
        } catch { errors.push(line); }
      }
@@ -2895,7 +3076,7 @@ index eacb5b6a..0eea56ff 100644
    }
  
    /* The engine ended before it was ready: why, as an AdvError. A WinDivert
-@@ -527,6 +703,14 @@ class AdvancedMode {
+@@ -527,6 +706,14 @@ class AdvancedMode {
      return this._starting;
    }
  
@@ -2910,7 +3091,7 @@ index eacb5b6a..0eea56ff 100644
    async _start(fakeTtl, opts) {
      if (this.active) return { success: true, alreadyActive: true };
      const code = this.reasonCode();
-@@ -545,7 +729,7 @@ class AdvancedMode {
+@@ -545,7 +732,7 @@ class AdvancedMode {
      this._escalateTold = new Set();
      const args = buildArgs({
        ttl, statusFile: this.statusFile, parentPid: process.pid, platform: this.platform,
@@ -2919,7 +3100,7 @@ index eacb5b6a..0eea56ff 100644
      });
  
      this.log('info', 'Advanced mode: asking for administrator permission');
-@@ -557,7 +741,12 @@ class AdvancedMode {
+@@ -557,7 +744,12 @@ class AdvancedMode {
        const fixedBy = this._readStatus();
        if (fixedBy.stale === 1) this.log('info', 'Advanced mode: a WinDivert service that could not start (left behind by another program, or by an earlier try) was removed, so Shroudly\'s own driver could start');
        if (fixedBy.copy === 1) this.log('info', 'Advanced mode: Windows could not load the driver from Shroudly\'s folder, so it now starts from a copy in Common Files\\Shroudly');
@@ -2933,7 +3114,7 @@ index eacb5b6a..0eea56ff 100644
        // The engine takes only the first datagrams of a call where the
        // system's packet filter can look inside them (udpdpi.h); where it
        // cannot, every datagram on the voice ports passes through the engine.
-@@ -565,6 +754,20 @@ class AdvancedMode {
+@@ -565,6 +757,20 @@ class AdvancedMode {
          this.log('info', 'Advanced mode: the packet filter here cannot look inside UDP datagrams, so calls on the voice ports pass through the engine');
        }
        if (o.dropRst && o.autottl) this.log('info', 'Advanced mode also drops injected resets and measures the decoy TTL');
@@ -2954,7 +3135,7 @@ index eacb5b6a..0eea56ff 100644
        if (ready.dns_gate === 1) this.log('info', 'Advanced mode also answers the DNS of programs that ignore the proxy with encrypted DNS');
        // Windows: TCP timestamps on (as Linux and macOS have them), so the
        // stronger way's decoys are kept from servers by them (raw_windows.c).
-@@ -573,6 +776,7 @@ class AdvancedMode {
+@@ -573,6 +779,7 @@ class AdvancedMode {
        return { success: true };
      } catch (e) {
        // main.js logs the failure ("Advanced mode failed: ...")
@@ -2962,7 +3143,7 @@ index eacb5b6a..0eea56ff 100644
        await this._requestStop();
        this._removeDir();
        throw e;
-@@ -590,6 +794,22 @@ class AdvancedMode {
+@@ -590,6 +797,22 @@ class AdvancedMode {
        const look = !!this.pid && Date.now() - looked >= this.aliveCheckMs;
        if (look) looked = Date.now();
        const gone = look && !s.stopped && this.childExit === null && !this.alive(this.pid);
@@ -2985,7 +3166,7 @@ index eacb5b6a..0eea56ff 100644
        if (s.stopped || this.childExit !== null || gone) {
          this.active = false;
          clearInterval(this.monitor);
-@@ -631,9 +851,12 @@ class AdvancedMode {
+@@ -631,9 +854,12 @@ class AdvancedMode {
    async stop() {
      clearInterval(this.monitor);
      await this._requestStop();
@@ -2999,7 +3180,7 @@ index eacb5b6a..0eea56ff 100644
      return { success: true };
    }
  
-@@ -695,6 +918,9 @@ class AdvancedMode {
+@@ -695,6 +921,9 @@ class AdvancedMode {
  
  module.exports = AdvancedMode;
  module.exports.buildArgs = buildArgs;
@@ -3009,7 +3190,7 @@ index eacb5b6a..0eea56ff 100644
  module.exports.winQuoteArg = winQuoteArg;
  /* The TCP options' own name for the same argv (fakeTtl, opts). */
  module.exports.buildAdvancedArgs = ({ fakeTtl, opts, ...rest }) => buildArgs({ ...rest, ttl: fakeTtl, opts });
-@@ -703,3 +929,8 @@ module.exports.AdvError = AdvError;
+@@ -703,3 +932,8 @@ module.exports.AdvError = AdvError;
  module.exports.wrongBuild = wrongBuild;
  module.exports.launcherArgs = launcherArgs;
  module.exports.workBase = workBase;
@@ -3018,8 +3199,153 @@ index eacb5b6a..0eea56ff 100644
 +module.exports.directUdpNote = directUdpNote;
 +module.exports.relayCheckResult = relayCheckResult;
 +module.exports.liveGameUdp = liveGameUdp;
+diff --git a/electron/app-env.js b/electron/app-env.js
+index b760ebd..2e110f8 100644
+--- a/electron/app-env.js
++++ b/electron/app-env.js
+@@ -22,7 +22,14 @@
+  *           it went to HKCU\Environment, which is kept: values of ours left
+  *           there are still removed (marked, as below), and nothing is
+  *           written there any more.
+- *  Linux    not offered: there is no one place every desktop reads it from.
++ *  Linux    systemctl --user set-environment (the user manager's session
++ *           environment, inherited by programs the desktop starts from
++ *           then on), mirrored into the D-Bus activation environment.
++ *           Native programs that ignore the system proxy but read
++ *           HTTPS_PROXY (Node-based editor extensions such as Kilo Code
++ *           among them) get it this way; sandboxed Flatpak programs do
++ *           not, so flatpak-env.js still points those through their own
++ *           override. Gone at logout; removed on stop/quit as below.
+  *
+  * Windows, links: a link clicked in a browser (the website's Play and Edit
+  * buttons: roblox-player:, roblox-studio:) starts its program with the
+@@ -203,6 +210,56 @@ function backend(platform = process.platform) {
+       commit: winBroadcast,
+     };
+   }
++  if (platform === 'linux') {
++    // Read once per operation (refresh): show-environment prints NAME=value
++    // lines for the whole session environment.
++    let env;
++    const read = () => {
++      if (env === undefined) {
++        env = new Map();
++        try {
++          for (const line of runSync('systemctl', ['--user', 'show-environment']).split(/\r?\n/)) {
++            const i = line.indexOf('=');
++            if (i > 0) env.set(line.slice(0, i), line.slice(i + 1));
++          }
++        } catch { env = null; }
++      }
++      return env;
++    };
++    // D-Bus-activated programs read the activation environment, which the
++    // user manager does not always mirror. Best effort: gdbus may be absent.
++    const dbus = (pairs) => {
++      try {
++        const dict = '{' + pairs.map(([k, v]) => `'${k}': '${v}'`).join(', ') + '}';
++        runSync('gdbus', ['call', '--session', '--dest', 'org.freedesktop.DBus',
++          '--object-path', '/org/freedesktop/DBus', '--method',
++          'org.freedesktop.DBus.UpdateActivationEnvironment', dict], 2000);
++      } catch {}
++    };
++    return {
++      names: {
++        proxy: ['HTTPS_PROXY', 'https_proxy', 'HTTP_PROXY', 'http_proxy'],
++        noProxy: ['NO_PROXY', 'no_proxy'],
++        node: [NODE_KEY],
++      },
++      refresh: () => { env = undefined; },
++      get: (k) => (read() || new Map()).get(k) || null,
++      set: (k, v) => {
++        if (!read()) throw Object.assign(new Error('no systemd user session to set the environment in'), { code: 'ENOTSUP' });
++        runSync('systemctl', ['--user', 'set-environment', `${k}=${v}`]);
++        env.set(k, v);
++        dbus([[k, v]]);
++      },
++      del: (k) => {
++        try { runSync('systemctl', ['--user', 'unset-environment', k]); } catch {}
++        if (env) env.delete(k);
++        dbus([[k, '']]);
++      },
++      machine: () => null,
++      persistent: null,
++      commit: () => {},
++    };
++  }
+   return null;
+ }
+ 
+@@ -277,7 +334,7 @@ class AppEnv {
+     this.broadcast = null;  // what the last change announcement returned (Windows: its process)
+   }
+ 
+-  static supported(platform = process.platform) { return platform === 'darwin' || platform === 'win32'; }
++  static supported(platform = process.platform) { return platform === 'darwin' || platform === 'win32' || platform === 'linux'; }
+ 
+   /* Our address if our values are in place, else null. */
+   current() {
+diff --git a/electron/browser-check.js b/electron/browser-check.js
+index d43ca4b..d6d7bd6 100644
+--- a/electron/browser-check.js
++++ b/electron/browser-check.js
+@@ -115,6 +115,47 @@ function firefoxFixed(prefs) {
+   return String(prefs).replace(/^user_pref\("network\.proxy\.type",\s*\d+\);\s*\r?\n?/m, '');
+ }
+ 
++/* On KDE, Firefox's "Use system proxy settings" (type 5) follows GNOME's
++ * settings, not KDE's kioslaverc that Shroudly sets, so Firefox goes around
++ * Shroudly while looking correctly configured. Point such a profile at
++ * Shroudly's PAC address directly (type 2). A manual proxy (1) or somebody
++ * else's configuration address (2) is the user's own: never changed. Our
++ * own earlier PAC address is updated when its port moved. */
++const OUR_PAC_PREF = /^user_pref\("network\.proxy\.autoconfig_url",\s*"http:\/\/127\.0\.0\.1:\d+\/proxy\.pac"\);\s*$/m;
++function firefoxPac(prefs, pacUrl) {
++  if (!/^http:\/\/127\.0\.0\.1:\d+\/proxy\.pac$/.test(String(pacUrl || ''))) return null;
++  const text = String(prefs || '');
++  const t = firefoxProxyType(text);
++  const ours = OUR_PAC_PREF.test(text);
++  if (t === 2 && ours && text.includes(`"${pacUrl}"`)) return null;  // already right
++  if (!(t === 5 || t === 0 || t === 4 || (t === 2 && ours))) return null;
++  let out = text
++    .replace(/^user_pref\("network\.proxy\.type",\s*\d+\);\s*\r?\n?/m, '')
++    .replace(/^user_pref\("network\.proxy\.autoconfig_url",.*\);\s*\r?\n?/m, '');
++  if (out && !out.endsWith('\n')) out += '\n';
++  return out + `user_pref("network.proxy.type", 2);\nuser_pref("network.proxy.autoconfig_url", "${pacUrl}");\n`;
++}
++
++function fixFirefoxPac(opts, skip = [], pacUrl) {
++  const done = [];
++  for (const p of firefoxProfiles(opts)) {
++    const file = path.join(p.dir, 'prefs.js');
++    try {
++      const prefs = fs.readFileSync(file, 'utf8');
++      // Once per profile, like fixFirefox; updating our own stale PAC
++      // address is not a new choice being overridden.
++      if (skip.includes(p.dir) && !OUR_PAC_PREF.test(prefs)) continue;
++      const fixed = firefoxPac(prefs, pacUrl);
++      if (fixed == null) continue;
++      const tmp = `${file}.shroudly-${process.pid}`;
++      fs.writeFileSync(tmp, fixed);
++      fs.renameSync(tmp, file);
++      done.push(p.dir);
++    } catch {}
++  }
++  return done;
++}
++
+ function firefoxProfileDirs(platform = process.platform, home = os.homedir(), env = process.env) {
+   const roots = platform === 'win32'
+     ? [path.join(env.APPDATA || path.join(home, 'AppData', 'Roaming'), 'Mozilla', 'Firefox', 'Profiles')]
+@@ -200,5 +241,5 @@ async function around(ports, platform = process.platform) {
+ 
+ module.exports = {
+   BROWSERS, parseProcesses, browsersIn, goesAround, firefoxProxyType, firefoxFixed,
+-  firefoxProfileDirs, firefoxProfiles, fixFirefox, firefoxLookout, runningBrowsers, around,
++  firefoxProfileDirs, firefoxProfiles, fixFirefox, firefoxPac, fixFirefoxPac, firefoxLookout, runningBrowsers, around,
+ };
 diff --git a/electron/diagnostics.js b/electron/diagnostics.js
-index 032b8d4b..afcd1220 100644
+index 032b8d4..afcd122 100644
 --- a/electron/diagnostics.js
 +++ b/electron/diagnostics.js
 @@ -148,6 +148,44 @@ async function processList() {
@@ -3109,10 +3435,36 @@ index 032b8d4b..afcd1220 100644
      if (!c.tunnel) { active.add(c.name); continue; }
      if (routeIf === undefined) routeIf = probe.route !== undefined ? probe.route : await defaultRoute();
      (tunnelUp(c, routeIf, ifs) ? active : idle).add(c.name);
+diff --git a/electron/doh-forwarder.js b/electron/doh-forwarder.js
+index 1888e1d..9b23450 100644
+--- a/electron/doh-forwarder.js
++++ b/electron/doh-forwarder.js
+@@ -81,6 +81,12 @@ const UPSTREAMS = [
+   { id: 'cloudflare-front-1', op: 'cloudflare-front', ip: '104.16.248.249', sni: 'cloudflare-dns.com', viaEngine: true },
+   { id: 'cloudflare-front-2', op: 'cloudflare-front', ip: '104.16.249.249', sni: 'cloudflare-dns.com', viaEngine: true },
+   { id: 'mullvad', op: 'mullvad', ip: '194.242.2.2', sni: 'dns.mullvad.net', viaEngine: true },
++  // More through-the-engine routes, under other names: where the network
++  // cuts the SNI cloudflare-dns.com itself, both front routes die together
++  // and encrypted DNS fell back to the ordinary DNS the network forges.
++  { id: 'cloudflare-name', op: 'cloudflare', ip: '1.1.1.1', sni: 'one.one.one.one', viaEngine: true },
++  { id: 'google-engine', op: 'google', ip: '8.8.8.8', sni: 'dns.google', viaEngine: true },
++  { id: 'quad9-engine', op: 'quad9', ip: '9.9.9.9', sni: 'dns.quad9.net', viaEngine: true },
+ ];
+ 
+ const QUERY_TIMEOUT_MS = 2500;  // per route; they are raced, not chained
 diff --git a/electron/engine-manager.js b/electron/engine-manager.js
-index c7bc1697..91d45772 100644
+index c7bc169..ee43d99 100644
 --- a/electron/engine-manager.js
 +++ b/electron/engine-manager.js
+@@ -31,7 +31,7 @@ const fingerprints = require('./censor-fingerprints');
+ const { isMainName } = require('./service-check');
+ const sharedWake = require('./wake');
+ const LogGate = require('./log-gate');
+-const { cleanAllow } = require('./adblock');
++const { cleanAllow, DEV_ALLOW } = require('./adblock');
+ const SecurityBlock = require('./security-block');
+ const OwnServer = require('./own-server');
+ const net = require('net');
 @@ -232,6 +232,9 @@ class EngineManager {
      this._fails = [];
      this._offlineCheck = false;
@@ -3123,6 +3475,15 @@ index c7bc1697..91d45772 100644
      // The same line about the same host, at most every half hour; shared
      // with Games and apps and the Discord relay (main.js).
      this.logGate = hooks.logGate || new LogGate();
+@@ -456,7 +459,7 @@ class EngineManager {
+       siteList: Families.expand(withDiscord([...new Set([...this.siteList(), ...(Array.isArray(s.siteList) ? s.siteList : [])])])),
+       port: Number(s.listenPort) || DEFAULT_PORT,
+       adBlock: s.adBlock === true,
+-      adBlockAllow: cleanAllow(s.adBlockAllow),
++      adBlockAllow: cleanAllow([...DEV_ALLOW, ...(Array.isArray(s.adBlockAllow) ? s.adBlockAllow : [])]),
+     };
+   }
+ 
 @@ -532,13 +535,13 @@ class EngineManager {
     * or it could not be set up). */
    torFor() {
@@ -3402,7 +3763,19 @@ index c7bc1697..91d45772 100644
    /* The engine asks for the last way out (fallback ok:0): Tor starts, once
     * the user has said yes to it (issue #77); until then they are asked.
     * Neither while another bypass tool or VPN is running: two tools changing
-@@ -696,27 +877,6 @@ class EngineManager {
+@@ -676,6 +857,11 @@ class EngineManager {
+    * come before the first look at the system has finished. */
+   async _torWanted(host) {
+     let tools = this.advice.conflicts || [];
++    // A Tor already running on this computer is the last way out itself
++    // (tor-route.js probes its SOCKS port at prepare time), not a rival
++    // tool steering the same connections: it only listens, it routes
++    // nothing system-wide.
++    if (this.tor && this.tor.externalPort) tools = tools.filter((t) => t !== 'Tor');
+     if (!tools.length) {
+       try { tools = await this._runningTools(); } catch { tools = []; }
+       if (!this.active || !this.tor) return;
+@@ -696,27 +882,6 @@ class EngineManager {
      } else { try { this.onTorAsk(host); } catch {} }
    }
  
@@ -3430,7 +3803,7 @@ index c7bc1697..91d45772 100644
    /* Settle on a free port at or after `want`. If it is not the one saved,
     * save it: the next start goes straight to a port that worked, and only
     * looks again if that one is taken too. */
-@@ -773,15 +933,28 @@ class EngineManager {
+@@ -773,15 +938,28 @@ class EngineManager {
      // network lets nothing out any other way, and the engine cannot pass
      // traffic on to it. Not "no internet" then: Stop puts that proxy back.
      let own = null;
@@ -3462,7 +3835,7 @@ index c7bc1697..91d45772 100644
      else if (national) { this._logNational(national); this._rememberCountry(national.country); }
      else this.log('warning', 'This network has no internet right now: nothing connects, not even directly; Shroudly carries on when it is back');
      clearInterval(this._offlineTimer);
-@@ -1023,6 +1196,11 @@ class EngineManager {
+@@ -1023,6 +1201,11 @@ class EngineManager {
      this._clearOffline({ quiet: true });
      this._describeEnvironment();
      this.expectingStop = false;
@@ -3474,7 +3847,7 @@ index c7bc1697..91d45772 100644
  
      // Start the local DoH forwarder so the engine gets real encrypted DNS.
      // If it can't start, the engine falls back to public UDP resolvers.
-@@ -1034,7 +1212,7 @@ class EngineManager {
+@@ -1034,7 +1217,7 @@ class EngineManager {
      try { await this._prepareUpstream(); }
      catch (e) {
        await this._cleanup();
@@ -3483,7 +3856,7 @@ index c7bc1697..91d45772 100644
      }
      let ready = await this._spawn(bin, this._args(cfg));
      // Something took the port between our check and the engine binding it:
-@@ -1189,7 +1367,7 @@ class EngineManager {
+@@ -1189,7 +1372,7 @@ class EngineManager {
    async _describeEnvironment() {
      let d;
      // Shroudly's own Tor (the last way out) is not another tool.
@@ -3492,7 +3865,23 @@ index c7bc1697..91d45772 100644
  
      const net = `${d.iface.name} (${d.iface.kind})`;
      const dnsList = d.dnsServers.length ? d.dnsServers.join(', ') : 'unknown';
-@@ -1555,7 +1733,7 @@ class EngineManager {
+@@ -1527,6 +1710,15 @@ class EngineManager {
+         break;
+       case 'block':
+         break;
++      case 'adblock_hit': {
++        // Said, once per host per gate window: a silent hit reads as a
++        // network failure and the user never learns to allowlist the site.
++        const host = String(msg.host || '');
++        if (host && this.logGate.allow('adblock', host)) {
++          this.log('info', `${host}: blocked by the ad and tracker list; add it under Settings, Sites never to block, to let it through`);
++        }
++        break;
++      }
+       // The programs and TCP connections (PROCS, TCP; core/src/winprocs.h).
+       case 'proc':
+       case 'tcp': {
+@@ -1555,7 +1747,7 @@ class EngineManager {
          // asked (a notification and a card in the window), never Tor by itself.
          if (!msg.ok) {
            // Not for an engine being stopped: a late line must not start Tor.
@@ -3501,18 +3890,23 @@ index c7bc1697..91d45772 100644
            this._torWanted(msg.host || '');
            break;
          }
-@@ -1650,6 +1828,10 @@ class EngineManager {
+@@ -1650,6 +1842,15 @@ class EngineManager {
  
    networkChanged() {
      if (!this.active) return false;
 +    // The network's proxy was read while starting, before Shroudly replaced
 +    // the system setting. A new network can have a different one; say how to
 +    // pick it up instead of pretending the old address still is the way out.
-+    this.log('info', 'This computer moved to another network: Shroudly reads its proxy at Start, so stop and start protection once to use the new network\'s proxy');
++    // Gated: wake/stall events and interface flaps call this far more often
++    // than the computer really moves (174 lines in one day's log), and the
++    // advice only applies when a network proxy is actually in use.
++    if (this.viaNetwork() && this.logGate.allow('network-moved', '*')) {
++      this.log('info', 'This computer moved to another network: Shroudly reads its proxy at Start, so stop and start protection once to use the new network\'s proxy');
++    }
      const ok = this._command('DNS-CLEAR');
      this._command('NET-CHANGED');
      return ok;
-@@ -2015,12 +2197,14 @@ class EngineManager {
+@@ -2015,12 +2216,14 @@ class EngineManager {
          try { this.dohPort = await this.doh.start(this.lastDohPort); this.lastDohPort = this.dohPort; } catch { this.dohPort = 0; }
        }
        this._setAdvice({ ownServerDown: null });
@@ -3529,7 +3923,7 @@ index c7bc1697..91d45772 100644
        if (!ready) {
          await this._cleanup(); // restores the proxy
 diff --git a/electron/flatpak-env.js b/electron/flatpak-env.js
-index 68f817cd..934fe7fd 100644
+index 68f817c..934fe7f 100644
 --- a/electron/flatpak-env.js
 +++ b/electron/flatpak-env.js
 @@ -45,6 +45,18 @@ const KNOWN_APPS = [
@@ -3594,7 +3988,7 @@ index 68f817cd..934fe7fd 100644
  module.exports.setArgs = setArgs;
  module.exports.unsetArgs = unsetArgs;
 diff --git a/electron/main.js b/electron/main.js
-index 44c71a59..8ce8fabd 100644
+index 44c71a5..585c0d6 100644
 --- a/electron/main.js
 +++ b/electron/main.js
 @@ -209,8 +209,13 @@ let appEnv = null;
@@ -3739,7 +4133,16 @@ index 44c71a59..8ce8fabd 100644
        }
      }
    });
-@@ -1353,7 +1359,7 @@ async function safeStart({ user = false } = {}) {
+@@ -1291,7 +1297,7 @@ function askProxyRecovery() {
+  * return, the autopilot's ask). The Settings panel's own start does not go
+  * through it (advanced-protection.js). */
+ const advancedProtection = new AdvancedProtection({
+-  active: () => !!(advanced && advanced.active),
++  active: () => !!(advanced && advanced.active && advanced.mode === 'advanced'),
+   start: () => startAdvanced(),
+   // After the Store apps' permission prompt, if one is on screen.
+   ready: async () => { if (storeApps) await storeApps.settled(); },
+@@ -1353,9 +1359,14 @@ async function safeStart({ user = false } = {}) {
      // Said only when something is left to do: "Protection is on" at every
      // start (at sign-in too) said what the tray icon and the window show.
      const routed = !notRouting();
@@ -3747,8 +4150,23 @@ index 44c71a59..8ce8fabd 100644
 +    if (!routed) { notify('Raptor Shroudly', tr().notifyStartedNotRouted); reportFault(); }
      syncPresence();
      if (user) advancedProtection.started().catch(() => {});
++    // Games and apps mode may have come on before protection did (at login),
++    // with no upstream to relay game UDP through yet. Now that protection is
++    // up, carry it: startAppUdpEngine restarts the UDP engine only when the
++    // upstream it was started with has changed, or none is running.
++    if (store.get('appMode') === true && appModeSupported()) startAppUdpEngine().catch(() => {});
      // Whether this network blocks what the installed apps need, before they
-@@ -1453,7 +1459,7 @@ function setAutoStart(enable, exe = launcherPath()) {
+     // are opened (autopilot.js); soon: a Roblox installer a script started at
+     // login waits for this verdict. And whether Microsoft Store apps can
+@@ -1396,6 +1407,7 @@ async function safeStop({ user = false } = {}) {
+     // A start on protection's behalf still waiting for its prompt is
+     // stopped when it comes up (advanced-protection.js).
+     await advancedProtection.stopped({ user });
++    await stopAppUdpEngine();
+     await engine.stop({ user });
+     broadcastStatus(false);
+     syncPresence();
+@@ -1453,7 +1465,7 @@ function setAutoStart(enable, exe = launcherPath()) {
        const q = (a) => `"${String(a).replace(/(["`$\\])/g, '\\$1')}"`;
        fs.mkdirSync(dir, { recursive: true });
        fs.writeFileSync(file,
@@ -3757,7 +4175,7 @@ index 44c71a59..8ce8fabd 100644
      } else if (fs.existsSync(file)) {
        fs.unlinkSync(file);
      }
-@@ -1494,7 +1500,7 @@ function windowsStartupOff() {
+@@ -1494,7 +1506,7 @@ function windowsStartupOff() {
  function setAppMenu() {
    if (process.platform !== 'darwin') { Menu.setApplicationMenu(null); return; }
    const s = tr();
@@ -3766,7 +4184,7 @@ index 44c71a59..8ce8fabd 100644
      { role: 'about', label: s.menuAbout }, { type: 'separator' },
      { role: 'hide', label: s.menuHide }, { role: 'hideOthers', label: s.menuHideOthers }, { role: 'unhide', label: s.menuShowAll },
      { type: 'separator' }, { role: 'quit', label: s.quitApp },
-@@ -1626,6 +1632,21 @@ app.whenReady().then(async () => {
+@@ -1626,6 +1638,21 @@ app.whenReady().then(async () => {
        // user's language once main-i18n.js has these strings; system-proxy.js
        // falls back to English.
        adminPrompt: (kind) => tr()[kind === 'restore' ? 'proxyAdminPromptRestore' : 'proxyAdminPrompt'],
@@ -3788,7 +4206,7 @@ index 44c71a59..8ce8fabd 100644
      },
      onProbe: (p) => { onProbeResult(p).catch(() => toWindow('dpi:probe-result', p)); },
      // What the window should say about this network: another VPN running,
-@@ -1698,7 +1719,7 @@ app.whenReady().then(async () => {
+@@ -1698,7 +1725,7 @@ app.whenReady().then(async () => {
      // A site that defeated every technique. Told once per site, and at most
      // once every few minutes, so a page full of blocked resources cannot turn
      // into a stream of notifications.
@@ -3797,7 +4215,7 @@ index 44c71a59..8ce8fabd 100644
        // The autopilot first: its line about Advanced mode reaches the window
        // before the site does. The window shows its own offer only when the
        // autopilot does not ask (declined earlier, turned off by hand, asked
-@@ -1726,7 +1747,11 @@ app.whenReady().then(async () => {
+@@ -1726,7 +1753,11 @@ app.whenReady().then(async () => {
        const advOn = !!(advanced && advanced.active);
        const advCan = !!(advanced && advanced.available());
        const body = advOn ? tr().notifySiteBlockedBodyAdvancedOn : advCan ? tr().notifySiteBlockedBody : tr().notifySiteBlockedBodyNoAdvanced;
@@ -3810,7 +4228,7 @@ index 44c71a59..8ce8fabd 100644
        // Waits in the window for the next time it is opened (a click on the
        // notification opens it); it never takes the screen from a game.
        toWindow('dpi:site-blocked', { host, asked });
-@@ -1760,7 +1785,16 @@ app.whenReady().then(async () => {
+@@ -1760,7 +1791,16 @@ app.whenReady().then(async () => {
    }
    advanced = new AdvancedMode(addLog);
    // The backend ended by itself: the window must not keep saying it is on.
@@ -3828,7 +4246,7 @@ index 44c71a59..8ce8fabd 100644
    // Ended from outside while it ran, its files gone with it.
    advanced.onSecurityBlock = (info) => securityBlocked(info);
    // Protection as the user left it (see safeStart and below). Recovery needs
-@@ -1799,10 +1833,7 @@ app.whenReady().then(async () => {
+@@ -1799,10 +1839,7 @@ app.whenReady().then(async () => {
      // install that asks for a password (a Linux package) or an
      // administrator's permission (Windows, installed for everyone), which
      // only the button starts.
@@ -3840,7 +4258,7 @@ index 44c71a59..8ce8fabd 100644
      // macOS, Applications not this account's to change: what the password
      // dialog says it is for.
      adminPrompt: (version) => tr().updAdminPrompt.replace('{version}', version),
-@@ -1944,7 +1975,7 @@ app.whenReady().then(async () => {
+@@ -1944,7 +1981,7 @@ app.whenReady().then(async () => {
        && !(engine.advice.security && engine.advice.security.part === 'engine'),
      start: () => safeStart(),
      log: addLog,
@@ -3849,7 +4267,7 @@ index 44c71a59..8ce8fabd 100644
    });
    keeper.begin();
    startedUp = true;
-@@ -2110,12 +2141,106 @@ ipcMain.handle('dpi:start', async () => safeStart({ user: true }));
+@@ -2110,12 +2147,106 @@ ipcMain.handle('dpi:start', async () => safeStart({ user: true }));
  ipcMain.handle('dpi:stop', async () => safeStop({ user: true }));
  
  /* Advanced (packet-layer) mode — for filters that follow whole connections. */
@@ -3956,7 +4374,7 @@ index 44c71a59..8ce8fabd 100644
  ipcMain.handle('advanced:start', async () => {
    // Advanced mode is part of protection. Asked for with protection off (a
    // notice left from before a Stop), protection starts first, as wanted from
-@@ -2136,7 +2261,7 @@ ipcMain.handle('advanced:start', async () => {
+@@ -2136,7 +2267,7 @@ ipcMain.handle('advanced:start', async () => {
  ipcMain.handle('advanced:stop', async () => {
    advancedProtection.offByHand();
    if (autopilot) autopilot.userSet('advancedMode', false);
@@ -3965,7 +4383,7 @@ index 44c71a59..8ce8fabd 100644
    catch (e) { return { success: false, error: e.message }; }
  });
  ipcMain.handle('app:placement', () => ({ move: outsideApplications() }));
-@@ -2219,6 +2344,20 @@ ipcMain.handle('dpi:status', () => ({
+@@ -2219,6 +2350,20 @@ ipcMain.handle('dpi:status', () => ({
    lastResort: (engine && engine.isActive() && engine.tor && engine.tor.status().state !== 'off') ? engine.tor.status() : null,
    // A site needs Tor and the user has not said yes yet (askTor): its name.
    torAsk: (engine && engine.isActive() && torAsk) ? (torAsk.host || '') : null,
@@ -3986,7 +4404,7 @@ index 44c71a59..8ce8fabd 100644
    // The user's own server is not carrying connections: { server, why }.
    ownServerDown: (engine && engine.isActive() && engine.advice && engine.advice.ownServerDown) || null,
    // ...and while it does, the address sites see through it: { server, ip }.
-@@ -2633,7 +2772,7 @@ function tellAppUsers() {
+@@ -2633,7 +2778,7 @@ function tellAppUsers() {
    if (!alive.length) return;
    const apps = alive.slice(0, 4).join(', ') + (alive.length > 4 ? ', …' : '');
    addLog('info', `Games and apps: ${alive.join(', ')} still use Shroudly's address until restarted`);
@@ -3995,7 +4413,7 @@ index 44c71a59..8ce8fabd 100644
  }
  
  /* The network can be beaten; a service that turns the user away itself (by
-@@ -2822,15 +2961,80 @@ function applyAppMode(on) {
+@@ -2822,15 +2967,93 @@ function applyAppMode(on) {
    return run;
  }
  
@@ -4003,6 +4421,7 @@ index 44c71a59..8ce8fabd 100644
 + * strict-UDP games (Roblox and the like) get decoys even though the proxy
 + * only handles HTTPS. The full Advanced engine already covers UDP, so this
 + * only starts when it is off; Advanced mode takes over when it turns on. */
++let appUdpUpstream;   // upstream file the running UDP engine was started with
 +async function startAppUdpEngine() {
 +  try {
 +    // Only Linux has the UDP-only backend. On Windows the app mode is the
@@ -4016,12 +4435,12 @@ index 44c71a59..8ce8fabd 100644
 +      try { await advanced._starting; } catch {}
 +      if (store.get('appMode') !== true) return;
 +    }
-+    if (advanced.active) {
-+      // Advanced owns the packet queue. Stop it so Games and apps mode's
-+      // UDP engine can carry game UDP instead; the user can turn Advanced
-+      // back on, which will stop UDP-only and take the queue again.
-+      try { await advanced.stop(); } catch {}
-+      if (store.get('appMode') !== true) return;
++    if (advanced.active && advanced.mode === 'advanced') {
++      // The full Advanced engine is a superset of this one: it queues the
++      // whole game-port range as well as TCP, DNS and QUIC. Stopping it for
++      // UDP-only silently dropped the layer that unlocks sites and apps
++      // that ignore the proxy, while the window still said Advanced was on.
++      return;
 +    }
 +    const ttl = Number(store.get('fakeTtl', 4)) || 4;
 +    // The proxy the engine carries HTTPS through (the user's own server, or
@@ -4036,11 +4455,22 @@ index 44c71a59..8ce8fabd 100644
 +    // Turning the mode on before protection came up would otherwise leave the
 +    // proxy's UDP relay out for the rest of the session.
 +    if (store.get('appMode') !== true) return;
++    // Already running with this upstream: nothing to redo, and no second
++    // permission prompt. A different upstream (protection came up after the
++    // mode did) means a restart, or the relay stays out for the session.
++    if (advanced.active && advanced.mode === 'udp-only') {
++      if ((upstreamFile || null) === (appUdpUpstream || null)) return;
++      try { await advanced.stop(); } catch {}
++      if (store.get('appMode') !== true) return;
++    }
 +    const udpOpts = { ...AdvancedMode.appUdpOptions(store.get('advancedUdpFake', true)), upstreamFile };
 +    await advanced.startUdpOnly(ttl, udpOpts);
-+    // Protection was not up in time: the engine has no upstream to relay
-+    // through. Start it again (off and on) once protection is on.
-+    if (!upstreamFile) addLog('info', 'Games and apps: protection is not up yet, so game UDP goes straight out for now; turn the mode off and on once protection is on to carry it through the proxy');
++    appUdpUpstream = upstreamFile || null;
++    // No upstream proxy on this network (no own server, no network proxy):
++    // there is nothing to relay game UDP through, toggling the mode changes
++    // nothing, and the decoys are the whole treatment. Say that, not
++    // "protection is not up yet".
++    if (!upstreamFile) addLog('info', 'Games and apps: no proxy on this network to carry game UDP, so it goes out with decoys only');
 +    // The mode may have been turned off while the permission prompt was up.
 +    if (store.get('appMode') !== true) {
 +      if (advanced.active && advanced.mode === 'udp-only') { try { await advanced.stop(); } catch {} }
@@ -4052,6 +4482,7 @@ index 44c71a59..8ce8fabd 100644
 +  }
 +}
 +async function stopAppUdpEngine() {
++  appUdpUpstream = undefined;
 +  try {
 +    if (!advanced || app.isQuitting) return;
 +    // A start still waiting for the permission prompt owns the queue; wait for
@@ -4077,9 +4508,18 @@ index 44c71a59..8ce8fabd 100644
      appState.foreign = false;
      appState.studioReopenAt = 0;
      appState.studioReopenId = null;
-@@ -2858,7 +3055,13 @@ async function applyAppModeNow(on) {
+@@ -2854,27 +3077,78 @@ async function applyAppModeNow(on) {
+   }
+   let r;
+   let setAt = 0;
+-  if (!AppEnv.supported()) {
++  if (process.platform === 'linux') {
      // Linux: the session's environment reaches no sandboxed program, so the
-     // Flatpak ones are pointed at Shroudly through their own override.
+-    // Flatpak ones are pointed at Shroudly through their own override.
++    // Flatpak ones are pointed at Shroudly through their own override, and
++    // native programs that ignore the system proxy but read HTTPS_PROXY
++    // (Node-based editor extensions such as Kilo Code) through the session
++    // environment (app-env.js). Both, not either.
      let done = [];
 -    try { done = await flatpakEnv.apply(AppProxy.proxyUrl(port)); setAt = Date.now(); } catch (e) {
 +    try {
@@ -4092,10 +4532,25 @@ index 44c71a59..8ce8fabd 100644
        addLog('error', `Games and apps: ${e.message}`);
        appProxy.stop();
        appState.failed = true;
-@@ -2866,14 +3069,45 @@ async function applyAppModeNow(on) {
+       sendAppState();
        return { success: false, code: 'edit_failed' };
      }
-     if (!done.length) {
+-    if (!done.length) {
+-      appProxy.stop();
+-      addLog('warning', 'Games and apps: none of the Flatpak programs Shroudly covers is installed, so there was nothing to point at it');
+-      appState.failed = true;
++    // Native programs: session environment. A foreign proxy there is left
++    // alone (said once); it does not stop the Flatpak/UDP parts.
++    let envOn = false;
++    try {
++      const er = appEnv.applySync(AppProxy.proxyUrl(port));
++      envOn = er === 'changed' || er === 'unchanged';
++      if (er === 'foreign') addLog('warning', 'Games and apps: another proxy is already set for programs (HTTPS_PROXY), so it was left as it is');
++      else if (er === 'changed') addLog('info', 'Games and apps: programs started from now on get the proxy in their environment; one already open (an editor, say) needs a restart to pick it up');
++    } catch (e) {
++      addLog('warning', `Games and apps: the session environment could not be set (${e.message}); native programs that only read HTTPS_PROXY will not use the proxy`);
++    }
++    if (!done.length && !envOn) {
 +      // Raptor: native game clients (Vinegar, a Sober AppImage, a launcher
 +      // script) are not Flatpak programs, so there is no app proxy target.
 +      // Strict game UDP is still the part that makes Roblox fail on a
@@ -4113,9 +4568,7 @@ index 44c71a59..8ce8fabd 100644
 +        sendAppState();
 +        return { success: false, code: 'udp_unavailable' };
 +      }
-       appProxy.stop();
--      addLog('warning', 'Games and apps: none of the Flatpak programs Shroudly covers is installed, so there was nothing to point at it');
--      appState.failed = true;
++      if (!envOn) appProxy.stop();
 +      appState.foreign = false;
 +      addLog('success', 'Games and apps mode on for strict game UDP: no Flatpak program needs the proxy, but Roblox and similar games get packet-level UDP handling');
        sendAppState();
@@ -4124,6 +4577,7 @@ index 44c71a59..8ce8fabd 100644
      }
      appState.foreign = false;
      store.set('appMode', true);
+-    addLog('success', `Games and apps mode on: ${done.join(', ')} go through Shroudly`);
 +    // A Flatpak program that was already open keeps the environment it
 +    // started with, so it is still going around Shroudly. Name the ones that
 +    // need a restart; the log window shows the same line as the Windows watch.
@@ -4138,10 +4592,11 @@ index 44c71a59..8ce8fabd 100644
 +      if (title && body) notify(title, body);
 +    }
 +    await startAppUdpEngine();
-     addLog('success', `Games and apps mode on: ${done.join(', ')} go through Shroudly`);
++    addLog('success', done.length ? `Games and apps mode on: ${done.join(', ')} go through Shroudly` : 'Games and apps mode on: programs started from now on go through Shroudly');
      sendAppState();
      return { success: true };
-@@ -2895,6 +3129,7 @@ async function applyAppModeNow(on) {
+   }
+@@ -2895,6 +3169,7 @@ async function applyAppModeNow(on) {
    }
    appState.foreign = false;
    store.set('appMode', true);
@@ -4149,7 +4604,7 @@ index 44c71a59..8ce8fabd 100644
    announceLater();
    // Another program's proxy for programs that points at nothing any more
    // (app-env.js _gone): set over, and said once.
-@@ -2927,6 +3162,9 @@ ipcMain.handle('apps:status', async (e, opts) => {
+@@ -2927,6 +3202,9 @@ ipcMain.handle('apps:status', async (e, opts) => {
      available: appModeSupported(),
      mode: store.get('appMode') ?? null,  // true, false, or null (never set)
      storeEdition: storeEditionCache === true,
@@ -4159,7 +4614,7 @@ index 44c71a59..8ce8fabd 100644
      platform: process.platform,
      ...appState,
    };
-@@ -2965,7 +3203,7 @@ const WINDOW_ONLY = [
+@@ -2965,7 +3243,7 @@ const WINDOW_ONLY = [
  ];
  function autoTell(id, params = {}) {
    const text = String(tr()[id] || '').replace(/\{(\w+)\}/g, (m, k) => (params[k] != null ? String(params[k]) : m));
@@ -4168,7 +4623,24 @@ index 44c71a59..8ce8fabd 100644
    const n = { id, params, at: Date.now() };
    if (!STUDIO_LINES.includes(id)) autoLatest = n;
    toWindow('auto:notice', n);
-@@ -3333,17 +3571,36 @@ if (process.platform === 'win32') {
+@@ -2998,7 +3276,15 @@ async function watchBrowsers() {
+   try {
+     const list = await BrowserCheck.runningBrowsers();
+     const ffOff = () => BrowserCheck.firefoxProfiles().some((p) => p.type === 0 || p.type === 4);
+-    if (firefoxDue(list.some((b) => b.id === 'firefox')) && ffOff()) {
++    const kde = process.platform === 'linux' && /kde/i.test(String(process.env.XDG_CURRENT_DESKTOP || ''));
++    if (firefoxDue(list.some((b) => b.id === 'firefox')) && kde && engine.proxy && engine.proxy.pacUrl) {
++      // KDE: Firefox "system proxy" does not read kioslaverc (browser-check.js).
++      const done = BrowserCheck.fixFirefoxPac(undefined, store.get('firefoxPacFixed', []), engine.proxy.pacUrl);
++      if (done.length) {
++        store.set('firefoxPacFixed', [...new Set([...store.get('firefoxPacFixed', []), ...done])]);
++        addLog('success', 'Firefox on KDE does not read the system proxy Shroudly sets, so Shroudly pointed Firefox at its proxy address directly. It takes effect next time Firefox starts.');
++      }
++    } else if (firefoxDue(list.some((b) => b.id === 'firefox')) && ffOff()) {
+       const done = BrowserCheck.fixFirefox(undefined, store.get('firefoxProxyFixed', []));
+       if (done.length) {
+         store.set('firefoxProxyFixed', [...store.get('firefoxProxyFixed', []), ...done]);
+@@ -3333,17 +3619,36 @@ if (process.platform === 'win32') {
  
  /* Advanced mode, started from the window or by the autopilot. */
  async function startAdvanced() {
@@ -4210,7 +4682,7 @@ index 44c71a59..8ce8fabd 100644
        // Split the ClientHello's TLS record for networks that reassemble the TCP
        // stream before they inspect (Türkiye's Superonline, #48). OPT-IN, not a
        // default: Advanced mode's broadened capture would otherwise also catch
-@@ -3356,14 +3613,39 @@ async function startAdvanced() {
+@@ -3356,14 +3661,35 @@ async function startAdvanced() {
        // Decoys carry the names of large sites in the user's country (a network
        // that lets only allowed sites through keeps those open).
        decoyNames: engine ? engine.decoyNames() : [],
@@ -4228,15 +4700,11 @@ index 44c71a59..8ce8fabd 100644
 +    // Raptor: a UDP-only engine, or a start still waiting for the permission
 +    // prompt, may own the queue. Wait for that answer, then stop the UDP-only
 +    // engine so the full one can take over.
-+    // Raptor: when Games and apps mode is on, UDP-only wins for game traffic.
-+    // Skip the full Advanced start (it asks for elevation and starts the
-+    // packet engine, only to be stopped moments later) and go straight to
-+    // UDP-only. This avoids two pkexec dialogs and two engine startups.
-+    if (store.get('appMode') === true) {
-+      await startAppUdpEngine();
-+      addLog('success', 'Games and apps UDP engine active');
-+      return { success: true };
-+    }
++    // Games and apps mode on does not downgrade this: the full engine queues
++    // the whole game-port range too, so it takes the queue from UDP-only
++    // below and covers both. (It used to return into UDP-only here, which
++    // left TCP/DNS/QUIC packet handling off while the window said Advanced
++    // mode was on.)
 +    // A UDP-only engine, or a start still waiting for the permission
 +    // prompt, may own the queue. Wait for that answer, then stop the UDP-only
 +    // engine so the full one can take over.
@@ -4250,7 +4718,7 @@ index 44c71a59..8ce8fabd 100644
      // Running: an antivirus block told earlier is over.
      advancedBlocked = false;
      if (engine && engine.advice.security && engine.advice.security.part === 'advanced') engine._setAdvice({ security: null });
-@@ -3376,6 +3646,9 @@ async function startAdvanced() {
+@@ -3376,6 +3702,9 @@ async function startAdvanced() {
      advancedState(true);
      return r || { success: true };
    } catch (e) {
@@ -4260,7 +4728,16 @@ index 44c71a59..8ce8fabd 100644
      // An antivirus that removed its files or refused it: told as that, in
      // its own line (securityBlocked).
      const blocked = (e.code === 'security_blocked' || e.code === 'files_missing') && e.info;
-@@ -3499,7 +3772,7 @@ function serviceWorks(family, host, rows) {
+@@ -3449,7 +3778,7 @@ function createAutopilot() {
+     onRouting: () => applyDirectRoutes(),
+     advanced: {
+       available: () => !!(advanced && advanced.available()),
+-      active: () => !!(advanced && advanced.active),
++      active: () => !!(advanced && advanced.active && advanced.mode === 'advanced'),
+       // On protection's behalf: a Stop while it waits wins, and it waits
+       // for the Store apps' permission prompt if one is on screen.
+       session: () => advancedProtection.session(),
+@@ -3499,7 +3828,7 @@ function serviceWorks(family, host, rows) {
   * said names it, instead of "only a VPN" or nothing at all (an Iran report:
   * Tor turned off, YouTube and Instagram dead, not a word said). */
  function torOffHere() {
@@ -4269,7 +4746,7 @@ index 44c71a59..8ce8fabd 100644
  }
  
  /* A site no technique opens (still blocked after them all) while Tor is
-@@ -3896,7 +4169,7 @@ ipcMain.handle('conns:tor', (e, host, on) => {
+@@ -3896,7 +4225,7 @@ ipcMain.handle('conns:tor', (e, host, on) => {
        store.set('torApproved', true);
        addLog('info', `The last way out: allowed by the user (sending ${String(host)} through Tor); Tor starts when it is needed`);
      }
@@ -4278,7 +4755,7 @@ index 44c71a59..8ce8fabd 100644
      else if (engine.isActive() && engine.tor) engine.tor.need();
    }
    return r;
-@@ -3913,7 +4186,7 @@ ipcMain.handle('conns:torApp', (e, id, on) => {
+@@ -3913,7 +4242,7 @@ ipcMain.handle('conns:torApp', (e, id, on) => {
        store.set('torApproved', true);
        addLog('info', `The last way out: allowed by the user (sending ${String(id)} through Tor); Tor starts when it is needed`);
      }
@@ -4288,7 +4765,7 @@ index 44c71a59..8ce8fabd 100644
    }
    return r;
 diff --git a/electron/preload.js b/electron/preload.js
-index dc86cb1c..75569993 100644
+index dc86cb1..7556999 100644
 --- a/electron/preload.js
 +++ b/electron/preload.js
 @@ -114,6 +114,11 @@ contextBridge.exposeInMainWorld('electron', {
@@ -4304,7 +4781,7 @@ index dc86cb1c..75569993 100644
    proxyStatus: () => ipcRenderer.invoke('proxy:status'),
    proxyApplyAsAdmin: () => ipcRenderer.invoke('proxy:applyAsAdmin'),
 diff --git a/electron/report-settings.js b/electron/report-settings.js
-index b2840962..00aa51bc 100644
+index b284096..00aa51b 100644
 --- a/electron/report-settings.js
 +++ b/electron/report-settings.js
 @@ -21,7 +21,7 @@ const DEFAULTS = {
@@ -4317,7 +4794,7 @@ index b2840962..00aa51bc 100644
    discordMode: false,
    appMode: false,
 diff --git a/electron/system-proxy.js b/electron/system-proxy.js
-index bbb1f441..1e1ebd6b 100644
+index bbb1f44..1e1ebd6 100644
 --- a/electron/system-proxy.js
 +++ b/electron/system-proxy.js
 @@ -80,6 +80,7 @@ function hasGlobalIPv6(ifaces = os.networkInterfaces()) {
@@ -5091,7 +5568,7 @@ index bbb1f441..1e1ebd6b 100644
            if (typeof prev === 'string') exec.runSync('systemctl', ['--user', 'set-environment', `${ENV_VAR}=${prev}`], 3000);
            else exec.runSync('systemctl', ['--user', 'unset-environment', ENV_VAR], 3000);
 diff --git a/electron/tor-route.js b/electron/tor-route.js
-index 5767aabd..46065282 100644
+index 5767aab..ed8b34c 100644
 --- a/electron/tor-route.js
 +++ b/electron/tor-route.js
 @@ -2,7 +2,7 @@
@@ -5103,8 +5580,77 @@ index 5767aabd..46065282 100644
   * Snowflake, for a connection that nothing else got through. The engine
   * tries every technique first; only a site that none of them opened, or
   * whose addresses do not answer at all, goes through Tor
+@@ -153,6 +153,22 @@ function freePort() {
+   });
+ }
+ 
++/* Is a SOCKS5 server answering on this loopback port? A system Tor daemon
++ * (9050) or Tor Browser (9150) already running is a perfectly good last way
++ * out; refusing to start ours beside it left sites with nothing. */
++function probeSocks(port, timeoutMs = 700) {
++  return new Promise((resolve) => {
++    let done = false;
++    const finish = (ok) => { if (!done) { done = true; try { sock.destroy(); } catch {} resolve(ok); } };
++    const sock = net.connect({ host: '127.0.0.1', port });
++    sock.setTimeout(timeoutMs, () => finish(false));
++    sock.on('error', () => finish(false));
++    sock.on('connect', () => sock.write(Buffer.from([0x05, 0x01, 0x00])));
++    sock.on('data', (d) => finish(d.length >= 2 && d[0] === 0x05 && d[1] === 0x00));
++  });
++}
++const EXTERNAL_TOR_PORTS = [9050, 9150];
++
+ class TorRoute {
+   /*
+    * opts.dataDir   this user's folder: Tor's data and the engine's file
+@@ -191,6 +207,7 @@ class TorRoute {
+     this.ownerPid = ownerPid;
+     this.stallMs = stallMs; this.idleMs = idleMs; this.retryMs = retryMs;
+     this.port = 0;
++    this.externalPort = 0;   // a Tor already running here, used as-is
+     this.proc = null;
+     this.state = 'off';          // off | starting | ready | failed
+     this.progress = 0;
+@@ -244,6 +261,23 @@ class TorRoute {
+     if (!this.available()) return null;
+     // A Tor kept from a moment ago goes on, on the same port.
+     clearTimeout(this._timers.linger);
++    if (!this.proc) {
++      // A Tor already running on this computer (system daemon or Tor
++      // Browser): use its SOCKS port as the last way out instead of
++      // refusing beside it. It steers nothing system-wide; it only
++      // listens, which is all the fallback file needs.
++      let found = 0;
++      for (const p of EXTERNAL_TOR_PORTS) { if (await probeSocks(p)) { found = p; break; } }
++      if (found) {
++        if (this.externalPort !== found) this.log('info', `The last way out: using the Tor already running on this computer (port ${found})`);
++        this.externalPort = found;
++        this.port = found;
++        this.state = 'ready';
++        this.progress = 100;
++      } else {
++        if (this.externalPort) { this.externalPort = 0; this.port = 0; this.state = 'off'; this.progress = 0; }
++      }
++    }
+     if (!this.port) this.port = await freePort();
+     const file = path.join(this.dataDir, 'tor-route.txt');
+     fs.writeFileSync(file, `socks5://127.0.0.1:${this.port}\n`, { mode: 0o600 });
+@@ -252,6 +286,7 @@ class TorRoute {
+ 
+   /* The engine had a connection for it and found nothing listening. */
+   need() {
++    if (this.externalPort) return;   // already running here; nothing to start
+     if (this.proc || !this.port || !this.available() || this._fetching) return;
+     // Turned off by the remote settings (a Tor that fails everywhere, say).
+     let r = {};
+@@ -472,3 +507,5 @@ module.exports.asciiDir = asciiDir;
+ module.exports.withPeers = withPeers;
+ module.exports.SNOWFLAKE_PEERS = SNOWFLAKE_PEERS;
+ module.exports.mergeBridges = mergeBridges;
++module.exports.probeSocks = probeSocks;
++module.exports.EXTERNAL_TOR_PORTS = EXTERNAL_TOR_PORTS;
 diff --git a/locales/am.json b/locales/am.json
-index cd720401..1274d264 100644
+index cd72040..1274d26 100644
 --- a/locales/am.json
 +++ b/locales/am.json
 @@ -1018,5 +1018,22 @@
@@ -5132,7 +5678,7 @@ index cd720401..1274d264 100644
 +  "trayStopped": "ጥበቃ ጠፍቷል"
  }
 diff --git a/locales/ar.json b/locales/ar.json
-index 77359450..50c3033e 100644
+index 7735945..50c3033 100644
 --- a/locales/ar.json
 +++ b/locales/ar.json
 @@ -1018,5 +1018,22 @@
@@ -5160,7 +5706,7 @@ index 77359450..50c3033e 100644
 +  "trayStopped": "الحماية متوقفة"
  }
 diff --git a/locales/az.json b/locales/az.json
-index 6a716adb..d76e906a 100644
+index 6a716ad..d76e906 100644
 --- a/locales/az.json
 +++ b/locales/az.json
 @@ -1018,5 +1018,22 @@
@@ -5188,7 +5734,7 @@ index 6a716adb..d76e906a 100644
 +  "trayStopped": "Qoruma söndürülüb"
  }
 diff --git a/locales/be.json b/locales/be.json
-index b8687d68..54c2fb6a 100644
+index b8687d6..54c2fb6 100644
 --- a/locales/be.json
 +++ b/locales/be.json
 @@ -1018,5 +1018,22 @@
@@ -5216,7 +5762,7 @@ index b8687d68..54c2fb6a 100644
 +  "trayStopped": "Абарона выключана"
  }
 diff --git a/locales/bn.json b/locales/bn.json
-index e3949f79..c45d47c3 100644
+index e3949f7..c45d47c 100644
 --- a/locales/bn.json
 +++ b/locales/bn.json
 @@ -1018,5 +1018,22 @@
@@ -5244,7 +5790,7 @@ index e3949f79..c45d47c3 100644
 +  "trayStopped": "সুরক্ষা বন্ধ আছে"
  }
 diff --git a/locales/de.json b/locales/de.json
-index 7c50f55c..3663a261 100644
+index 7c50f55..3663a26 100644
 --- a/locales/de.json
 +++ b/locales/de.json
 @@ -1018,5 +1018,22 @@
@@ -5272,7 +5818,7 @@ index 7c50f55c..3663a261 100644
 +  "trayStopped": "Schutz ist aus"
  }
 diff --git a/locales/en.json b/locales/en.json
-index 0c53528a..8554f970 100644
+index 0c53528..8554f97 100644
 --- a/locales/en.json
 +++ b/locales/en.json
 @@ -15,14 +15,14 @@
@@ -6102,7 +6648,7 @@ index 0c53528a..8554f970 100644
 +  "trayStopped": "Protection is off"
  }
 diff --git a/locales/es.json b/locales/es.json
-index 53c9f3c7..c4e2786f 100644
+index 53c9f3c..c4e2786 100644
 --- a/locales/es.json
 +++ b/locales/es.json
 @@ -1018,5 +1018,22 @@
@@ -6130,7 +6676,7 @@ index 53c9f3c7..c4e2786f 100644
 +  "trayStopped": "Protección desactivada"
  }
 diff --git a/locales/fa.json b/locales/fa.json
-index cf388abd..90339b68 100644
+index cf388ab..90339b6 100644
 --- a/locales/fa.json
 +++ b/locales/fa.json
 @@ -1018,5 +1018,22 @@
@@ -6158,7 +6704,7 @@ index cf388abd..90339b68 100644
 +  "trayStopped": "محافظت خاموش است"
  }
 diff --git a/locales/fr.json b/locales/fr.json
-index 92ab16da..ca2e74de 100644
+index 92ab16d..ca2e74d 100644
 --- a/locales/fr.json
 +++ b/locales/fr.json
 @@ -1018,5 +1018,22 @@
@@ -6186,7 +6732,7 @@ index 92ab16da..ca2e74de 100644
 +  "trayStopped": "Protection désactivée"
  }
 diff --git a/locales/he.json b/locales/he.json
-index 0ffe3e55..0a541b57 100644
+index 0ffe3e5..0a541b5 100644
 --- a/locales/he.json
 +++ b/locales/he.json
 @@ -1018,5 +1018,22 @@
@@ -6214,7 +6760,7 @@ index 0ffe3e55..0a541b57 100644
 +  "trayStopped": "ההגנה כבויה"
  }
 diff --git a/locales/hi.json b/locales/hi.json
-index 2b37b2a5..56b28618 100644
+index 2b37b2a..56b2861 100644
 --- a/locales/hi.json
 +++ b/locales/hi.json
 @@ -1018,5 +1018,22 @@
@@ -6242,7 +6788,7 @@ index 2b37b2a5..56b28618 100644
 +  "trayStopped": "सुरक्षा बंद है"
  }
 diff --git a/locales/id.json b/locales/id.json
-index b43bbeaa..a5bbb78c 100644
+index b43bbea..a5bbb78 100644
 --- a/locales/id.json
 +++ b/locales/id.json
 @@ -1018,5 +1018,22 @@
@@ -6270,7 +6816,7 @@ index b43bbeaa..a5bbb78c 100644
 +  "trayStopped": "Perlindungan nonaktif"
  }
 diff --git a/locales/ja.json b/locales/ja.json
-index 8d62e607..40ab4dca 100644
+index 8d62e60..40ab4dc 100644
 --- a/locales/ja.json
 +++ b/locales/ja.json
 @@ -1018,5 +1018,22 @@
@@ -6298,7 +6844,7 @@ index 8d62e607..40ab4dca 100644
 +  "trayStopped": "保護がオフになりました"
  }
 diff --git a/locales/kk.json b/locales/kk.json
-index f54e4a44..3689927d 100644
+index f54e4a4..3689927 100644
 --- a/locales/kk.json
 +++ b/locales/kk.json
 @@ -1018,5 +1018,22 @@
@@ -6326,7 +6872,7 @@ index f54e4a44..3689927d 100644
 +  "trayStopped": "Қорғаныс өшірулі"
  }
 diff --git a/locales/ku.json b/locales/ku.json
-index eceb75d2..cf75e062 100644
+index eceb75d..cf75e06 100644
 --- a/locales/ku.json
 +++ b/locales/ku.json
 @@ -1018,5 +1018,22 @@
@@ -6354,7 +6900,7 @@ index eceb75d2..cf75e062 100644
 +  "trayStopped": "Parastin neçalak e"
  }
 diff --git a/locales/ky.json b/locales/ky.json
-index 1ce8b223..090c408a 100644
+index 1ce8b22..090c408 100644
 --- a/locales/ky.json
 +++ b/locales/ky.json
 @@ -1018,5 +1018,22 @@
@@ -6382,7 +6928,7 @@ index 1ce8b223..090c408a 100644
 +  "trayStopped": "Коргоо өчүк"
  }
 diff --git a/locales/ms.json b/locales/ms.json
-index 46c3771a..397e7166 100644
+index 46c3771..397e716 100644
 --- a/locales/ms.json
 +++ b/locales/ms.json
 @@ -1018,5 +1018,22 @@
@@ -6410,7 +6956,7 @@ index 46c3771a..397e7166 100644
 +  "trayStopped": "Perlindungan dimatikan"
  }
 diff --git a/locales/my.json b/locales/my.json
-index d5fd9126..a396fbef 100644
+index d5fd912..a396fbe 100644
 --- a/locales/my.json
 +++ b/locales/my.json
 @@ -1018,5 +1018,22 @@
@@ -6438,7 +6984,7 @@ index d5fd9126..a396fbef 100644
 +  "trayStopped": "ကာကွယ်မှု ပိတ်ထားသည်"
  }
 diff --git a/locales/ps.json b/locales/ps.json
-index 48ef6cb1..b4f9c6ab 100644
+index 48ef6cb..b4f9c6a 100644
 --- a/locales/ps.json
 +++ b/locales/ps.json
 @@ -1018,5 +1018,22 @@
@@ -6466,7 +7012,7 @@ index 48ef6cb1..b4f9c6ab 100644
 +  "trayStopped": "ساتنه بنده ده"
  }
 diff --git a/locales/pt.json b/locales/pt.json
-index 916d1af9..8aabfee8 100644
+index 916d1af..8aabfee 100644
 --- a/locales/pt.json
 +++ b/locales/pt.json
 @@ -1018,5 +1018,22 @@
@@ -6494,7 +7040,7 @@ index 916d1af9..8aabfee8 100644
 +  "trayStopped": "Proteção desativada"
  }
 diff --git a/locales/ru.json b/locales/ru.json
-index 2e6240c1..23ada494 100644
+index 2e6240c..23ada49 100644
 --- a/locales/ru.json
 +++ b/locales/ru.json
 @@ -1018,5 +1018,22 @@
@@ -6522,7 +7068,7 @@ index 2e6240c1..23ada494 100644
 +  "trayStopped": "Защита выключена"
  }
 diff --git a/locales/tg.json b/locales/tg.json
-index 2f3aa3a6..9e2f874f 100644
+index 2f3aa3a..9e2f874 100644
 --- a/locales/tg.json
 +++ b/locales/tg.json
 @@ -1018,5 +1018,22 @@
@@ -6550,7 +7096,7 @@ index 2f3aa3a6..9e2f874f 100644
 +  "trayStopped": "Ҳимоя хомӯш аст"
  }
 diff --git a/locales/th.json b/locales/th.json
-index 66803214..8b723a43 100644
+index 6680321..8b723a4 100644
 --- a/locales/th.json
 +++ b/locales/th.json
 @@ -1018,5 +1018,22 @@
@@ -6578,7 +7124,7 @@ index 66803214..8b723a43 100644
 +  "trayStopped": "การป้องกันปิดอยู่"
  }
 diff --git a/locales/tk.json b/locales/tk.json
-index 184eef99..81ab6cfd 100644
+index 184eef9..81ab6cf 100644
 --- a/locales/tk.json
 +++ b/locales/tk.json
 @@ -1018,5 +1018,22 @@
@@ -6606,7 +7152,7 @@ index 184eef99..81ab6cfd 100644
 +  "trayStopped": "Gorag öçük"
  }
 diff --git a/locales/tr.json b/locales/tr.json
-index 5a951c6d..ed093fcc 100644
+index 5a951c6..ed093fc 100644
 --- a/locales/tr.json
 +++ b/locales/tr.json
 @@ -1018,5 +1018,22 @@
@@ -6634,7 +7180,7 @@ index 5a951c6d..ed093fcc 100644
 +  "trayStopped": "Koruma kapalı"
  }
 diff --git a/locales/uk.json b/locales/uk.json
-index 61b65149..0d730d14 100644
+index 61b6514..0d730d1 100644
 --- a/locales/uk.json
 +++ b/locales/uk.json
 @@ -1018,5 +1018,22 @@
@@ -6662,7 +7208,7 @@ index 61b65149..0d730d14 100644
 +  "trayStopped": "Захист вимкнено"
  }
 diff --git a/locales/ur.json b/locales/ur.json
-index 7087184e..a26f504b 100644
+index 7087184..a26f504 100644
 --- a/locales/ur.json
 +++ b/locales/ur.json
 @@ -1018,5 +1018,22 @@
@@ -6690,7 +7236,7 @@ index 7087184e..a26f504b 100644
 +  "trayStopped": "تحفظ بند ہے"
  }
 diff --git a/locales/uz.json b/locales/uz.json
-index 694a7395..5aa2078d 100644
+index 694a739..5aa2078 100644
 --- a/locales/uz.json
 +++ b/locales/uz.json
 @@ -1018,5 +1018,22 @@
@@ -6718,7 +7264,7 @@ index 694a7395..5aa2078d 100644
 +  "trayStopped": "Himoya oʻchirilgan"
  }
 diff --git a/locales/vi.json b/locales/vi.json
-index 378a67f1..b8c3dc57 100644
+index 378a67f..b8c3dc5 100644
 --- a/locales/vi.json
 +++ b/locales/vi.json
 @@ -1018,5 +1018,22 @@
@@ -6746,7 +7292,7 @@ index 378a67f1..b8c3dc57 100644
 +  "trayStopped": "Bảo vệ đã tắt"
  }
 diff --git a/locales/zh.json b/locales/zh.json
-index 382a4c0e..c39c06e6 100644
+index 382a4c0..c39c06e 100644
 --- a/locales/zh.json
 +++ b/locales/zh.json
 @@ -1018,5 +1018,22 @@
@@ -6774,7 +7320,7 @@ index 382a4c0e..c39c06e6 100644
 +  "trayStopped": "保护已关闭"
  }
 diff --git a/scripts/installer.nsh b/scripts/installer.nsh
-index 78b39bff..6908c03a 100644
+index 78b39bf..6908c03 100644
 --- a/scripts/installer.nsh
 +++ b/scripts/installer.nsh
 @@ -17,11 +17,21 @@
@@ -6824,8 +7370,21 @@ index 78b39bff..6908c03a 100644
    ${EndIf}
    DeleteRegValue HKCU "Software\Microsoft\Windows\CurrentVersion\RunOnce" "ShroudlyProxyRestore"
  !macroend
+diff --git a/tests/net/adblock.test.js b/tests/net/adblock.test.js
+index 0d8ab68..0a0aeba 100644
+--- a/tests/net/adblock.test.js
++++ b/tests/net/adblock.test.js
+@@ -173,7 +173,7 @@ async function tlsVia(socksPort, name, target, port) {
+   const sent = [];
+   em.proc = { stdin: { writable: true, write: (l) => sent.push(l.trim()) } };
+   em.adblockApply();
+-  t.ok(JSON.stringify(sent) === JSON.stringify(['ALLOW-CLEAR', 'ALLOW example.com', `ADBLOCK ${listFile}`]), `turned on or exceptions changed: told to the running engine (${sent.join(' | ')})`);
++  t.ok(JSON.stringify(sent) === JSON.stringify(['ALLOW-CLEAR', ...require('../../electron/adblock.js').DEV_ALLOW.map((d) => `ALLOW ${d}`), 'ALLOW example.com', `ADBLOCK ${listFile}`]), `turned on or exceptions changed: told to the running engine (${sent.join(' | ')})`);
+   sent.length = 0; store.store.adBlock = false;
+   em.adblockApply();
+   t.ok(JSON.stringify(sent) === '["ADBLOCK OFF"]', 'turned off: ADBLOCK OFF, no restart');
 diff --git a/tests/net/advanced.test.js b/tests/net/advanced.test.js
-index 05908e94..0979d76f 100644
+index 05908e9..412f71c 100644
 --- a/tests/net/advanced.test.js
 +++ b/tests/net/advanced.test.js
 @@ -14,9 +14,12 @@
@@ -7133,7 +7692,7 @@ index 05908e94..0979d76f 100644
    console.log(`advanced: ${t.count} passed`);
  })();
 diff --git a/tests/net/app-users.test.js b/tests/net/app-users.test.js
-index 98e0fdbd..7af6aa4b 100644
+index 98e0fdb..7af6aa4 100644
 --- a/tests/net/app-users.test.js
 +++ b/tests/net/app-users.test.js
 @@ -12,7 +12,7 @@ const t = suite('app-users');
@@ -7146,7 +7705,7 @@ index 98e0fdbd..7af6aa4b 100644
  t.ok(/!\/\^shroudly\/i\.test\(name\)/.test(main) && /o\.pid !== process\.pid/.test(main), 'never Shroudly itself');
  for (const f of fs.readdirSync(path.join(ROOT, 'locales')).filter((x) => x.endsWith('.json'))) {
 diff --git a/tests/net/diagnostics.test.js b/tests/net/diagnostics.test.js
-index 3ff34cc7..26381cfb 100644
+index 3ff34cc..26381cf 100644
 --- a/tests/net/diagnostics.test.js
 +++ b/tests/net/diagnostics.test.js
 @@ -47,6 +47,84 @@ const TAIL_UP = { ...ETH, Tailscale: [{ address: '100.64.0.5', family: 'IPv4', i
@@ -7235,7 +7794,7 @@ index 3ff34cc7..26381cfb 100644
    t.ok(r.length === 0, 'games and tools that only contain "clash" or "xray" are not proxy clients');
    for (const p of ['"v2rayN.exe","5"', '"Clash Verge.exe","6"', '"verge-mihomo.exe","7"', '/Applications/ClashX Pro.app/Contents/MacOS/ClashX Pro', 'sing-box', '"Hiddify.exe","8"', '"xray.exe","9"']) {
 diff --git a/tests/net/flatpak-env.test.js b/tests/net/flatpak-env.test.js
-index 1b1eb4af..90052a2f 100644
+index 1b1eb4a..90052a2 100644
 --- a/tests/net/flatpak-env.test.js
 +++ b/tests/net/flatpak-env.test.js
 @@ -17,6 +17,9 @@ const URL = 'http://127.0.0.1:10809';
@@ -7290,7 +7849,7 @@ index 1b1eb4af..90052a2f 100644
    console.log(fails ? `flatpak-env: ${fails} failed` : 'flatpak-env: all passed');
    process.exit(fails ? 1 : 0);
 diff --git a/tests/net/languages.test.js b/tests/net/languages.test.js
-index d9613ad8..9f826bf8 100644
+index d9613ad..9f826bf 100644
 --- a/tests/net/languages.test.js
 +++ b/tests/net/languages.test.js
 @@ -50,8 +50,8 @@ const all = fs.readdirSync(path.join(ROOT, 'locales')).map((f) => JSON.parse(fs.
@@ -7305,7 +7864,7 @@ index d9613ad8..9f826bf8 100644
  
  console.log(`languages: ${t.count} passed`);
 diff --git a/tests/net/own-server-dns.test.js b/tests/net/own-server-dns.test.js
-index 6bb248f4..146d846e 100644
+index 6bb248f..146d846 100644
 --- a/tests/net/own-server-dns.test.js
 +++ b/tests/net/own-server-dns.test.js
 @@ -155,7 +155,9 @@ function answer(q) {
@@ -7320,7 +7879,7 @@ index 6bb248f4..146d846e 100644
    process.exit(0);
  })().catch((e) => { console.error('FAIL', e.stack || e.message); process.exit(1); });
 diff --git a/tests/net/own-server.test.js b/tests/net/own-server.test.js
-index 19e4ecb3..71fbccc8 100644
+index 19e4ecb..71fbccc 100644
 --- a/tests/net/own-server.test.js
 +++ b/tests/net/own-server.test.js
 @@ -112,6 +112,63 @@ function socksMethodWithout(port) {
@@ -7388,7 +7947,7 @@ index 19e4ecb3..71fbccc8 100644
      'the test of a link that cannot be read: why, without trying it');
  
 diff --git a/tests/net/proxy-notice.test.js b/tests/net/proxy-notice.test.js
-index 473aa455..0820d9d0 100644
+index 473aa45..0820d9d 100644
 --- a/tests/net/proxy-notice.test.js
 +++ b/tests/net/proxy-notice.test.js
 @@ -147,7 +147,7 @@ const statusHandler = main.slice(main.indexOf("ipcMain.handle('dpi:status'"), ma
@@ -7401,7 +7960,7 @@ index 473aa455..0820d9d0 100644
  for (const a of Object.values(PROXY_ACTIONS)) used.push(a.label);
  used.push('notWorkingYet', 'notifyStartedNotRouted', 'bannerMore');
 diff --git a/tests/net/report-settings.test.js b/tests/net/report-settings.test.js
-index 6e527024..5dcc2931 100644
+index 6e52702..5dcc293 100644
 --- a/tests/net/report-settings.test.js
 +++ b/tests/net/report-settings.test.js
 @@ -11,13 +11,13 @@ const R = require(path.join(ROOT, 'electron', 'report-settings.js'));
@@ -7422,7 +7981,7 @@ index 6e527024..5dcc2931 100644
  t.ok(r.settings.ownServer === 'set' && r.settings.customDns === 'set', 'own server and DNS: only whether set');
  t.ok(r.settings.siteList === 'own list of 2' && r.settings.userBlocked === 1, 'lists: how many');
 diff --git a/tests/net/system-proxy.test.js b/tests/net/system-proxy.test.js
-index 6461e5be..8dcb8284 100644
+index 6461e5b..8dcb828 100644
 --- a/tests/net/system-proxy.test.js
 +++ b/tests/net/system-proxy.test.js
 @@ -57,9 +57,14 @@
@@ -7881,7 +8440,7 @@ index 6461e5be..8dcb8284 100644
    // No helper may be left waiting.
    for (const f of fs.readdirSync(TMP, { recursive: true })) if (String(f).endsWith('.hold')) fs.rmSync(path.join(TMP, f), { force: true });
 diff --git a/tests/net/tor-ask.test.js b/tests/net/tor-ask.test.js
-index a3867c59..52b11497 100644
+index a3867c5..52b1149 100644
 --- a/tests/net/tor-ask.test.js
 +++ b/tests/net/tor-ask.test.js
 @@ -33,6 +33,8 @@ const read = (...p) => fs.readFileSync(path.join(ROOT, ...p), 'utf8');
