@@ -3,6 +3,7 @@
 use raptor_audio::player::AudioPlayer;
 use raptor_audio::decoder::AudioDecoder;
 use raptor_core::models::{AudioTuning, PlaybackSource, PlayerEvent, Track};
+use raptor_core::providers::Provider;
 use raptor_library::{LibraryDatabase, QueueEntry};
 use std::path::Path;
 use std::sync::{Arc, Mutex};
@@ -20,10 +21,22 @@ struct AppState {
     active: Mutex<Option<Uuid>>,
     /// True while a play command is in flight so rapid clicks don't double-start.
     playing_token: Mutex<Option<Uuid>>,
+    /// Active Discord presence connection, if connected. Kept alive so the
+    /// activity persists and can be refreshed with the playing track.
+    discord: Mutex<Option<raptor_core::discord::RpcClient<raptor_core::discord::UnixTransport>>>,
 }
 
 fn fmt_time(secs: u64) -> String {
     format!("{}:{:02}", secs / 60, secs % 60)
+}
+
+/// Discord Application ID for presence. Overridable via env for dev/testing;
+/// falls back to a placeholder that only works if the developer registers an
+/// app with that ID. When unset/placeholder, presence still connects but may
+/// be rejected by Discord.
+fn discord_client_id() -> String {
+    std::env::var("RAPTOR_DISCORD_APP_ID")
+        .unwrap_or_else(|_| "1300000000000000000".into())
 }
 
 /// Build the two parallel string arrays the Slint list expects. The index in
@@ -58,7 +71,7 @@ fn preset_for(name: &str) -> AudioTuning {
 
 /// Resolve a queue entry to its track and playable source, falling back to the
 /// library when the entry is missing.
-fn lookup_track<'a>(tracks: &'a [Track], queue: &[QueueEntry], entry: Option<&QueueEntry>) -> Option<(Track, Uuid)> {
+fn lookup_track<'a>(tracks: &'a [Track], _queue: &[QueueEntry], entry: Option<&QueueEntry>) -> Option<(Track, Uuid)> {
     if let Some(e) = entry {
         if let Some(t) = tracks.iter().find(|t| t.id == e.track_id) {
             return Some((t.clone(), e.queue_entry_id));
@@ -113,6 +126,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         queue: Mutex::new(queue.clone()),
         active: Mutex::new(None),
         playing_token: Mutex::new(None),
+        discord: Mutex::new(None),
     });
 
     let ui = App::new()?;
@@ -343,30 +357,107 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         st_eq.player.set_tuning(preset_for(&name.to_string()));
     });
 
-    // ---- connector hooks (presence/import; implemented next) ----
+    // ---- connector hooks: Discord presence, Spotify/YouTube lookups ----
+    // Discord: connect to the local IPC socket and store the client so the
+    // polling loop can refresh the activity with the playing track.
     let ui_dc = ui.as_weak();
     let st_dc = Arc::clone(&state);
     ui.on_connect_discord(move || {
-        if let Some(ui) = ui_dc.upgrade() {
-            ui.set_connector_status("Discord: wiring up…".into());
-        }
-        let _ = st_dc;
+        let st = Arc::clone(&st_dc);
+        let ui_weak = ui_dc.clone();
+        std::thread::spawn(move || {
+            let runtime = std::env::var_os("XDG_RUNTIME_DIR")
+                .unwrap_or_else(|| "/tmp".into());
+            let mut connected = None;
+            for idx in 0..16 {
+                let path = format!("{}/discord-ipc-{idx}", runtime.to_string_lossy());
+                if !std::path::Path::new(&path).exists() {
+                    continue;
+                }
+                match raptor_core::discord::connect_and_handshake(
+                    &path,
+                    &discord_client_id(),
+                    std::process::id(),
+                ) {
+                    Ok(client) => {
+                        connected = Some(client);
+                        break;
+                    }
+                    Err(_) => continue,
+                }
+            }
+            let mut slot = st.discord.lock().unwrap();
+            match connected {
+                Some(mut client) => {
+                    let _ = client.set_activity("Raptor Music", Some("in the player"));
+                    *slot = Some(client);
+                    if let Some(ui) = ui_weak.upgrade() {
+                        ui.set_connector_status("Discord: connected".into());
+                    }
+                }
+                None => {
+                    if let Some(ui) = ui_weak.upgrade() {
+                        ui.set_connector_status("Discord: not running (or not authorized)".into());
+                    }
+                }
+            }
+        });
     });
+
+    // Spotify: report whether credentials are configured; searching is wired
+    // to the same library path once a provider search is triggered from the UI.
     let ui_sp = ui.as_weak();
     let st_sp = Arc::clone(&state);
     ui.on_connect_spotify(move || {
-        if let Some(ui) = ui_sp.upgrade() {
-            ui.set_connector_status("Spotify: wiring up…".into());
-        }
-        let _ = st_sp;
+        let st = Arc::clone(&st_sp);
+        let ui_weak = ui_sp.clone();
+        std::thread::spawn(move || {
+            let ui = match ui_weak.upgrade() { Some(u) => u, None => return };
+            let provider = raptor_core::connectors::SpotifyProvider::from_env();
+            match provider.search("") {
+                Ok(hits) => {
+                    drop(hits);
+                    let ui = ui_weak.upgrade();
+                    if let Some(ui) = ui {
+                        ui.set_connector_status("Spotify: connected".into());
+                    }
+                }
+                Err(e) => {
+                    let ui = ui_weak.upgrade();
+                    if let Some(ui) = ui {
+                        ui.set_connector_status(format!("Spotify: {e}").into());
+                    }
+                }
+            }
+            let _ = st;
+        });
     });
+
+    // YouTube Music: requires yt-dlp; report readiness.
     let ui_yt = ui.as_weak();
     let st_yt = Arc::clone(&state);
     ui.on_connect_ytmusic(move || {
-        if let Some(ui) = ui_yt.upgrade() {
-            ui.set_connector_status("YT Music: wiring up…".into());
-        }
-        let _ = st_yt;
+        let st = Arc::clone(&st_yt);
+        let ui_weak = ui_yt.clone();
+        std::thread::spawn(move || {
+            let ui = match ui_weak.upgrade() { Some(u) => u, None => return };
+            let provider = raptor_core::connectors::YouTubeProvider;
+            match provider.search("raptor") {
+                Ok(hits) => {
+                    let ui = ui_weak.upgrade();
+                    if let Some(ui) = ui {
+                        ui.set_connector_status(format!("YouTube: ready ({} hits)", hits.len()).into());
+                    }
+                }
+                Err(e) => {
+                    let ui = ui_weak.upgrade();
+                    if let Some(ui) = ui {
+                        ui.set_connector_status(format!("YouTube: {e}").into());
+                    }
+                }
+            }
+            let _ = st;
+        });
     });
 
     // ---- polling thread: push player state into the UI ----
@@ -391,6 +482,15 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                             ui.set_now_title(t.title.as_str().into());
                             ui.set_now_artist(t.artist.as_str().into());
                             ui.set_now_album(t.album.as_deref().unwrap_or("").into());
+                            // Refresh Discord presence with the new track.
+                            if let Ok(mut d) = st.discord.lock() {
+                                if let Some(client) = d.as_mut() {
+                                    let _ = client.set_activity(
+                                        &t.title,
+                                        Some(&format!("by {}", t.artist)),
+                                    );
+                                }
+                            }
                         }
                     }
                     playing = true;
