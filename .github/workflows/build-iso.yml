@@ -15,8 +15,8 @@ jobs:
   build-iso:
     name: Build Raptor OS ISO (${{ matrix.label }})
     runs-on: ubuntu-latest
-    # The image download, the OCI archive and the finished ISO take about
-    # 30 minutes; the two variants run in parallel.
+    # The image download, the OCI image layout and the finished ISO take
+    # about 30 minutes; the two variants run in parallel.
     timeout-minutes: 120
     strategy:
       fail-fast: false
@@ -40,7 +40,7 @@ jobs:
       VOLID: ${{ matrix.volid }}
       IMAGE: ${{ matrix.image }}
       KS_FILE: raptor-ks-${{ matrix.variant }}.cfg
-      OCI_ARCHIVE: raptor-image-${{ matrix.variant }}.tar
+      OCI_DIR: raptor-image-${{ matrix.variant }}
       FEDORA_RELEASE: "45"
       FEDORA_ARCH: x86_64
       # Fedora 45's primary signing key, used to pin the CHECKSUM trust anchor.
@@ -54,8 +54,8 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v7
 
-      # The image, the OCI archive and the finished ISO do not fit next to
-      # the preinstalled SDKs. Remove the ones this job never uses.
+      # The image, the OCI image layout and the finished ISO do not fit
+      # next to the preinstalled SDKs. Remove the ones this job never uses.
       - name: Maximize build space
         uses: ublue-os/remove-unwanted-software@695eb75bc387dbcd9685a8e72d23439d8686cba6
         with:
@@ -128,7 +128,7 @@ jobs:
           mkdir -p output
           sed -e "s|@IMAGE@|${IMAGE}|g" \
               -e "s|@VARIANT@|${VARIANT}|g" \
-              -e "s|@OCI_ARCHIVE@|${OCI_ARCHIVE}|g" \
+              -e "s|@OCI_DIR@|${OCI_DIR}|g" \
               .github/iso/raptor-ks.cfg > "$KS_FILE"
 
       - name: Build the single-file Raptor OS installer ISO
@@ -139,14 +139,16 @@ jobs:
           set -euo pipefail
           # The finished ISO is one file, like a Windows installer ISO. It
           # holds Fedora's installer runtime, the Raptor kickstart, the system
-          # image as an OCI archive and install-raptor.sh for the no-USB path.
-          # mkksiso keeps the BIOS and UEFI boot records, adds the kickstart
-          # argument and brands the boot menu, so a USB boot needs no extra
-          # files and installs offline.
+          # image as an unpacked OCI image layout and install-raptor.sh for the
+          # no-USB path. The layout lets bootc read the layers from the ISO
+          # directly; an OCI archive would be unpacked into the live
+          # installer's RAM-backed /var/tmp first. mkksiso keeps the BIOS and
+          # UEFI boot records, adds the kickstart argument and brands the boot
+          # menu, so a USB boot needs no extra files and installs offline.
           docker run --rm --privileged \
             -e NETINST="$NETINST" \
             -e KS_FILE="$KS_FILE" \
-            -e OCI_ARCHIVE="$OCI_ARCHIVE" \
+            -e OCI_DIR="$OCI_DIR" \
             -e OUT_PATH="$OUT_PATH" \
             -e IMAGE="$IMAGE" \
             -e EDITION="$EDITION" \
@@ -165,15 +167,23 @@ jobs:
               mkdir -p output
               chmod 0755 /work/.github/iso/install-raptor.sh
 
+              # Store the image as an unpacked OCI layout directory, not an
+              # OCI archive. bootc then reads the layers from the ISO in
+              # place and never unpacks the archive into /var/tmp.
+              rm -rf "/work/${OCI_DIR}"
+              mkdir -p "/work/${OCI_DIR}"
               skopeo copy --all \
                 "docker://ghcr.io/cerberus9-dev/${IMAGE}:latest" \
-                "oci-archive:/work/${OCI_ARCHIVE}:raptor"
+                "oci:/work/${OCI_DIR}:raptor"
+              test -f "/work/${OCI_DIR}/oci-layout"
+              test -f "/work/${OCI_DIR}/index.json"
+              skopeo inspect --raw "oci:/work/${OCI_DIR}:raptor" >/dev/null
 
               # One ISO, everything inside it next to the ISO tree. The
               # --replace options brand the Fedora boot menu; -V gives the ISO
               # a Raptor volume label and updates the label in the menu.
               mkksiso \
-                --add "/work/${OCI_ARCHIVE}" \
+                --add "/work/${OCI_DIR}" \
                 --add "/work/.github/iso/install-raptor.sh" \
                 --ks "$KS_FILE" \
                 --volid "$VOLID" \
@@ -191,7 +201,16 @@ jobs:
               # The kickstart and the installer helper travel inside the ISO.
               xorriso -osirrox on -indev "$OUT_PATH" -extract "/$KS_BASENAME" "$CHECK_DIR/$KS_BASENAME"
               cmp "$KS_FILE" "$CHECK_DIR/$KS_BASENAME"
-              xorriso -indev "$OUT_PATH" -ls "/$OCI_ARCHIVE" | grep -q "$OCI_ARCHIVE"
+              # The OCI layout must survive mkksiso intact: the layout files
+              # by content and a blob by its exact 64-character file name.
+              xorriso -osirrox on -indev "$OUT_PATH" -extract "/$OCI_DIR/index.json" "$CHECK_DIR/oci-index.json"
+              cmp "/work/$OCI_DIR/index.json" "$CHECK_DIR/oci-index.json"
+              xorriso -osirrox on -indev "$OUT_PATH" -extract "/$OCI_DIR/oci-layout" "$CHECK_DIR/oci-layout"
+              cmp "/work/$OCI_DIR/oci-layout" "$CHECK_DIR/oci-layout"
+              SAMPLE_FILE="$(find "/work/$OCI_DIR/blobs/sha256" -type f -print -quit)"
+              SAMPLE_BLOB="${SAMPLE_FILE##*/}"
+              test -n "$SAMPLE_BLOB"
+              xorriso -indev "$OUT_PATH" -ls "/$OCI_DIR/blobs/sha256/$SAMPLE_BLOB" | grep -Fq "$SAMPLE_BLOB"
               xorriso -indev "$OUT_PATH" -ls "/install-raptor.sh" | grep -q "install-raptor.sh"
 
               # The ISO has to be a Raptor installer on both firmware types:
@@ -234,6 +253,31 @@ jobs:
         run: |
           set -euo pipefail
           test -s "$ISO"
+          # The image travels as an unpacked OCI layout directory. Check
+          # the raptor tag, the multi-arch index and its child manifests
+          # before the ISO is uploaded.
+          python3 - "$OCI_DIR" <<'PYEOF'
+          import json
+          import pathlib
+          import sys
+
+          layout = pathlib.Path(sys.argv[1])
+          index = json.loads((layout / "index.json").read_text())
+          refs = [m.get("annotations", {}).get("org.opencontainers.image.ref.name")
+                  for m in index.get("manifests", [])]
+          if "raptor" not in refs:
+              raise SystemExit("The OCI layout has no raptor tag")
+          tagged = index["manifests"][refs.index("raptor")]
+          top = json.loads((layout / "blobs" / "sha256" / tagged["digest"].split(":", 1)[1]).read_text())
+          if "manifests" not in top:
+              raise SystemExit("The raptor tag is not a multi-arch image index")
+          missing = [m["digest"] for m in top["manifests"]
+                     if not (layout / "blobs" / "sha256" / m["digest"].split(":", 1)[1]).is_file()]
+          if missing:
+              raise SystemExit(f"The OCI layout is missing manifests: {missing}")
+          blobs = list((layout / "blobs" / "sha256").iterdir())
+          print(f"OCI layout: {len(blobs)} blobs, {len(top['manifests'])} image entries")
+          PYEOF
           SIZE="$(stat -c '%s' "$ISO")"
           # mkksiso only adds files, so the output must be larger than the
           # Fedora netinst. Require at least 90% so a truncated ISO fails.

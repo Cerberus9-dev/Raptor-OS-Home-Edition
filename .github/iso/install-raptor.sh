@@ -221,13 +221,12 @@ fi
 VARIANT="$(basename "$KS_SRC" .cfg)"
 VARIANT="${VARIANT#raptor-ks-}"
 WIPE_KS="$BOOT_DIR/raptor-ks-${VARIANT}-wipe.cfg"
-# The ISO's kickstart leaves partitioning interactive for the USB path.
-# Here the disk that holds the ISO must be erased, so add the wipe directives.
+# The ISO's kickstart already erases the chosen disk with the clear and
+# autopart directives. The helper only needs a copy of it on the boot
+# partition; the bootc payload erases the disk that holds the ISO because
+# the user chose that disk.
 {
-    echo "# Added by install-raptor.sh: erase the disk that holds the ISO."
-    echo "zerombr"
-    echo "clearpart --all --initlabel"
-    echo "autopart --type=btrfs --noswap"
+    echo "# Copy of the ISO kickstart written by install-raptor.sh."
     cat "$KS_SRC"
 } > "$WIPE_KS"
 
@@ -290,4 +289,4 @@ fi
 
 echo
 echo "Added the GRUB entry 'Install Raptor OS (from ISO file)'."
-echo "Reboot, choose it, and the installer will erase the disk you pick."
+echo "Reboot and choose it. The installer preselects the disk that holds the ISO for erase; you can change the disk in the installer."
