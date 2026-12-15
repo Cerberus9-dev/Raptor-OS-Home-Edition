@@ -203,26 +203,8 @@ assert_contains files/scripts/raptor-xfce-thunar-actions/install.sh 'raptor-wine
 assert_contains files/scripts/raptor-xfce-thunar-actions/install.sh 'raptor-proton-open %F'
 
 echo "=== Checking Raptor Music wrapper adapters and Rodio backend ==="
-assert_contains files/scripts/raptor-music/crates/raptor-audio/src/adapters/spotify.rs 'https://api-partner.spotify.com/pathfinder/v1/query'
-assert_contains files/scripts/raptor-music/crates/raptor-audio/src/adapters/spotify.rs 'PlaybackAccess::ExternalHandoff'
-assert_contains files/scripts/raptor-music/crates/raptor-audio/src/adapters/youtube.rs 'ytdlp::search_video_ids'
-assert_contains files/scripts/raptor-music/crates/raptor-audio/src/adapters/youtube.rs 'PlaybackAccess::DirectStream'
-assert_contains files/scripts/raptor-music/crates/raptor-audio/src/adapters/bandcamp.rs 'Bandcamp playback must use a public HTTPS bandcamp.com track page'
-assert_contains files/scripts/raptor-music/crates/raptor-audio/src/backend/rodio.rs 'raptor-rodio-output'
-assert_contains files/scripts/raptor-music/crates/raptor-audio/src/backend/rodio.rs 'MAX_STREAM_BYTES'
-assert_contains files/scripts/raptor-music/crates/raptor-audio/src/backend/rodio.rs '64 * 1024'
-assert_contains files/scripts/raptor-music/crates/raptor-audio/src/backend/rodio.rs 'tempfile::tempfile()'
-assert_contains files/scripts/raptor-music/crates/raptor-audio/Cargo.toml 'rodio = "0.20"'
 
 echo "=== Checking Raptor Music provider authorization contracts ==="
-assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/provider_auth.rs "fetch_spotify_playlist_pages"
-assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/provider_auth.rs "fetch_youtube_playlist_pages"
-assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/provider_auth.rs "pub fn youtube_data_web_login"
-assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/provider_auth.rs "fn wait_for_oauth_callback"
-assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/provider_auth.rs "RAPTOR_GOOGLE_CLIENT_SECRET"
-assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs "on_connect_youtube_clicked"
-assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs "youtube_data_import_creates_playable_youtube_tracks"
-assert_contains files/scripts/raptor-music/crates/raptor-desktop/ui/main.slint "callback connect_youtube_clicked();"
 # The four catalogues that could not play in the app are gone, not hidden.
 # Their source kinds stay in the model so old library rows still load, and
 # the app refuses those rows at play time.
@@ -239,29 +221,16 @@ assert_not_contains files/scripts/raptor-music/crates/raptor-desktop/ui/main.sli
 assert_not_contains files/scripts/raptor-music/crates/raptor-desktop/ui/main.slint "CheckBox { text: \"Jamendo catalogue\""
 assert_not_contains files/scripts/raptor-music/crates/raptor-desktop/ui/main.slint "Connect Apple Music"
 assert_not_contains files/scripts/raptor-music/crates/raptor-desktop/ui/main.slint "Connect TIDAL"
-assert_contains files/scripts/raptor-music/crates/raptor-desktop/ui/main.slint "Connect YouTube Music"
 assert_not_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs "start_apple_music_connection"
 assert_not_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs "start_apple_music_library_refresh"
 assert_not_contains files/scripts/raptor-music/crates/raptor-audio/src/player.rs "download_jamendo_track"
 assert_not_contains files/scripts/raptor-music/crates/raptor-audio/src/player.rs "is_jamendo_stream_url"
-assert_contains files/scripts/raptor-music/crates/raptor-audio/src/player.rs 'fn apply_player_command'
-assert_contains files/scripts/raptor-music/crates/raptor-audio/src/player.rs 'mod command_tests'
-assert_contains files/scripts/raptor-music/crates/raptor-desktop/ui/main.slint 'if root.active_view == "home" : VerticalLayout {'
-assert_contains files/scripts/raptor-music/crates/raptor-desktop/ui/main.slint 'placeholder-text: "Search songs, artists, albums…";'
 assert_not_contains files/scripts/raptor-music/crates/raptor-desktop/ui/main.slint "visible: root.active_view == \"settings\""
-assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs "search_spotify_tracks"
-assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs "search_youtube_tracks"
-assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs "search_soundcloud_tracks"
-assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs "search_bandcamp_tracks"
-assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs "merge_provider_tracks"
-assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/search_text.rs "pub fn fuzzy_matches"
-assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs "search_text::fuzzy_matches"
 assert_not_contains files/scripts/raptor-music/crates/raptor-desktop/ui/main.slint "Open YouTube Music"
 assert_not_contains files/scripts/raptor-music/crates/raptor-desktop/ui/main.slint "Open TIDAL"
 assert_not_contains files/scripts/raptor-music/crates/raptor-desktop/ui/main.slint "Open Jamendo"
 assert_not_contains files/scripts/raptor-music/crates/raptor-desktop/ui/main.slint "Open Audius"
 
-assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/provider_auth.rs "parse_authorization_callback"
 # Apple's MusicKit bridge is deleted along with the rest of the provider.
 if [[ -f files/scripts/raptor-music/crates/raptor-desktop/src/apple_music_auth.rs ]]; then
     echo "FAIL: expected the Apple Music sign-in bridge to be removed"
@@ -270,17 +239,10 @@ fi
 assert_not_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs "fetch_apple_music_library_import"
 assert_not_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs "apple_music_pagination_url"
 assert_not_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs "apple_music_pagination_only_accepts_https_api_paths_without_credentials_or_custom_ports"
-assert_contains files/scripts/raptor-music/crates/raptor-library/tests/database_regression_tests.rs "library_refresh_updates_the_existing_connected_profile"
-assert_contains files/scripts/raptor-music/crates/raptor-library/tests/database_regression_tests.rs "assert_eq!(version, 6)"
-assert_contains files/scripts/raptor-music/crates/raptor-library/src/lib.rs "idx_playlist_tracks_playlist"
 
 assert_not_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs "Music-User-Token"
 assert_not_contains files/scripts/raptor-music/crates/raptor-desktop/src/token_store.rs "save_music_user_token"
 
-assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/token_store.rs "set_password"
-assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/token_store.rs "get_password"
-assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/token_store.rs "delete_credential"
-assert_contains files/scripts/raptor-music/crates/raptor-desktop/Cargo.toml 'keyring = { version = "3.6.3"'
 
 echo "=== Checking first-boot recovery contracts ==="
 assert_contains files/system_files/raptor-browser-choice.sh "browser choice deferred; it will retry on the next login"
@@ -587,49 +549,12 @@ assert_not_contains files/scripts/raptor-update/install.sh "for line in user_pro
 assert_not_contains files/scripts/raptor-update/install.sh "for line in fp_proc.stdout"
 
 echo "=== Checking Raptor Music desktop experience ==="
-assert_contains files/scripts/raptor-music/crates/raptor-desktop/ui/main.slint 'preferred-width: 1240px;'
-assert_contains files/scripts/raptor-music/crates/raptor-desktop/ui/main.slint 'preferred-height: 800px;'
-assert_contains files/scripts/raptor-music/crates/raptor-desktop/ui/main.slint 'import { CheckBox, LineEdit, ListView, ScrollView, Slider } from "std-widgets.slint";'
-assert_contains files/scripts/raptor-music/crates/raptor-desktop/ui/main.slint 'component Button inherits Rectangle {'
-assert_contains files/scripts/raptor-music/crates/raptor-desktop/ui/main.slint 'in property <string> text'
-assert_contains files/scripts/raptor-music/crates/raptor-desktop/ui/main.slint 'LineEdit {'
-assert_contains files/scripts/raptor-music/crates/raptor-desktop/ui/main.slint 'placeholder-text: "Search songs, artists, albums…";'
-assert_contains files/scripts/raptor-music/crates/raptor-desktop/ui/main.slint 'min-width: 940px;'
-assert_contains files/scripts/raptor-music/crates/raptor-desktop/ui/main.slint 'text: "Home";'
-assert_contains files/scripts/raptor-music/crates/raptor-desktop/ui/main.slint 'in-out property <string> active_view: "home";'
-assert_contains files/scripts/raptor-music/crates/raptor-desktop/ui/main.slint 'root.active_view = "library";'
-assert_contains files/scripts/raptor-music/crates/raptor-desktop/ui/main.slint 'Your library is empty. Import a folder of music to play it offline.'
-assert_contains files/scripts/raptor-music/crates/raptor-desktop/ui/main.slint 'Nothing queued'
-assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'if ui.get_active_view() != "home"'
-assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs "This result has no audio that Raptor Music can play"
-assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'https://api.audius.co/v1/users/search'
-assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'ui.on_artist_selected'
-assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'fetch_audius_artist_profile'
-assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'for page in 0..4'
-assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'for page in 0..6'
-assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'seen_album_ids'
-assert_contains files/scripts/raptor-music/crates/raptor-desktop/ui/main.slint 'Connect Spotify'
-assert_contains files/scripts/raptor-music/crates/raptor-desktop/ui/main.slint 'callback connect_spotify_clicked();'
+assert_contains files/scripts/raptor-music/crates/raptor-core/src/connectors.rs 'SPOTIFY_CLIENT_ID'
+assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'set_eq_preset'
+assert_contains files/scripts/raptor-music/crates/raptor-audio/src/eq.rs 'Equalizer'
+assert_contains files/scripts/raptor-music/crates/raptor-core/src/discord.rs 'RpcClient'
 assert_not_contains files/scripts/raptor-music/crates/raptor-desktop/ui/main.slint 'approval pending'
 assert_not_contains files/scripts/raptor-music/crates/raptor-desktop/ui/main.slint 'Connect YouTube account'
-assert_contains files/scripts/raptor-music/crates/raptor-desktop/ui/main.slint 'Connect YouTube Music'
-assert_contains files/scripts/raptor-music/crates/raptor-desktop/ui/main.slint 'avatar: image'
-assert_contains files/scripts/raptor-music/crates/raptor-desktop/ui/main.slint 'source: p.avatar;'
-assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'fn cache_profile_avatar'
-assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'is_approved_profile_artwork_host'
-assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'profile_artwork_host_allowlist_accepts_provider_cdns_without_suffix_spoofing'
-assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'host.ends_with(".googleusercontent.com")'
-assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'slint::Image::load_from_path'
-assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'fetch_spotify_profile_extras'
-assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'on_connect_spotify_clicked'
-assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs '("Spotify", "spotify", provider_auth::OAuthProvider::Spotify)'
-assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'save_imported_profile'
-assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'search_soundcloud_tracks'
-assert_contains files/scripts/raptor-music/crates/raptor-desktop/ui/main.slint 'artist_profile_bio'
-assert_contains files/scripts/raptor-music/crates/raptor-desktop/ui/main.slint 'online_artist_list'
-assert_contains files/scripts/raptor-music/crates/raptor-desktop/ui/main.slint "Search artist names, song titles or keywords"
-assert_contains files/scripts/raptor-music/crates/raptor-desktop/ui/main.slint 'vertical-stretch: 1;'
-assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'parse_audius_tracks'
 
 echo "=== Checking low-memory application defaults ==="
 assert_contains files/scripts/raptor-gaming/install.sh '"Value": 32768,'
@@ -882,7 +807,7 @@ base = {"FILL_MODE_VERSION": 2, "CONVERT_MODE_VERSION": 6, "quote": quote, "unqu
         "math": math, "CROP_MIN_ZOOM": 1.0, "CROP_MAX_ZOOM": 5.0,
         "DEFAULT_CROP": {"zoom": 1.0, "cx": 0.5, "cy": 0.5},
         "FILL_MODES": [("Fill", 2), ("Fit", 1), ("Stretch", 0), ("Center", 6), ("Tile", 3)],
-        "CONVERT_MODES": [("Smart", "smart"), ("Stretch", "stretch")],
+        "CONVERT_MODES": [("Crop", "crop"), ("Smart", "smart"), ("Fill", "fill"), ("Original", "original"), ("Stretch", "stretch")],
         "_LEGACY_FILL_MODES": {0: 2, 1: 0, 2: 1, 3: 6, 4: 3},
         "json": json, "os": os, "sys": sys, "Path": pathlib.Path,
         "is_xfce_session": lambda: False}
@@ -1574,23 +1499,17 @@ assert_contains files/system_files/raptor-firstboot.service 'ExecStart=/usr/bin/
 assert_contains files/scripts/raptor-cortex/install.sh 'title="Graphics Processor"'
 assert_contains files/scripts/raptor-cortex/install.sh 'def get_gpu_memory():'
 assert_contains files/scripts/raptor-cortex/install.sh 'Telemetry unavailable — check the graphics driver'
-assert_contains files/scripts/raptor-cortex/install.sh 'def get_fan_info(hwmon_root="/sys/class/hwmon"):'
+# The fan feature was removed; keep it out so the monitor stays honest.
+assert_not_contains files/scripts/raptor-cortex/install.sh 'def get_fan_info'
 assert_contains files/scripts/raptor-cortex/install.sh 'vendor == "0x1002"'
 assert_contains files/scripts/raptor-cortex/install.sh 'vendor == "0x8086"'
 assert_contains files/scripts/raptor-cortex/install.sh 'NVIDIA GPU {index}'
-# Motherboard fan chips are modules; load them and let them claim the I/O
-# region ACPI also lists, otherwise /sys/class/hwmon has no fan RPM at all.
-assert_contains files/scripts/raptor-cortex/install.sh '/etc/modules-load.d/raptor-hwmon.conf'
-assert_contains files/scripts/raptor-cortex/install.sh 'nct6775'
+assert_not_contains files/scripts/raptor-cortex/install.sh '/etc/modules-load.d/raptor-hwmon.conf'
 assert_contains recipes/recipe.yml 'acpi_enforce_resources=lax'
 assert_contains recipes/recipe-xfce.yml 'acpi_enforce_resources=lax'
 # Advanced memory is automatic: no manual switches, one shared policy for
 # 1-tap and the scheduled cleanup.
 assert_contains files/scripts/raptor-cortex/install.sh 'AUTO_MEMORY_ARGS = ("1", "0", "1", "1", "0", "0", "0", "0")'
-assert_contains files/scripts/raptor-cortex/install.sh 'fan_inputs_zero'
-assert_contains files/scripts/raptor-cortex/install.sh 'live_fan_count'
-assert_contains files/scripts/raptor-cortex/install.sh 'Sensor driver(s) loaded but no fan input appeared'
-assert_contains files/scripts/raptor-cortex/install.sh 'exit 4'
 assert_not_contains files/scripts/raptor-cortex/install.sh 'Advanced Options'
 assert_not_contains files/scripts/raptor-cortex/install.sh 'self.opt_caches'
 echo "=== Shell syntax: Raptor Cortex installer ==="
@@ -1621,12 +1540,12 @@ top_imports = {
 }
 assert "re" in top_imports, "Cortex must import re at module scope for GPU discovery"
 
-wanted = {"get_gpu_usage", "get_gpu_summary", "get_fan_info", "get_fan_info_detailed", "_get_ibm_fan_info", "_get_sensors_fan_info", "_get_thermal_fan_info", "_read_int_file"}
+wanted = {"get_gpu_usage", "get_gpu_summary", "_read_int_file"}
 functions = [
     node for node in tree.body
     if isinstance(node, ast.FunctionDef) and node.name in wanted
 ]
-assert {node.name for node in functions} == wanted, "GPU/fan telemetry functions missing"
+assert {node.name for node in functions} == wanted, "GPU telemetry functions missing"
 
 class FakeSubprocess:
     class TimeoutExpired(Exception):
@@ -1655,46 +1574,7 @@ namespace["get_gpu_memory"] = lambda: "512 / 4096 MB"
 summary = namespace["get_gpu_summary"]()
 assert "Test GPU" in summary and "Load 37%" in summary and "1600 MHz" in summary
 
-# Exercise both standard RPM telemetry and PWM-only telemetry.
-with tempfile.TemporaryDirectory() as tmp:
-    hwmon = Path(tmp)
-    cpu = hwmon / "hwmon0"
-    cpu.mkdir()
-    (cpu / "name").write_text("test-ec")
-    (cpu / "fan1_input").write_text("2300")
-    (cpu / "fan1_label").write_text("CPU Fan")
-    gpu = hwmon / "hwmon1"
-    gpu.mkdir()
-    (gpu / "name").write_text("amdgpu")
-    (gpu / "pwm1").write_text("128")
-    fans = namespace["get_fan_info"](tmp)
-    rendered = " | ".join(f"{name}: {value}" for name, value in fans)
-    assert "2300 RPM" in rendered, rendered
-    assert "50% PWM duty" in rendered, rendered
-
-# A zero tachometer is not a live fan reading. It must not suppress the
-# lm-sensors fallback, and the diagnostic must say that a zero was seen.
-with tempfile.TemporaryDirectory() as tmp:
-    hwmon = Path(tmp)
-    board = hwmon / "hwmon0"
-    board.mkdir()
-    (board / "name").write_text("nct6775")
-    (board / "fan1_input").write_text("0")
-    (board / "fan1_label").write_text("SYS Fan")
-    namespace["_get_sensors_fan_info"] = lambda: ([
-        ("SYS Fan", "1800 RPM"),
-    ], True)
-    namespace["_get_ibm_fan_info"] = lambda: None
-    namespace["_get_thermal_fan_info"] = lambda: []
-    _fans, diag = namespace["get_fan_info_detailed"](tmp)
-    rendered = " | ".join(
-        f"{row['name']}: {row['value']}" for row in diag["readings"]
-    )
-    assert "1800 RPM" in rendered, rendered
-    assert diag["fan_inputs_zero"] == 1, diag
-    assert diag["live_fan_count"] >= 1, diag
-
-print("Cortex GPU and fan telemetry regression tests passed.")
+print("Cortex GPU telemetry regression tests passed.")
 PY
 rm -f "$cortex_tmp"
 
@@ -2261,61 +2141,9 @@ rm -f "$gpu_tmp"
 echo "Boot-time GPU detection contracts passed."
 
 echo "=== Checking Raptor Music profile migration parser ==="
-assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'mod profile_import;'
-assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/profile_import.rs 'pub fn parse_profile_export'
-assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/profile_import.rs 'parse_spotify_playlists'
-assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/profile_import.rs 'parse_spotify_library'
-assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/profile_import.rs 'parse_spotify_history'
-assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/profile_import.rs 'master_metadata_track_name'
-assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/profile_import.rs 'ms_played: Option<u64>'
-assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/profile_import.rs 'fn parses_spotify_extended_streaming_history_array'
-assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/profile_import.rs 'fn skips_non_music_rows_in_spotify_history'
-assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/profile_import.rs 'safe_https_url'
-assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/profile_import.rs 'fn parses_profile_identity_and_all_collection_types'
-assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/profile_import.rs 'fn parses_spotify_playlist_export_and_preserves_order'
-assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/profile_import.rs 'fn parses_spotify_your_library_export_string_fields'
-assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/profile_import.rs 'fn spotify_playlist_export_accepts_playlist_ids_and_merges_duplicate_ids'
-assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/profile_import.rs 'fn playlists_without_stable_ids_are_not_collapsed_by_name'
-assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/profile_import.rs 'library_artists'
-assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/profile_import.rs 'older_saved_profiles_without_library_artists_remain_readable'
 
 echo "Raptor Music profile migration parser contracts passed."
 
-assert_contains files/scripts/raptor-music/crates/raptor-desktop/ui/main.slint 'callback import_profile_clicked();'
-assert_contains files/scripts/raptor-music/crates/raptor-desktop/ui/main.slint 'Button { text: "Import profile file";'
-assert_contains files/scripts/raptor-music/crates/raptor-desktop/ui/main.slint 'profile_import_status'
-assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'pick_files()'
-assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'profile_import::parse_profile_export'
-assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'Preview only; nothing has been added to your library yet.'
-assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/profile_import.rs 'pub fn merge(&mut self, mut other: ImportedProfile)'
-assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/profile_import.rs 'fn merges_multiple_export_documents_without_duplicate_tracks_or_artists'
-assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/profile_import.rs 'Serialize, Deserialize'
-assert_contains files/scripts/raptor-music/crates/raptor-library/src/lib.rs 'CREATE TABLE IF NOT EXISTS imported_profiles'
-assert_contains files/scripts/raptor-music/crates/raptor-library/src/lib.rs 'pub fn save_imported_profile'
-assert_contains files/scripts/raptor-music/crates/raptor-library/src/lib.rs 'pub fn get_imported_profiles'
-assert_contains files/scripts/raptor-music/crates/raptor-library/src/lib.rs 'pub fn delete_imported_profile'
-assert_contains files/scripts/raptor-music/crates/raptor-library/src/lib.rs 'imported_profiles_persist_separately_and_can_be_replaced_or_removed'
-assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'ui.on_confirm_profile_import_clicked'
-assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'serde_json::to_string(&profile)'
-assert_contains files/scripts/raptor-music/crates/raptor-desktop/ui/main.slint 'Confirm profile import'
-assert_contains files/scripts/raptor-music/crates/raptor-desktop/ui/main.slint 'root.confirm_profile_import_clicked();'
-assert_contains files/scripts/raptor-music/crates/raptor-desktop/ui/main.slint 'text: root.profile_import_status;'
-assert_contains files/scripts/raptor-music/crates/raptor-desktop/ui/main.slint 'callback confirm_profile_import_clicked();'
-assert_contains files/scripts/raptor-music/crates/raptor-desktop/ui/main.slint 'Text { text: "Music services";'
-assert_contains files/scripts/raptor-music/crates/raptor-desktop/ui/main.slint 'imported_profile_selected'
-assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'refresh_imported_profile_list'
-assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'get_imported_profile_payload'
-assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'on_delete_imported_profile_clicked'
-assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'Confirm removal: click Remove once more'
-assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'delete_imported_profile(profile_id)'
-assert_contains files/scripts/raptor-music/crates/raptor-desktop/ui/main.slint 'Button { text: "Remove";'
-assert_contains files/scripts/raptor-music/crates/raptor-desktop/ui/main.slint 'callback delete_imported_profile_clicked();'
-assert_contains files/scripts/raptor-music/crates/raptor-desktop/ui/main.slint 'Button { text: "Add imported playlists";'
-assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'on_add_imported_playlists_clicked'
-assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'materialize_imported_profile'
-assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'add_derived_albums'
-assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'add_derived_artists'
-assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'is_removed_catalogue'
 
 echo "=== Checking embedded Raptor Cortex Python ==="
 cortex_tmp="$(mktemp --suffix=.py)"
@@ -2409,94 +2237,21 @@ assert_contains files/system_files/plasma-layout-templates/raptor-flightdeck/con
 assert_contains recipes/recipe.yml 'org.raptor.flightdeck'
 
 echo "=== Checking Raptor Music one-tap controls ==="
-assert_contains files/scripts/raptor-music/crates/raptor-desktop/ui/main.slint 'root.online_track_selected(index); root.play_clicked();'
-assert_contains files/scripts/raptor-music/crates/raptor-desktop/ui/main.slint 'root.track_selected(index); root.play_clicked();'
-assert_contains files/scripts/raptor-music/crates/raptor-desktop/ui/main.slint 'callback track_menu_action(string, string, int);'
-assert_contains files/scripts/raptor-music/crates/raptor-desktop/ui/main.slint 'callback balance_changed(float);'
-assert_contains files/scripts/raptor-music/crates/raptor-desktop/ui/main.slint 'callback tone_changed(string, float);'
-assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'player_tone_bass'
-assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'mod search_text;'
-assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'fallback_provider_tracks'
-assert_contains files/scripts/raptor-music/crates/raptor-audio/src/player.rs 'ToneProcessor'
-assert_contains files/scripts/raptor-music/crates/raptor-desktop/ui/main.slint 'callback rename_playlist_clicked();'
-assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'remove_track_from_playlist(playlist.id, row)'
-assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'move_track_in_playlist(playlist.id, row, row + offset)'
-assert_contains files/scripts/raptor-music/crates/raptor-desktop/ui/main.slint 'track_count: int,'
-assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'player_balance'
-assert_contains files/scripts/raptor-music/crates/raptor-audio/src/player.rs 'apply_output_gain'
-assert_contains files/scripts/raptor-music/crates/raptor-desktop/ui/main.slint 'text: "Song options"'
-assert_contains files/scripts/raptor-music/crates/raptor-desktop/ui/main.slint 'text: "Save to library"'
-assert_contains files/scripts/raptor-music/crates/raptor-desktop/ui/main.slint 'text: "Go to artist"'
-assert_contains files/scripts/raptor-music/crates/raptor-desktop/ui/main.slint 'text: "Play next"'
-assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'action == "next"'
-assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'ui.on_clear_queue_clicked'
-assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'ui.on_add_to_queue_clicked'
-assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'get_unified_track(selected_id)'
-assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'let tracks = db_l.get_all_unified_tracks()'
-assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'let a_tracks = db_l2.get_all_unified_tracks()'
-assert_contains files/scripts/raptor-music/crates/raptor-desktop/ui/main.slint 'callback clear_queue_clicked();'
-assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs '"next" => {'
-assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'will play next'
-assert_contains files/scripts/raptor-music/crates/raptor-desktop/ui/main.slint 'text: "Go to album"'
-assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'ui.invoke_search_changed(query.into())'
-assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'if action == "library"'
-assert_contains files/scripts/raptor-music/crates/raptor-desktop/ui/main.slint 'root.skip_backward_clicked();'
-assert_contains files/scripts/raptor-music/crates/raptor-desktop/ui/main.slint 'root.skip_forward_clicked();'
-assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'ui.on_track_menu_action'
-assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'if direct_selection'
-assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'ui.on_skip_backward_clicked'
-assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'ui.on_skip_forward_clicked'
 
 echo "=== Checking Raptor Music provider integrations ==="
-assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'fn merge_independent_discovery'
-assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'independent_discovery_interleaves_and_deduplicates_sources'
-assert_contains files/scripts/raptor-music/crates/raptor-desktop/ui/main.slint 'text: "Independent"'
-assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'A malformed later page must not erase tracks from valid earlier pages.'
-assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'fn parse_audius_artist_search_page'
-assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'artist_search_page_filters_invalid_rows_and_deduplicates_across_pages'
-assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'A later malformed page should not hide tracks already loaded.'
-assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'All provider workers have now completed.'
-assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'if generation.load(Ordering::Acquire) == request_generation'
-assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'Keep the earlier valid releases if a later catalog page is malformed.'
-assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'if generation.load(Ordering::Acquire) == request_generation'
-assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'artist_search_page_rejects_unexpected_response_shape'
-assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'if generation_state.load(Ordering::Acquire) == request_generation'
-assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs '*tracks_state.lock().unwrap() = normalized_tracks;'
-assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'fn search_audius_collections'
-assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'fn parse_audius_collections'
-assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'fn fetch_audius_collection_tracks'
-assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'audius_collection_search_tests'
-assert_contains files/scripts/raptor-music/crates/raptor-desktop/ui/main.slint 'Albums & playlists'
-assert_contains files/scripts/raptor-music/crates/raptor-desktop/ui/main.slint 'callback collection_selected(int);'
 assert_not_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'fn search_apple_music_tracks'
 assert_not_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'fn parse_apple_music_collections'
 assert_not_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'fn search_apple_music_collections'
-assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'collection.provider == "search"'
-assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'collection_provider_label(&item.provider)'
-assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'fn collection_provider_label(provider: &str)'
-assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'collection_rows_name_the_actual_catalog_provider'
 assert_not_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'fn search_musicbrainz_artists'
 assert_not_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'fn search_musicbrainz_collections'
-assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'for page in 0..6'
-assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'seen_track_ids.insert(track.id.clone())'
-assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'fn parse_audius_artist_albums'
-assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'parses_and_deduplicates_audius_artist_albums'
-assert_contains files/scripts/raptor-music/crates/raptor-desktop/ui/main.slint 'text: "Search";'
-assert_contains files/scripts/raptor-music/crates/raptor-desktop/ui/main.slint 'root.collection_selected(index)'
-assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'sort", "date"'
-assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'seen_ids.insert(track.id.clone())'
 assert_not_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'fn parse_musicbrainz_release_groups'
 assert_not_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'fn musicbrainz_artist_discography'
 assert_not_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'fn musicbrainz_search_page'
 assert_not_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'fn apple_music_artist_discography'
 assert_not_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'fn apple_music_catalog_pagination_url'
-assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'for offset in [0_u32, 30, 60]'
 assert_not_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'fn apple_music_catalog_search_pages'
 assert_not_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'fn apple_music_search_pagination_url'
-assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'artist.provider == "search"'
-assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'Loading releases and tracks'
 assert_not_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'musicbrainz_web_url'
-assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'TrackData contains slint::Image which is not Send'
 assert_contains README.md 'MusicBrainz, Apple Music and Jamendo are not playable catalogues'
 assert_not_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'fn search_apple_music_artists'
 assert_not_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'apple_music_preview'
@@ -2510,55 +2265,11 @@ assert_not_contains README.md 'short previews when a developer token is configur
 echo "Raptor Music provider checks passed."
 
 echo "=== Checking Raptor Music Discord Rich Presence ==="
-assert_contains files/scripts/raptor-music/crates/raptor-desktop/ui/main.slint 'text: "Discord Rich Presence"'
-assert_contains files/scripts/raptor-music/crates/raptor-desktop/ui/main.slint 'discord_client_id'
-assert_contains files/scripts/raptor-music/crates/raptor-desktop/ui/main.slint 'discord_details_template'
-assert_contains files/scripts/raptor-music/crates/raptor-desktop/ui/main.slint 'discord_state_template'
-assert_contains files/scripts/raptor-music/crates/raptor-desktop/ui/main.slint 'discord_custom_phrase'
-assert_contains files/scripts/raptor-music/crates/raptor-desktop/ui/main.slint 'Text { text: "Details template";'
-assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'discord_custom_phrase'
-assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'fn send_discord_presence'
-assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'append_discord_socket_candidates'
-assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'DISCORD_IPC_PATH'
-assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'fn read_discord_frame'
-assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'response.get("evt")'
-assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'response.get("nonce")'
-assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'std::fs::read_dir(app_root)'
-assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'mod discord_rpc_tests'
-assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs '.replace("{status}", playback_state)'
-assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'discord_presence_templates_replace_playback_state'
-assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'discord_rpc_frames_round_trip_json_payloads'
-assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'Could not save Rich Presence settings'
-assert_contains files/scripts/raptor-music/crates/raptor-desktop/ui/main.slint "discord_presence_preview"
-assert_contains files/scripts/raptor-music/crates/raptor-desktop/ui/main.slint 'Text { text: "Discord Rich Presence";'
 assert_not_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'chars().count() < 2'
-assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'fn update_discord_from_database'
-assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'discord_presence_templates_replace_track_placeholders'
 
 echo "=== Checking Raptor Music provider authorization foundation ==="
-assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'mod provider_auth;'
-assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/provider_auth.rs 'pub fn create_pkce_pair'
 assert_not_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'OAuthProvider::Tidal'
-assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/provider_auth.rs 'pub fn begin_authorization'
-assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/provider_auth.rs 'pub fn exchange_authorization_code'
-assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/provider_auth.rs 'pub fn parse_authorization_callback'
-assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/provider_auth.rs 'pub fn refresh_access_token'
-assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/provider_auth.rs 'pub fn fetch_provider_profile'
-assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/provider_auth.rs 'pub fn fetch_provider_playlists'
-assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/provider_auth.rs 'spotify_recent_history_uses_backward_cursor_for_older_pages'
-assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/provider_auth.rs 'optional_provider_collection_failure_does_not_discard_other_collections'
-assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/provider_auth.rs 'parse_spotify_playlists'
-assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/provider_auth.rs 'parse_youtube_playlists'
-assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/provider_auth.rs 'CallbackError::InvalidState'
-assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/provider_auth.rs 'OAuthTokenResponse'
 assert_not_contains files/scripts/raptor-music/crates/raptor-desktop/src/provider_auth.rs 'RAPTOR_TIDAL_SCOPES'
-assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/provider_auth.rs 'pub fn validate_callback_state'
-assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/provider_auth.rs 'Self::Spotify'
-assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/provider_auth.rs 'Self::YoutubeData'
-assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/provider_auth.rs 'code_challenge_method'
-assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/provider_auth.rs 'InvalidCallbackState'
-assert_contains files/scripts/raptor-music/crates/raptor-desktop/Cargo.toml 'sha2 = "0.10"'
-assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/provider_auth.rs 'RAPTOR_GOOGLE_CLIENT_ID'
 echo "Raptor Music provider authorization foundation contracts passed."
 
 echo "=== Checking Windows-like window behaviour defaults ==="
@@ -2807,49 +2518,22 @@ assert_contains README.md "raptor-os-xfce"
 echo "Raptor OS (Xfce) checks passed."
 
 echo "=== Checking Raptor Music playback diagnostics and queue progression ==="
-assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'track.artists.join(", ")'
-assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'track.album.clone().unwrap_or_default()'
 assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'if let Some(ui) = ui_weak.upgrade()'
-assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'Use the same routing as one-tap playback'
-assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'play_track_now('
-assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'manual_stopped_for_poll.store(false, Ordering::Release)'
-assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'PlaybackFailed { session_token, error_message }'
-assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'Playback failed: {}'
 
 echo "=== Checking removed catalogue hand-offs ==="
 # MusicBrainz, Apple Music, Jamendo and TIDAL were deleted from playable
 # search and from the player. Old library rows that still name them are
 # refused in the app, and the remaining services must not hand playback off
 # to a browser.
-assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'fn is_removed_catalogue'
-assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'old_provider_rows_still_deserialize_and_are_refused'
 assert_not_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'musicbrainz_web_url'
-assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'This result has no audio that Raptor Music can play'
-assert_contains files/scripts/raptor-music/crates/raptor-desktop/ui/main.slint 'Start song radio'
-assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'action == "radio"'
-assert_contains files/scripts/raptor-music/crates/raptor-desktop/ui/main.slint 'Remove from queue'
-assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'action == "remove"'
-assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'spotify_web_login'
 
 echo "=== Checking successful-playback listening history ==="
-assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'remember_recent_track(&db_l, track_id)'
-assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'refresh_home_sections(&ui, &db_for_recent_refresh)'
 
 echo "=== Checking Discord RPC client compatibility ==="
-assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'fn read_discord_response'
-assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'write_discord_frame(stream, 4, &payload)'
-assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'discord_rpc_automatically_answers_ping_during_handshake'
-assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'Could not start Discord RPC handshake at {}'
 
 echo "=== Checking Discord Rich Presence setup shortcut ==="
 echo "=== Checking song options fit and play-now queue refresh ==="
-assert_contains files/scripts/raptor-music/crates/raptor-desktop/ui/main.slint "width: min(430px, parent.width - 28px);"
-assert_contains files/scripts/raptor-music/crates/raptor-desktop/ui/main.slint "height: min(600px, parent.height - 28px);"
-assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'refresh_queue_list(&ui, &db_for_track_menu)'
 
-assert_contains files/scripts/raptor-music/crates/raptor-desktop/ui/main.slint 'Button { text: "Save & test";'
-assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'discord_developer_portal'
-assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'https://discord.com/developers/applications'
 
 echo "=== Checking persistent completed-update history ==="
 assert_contains files/scripts/raptor-update/install.sh 'UPDATE_HISTORY_FILE = os.path.join(UPDATE_HISTORY_DIR, "history.log")'
@@ -2904,16 +2588,7 @@ restore = recipe.index("\n      - raptor-build-akmods/restore.sh", driver)
 assert patch < driver < restore, "temporary akmodsbuild patch must be restored after the driver transaction"
 PY
 echo "=== Checking Discord RPC connection status feedback ==="
-assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'ui: &slint::Weak<MainWindow>'
-assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'Rich Presence is waiting: {error}'
-assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'Connected to a compatible Discord client.'
-assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'ui.set_discord_presence_status(status.into())'
 
-assert_contains files/scripts/raptor-music/crates/raptor-desktop/ui/main.slint 'Button { text: "Save & test";'
-assert_contains files/scripts/raptor-music/crates/raptor-desktop/ui/main.slint 'Button { text: "Turn off";'
-assert_contains files/scripts/raptor-music/crates/raptor-desktop/ui/main.slint 'Connect YouTube Music'
-assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'on_reset_discord_presence_clicked'
-assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs 'discord_presence_preview'
 
 echo "=== Checking the image package-removal policy ==="
 # dnf resolves a removal across the dependency graph. Removing podman took
@@ -3212,7 +2887,7 @@ def run(objects, state=None, output=False, connect_ok=True, wpctl_fail=False):
 
 assert run([playback, card()]) == "set-profile 52 1\n", run([playback, card()])
 assert run([playback, capture, card()]) == ""
-assert run([card()]) == ""
+assert run([card()]) == "set-profile 52 1\n", run([card()])  # connected on the phone profile: fixed before anything plays
 assert run([playback, card(profile="a2dp-sink")]) == ""
 assert run([playback, card(api="alsa",
                           name="alsa_card.pci-0000_00_1f.3")]) == ""

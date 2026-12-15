@@ -891,7 +891,6 @@ systemctl --global enable raptor-cortex-mode.service 2>/dev/null || true
 
 # ── Python GUI ────────────────────────────────────────────────────────────────
 cat << 'PYEOF' > /usr/bin/raptor-cortex
-
 #!/usr/bin/env python3
 """Raptor Cortex v4.3 — Unified memory & performance management for Raptor OS"""
 
@@ -2615,6 +2614,17 @@ class RaptorCortexWindow(Adw.ApplicationWindow):
             _fail(f"Performance mode failed: {err[:220]}")
             return
 
+        # Verify the profile actually took effect (PPD can be overridden by a
+        # stray power-profiles configuration or a competing daemon) and say so
+        # in the summary instead of assuming the boost did something.
+        profile_note = ""
+        try:
+            applied = read_power_profile_mode()
+        except Exception:
+            applied = None
+        if applied and applied != "performance":
+            profile_note = f" (power profile is '{applied}', not performance)"
+
         # Reclaim only the current user's cgroup, and only when MemAvailable
         # is genuinely low. Useful file/game caches and system services remain.
         memory = run_cortex_helper(*AUTO_MEMORY_ARGS)
@@ -2661,7 +2671,8 @@ class RaptorCortexWindow(Adw.ApplicationWindow):
                 shader_freed = 0
         GLib.idle_add(self._one_click_boost_done, True, before, total, freed,
                       "Performance mode and Game Mode are active. Optional indexers paused; "
-                      "memory reclaim was applied only if RAM pressure was high." + gpu_note,
+                      "memory reclaim was applied only if RAM pressure was high."
+                      + gpu_note + profile_note,
                       before_telemetry, _snapshot_telemetry(),
                       _count_paused_services(), get_gpu_profile(), shader_freed)
 

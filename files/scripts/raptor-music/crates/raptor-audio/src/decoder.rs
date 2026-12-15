@@ -1,5 +1,6 @@
 use std::fs::File;
 use std::path::Path;
+use symphonia::core::audio::AudioBufferRef;
 use symphonia::core::codecs::DecoderOptions;
 use symphonia::core::errors::Error as SymphoniaError;
 use symphonia::core::formats::FormatOptions;
