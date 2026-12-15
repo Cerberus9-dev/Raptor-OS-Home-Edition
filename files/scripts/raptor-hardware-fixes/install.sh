@@ -92,7 +92,7 @@ cat << 'WIFI' > /usr/lib/raptor/wifi-recover
 # usage: wifi-recover pre|resume|watch|force
 MODE="${1:-watch}"
 STATE_DIR="${RAPTOR_STATE_DIR:-/run/raptor}"
-SETTLE="${RAPTOR_WIFI_SETTLE:-8}"          # grace period for NetworkManager after resume
+SETTLE="${RAPTOR_WIFI_SETTLE:-3}"          # grace period for NetworkManager after resume
 COUNT_FILE="$STATE_DIR/wifi-fail-count"
 mkdir -p "$STATE_DIR"
 log() { logger -t raptor-wifi "$*" 2>/dev/null || echo "raptor-wifi: $*" >&2; }
@@ -243,7 +243,7 @@ recover() {  # recover <mode> <dev> [stalled]
         log "$mode: activation remained stuck; skipping another concurrent connect request"
     fi
     if [[ "$mode" != force ]]; then
-        timeout 12 nmcli device wifi rescan >/dev/null 2>&1 || true; sleep 4
+        timeout 12 nmcli device wifi rescan >/dev/null 2>&1 || true; sleep 2
         worth_escalating || { log "$mode: no known network in range, leaving $d alone"; return 1; }
     fi
     level2 "$d" && return 0
@@ -362,8 +362,8 @@ for dev in $(wifi_devs); do
             fi
             n=$(( $(cat "$COUNT_FILE" 2>/dev/null || echo 0) + 1 ))
             echo "$n" > "$COUNT_FILE"
-            if   (( n == 2 )); then level1 "$dev" || connect_known
-            elif (( n == 4 )) && { known_in_range || scan_empty; }; then level2 "$dev"
+            if   (( n == 1 )); then timeout 12 nmcli device wifi rescan >/dev/null 2>&1 || true; level1 "$dev" || connect_known
+            elif (( n == 3 )) && { known_in_range || scan_empty; }; then level2 "$dev"
             elif (( n >= 8 )); then
                 echo 0 > "$COUNT_FILE"
                 log "watch: repeated Wi-Fi failures; automatic driver reload is disabled (use explicit recovery if needed)"
@@ -650,11 +650,26 @@ bind_led() {  # led-dir trigger
     local led="$1" trig="$2" f="$1/trigger"
     [ -w "$f" ] || return 0
     grep -qw "$trig" "$f" || return 0
-    grep -q '\[none\]' "$f" || return 0     # only touch unbound LEDs
+    if grep -q "\[$trig\]" "$f"; then
+        # Already bound, but the LED can be stuck lit after resume while
+        # nothing is muted. Rebinding forces the kernel to re-read the
+        # current mute state instead of trusting the stale brightness.
+        echo none > "$f" 2>/dev/null || return 0
+    fi
     echo "$trig" > "$f" 2>/dev/null && logger -t raptor-leds "bound $(basename "$led") -> $trig" 2>/dev/null
 }
 for led in "$SYSFS"/class/leds/*::mute;    do [ -d "$led" ] && bind_led "$led" audio-mute;    done
 for led in "$SYSFS"/class/leds/*::micmute; do [ -d "$led" ] && bind_led "$led" audio-micmute; done
+# Keyboard backlight: leave it unbound so the Fn toggle key and the desktop
+# own the brightness. A trigger left bound by another tool makes the toggle
+# look dead.
+for led in "$SYSFS"/class/leds/*::kbd_backlight; do
+    [ -d "$led" ] || continue
+    f="$led/trigger"
+    [ -w "$f" ] || continue
+    grep -q '\[none\]' "$f" && continue
+    echo none > "$f" 2>/dev/null && logger -t raptor-leds "freed $(basename "$led") for the backlight toggle key" 2>/dev/null
+done
 exit 0
 LEDS
 chmod +x /usr/lib/raptor/leds-sync
@@ -851,8 +866,10 @@ def main():
         return 0                      # something owns the microphone
     playing = any(is_stream(obj, "Stream/Output/Audio", ("running", "error"))
                   for obj in objects)
-    if not playing:
-        return 0                      # nothing is playing; leave the choice alone
+    # No early return when nothing plays: earbuds that connect on the phone
+    # profile, or with no profile at all, are exactly the "connected but no
+    # audio / call quality" case, and waiting for media means the first
+    # thing played is silent or sounds like a phone call.
     problems = {}                     # mac -> what is wrong with it
     healthy = set()
     for obj in objects:
@@ -868,7 +885,7 @@ def main():
         mac = (mac_of(values.get("api.bluez5.address"))
                or mac_of(values.get("device.name")))
         active = str(values.get("device.profile.name") or "")
-        if not active.startswith("headset-head-unit"):
+        if not (active.startswith("headset-head-unit") or active in ("off", "")):
             if mac:
                 healthy.add(mac)
             continue
@@ -882,7 +899,7 @@ def main():
         except (OSError, subprocess.SubprocessError):
             switched = None
         if switched is not None and switched.returncode == 0:
-            print(f"Bluetooth card {card}: {active} -> a2dp-sink while media plays",
+            print(f"Bluetooth card {card}: {active or 'off'} -> a2dp-sink",
                   flush=True)
             reason = "the phone profile kept coming back"
         else:
@@ -925,11 +942,11 @@ ExecStart=/usr/lib/raptor/bt-audio-profile
 BTAUDIOUNIT
 cat << 'BTAUDIOTIMER' > /usr/lib/systemd/user/raptor-bt-audio-profile.timer
 [Unit]
-Description=Raptor OS -- check the Bluetooth audio profile every 30 seconds
+Description=Raptor OS -- check the Bluetooth audio profile every 15 seconds
 
 [Timer]
-OnStartupSec=45s
-OnUnitActiveSec=30s
+OnStartupSec=20s
+OnUnitActiveSec=15s
 AccuracySec=5s
 
 [Install]
@@ -1546,4 +1563,19 @@ systemctl enable raptor-hardware.timer 2>/dev/null || true
 # to wake is the usual reason Bluetooth "stays off" or is dead after resume.
 cat << 'EOF' > /usr/lib/modprobe.d/raptor-btusb.conf
 options btusb enable_autosuspend=0
+EOF
+
+# Bluetooth compatibility: dual-mode controller, fast connect for paired
+# devices, repair Just-Works pairings instead of failing them, and let one
+# device hold several profiles at once (earbuds with a mic need that).
+mkdir -p /etc/bluetooth/main.conf.d
+cat << 'EOF' > /etc/bluetooth/main.conf.d/10-raptor.conf
+[General]
+ControllerMode = dual
+FastConnectable = true
+JustWorksRepairing = always
+MultiProfile = multiple
+
+[Policy]
+AutoEnable = true
 EOF

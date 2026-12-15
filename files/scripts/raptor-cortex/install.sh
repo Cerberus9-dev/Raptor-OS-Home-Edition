@@ -1475,7 +1475,8 @@ def _read_int_file(path):
 
 
 def _snapshot_telemetry():
-    """Capture CPU/GPU temperature for a before/after pair.
+    """Capture CPU/GPU temperature and the current CPU frequency for a
+    before/after pair.
 
     Runs in a worker thread, never on the UI thread.
     """
@@ -1524,10 +1525,114 @@ def format_boost_summary(gpu_profile, paused, freed, before, after, shader_freed
             if fragment:
                 subtitle_parts.append(fragment)
         before_freq, after_freq = before.get("freq"), after.get("freq")
-        if before_freq is not None and after_freq is not None and before_freq != after_freq:
-            subtitle_parts.append(f"CPU {before_freq} → {after_freq} MHz")
+        if before_freq and after_freq:
+            delta = after_freq - before_freq
+            sign = "+" if delta >= 0 else "−"
+            subtitle_parts.append(f"CPU clock {before_freq} → {after_freq} MHz "
+                                  f"({sign}{abs(delta)} MHz)")
     subtitle_parts.append("Restores when the game exits — Restore Desktop any time")
     return title, " · ".join(subtitle_parts)
+
+
+def get_cpu_load_percent(window=10):
+    """Return total CPU utilization over the last `window` samples, or None.
+
+    Reads /proc/stat twice with a short sleep between reads so the result is
+    not skewed by the single instant the reader happened to start. Returns
+    None when /proc/stat is unreadable.
+    """
+    def _snap():
+        try:
+            with open("/proc/stat") as f:
+                parts = f.readline().split()
+            values = [int(x) for x in parts[1:]]
+            idle = values[3] + (values[4] if len(values) > 4 else 0)
+            return sum(values), idle
+        except (OSError, ValueError, IndexError):
+            return None
+
+    first = _snap()
+    if first is None:
+        return None
+    time.sleep(0.05)
+    second = _snap()
+    if second is None:
+        return None
+    total_ticks, idle_ticks = second[0] - first[0], second[1] - first[1]
+    if total_ticks <= 0:
+        return None
+    return round(100.0 * (total_ticks - idle_ticks) / total_ticks)
+
+
+def get_top_processes(count=8):
+    """Return the top `count` processes by CPU usage, most busy first.
+
+    Two /proc/<pid>/stat samples a moment apart keep the figure roughly
+    proportional to CPU time consumed rather than a single instant. The
+    returned tuples are (name, usage_percent, resident_kb).
+    """
+    def _snapshot():
+        out = {}
+        try:
+            pids = [p for p in os.listdir("/proc") if p.isdigit()]
+        except OSError:
+            return None
+        for pid in pids:
+            try:
+                with open(f"/proc/{pid}/stat") as f:
+                    raw = f.read()
+                # comm may contain spaces/parentheses; strip them via the last
+                # ')' so the field positions after it stay stable.
+                fields = raw.rsplit(")", 1)[1].split()
+                comm = raw[raw.find("(") + 1:raw.rfind(")")]
+                utime = int(fields[11])
+                stime = int(fields[12])
+                starttime = int(fields[19])
+                ticks = utime + stime
+                try:
+                    with open(f"/proc/{pid}/statm") as f:
+                        rss_pages = int(f.read().split()[1])
+                    page_size = os.sysconf("SC_PAGE_SIZE")
+                    rss_kb = rss_pages * page_size // 1024
+                except (OSError, ValueError, IndexError):
+                    rss_kb = 0
+                out[starttime] = (comm, ticks, rss_kb)
+            except (OSError, ValueError, IndexError):
+                continue
+        return out
+
+    first = _snapshot()
+    if first is None:
+        return []
+    time.sleep(0.05)
+    second = _snapshot()
+    if second is None:
+        return []
+    totals = {}
+    for key, (name, ticks, rss_kb) in second.items():
+        old = first.get(key)
+        if old is None:
+            continue
+        total_ticks = ticks - old[1]
+        if total_ticks <= 0:
+            continue
+        totals[name] = (total_ticks, rss_kb)
+    if not totals:
+        return []
+    try:
+        with open("/proc/stat") as f:
+            parts = f.readline().split()
+        cpu_ticks = sum(int(x) for x in parts[1:])
+    except (OSError, ValueError, IndexError):
+        return []
+    if cpu_ticks <= 0:
+        return []
+    clock_ticks = os.sysconf("SC_CLK_TCK")
+    ranked = sorted(totals.items(), key=lambda kv: kv[1][0], reverse=True)[:count]
+    return [
+        (name, round(100.0 * ticks / (cpu_ticks / clock_ticks)), rss_kb)
+        for name, (ticks, rss_kb) in ranked
+    ]
 
 
 def _count_paused_services():
@@ -1551,80 +1656,6 @@ def get_cpu_freq_mhz():
             return int(f.read().strip()) // 1000
     except Exception:
         return None
-
-
-def get_cpu_usage_percent(window=0.2):
-    """Overall CPU busy percentage from /proc/stat, sampled twice over `window`."""
-    def _snap():
-        try:
-            with open("/proc/stat") as f:
-                parts = f.readline().split()
-            vals = [int(x) for x in parts[1:9]]
-            idle = vals[3] + vals[4]
-            total = sum(vals)
-            return total, idle
-        except Exception:
-            return None
-    a = _snap()
-    time.sleep(max(0.05, window))
-    b = _snap()
-    if not a or not b:
-        return None
-    dtotal = b[0] - a[0]
-    didle = b[1] - a[1]
-    if dtotal <= 0:
-        return None
-    return max(0.0, min(100.0, 100.0 * (dtotal - didle) / dtotal))
-
-
-def get_top_processes(n=5, window=0.3):
-    """Return the top-n processes by CPU% over a short window as display lines."""
-    clk = os.sysconf("SC_CLK_TCK")
-    def _snap():
-        snap = {}
-        try:
-            pids = [int(p) for p in os.listdir("/proc") if p.isdigit()]
-        except Exception:
-            return snap
-        for pid in pids:
-            try:
-                with open(f"/proc/{pid}/stat") as f:
-                    parts = f.read().split()
-                after = parts[parts.index(")") + 1:]
-                utime = int(after[11])
-                stime = int(after[12])
-                with open(f"/proc/{pid}/comm") as f:
-                    comm = f.read().strip()
-                rss = 0
-                try:
-                    with open(f"/proc/{pid}/status") as f:
-                        for line in f:
-                            if line.startswith("VmRSS:"):
-                                rss = int(line.split()[1]) // 1024
-                                break
-                except Exception:
-                    pass
-                snap[pid] = (utime + stime, comm, rss)
-            except Exception:
-                continue
-        return snap
-    a = _snap()
-    time.sleep(max(0.1, window))
-    b = _snap()
-    rows = []
-    for pid, (ticks, comm, rss) in b.items():
-        if pid not in a:
-            continue
-        dt = ticks - a[pid][0]
-        if dt < 0:
-            continue
-        cpu = 100.0 * (dt / clk) / max(window, 1e-6)
-        rows.append((cpu, comm, rss))
-    rows.sort(reverse=True)
-    out = []
-    for cpu, comm, rss in rows[:n]:
-        out.append(f"{comm[:28]:28} {cpu:5.1f}%  {rss} MB")
-    return out
 
 
 def format_relative_time(timestamp):
@@ -1982,10 +2013,11 @@ class RaptorCortexWindow(Adw.ApplicationWindow):
         self._settings = load_persistent_settings()
         self._sched_cleanup_id = None   # GLib timer handle
         # Last values for the compact At-a-glance rows. Each is replaced as
-        # its worker returns, so a slow GPU read never holds up the
+        # its worker returns, so a slow GPU or fan read never holds up the
         # processor and memory readings.
         self._glance_cpu_temp = None
         self._glance_freq = None
+        self._glance_cpu_load = None
         self._glance_boost = None
         self._glance_gpu_temp = None
         self._glance_gpu_info = ""
@@ -2620,6 +2652,13 @@ class RaptorCortexWindow(Adw.ApplicationWindow):
 
         after, _ = mem_used_mb()
         freed = max(0, before - after)
+
+        # Verify PPD actually applied the profile rather than silently keeping
+        # the previous one (or falling back to power-saver on some hardware).
+        actual_mode = read_power_profile_mode()
+        if actual_mode != "performance":
+            gpu_note += (f" Note: power-profiles-daemon reports "
+                         f"'{actual_mode}' instead of 'performance'.")
         # Shader cleanup is disk space, not RAM, so it is counted separately
         # and never folded into the freed-memory figure. A failure here does
         # not fail the boost — the mode, GPU and Game Mode work already done
@@ -3311,8 +3350,8 @@ class RaptorCortexWindow(Adw.ApplicationWindow):
             "freq": (get_cpu_freq_mhz, None),
             "gpu_t": (get_gpu_temp, None),
             "gpu_info": (get_gpu_summary, "Telemetry unavailable — check the graphics driver"),
-            "cpu_usage": (get_cpu_usage_percent, None),
-            "procs": (get_top_processes, None),
+            "cpu_load": (get_cpu_load_percent, None),
+            "procs": (get_top_processes, []),
         }
         busy = self.__dict__.setdefault("_stats_busy", set())
         for key, (fn, default) in readers.items():
@@ -3414,15 +3453,23 @@ class RaptorCortexWindow(Adw.ApplicationWindow):
             self.cpu_freq_label.set_text(
                 f"{freq} MHz ({freq/1000:.2f} GHz)" if freq else "N/A")
 
-        if "cpu_usage" in d and "cpu_load" in self.glance_rows:
-            usage = d["cpu_usage"]
-            self.glance_rows["cpu_load"].set_text(
-                f"{usage:.0f}% CPU" if usage is not None else "N/A")
+        if "cpu_load" in d:
+            load = d["cpu_load"]
+            self._glance_cpu_load = load
+            if load is None:
+                self.glance_rows["cpu_load"].set_text("N/A")
+            else:
+                self.glance_rows["cpu_load"].set_text(f"{load}%")
+                css = "error" if load >= 90 else "warning" if load >= 70 else "dim-label"
+                self.glance_rows["cpu_load"].set_css_classes([css])
 
-        if "procs" in d and "procs" in self.glance_rows:
+        if "procs" in d:
             procs = d["procs"] or []
-            self.glance_rows["procs"].set_text(
-                "  |  ".join(procs[:5]) if procs else "Reading…")
+            if not procs:
+                self.glance_rows["procs"].set_text("Unavailable")
+                return
+            parts = [f"{name} {usage:.1f}%" for name, usage, _kb in procs[:6]]
+            self.glance_rows["procs"].set_text(" · ".join(parts))
 
         self._refresh_glance_labels()
 
@@ -3655,8 +3702,6 @@ class GameEditDialog(Adw.Window):
 if __name__ == "__main__":
     app = RaptorCortexApp()
     sys.exit(app.run(sys.argv))
-
-
 PYEOF
 chmod +x /usr/bin/raptor-cortex
 
