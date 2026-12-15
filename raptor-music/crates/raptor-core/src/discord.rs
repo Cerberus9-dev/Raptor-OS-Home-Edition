@@ -6,7 +6,6 @@
 //! The client sends HANDSHAKE (op 1) with its client id, waits for READY,
 //! then sends FRAME (op 2) commands (SET_ACTIVITY) and reads the replies.
 
-use std::collections::VecDeque;
 use std::io::{Read, Write};
 use std::os::unix::net::UnixStream;
 use std::sync::{Arc, Mutex};
