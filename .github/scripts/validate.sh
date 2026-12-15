@@ -882,7 +882,7 @@ base = {"FILL_MODE_VERSION": 2, "CONVERT_MODE_VERSION": 6, "quote": quote, "unqu
         "math": math, "CROP_MIN_ZOOM": 1.0, "CROP_MAX_ZOOM": 5.0,
         "DEFAULT_CROP": {"zoom": 1.0, "cx": 0.5, "cy": 0.5},
         "FILL_MODES": [("Fill", 2), ("Fit", 1), ("Stretch", 0), ("Center", 6), ("Tile", 3)],
-        "CONVERT_MODES": [("Smart", "smart"), ("Stretch", "stretch")],
+        "CONVERT_MODES": [("Crop", "crop"), ("Smart", "smart"), ("Fill", "fill"), ("Original", "original"), ("Stretch", "stretch")],
         "_LEGACY_FILL_MODES": {0: 2, 1: 0, 2: 1, 3: 6, 4: 3},
         "json": json, "os": os, "sys": sys, "Path": pathlib.Path,
         "is_xfce_session": lambda: False}
@@ -3167,7 +3167,7 @@ def run(objects, state=None, output=False, connect_ok=True, wpctl_fail=False):
 
 assert run([playback, card()]) == "set-profile 52 1\n", run([playback, card()])
 assert run([playback, capture, card()]) == ""
-assert run([card()]) == ""
+assert run([card()]) == "set-profile 52 1\n", run([card()])  # connected on the phone profile: fixed before anything plays
 assert run([playback, card(profile="a2dp-sink")]) == ""
 assert run([playback, card(api="alsa",
                           name="alsa_card.pci-0000_00_1f.3")]) == ""
