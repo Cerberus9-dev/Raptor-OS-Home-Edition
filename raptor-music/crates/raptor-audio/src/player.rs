@@ -7,7 +7,7 @@ use crate::resample::LinearResampler;
 use crate::channel::convert_channels;
 use crossbeam_channel::{unbounded, Receiver, Sender, TryRecvError};
 use std::sync::{Arc, Mutex};
-use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 use std::path::PathBuf;
 use std::thread;
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
@@ -17,6 +17,9 @@ use uuid::Uuid;
 #[derive(Debug)]
 pub enum PlayerCommand {
     Play { source: PlaybackSource, track_id: Uuid, queue_entry_id: Uuid, session_token: Uuid },
+    /// Restart the active track from `secs` seconds in. Implemented by
+    /// re-opening the decoder and discarding the first `secs` of output.
+    Seek { session_token: Uuid, secs: u64 },
     Pause { session_token: Uuid },
     Resume { session_token: Uuid },
     Stop { session_token: Uuid },
@@ -33,18 +36,29 @@ pub struct AudioPlayer {
     /// Rings a flag when the queue has more tracks so the caller can advance.
     session_generation: Arc<AtomicU64>,
     tuning: Arc<Mutex<AudioTuning>>,
+    /// Playback volume as an integer 0..=1000 (1000 = unity). Shared with the
+    /// audio thread so the UI slider can change it without a queued command.
+    volume: Arc<AtomicU32>,
+    /// Set by `seek` and consumed by the next `play` to discard that many
+    /// output frames before audio is heard (seek-by-discard).
+    pending_skip: Arc<Mutex<Option<u64>>>,
 }
 
 impl AudioPlayer {
     pub fn new() -> Self {
         let (command_tx, command_rx) = unbounded();
         let (event_tx, event_rx) = unbounded();
+        let command_tx_for_worker = command_tx.clone();
         let state = Arc::new(Mutex::new(PlayerState::Idle));
         let position_secs = Arc::new(Mutex::new(0));
         let duration_secs = Arc::new(Mutex::new(None));
         let session_generation = Arc::new(AtomicU64::new(0));
         let tuning = Arc::new(Mutex::new(AudioTuning::default()));
         let tuning_for_thread = Arc::clone(&tuning);
+        let volume = Arc::new(AtomicU32::new(800));
+        let volume_for_thread = Arc::clone(&volume);
+        let pending_skip = Arc::new(Mutex::new(None));
+        let pending_skip_for_thread = Arc::clone(&pending_skip);
 
         let state_clone = Arc::clone(&state);
         let pos_clone = Arc::clone(&position_secs);
@@ -54,16 +68,19 @@ impl AudioPlayer {
         thread::spawn(move || {
             Self::audio_worker_loop(
                 command_rx,
+                command_tx_for_worker,
                 event_tx,
                 state_clone,
                 pos_clone,
                 dur_clone,
                 gen_clone,
                 tuning_for_thread,
+                volume_for_thread,
+                pending_skip_for_thread,
             );
         });
 
-        Self { command_tx, event_rx, state, position_secs, duration_secs, session_generation, tuning }
+        Self { command_tx, event_rx, state, position_secs, duration_secs, session_generation, tuning, volume, pending_skip }
     }
 
     pub fn play(&self, source: PlaybackSource, track_id: Uuid, queue_entry_id: Uuid, session_token: Uuid) -> Result<(), String> {
@@ -85,6 +102,13 @@ impl AudioPlayer {
         let _ = self.command_tx.send(PlayerCommand::Stop { session_token });
     }
 
+    /// Seek the active track to `secs` seconds in. Restarts the session and
+    /// discards the initial output, so the first moment heard is the target.
+    /// Returns immediately; the actual restart happens on the audio worker.
+    pub fn seek(&self, session_token: Uuid, secs: u64) {
+        let _ = self.command_tx.send(PlayerCommand::Seek { session_token, secs });
+    }
+
     pub fn get_state(&self) -> PlayerState {
         *self.state.lock().unwrap()
     }
@@ -95,6 +119,17 @@ impl AudioPlayer {
 
     pub fn set_tuning(&self, tuning: AudioTuning) {
         *self.tuning.lock().unwrap() = tuning;
+    }
+
+    /// Set playback volume as a percentage 0..=100 (clamped). 100 = unity.
+    pub fn set_volume(&self, percent: u32) {
+        let clamped = percent.min(100);
+        self.volume.store(clamped * 10, Ordering::Release);
+    }
+
+    /// Current volume percentage 0..=100.
+    pub fn get_volume(&self) -> u32 {
+        self.volume.load(Ordering::Acquire) / 10
     }
 
     pub fn get_duration_secs(&self) -> Option<u64> {
@@ -160,20 +195,54 @@ impl AudioPlayer {
     #[allow(clippy::too_many_arguments)]
     fn audio_worker_loop(
         rx: Receiver<PlayerCommand>,
+        command_tx: Sender<PlayerCommand>,
         event_tx: Sender<PlayerEvent>,
         state: Arc<Mutex<PlayerState>>,
         position_secs: Arc<Mutex<u64>>,
         duration_secs: Arc<Mutex<Option<u64>>>,
         _session_generation: Arc<AtomicU64>,
         tuning: Arc<Mutex<AudioTuning>>,
+        volume: Arc<AtomicU32>,
+        pending_skip: Arc<Mutex<Option<u64>>>,
     ) {
         let host = cpal::default_host();
         let is_paused_shared = Arc::new(AtomicBool::new(false));
         let mut active_session_token: Option<Uuid> = None;
+        // The most recently played source/entry, so seek can restart it.
+        let mut last_play: Option<(PlaybackSource, Uuid, Uuid)> = None;
 
         while let Ok(cmd) = rx.recv() {
+            // Seek: restart the active track from the target by recording the
+            // skip and re-issuing a Play with a fresh session token.
+            if let PlayerCommand::Seek { session_token, secs } = &cmd {
+                if active_session_token == Some(*session_token) {
+                    *pending_skip.lock().unwrap() = Some(*secs);
+                    if let Some((source, track_id, entry)) = last_play.clone() {
+                        let new_token = Uuid::new_v4();
+                        let _ = event_tx.send(PlayerEvent::SessionTerminated { session_token: *session_token });
+                        // Re-queue a Play of the same source with the skip set.
+                        let _ = command_tx.send(PlayerCommand::Play {
+                            source,
+                            track_id,
+                            queue_entry_id: entry,
+                            session_token: new_token,
+                        });
+                        active_session_token = Some(new_token);
+                    }
+                    continue;
+                }
+            }
             let (mut active_source, mut active_track_id, mut active_queue_entry_id, session_token) = match cmd {
-                PlayerCommand::Play { source, track_id, queue_entry_id, session_token } => {
+                PlayerCommand::Seek { .. } => {
+                    // Handled by the pre-match block above; defensive no-op.
+                    continue;
+                }
+                    PlayerCommand::Seek { .. } => {
+                        // Handled by the pre-match block above; defensive no-op.
+                        continue;
+                    }
+                    PlayerCommand::Play { source, track_id, queue_entry_id, session_token } => {
+                    last_play = Some((source.clone(), track_id, queue_entry_id));
                     active_session_token = Some(session_token);
                     (source, track_id, queue_entry_id, session_token)
                 }
@@ -271,6 +340,12 @@ impl AudioPlayer {
 
                 let target_channels = config.channels() as usize;
                 let target_sample_rate = config.sample_rate().0;
+                // Seek target for this session (0 = play from the start).
+                let skip_frames = {
+                    let secs = pending_skip.lock().unwrap().take().unwrap_or(0);
+                    secs.saturating_mul(target_sample_rate as u64)
+                };
+                let produced_frames = Arc::new(AtomicU64::new(0));
                 let decoder_sample_rate = decoder.sample_rate();
                 let decoder_channels = decoder.channels();
 
@@ -314,6 +389,7 @@ impl AudioPlayer {
                 let is_paused_cb = Arc::clone(&is_paused_shared);
                 let written_cb = Arc::clone(&samples_written);
                 let read_cb = Arc::clone(&samples_read);
+                let volume_cb = Arc::clone(&volume);
 
                 let frame_chunk_frames = 1024;
                 let sample_chunk_size = frame_chunk_frames * target_channels;
@@ -329,6 +405,12 @@ impl AudioPlayer {
                                     data.fill(0.0);
                                 } else {
                                     let read_count = pop_frames(&mut consumer, data, target_channels);
+                                    let gain = volume_cb.load(Ordering::Acquire) as f32 / 1000.0;
+                                    if gain != 1.0 {
+                                        for s in data.iter_mut().take(read_count) {
+                                            *s *= gain;
+                                        }
+                                    }
                                     data[read_count..].fill(0.0);
                                     if read_count > 0 {
                                         read_cb.fetch_add(read_count, Ordering::Relaxed);
@@ -346,6 +428,7 @@ impl AudioPlayer {
                         let acc_cb_i16 = Arc::clone(&consumed_fractional_accumulator);
                         let is_paused_i16 = Arc::clone(&is_paused_shared);
                         let read_cb_i16 = Arc::clone(&samples_read);
+                        let volume_cb_i16 = Arc::clone(&volume);
                         let mut temp_buf = vec![0.0f32; sample_chunk_size];
                         device.build_output_stream(
                             &cfg,
@@ -361,6 +444,12 @@ impl AudioPlayer {
                                         if n == 0 {
                                             data[offset..].fill(0);
                                             break;
+                                        }
+                                        let gain = volume_cb_i16.load(Ordering::Acquire) as f32 / 1000.0;
+                                        if gain != 1.0 {
+                                            for s in temp_buf.iter_mut().take(n) {
+                                                *s *= gain;
+                                            }
                                         }
                                         for i in 0..n {
                                             data[offset + i] = <i16 as cpal::FromSample<f32>>::from_sample_(temp_buf[i]);
@@ -384,6 +473,7 @@ impl AudioPlayer {
                         let acc_cb_u16 = Arc::clone(&consumed_fractional_accumulator);
                         let is_paused_u16 = Arc::clone(&is_paused_shared);
                         let read_cb_u16 = Arc::clone(&samples_read);
+                        let volume_cb_u16 = Arc::clone(&volume);
                         let mut temp_buf = vec![0.0f32; sample_chunk_size];
                         device.build_output_stream(
                             &cfg,
@@ -399,6 +489,12 @@ impl AudioPlayer {
                                         if n == 0 {
                                             data[offset..].fill(0);
                                             break;
+                                        }
+                                        let gain = volume_cb_u16.load(Ordering::Acquire) as f32 / 1000.0;
+                                        if gain != 1.0 {
+                                            for s in temp_buf.iter_mut().take(n) {
+                                                *s *= gain;
+                                            }
                                         }
                                         for i in 0..n {
                                             data[offset + i] = <u16 as cpal::FromSample<f32>>::from_sample_(temp_buf[i]);
@@ -498,6 +594,10 @@ impl AudioPlayer {
                             active_session_token = Some(new_token);
                             break 'play_session;
                         }
+                        Ok(PlayerCommand::Seek { .. }) => {
+                            // The outer loop already handled the seek by
+                            // re-queueing a Play; ignore any duplicate here.
+                        }
                         Err(TryRecvError::Empty) => {}
                         Err(TryRecvError::Disconnected) => {
                             drop(stream);
@@ -570,8 +670,20 @@ impl AudioPlayer {
                                     *sample *= gain * preamp;
                                 }
 
-                                let mut pushed = 0;
-                                while pushed < final_chunk.len() {
+let mut pushed = 0;
+                // Seek-by-discard: don't feed the output until the decoded
+                // output reaches the seek target, then play from there.
+                let skip_target = skip_frames;
+                let produced = produced_frames.clone();
+                while pushed < final_chunk.len() {
+                    let chunk_len = final_chunk.len() - pushed;
+                    let already = produced.load(Ordering::Relaxed);
+                    if already < skip_target {
+                        // Count the whole chunk as produced but hold it back.
+                        produced.store(already + chunk_len as u64, Ordering::Relaxed);
+                        pushed += chunk_len;
+                        continue;
+                    }
                                     if let Ok(_err) = err_rx.try_recv() {
                                         drop(stream);
                                         *state.lock().unwrap() = PlayerState::Error;
@@ -592,7 +704,9 @@ impl AudioPlayer {
                                                     break 'play_session;
                                                 }
                                             }
-                                            PlayerCommand::Pause { session_token: cmd_token } => {
+                                            PlayerCommand::Seek { .. } => {}
+                                            PlayerCommand::Seek { .. } => {}
+                                PlayerCommand::Pause { session_token: cmd_token } => {
                                                 if cmd_token == session_token {
                                                     is_paused_shared.store(true, Ordering::Release);
                                                     *state.lock().unwrap() = PlayerState::Paused;
@@ -730,6 +844,7 @@ impl AudioPlayer {
                                     active_session_token = Some(new_token);
                                     break 'play_session;
                                 }
+                                PlayerCommand::Seek { .. } => {}
                                 PlayerCommand::Pause { session_token: cmd_token } => {
                                     if cmd_token == session_token {
                                         is_paused_shared.store(true, Ordering::Release);
@@ -794,5 +909,17 @@ mod tests {
 
         let events = player.poll_events();
         assert!(!events.is_empty() || player.get_state() == PlayerState::Error);
+    }
+
+    #[test]
+    fn seek_sends_command_without_panicking() {
+        let player = AudioPlayer::new();
+        let token = Uuid::new_v4();
+        // seek on an idle session should be a no-op command, not a panic.
+        player.seek(token, 12);
+        player.stop(token);
+        // Give the worker a moment to process; it must not crash.
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        let _ = player.poll_events();
     }
 }
