@@ -1419,7 +1419,7 @@ assert_contains files/scripts/shroudly-raptor/raptor-shroudly.patch '--udp-only'
 assert_contains files/scripts/shroudly-raptor/raptor-shroudly.patch 'udp_only'
 assert_contains files/scripts/shroudly-raptor/raptor-shroudly.patch 'startUdpOnly'
 assert_contains files/scripts/shroudly-raptor/raptor-shroudly.patch 'startAppUdpEngine'
-assert_contains files/scripts/shroudly-raptor/raptor-shroudly.patch 'Advanced mode keeps the tested rules only'
+assert_contains files/scripts/shroudly-raptor/raptor-shroudly.patch 'full Advanced: it is a superset of UDP-only'
 assert_contains files/scripts/shroudly-raptor/raptor-shroudly.patch 'Games and apps mode queues the whole game-port range'
 assert_contains files/scripts/shroudly-raptor/raptor-shroudly.patch 'native game clients'
 # Raptor Shroudly game UDP through the proxy (2026-12-03): the packet engine is
