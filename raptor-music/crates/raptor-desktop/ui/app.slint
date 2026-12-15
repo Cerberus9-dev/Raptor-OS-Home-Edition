@@ -1,0 +1,71 @@
+import { Button, VerticalBox, HorizontalBox, Slider, LineEdit } from "std-widgets.slint";
+
+// Raptor Music - minimal slint 1.19-compatible UI.
+// NOTE: slint 1.19 restricts component parameters, bare `for` blocks, and
+// several layout/color properties, so this uses inline elements and plain
+// properties only.
+export component App inherits Window {
+    in-out property <string> now_title: "Nothing playing";
+    in-out property <string> now_artist: "";
+    in-out property <bool> playing: false;
+    in-out property <float> volume: 0.8;
+    in-out property <float> progress: 0.0;
+    in-out property <[string]> track_rows: [];
+    in-out property <string> search_query: "";
+    in-out property <string> search_status: "Scan a folder to build your library.";
+
+    callback toggle_play();
+    callback next();
+    callback previous();
+    callback seek(float);
+    callback set_volume(float);
+    callback scan_directory();
+    callback play_row(string);
+    callback search(string);
+
+    VerticalBox {
+        spacing: 12px;
+        padding: 16px;
+
+        Text { text: "RAPTOR"; font-size: 20px; font-weight: 800; }
+        Text { text: now_title; font-size: 16px; }
+        Text { text: now_artist; font-size: 12px; }
+
+        HorizontalBox {
+            spacing: 8px;
+            LineEdit {
+                placeholder-text: "Search library";
+                text: search_query;
+                width: 240px;
+                edited(text) => { search_query = text; search(text); }
+            }
+        }
+
+        // Library list. `for` needs an inline element after `:`, not a block.
+        for t in track_rows: HorizontalBox {
+            padding: 6px;
+            spacing: 8px;
+            Text { text: t; color: #ffffff; font-size: 14px; }
+            TouchArea {
+                clicked => { play_row(t); }
+            }
+        }
+
+        Text { text: search_status; font-size: 12px; }
+
+        HorizontalBox {
+            spacing: 8px;
+            Button { text: "\u{23EA}"; clicked => { previous(); } }
+            Button { text: playing ? "\u{275A}\u{275A}" : "\u{25B6}"; clicked => { toggle_play(); } }
+            Button { text: "\u{23E9}"; clicked => { next(); } }
+        }
+
+        Slider { minimum: 0.0; maximum: 100.0; value: progress; width: 100%; changed(v) => { seek(v); } }
+        Slider { minimum: 0.0; maximum: 1.0; value: volume; width: 100%; changed(v) => { set_volume(v); } }
+
+        HorizontalBox {
+            spacing: 8px;
+            Button { text: "Scan folder"; clicked => { scan_directory(); } }
+        }
+    }
+}
