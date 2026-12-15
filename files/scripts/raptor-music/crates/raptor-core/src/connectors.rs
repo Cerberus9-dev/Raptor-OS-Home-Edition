@@ -319,3 +319,21 @@ mod tests {
         assert!(matches!(p.search("x"), Err(ProviderError::NotConfigured(_))));
     }
 }
+
+#[cfg(test)]
+mod live_tests {
+    use super::*;
+
+    #[test]
+    #[ignore = "requires network and yt-dlp"]
+    fn youtube_search_returns_live_hits() {
+        let y = YouTubeProvider;
+        match y.search("raptor os") {
+            Ok(hits) => {
+                assert!(!hits.is_empty(), "expected some youtube hits");
+                assert!(hits.iter().all(|h| !h.provider_track_id.is_empty()));
+            }
+            Err(e) => panic!("youtube search failed: {e}"),
+        }
+    }
+}
