@@ -1574,23 +1574,17 @@ assert_contains files/system_files/raptor-firstboot.service 'ExecStart=/usr/bin/
 assert_contains files/scripts/raptor-cortex/install.sh 'title="Graphics Processor"'
 assert_contains files/scripts/raptor-cortex/install.sh 'def get_gpu_memory():'
 assert_contains files/scripts/raptor-cortex/install.sh 'Telemetry unavailable — check the graphics driver'
-assert_contains files/scripts/raptor-cortex/install.sh 'def get_fan_info(hwmon_root="/sys/class/hwmon"):'
+# The fan feature was removed; keep it out so the monitor stays honest.
+assert_not_contains files/scripts/raptor-cortex/install.sh 'def get_fan_info'
 assert_contains files/scripts/raptor-cortex/install.sh 'vendor == "0x1002"'
 assert_contains files/scripts/raptor-cortex/install.sh 'vendor == "0x8086"'
 assert_contains files/scripts/raptor-cortex/install.sh 'NVIDIA GPU {index}'
-# Motherboard fan chips are modules; load them and let them claim the I/O
-# region ACPI also lists, otherwise /sys/class/hwmon has no fan RPM at all.
-assert_contains files/scripts/raptor-cortex/install.sh '/etc/modules-load.d/raptor-hwmon.conf'
-assert_contains files/scripts/raptor-cortex/install.sh 'nct6775'
+assert_not_contains files/scripts/raptor-cortex/install.sh '/etc/modules-load.d/raptor-hwmon.conf'
 assert_contains recipes/recipe.yml 'acpi_enforce_resources=lax'
 assert_contains recipes/recipe-xfce.yml 'acpi_enforce_resources=lax'
 # Advanced memory is automatic: no manual switches, one shared policy for
 # 1-tap and the scheduled cleanup.
 assert_contains files/scripts/raptor-cortex/install.sh 'AUTO_MEMORY_ARGS = ("1", "0", "1", "1", "0", "0", "0", "0")'
-assert_contains files/scripts/raptor-cortex/install.sh 'fan_inputs_zero'
-assert_contains files/scripts/raptor-cortex/install.sh 'live_fan_count'
-assert_contains files/scripts/raptor-cortex/install.sh 'Sensor driver(s) loaded but no fan input appeared'
-assert_contains files/scripts/raptor-cortex/install.sh 'exit 4'
 assert_not_contains files/scripts/raptor-cortex/install.sh 'Advanced Options'
 assert_not_contains files/scripts/raptor-cortex/install.sh 'self.opt_caches'
 echo "=== Shell syntax: Raptor Cortex installer ==="
@@ -1621,12 +1615,12 @@ top_imports = {
 }
 assert "re" in top_imports, "Cortex must import re at module scope for GPU discovery"
 
-wanted = {"get_gpu_usage", "get_gpu_summary", "get_fan_info", "get_fan_info_detailed", "_get_ibm_fan_info", "_get_sensors_fan_info", "_get_thermal_fan_info", "_read_int_file"}
+wanted = {"get_gpu_usage", "get_gpu_summary", "_read_int_file"}
 functions = [
     node for node in tree.body
     if isinstance(node, ast.FunctionDef) and node.name in wanted
 ]
-assert {node.name for node in functions} == wanted, "GPU/fan telemetry functions missing"
+assert {node.name for node in functions} == wanted, "GPU telemetry functions missing"
 
 class FakeSubprocess:
     class TimeoutExpired(Exception):
@@ -1655,46 +1649,7 @@ namespace["get_gpu_memory"] = lambda: "512 / 4096 MB"
 summary = namespace["get_gpu_summary"]()
 assert "Test GPU" in summary and "Load 37%" in summary and "1600 MHz" in summary
 
-# Exercise both standard RPM telemetry and PWM-only telemetry.
-with tempfile.TemporaryDirectory() as tmp:
-    hwmon = Path(tmp)
-    cpu = hwmon / "hwmon0"
-    cpu.mkdir()
-    (cpu / "name").write_text("test-ec")
-    (cpu / "fan1_input").write_text("2300")
-    (cpu / "fan1_label").write_text("CPU Fan")
-    gpu = hwmon / "hwmon1"
-    gpu.mkdir()
-    (gpu / "name").write_text("amdgpu")
-    (gpu / "pwm1").write_text("128")
-    fans = namespace["get_fan_info"](tmp)
-    rendered = " | ".join(f"{name}: {value}" for name, value in fans)
-    assert "2300 RPM" in rendered, rendered
-    assert "50% PWM duty" in rendered, rendered
-
-# A zero tachometer is not a live fan reading. It must not suppress the
-# lm-sensors fallback, and the diagnostic must say that a zero was seen.
-with tempfile.TemporaryDirectory() as tmp:
-    hwmon = Path(tmp)
-    board = hwmon / "hwmon0"
-    board.mkdir()
-    (board / "name").write_text("nct6775")
-    (board / "fan1_input").write_text("0")
-    (board / "fan1_label").write_text("SYS Fan")
-    namespace["_get_sensors_fan_info"] = lambda: ([
-        ("SYS Fan", "1800 RPM"),
-    ], True)
-    namespace["_get_ibm_fan_info"] = lambda: None
-    namespace["_get_thermal_fan_info"] = lambda: []
-    _fans, diag = namespace["get_fan_info_detailed"](tmp)
-    rendered = " | ".join(
-        f"{row['name']}: {row['value']}" for row in diag["readings"]
-    )
-    assert "1800 RPM" in rendered, rendered
-    assert diag["fan_inputs_zero"] == 1, diag
-    assert diag["live_fan_count"] >= 1, diag
-
-print("Cortex GPU and fan telemetry regression tests passed.")
+print("Cortex GPU telemetry regression tests passed.")
 PY
 rm -f "$cortex_tmp"
 
