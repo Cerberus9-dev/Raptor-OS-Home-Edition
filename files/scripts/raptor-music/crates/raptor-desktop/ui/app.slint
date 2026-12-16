@@ -1,8 +1,8 @@
 import { Button, VerticalBox, HorizontalBox, Slider, LineEdit } from "std-widgets.slint";
 
-// Raptor Music — Spotify-like desktop UI (slint 1.19).
-// Tabbed: Library | Search | Equalizer | Settings. Dark, clean, with a
-// persistent now-playing bar. Fullscreen via the button or F11.
+// Raptor Music — Spotify-style desktop UI (slint 1.19).
+// Containers don't accept `background`; panels use the Window background and
+// the now-playing bar uses a Rectangle.
 
 export component App inherits Window {
     title: "Raptor Music";
@@ -31,10 +31,10 @@ export component App inherits Window {
     in-out property <string> search_query: "";
     in-out property <string> search_status: "Scan a folder or search a catalog.";
     in-out property <string> search_scope: "local";
-   in-out property <string> search_category: "all";
-    in-out property <string> active_tab: "library";
+    in-out property <string> nav_view: "search";
+    in-out property <string> search_category: "all";
 
-    // --- equalizer / connectors / settings ---
+    // --- equalizer / connectors ---
     in-out property <string> eq_preset: "Spotify";
     in-out property <string> connector_status: "Not connected";
     in-out property <bool> spotify_connected: false;
@@ -56,77 +56,53 @@ export component App inherits Window {
     callback play_all();
     callback set_search_category(string);
     callback open_item(int);
-    callback set_tab(string);
-    callback toggle_fullscreen();
 
     VerticalBox {
         spacing: 0px;
 
-        // ── tab bar ──
+        // ── sidebar + content ──
         HorizontalBox {
-            spacing: 4px;
-            padding: 12px;
-            padding-bottom: 0px;
+            spacing: 0px;
+
+            // sidebar
             VerticalBox {
-                spacing: 0px;
+                padding: 16px;
+                spacing: 14px;
+                preferred-width: 230px;
+
+                Text { text: "RAPTOR"; font-size: 22px; font-weight: 800; color: #ffffff; }
+                Text { text: "MUSIC"; font-size: 11px; color: #a7a7a7; }
+
+                Button { text: "Scan folder"; clicked => { scan_directory(); } }
+                Button { text: "Search"; clicked => { nav_view = "search"; } }
+                Button { text: "Library"; clicked => { nav_view = "library"; } }
+
+                Text { text: "Connectors"; font-size: 13px; font-weight: 700; color: #b3b3b3; }
+                Button { text: "Log in to Spotify"; clicked => { login_spotify(); } }
+                Button { text: "Discord presence"; clicked => { connect_discord(); } }
+                Text { text: connector_status; font-size: 11px; color: #a7a7a7; }
+                Text { text: spotify_connected ? "Spotify: connected" : "Spotify: not logged in"; font-size: 11px; color: spotify_connected ? #1ed760 : #a7a7a7; }
+
+                Text { text: "Equalizer"; font-size: 13px; font-weight: 700; color: #b3b3b3; }
                 HorizontalBox {
                     spacing: 6px;
-                    Button { text: "Library"; clicked => { set_tab("library"); } enabled: active_tab != "library"; }
-                    Button { text: "Search"; clicked => { set_tab("search"); } enabled: active_tab != "search"; }
-                    Button { text: "Equalizer"; clicked => { set_tab("equalizer"); } enabled: active_tab != "equalizer"; }
-                    Button { text: "Settings"; clicked => { set_tab("settings"); } enabled: active_tab != "settings"; }
-                    HorizontalBox { }
-                    Button { text: "⛶ Fullscreen"; clicked => { toggle_fullscreen(); } }
+                    Button { text: "Spotify"; clicked => { set_eq_preset("Spotify"); } enabled: eq_preset != "Spotify"; }
+                    Button { text: "Flat"; clicked => { set_eq_preset("Flat"); } enabled: eq_preset != "Flat"; }
                 }
-            }
-        }
-
-        // ── content (one tab at a time) ──
-        VerticalBox {
-            padding: 20px;
-            spacing: 14px;
-
-            // ── Library tab ──
-            HorizontalBox {
-                visible: active_tab == "library";
-                spacing: 8px;
-                VerticalBox {
-                    spacing: 8px;
-                    Text { text: "Library"; font-size: 24px; font-weight: 800; color: #ffffff; }
-                    Text { text: "Queue (" + queue_titles.length + ")"; font-size: 12px; color: #b3b3b3; }
-                    Text { text: queue_titles.length > 0 ? queue_titles[0] : "—"; font-size: 12px; color: #b3b3b3; }
-                    for t[idx] in track_titles: Rectangle {
-                        background: #181818;
-                        padding: 10px;
-                        HorizontalBox {
-                            spacing: 10px;
-                            TouchArea {
-                                clicked => {
-                                    if track_entity_kind[idx] != "" { open_item(idx); } else { play_row(idx); }
-                                }
-                            }
-                            Rectangle {
-                                background: #2a2a2a;
-                                preferred-width: 44px;
-                                preferred-height: 44px;
-                                HorizontalBox { alignment: center; Text { text: track_remote[idx] ? "🌐" : "♪"; font-size: 16px; } }
-                            }
-                            VerticalBox {
-                                spacing: 2px;
-                                Text { text: t; font-size: 14px; color: #ffffff; }
-                                Text { text: track_artists[idx] + (track_albums[idx] != "" ? " · " + track_albums[idx] : ""); font-size: 11px; color: #a7a7a7; }
-                            }
-                            Button { text: "＋"; clicked => { if track_entity_kind[idx] != "" { open_item(idx); } else { add_to_queue(idx); } } }
-                        }
-                    }
+                HorizontalBox {
+                    spacing: 6px;
+                    Button { text: "Vinyl"; clicked => { set_eq_preset("Vinyl"); } enabled: eq_preset != "Vinyl"; }
+                    Button { text: "Rock"; clicked => { set_eq_preset("Rock"); } enabled: eq_preset != "Rock"; }
                 }
             }
 
-            // ── Search tab ──
+            // content
             VerticalBox {
-                visible: active_tab == "search";
-                spacing: 12px;
-                Text { text: "Search"; font-size: 24px; font-weight: 800; color: #ffffff; }
+                padding: 20px;
+                spacing: 14px;
+
+                Text { text: nav_view == "library" ? "Library" : "Search"; font-size: 28px; font-weight: 800; color: #ffffff; }
+
                 HorizontalBox {
                     spacing: 8px;
                     LineEdit {
@@ -136,8 +112,10 @@ export component App inherits Window {
                         width: 100%;
                     }
                     Button { text: "Search"; clicked => { search(search_query); } }
-                    Button { text: "Play all"; clicked => { play_all(); } enabled: track_titles.length > 0; }
+                Button { text: "Play all"; clicked => { play_all(); } enabled: track_titles.length > 0; }
                 }
+
+                // scope selector
                 HorizontalBox {
                     spacing: 8px;
                     Text { text: "Search in:"; font-size: 12px; color: #b3b3b3; }
@@ -145,16 +123,24 @@ export component App inherits Window {
                     Button { text: "Spotify"; clicked => { set_search_scope("spotify"); } enabled: search_scope != "spotify"; }
                     Button { text: "YT Music"; clicked => { set_search_scope("youtube"); } enabled: search_scope != "youtube"; }
                 }
+
+                // category tabs (Spotify-like)
                 HorizontalBox {
                     spacing: 6px;
-                    Text { text: "Show:"; font-size: 12px; color: #b3b3b3; }
                     Button { text: "All"; clicked => { set_search_category("all"); } enabled: search_category != "all"; }
                     Button { text: "Songs"; clicked => { set_search_category("songs"); } enabled: search_category != "songs"; }
                     Button { text: "Artists"; clicked => { set_search_category("artists"); } enabled: search_category != "artists"; }
                     Button { text: "Albums"; clicked => { set_search_category("albums"); } enabled: search_category != "albums"; }
                     Button { text: "Playlists"; clicked => { set_search_category("playlists"); } enabled: search_category != "playlists"; }
                 }
+
                 Text { text: search_status; font-size: 12px; color: #b3b3b3; }
+
+                // queue (compact: count + next up)
+                Text { text: "Queue (" + queue_titles.length + ")"; font-size: 14px; font-weight: 700; color: #ffffff; }
+                Text { text: queue_titles.length > 0 ? queue_titles[0] : "—"; font-size: 12px; color: #b3b3b3; }
+
+                // track list
                 for t[idx] in track_titles: Rectangle {
                     background: #181818;
                     padding: 10px;
@@ -162,53 +148,41 @@ export component App inherits Window {
                         spacing: 10px;
                         TouchArea {
                             clicked => {
-                                if track_entity_kind[idx] != "" { open_item(idx); } else { play_row(idx); }
+                                // Entity rows (albums/artists/playlists) open their
+                                // contents; song rows play directly.
+                                if track_entity_kind[idx] != "" {
+                                    open_item(idx);
+                                } else {
+                                    play_row(idx);
+                                }
                             }
                         }
                         Rectangle {
                             background: #2a2a2a;
                             preferred-width: 44px;
                             preferred-height: 44px;
-                            HorizontalBox { alignment: center; Text { text: track_remote[idx] ? "🌐" : "♪"; font-size: 16px; } }
+                            HorizontalBox {
+                                alignment: center;
+                                Text { text: track_remote[idx] ? "🌐" : "♪"; font-size: 16px; }
+                            }
                         }
                         VerticalBox {
                             spacing: 2px;
                             Text { text: t; font-size: 14px; color: #ffffff; }
                             Text { text: track_artists[idx] + (track_albums[idx] != "" ? " · " + track_albums[idx] : ""); font-size: 11px; color: #a7a7a7; }
                         }
-                        Button { text: "＋"; clicked => { if track_entity_kind[idx] != "" { open_item(idx); } else { add_to_queue(idx); } } }
+                        Button {
+                            text: "＋";
+                            clicked => {
+                                if track_entity_kind[idx] != "" {
+                                    open_item(idx);
+                                } else {
+                                    add_to_queue(idx);
+                                }
+                            }
+                        }
                     }
                 }
-            }
-
-            // ── Equalizer tab ──
-            VerticalBox {
-                visible: active_tab == "equalizer";
-                spacing: 12px;
-                Text { text: "Equalizer"; font-size: 24px; font-weight: 800; color: #ffffff; }
-                Text { text: "Presets apply real DSP (bands) to all output."; font-size: 12px; color: #b3b3b3; }
-                HorizontalBox { spacing: 8px;
-                    Button { text: "Spotify"; clicked => { set_eq_preset("Spotify"); } enabled: eq_preset != "Spotify"; }
-                    Button { text: "Flat"; clicked => { set_eq_preset("Flat"); } enabled: eq_preset != "Flat"; }
-                    Button { text: "Vinyl"; clicked => { set_eq_preset("Vinyl"); } enabled: eq_preset != "Vinyl"; }
-                    Button { text: "Rock"; clicked => { set_eq_preset("Rock"); } enabled: eq_preset != "Rock"; }
-                }
-                Text { text: "Current preset: " + eq_preset; font-size: 13px; color: #ffffff; }
-            }
-
-            // ── Settings tab ──
-            VerticalBox {
-                visible: active_tab == "settings";
-                spacing: 12px;
-                Text { text: "Settings"; font-size: 24px; font-weight: 800; color: #ffffff; }
-                Text { text: "Connectors"; font-size: 16px; font-weight: 700; color: #ffffff; }
-                Button { text: "Log in to Spotify"; clicked => { login_spotify(); } }
-                Button { text: "Discord presence"; clicked => { connect_discord(); } }
-                Text { text: connector_status; font-size: 12px; color: #b3b3b3; }
-                Text { text: spotify_connected ? "Spotify: connected" : "Spotify: not logged in"; font-size: 12px; color: spotify_connected ? #1ed760 : #b3b3b3; }
-                Text { text: "Scan"; font-size: 16px; font-weight: 700; color: #ffffff; }
-                Button { text: "Scan folder for music"; clicked => { scan_directory(); } }
-                Text { text: "Fullscreen: press ⛶ or F11."; font-size: 12px; color: #b3b3b3; }
             }
         }
 
