@@ -19,7 +19,7 @@ index a09d014..54f8d2e 100644
        <a href={CODESHARE_URL} target="_blank" rel="noreferrer" dir="ltr"
           className="footer-link font-semibold" style={{ color: 'var(--text-dim)' }}>Codeshare</a>
        {after}
-+      <span> · Ported and updated for compatibility by cerberus</span>
++      <span> · Ported and updated for compatibility by Cerberus-9dev</span>
      </footer>
    );
  }
