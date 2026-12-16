@@ -990,6 +990,25 @@ fn remote_search(
         });
     });
 
+    // ---- tabs: switch the visible pane ----
+    let ui_tab = ui.as_weak();
+    ui.on_set_tab(move |tab: slint::SharedString| {
+        if let Some(ui) = ui_tab.upgrade() {
+            ui.set_active_tab(tab.to_string().as_str().into());
+        }
+    });
+
+    // ---- fullscreen toggle (button; F11 can be added by the window manager) ----
+    let ui_fs = ui.as_weak();
+    let fs_state = Mutex::new(false);
+    ui.on_toggle_fullscreen(move || {
+        if let Some(ui) = ui_fs.upgrade() {
+            let mut flag = fs_state.lock().unwrap();
+            *flag = !*flag;
+            ui.window().set_fullscreen(*flag);
+        }
+    });
+
     // ---- polling thread: push player state into the UI ----
     let ui_poll = ui.as_weak();
     let st_poll = Arc::clone(&state);
