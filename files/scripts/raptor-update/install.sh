@@ -1593,6 +1593,10 @@ def _ensure_rpm_ostree_daemon(emit=None):
             text = config.read_text(encoding="utf-8", errors="replace")
             m = re.search(r"(?im)^\s*AutomaticUpdatePolicy\s*=\s*(\S*)", text)
             current = m.group(1) if m else None
+            has_daemon_group = re.search(r"(?m)^\s*\[Daemon\]", text) is not None
+            # A keyfile must start with a [group] line; a bare key with no
+            # [Daemon] group makes rpm-ostree fail with "Key file does not
+            # start with a group" even when the value itself is valid.
             if current is not None and current not in _RPM_OSTREED_VALID_POLICIES:
                 new_text = re.sub(
                     r"(?im)^(\s*AutomaticUpdatePolicy\s*=\s*)\S*",
@@ -1609,7 +1613,7 @@ def _ensure_rpm_ostree_daemon(emit=None):
                     log(f"Could not write {config}: {exc}")
             elif current is None:
                 # Key missing: add it under [Daemon] if present, else create.
-                if re.search(r"(?m)^\s*\[Daemon\]", text):
+                if has_daemon_group:
                     new_text = re.sub(r"(?m)^(\[Daemon\])", r"\1\nAutomaticUpdatePolicy=check", text, count=1)
                 else:
                     new_text = text.rstrip() + "\n\n[Daemon]\nAutomaticUpdatePolicy=check\n"
@@ -1617,6 +1621,20 @@ def _ensure_rpm_ostree_daemon(emit=None):
                     config.write_text(new_text, encoding="utf-8")
                     fixed = True
                     log(f"Added AutomaticUpdatePolicy=check to {config}")
+                except OSError as exc:
+                    log(f"Could not write {config}: {exc}")
+            elif not has_daemon_group:
+                # Valid value but no [Daemon] group header: the keyfile is
+                # unparseable. Wrap the existing key in a [Daemon] group.
+                stripped = text.strip()
+                if re.search(r"(?im)^\s*AutomaticUpdatePolicy\s*=", stripped):
+                    new_text = "[Daemon]\n" + stripped + "\n"
+                else:
+                    new_text = "[Daemon]\nAutomaticUpdatePolicy=check\n"
+                try:
+                    config.write_text(new_text, encoding="utf-8")
+                    fixed = True
+                    log(f"Added missing [Daemon] group to {config}")
                 except OSError as exc:
                     log(f"Could not write {config}: {exc}")
     except OSError as exc:
