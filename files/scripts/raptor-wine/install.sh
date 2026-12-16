@@ -16,9 +16,23 @@ cat <<'WINE' > /usr/bin/raptor-wine
 #!/usr/bin/env bash
 set -euo pipefail
 
+# Resolve a usable Wine binary. Falls back from `wine` to wine64 / wine-stable
+# and a few common install locations, so an installed Wine that isn't first on
+# PATH (or is named wine64/wine-stable) isn't misreported as "not installed".
+raptor_wine_bin() {
+  local c
+  for c in wine wine64 wine-stable; do
+    if command -v "$c" >/dev/null 2>&1; then command -v "$c"; return 0; fi
+  done
+  for c in /usr/bin/wine /usr/bin/wine64 /usr/bin/wine-stable /usr/games/wine "$HOME/.local/bin/wine"; do
+    [[ -x "$c" ]] && { printf '%s' "$c"; return 0; }
+  done
+  return 1
+}
+
 # Wine is installed from the App Picker now, so it may not be here yet.
 # Say so plainly instead of failing with "wine: command not found".
-if ! command -v wine >/dev/null 2>&1; then
+if ! raptor_wine_bin >/dev/null 2>&1; then
   echo "Raptor Wine: Wine isn't installed yet." >&2
   echo "Open the Raptor App Picker and install Wine, then try again." >&2
   exit 1
@@ -678,6 +692,17 @@ cat <<'DOCTOR' > /usr/bin/raptor-wine-doctor
 #!/usr/bin/env bash
 set -euo pipefail
 
+raptor_wine_bin() {
+  local c
+  for c in wine wine64 wine-stable; do
+    if command -v "$c" >/dev/null 2>&1; then command -v "$c"; return 0; fi
+  done
+  for c in /usr/bin/wine /usr/bin/wine64 /usr/bin/wine-stable /usr/games/wine "$HOME/.local/bin/wine"; do
+    [[ -x "$c" ]] && { printf '%s' "$c"; return 0; }
+  done
+  return 1
+}
+
 # Raptor Wine / Proton diagnostics. This is read-only: it never creates a
 # prefix, installs a dependency, changes a DLL override or writes to a game
 # folder. Run it when a Windows app fails before the launcher has a useful
@@ -708,9 +733,9 @@ say "Home: $HOME"
 say ""
 
 say "Wine"
-if command -v wine >/dev/null 2>&1; then
-  say "  [ok] $(command -v wine)"
-  wine --version 2>&1 | sed 's/^/  /' || true
+if _wine="$(raptor_wine_bin)"; then
+  say "  [ok] $_wine"
+  "$_wine" --version 2>&1 | sed 's/^/  /' || true
   say "  WINEPREFIX: ${WINEPREFIX:-$HOME/.wine}"
 else
   missing "wine (install Wine from the Raptor App Picker)"
@@ -826,8 +851,19 @@ cat <<'WINEMANAGER' > /usr/bin/raptor-wine-manager
 #!/usr/bin/env bash
 set -euo pipefail
 
+raptor_wine_bin() {
+  local c
+  for c in wine wine64 wine-stable; do
+    if command -v "$c" >/dev/null 2>&1; then command -v "$c"; return 0; fi
+  done
+  for c in /usr/bin/wine /usr/bin/wine64 /usr/bin/wine-stable /usr/games/wine "$HOME/.local/bin/wine"; do
+    [[ -x "$c" ]] && { printf '%s' "$c"; return 0; }
+  done
+  return 1
+}
+
 # Wine is installed from the App Picker now, so it may not be here yet.
-if ! command -v wine >/dev/null 2>&1; then
+if ! raptor_wine_bin >/dev/null 2>&1; then
   if command -v kdialog >/dev/null 2>&1; then
     kdialog --error "Wine isn't installed yet. Open the Raptor App Picker and install Wine, then try again."
   elif command -v zenity >/dev/null 2>&1; then
