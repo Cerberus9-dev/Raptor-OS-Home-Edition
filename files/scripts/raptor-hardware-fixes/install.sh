@@ -434,10 +434,10 @@ fi
 timeout 40 "$LIB/wifi-recover" live "$INTERFACE" >/dev/null 2>&1 || true
 exit 0
 LIVEDISP
-chmod 0755 /etc/NetworkManager/dispatcher.d/99-raptor-wifi-live 2>/dev/null || true
-# Dispatchers run only when NetworkManager's dispatcher dir is enabled (default).
+# Ensure the dispatcher dir exists (NetworkManager runs scripts there).
 mkdir -p /etc/NetworkManager/dispatcher.d 2>/dev/null || true
 chmod 0755 /etc/NetworkManager/dispatcher.d 2>/dev/null || true
+chmod 0755 /etc/NetworkManager/dispatcher.d/99-raptor-wifi-live 2>/dev/null || true
 
 # ── Bluetooth: escalating recovery (pre | resume | force) ────────────────────
 cat << 'BT' > /usr/lib/raptor/bt-recover
