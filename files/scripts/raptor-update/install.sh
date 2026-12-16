@@ -979,6 +979,64 @@ def history_entry_summary(entry, max_chars=180):
     return summary
 
 
+SETTINGS_FILE = os.path.join(UPDATE_HISTORY_DIR, "settings.json")
+
+
+def read_settings():
+    """Read the update-manager preferences (defaults if absent/invalid)."""
+    try:
+        with open(SETTINGS_FILE, encoding="utf-8") as handle:
+            data = json.load(handle)
+        if isinstance(data, dict):
+            return {
+                "show_whats_new_on_boot": bool(data.get("show_whats_new_on_boot", True)),
+            }
+    except (OSError, ValueError, TypeError):
+        pass
+    return {"show_whats_new_on_boot": True}
+
+
+def write_settings(prefs):
+    """Persist update-manager preferences atomically."""
+    temporary = ""
+    try:
+        os.makedirs(UPDATE_HISTORY_DIR, mode=0o700, exist_ok=True)
+        temporary = SETTINGS_FILE + ".tmp"
+        descriptor = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(descriptor, "w", encoding="utf-8") as handle:
+            json.dump(prefs, handle)
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(temporary, SETTINGS_FILE)
+        os.chmod(SETTINGS_FILE, 0o600)
+    except OSError:
+        try:
+            if temporary and os.path.exists(temporary):
+                os.unlink(temporary)
+        except OSError:
+            pass
+
+
+def format_latest_updates_summary():
+    """Summarise the most recent update (and any pending one) for the boot popup."""
+    # Prefer the staged/last completed update record; fall back to pending.
+    payload = read_staged_whats_new()
+    if not isinstance(payload, dict) or not any(whats_new_identity(payload)):
+        payload = None
+    chunks = []
+    if payload is not None:
+        text = format_staged_whats_new(payload)
+        if text:
+            chunks.append("Last installed update:\n" + text)
+    # Pending (not yet installed) update, if any.
+    pending = gather_whats_new()
+    if pending:
+        chunks.append("Pending (not yet installed):\n" + pending)
+    if not chunks:
+        return "No update record is available yet. Use Check Again to load one."
+    return "\n\n".join(chunks)
+
+
 def format_staged_whats_new(payload):
     """Render the one-time post-update popup text."""
     if not isinstance(payload, dict):
@@ -2340,6 +2398,17 @@ class RaptorUpdateWindow(Adw.ApplicationWindow):
         self.history_btn.connect("clicked", self.on_update_history_clicked)
         btn_box.append(self.history_btn)
 
+        # Preference: whether the latest-updates summary appears on boot.
+        self.show_boot_btn = Gtk.Button(label="Show on boot")
+        self.show_boot_btn.add_css_class("pill")
+        self.show_boot_btn.set_tooltip_text(
+            "Show the latest-updates summary after an update when the app starts. "
+            "Turn off to only see it by opening Update Manager."
+        )
+        self.show_boot_btn.connect("clicked", self.on_show_boot_toggled)
+        btn_box.append(self.show_boot_btn)
+        self._sync_show_boot_button()
+
         self.update_btn = Gtk.Button(label="Update")
         self.update_btn.add_css_class("suggested-action")
         self.update_btn.add_css_class("pill")
@@ -2727,35 +2796,44 @@ class RaptorUpdateWindow(Adw.ApplicationWindow):
         threading.Thread(target=self._load_whats_new, daemon=True).start()
 
     def _startup_whats_new(self):
-        """Kick off the one-time post-update popup without blocking startup."""
-        threading.Thread(target=self._load_staged_whats_new, daemon=True).start()
+        """Kick off the post-update summary popup on boot (unless disabled).
+
+        When "show on boot" is on, a summary of the latest update appears once
+        per update after it is staged/reboot; the user can turn this off in the
+        UI to only see it by opening Update Manager.
+        """
+        threading.Thread(target=self._load_boot_summary, daemon=True).start()
         return False  # one-shot GLib timeout
 
-    def _load_staged_whats_new(self):
+    def _load_boot_summary(self):
+        prefs = read_settings()
+        if not prefs.get("show_whats_new_on_boot", True):
+            return
         payload = read_staged_whats_new()
-        if not payload:
+        if not isinstance(payload, dict):
             return
         identity = whats_new_identity(payload)
         # Without a commit/timestamp we cannot tell one staged update from
         # another; never risk showing the same popup on every launch.
         if not any(identity) or identity == read_seen_whats_new():
             return
-        GLib.idle_add(self._present_staged_whats_new, payload)
+        GLib.idle_add(self._present_boot_summary, payload)
 
-    def _present_staged_whats_new(self, payload):
+    def _present_boot_summary(self, payload):
         if self._destroyed or self._update_running or self._staged_popup_shown:
             return False
-        text = format_staged_whats_new(payload)
+        text = format_latest_updates_summary()
         if not text:
             return False
         self._staged_popup_shown = True
 
         body = (
-            "Raptor OS was updated. This list is the exact package change "
-            "recorded when the update was staged. It is also saved in Update History."
+            "A summary of the latest update is shown here when it appears after "
+            "an update. Turn it off in the window to only see updates by opening "
+            "Update Manager. Full details are also saved in Update History."
         )
         self._present_text_dialog(
-            "What's new in this update",
+            "Latest updates",
             body,
             text,
             close_label="Got it",
@@ -2814,6 +2892,21 @@ class RaptorUpdateWindow(Adw.ApplicationWindow):
         scroller.add_css_class("card")
         scroller.set_child(self._text_view(text))
         return scroller
+
+    def _sync_show_boot_button(self):
+        prefs = read_settings()
+        on = prefs.get("show_whats_new_on_boot", True)
+        self.show_boot_btn.set_label("Show on boot" if on else "Show on boot: off")
+        self.show_boot_btn.set_tooltip_text(
+            "Show the latest-updates summary after an update when the app starts. "
+            + ("Currently ON." if on else "Currently OFF (only shown when you open Update Manager).")
+        )
+
+    def on_show_boot_toggled(self, _btn):
+        prefs = read_settings()
+        prefs["show_whats_new_on_boot"] = not prefs.get("show_whats_new_on_boot", True)
+        write_settings(prefs)
+        self._sync_show_boot_button()
 
     def _present_text_dialog(self, heading, body, text, close_label="Close",
                              on_close=None):
