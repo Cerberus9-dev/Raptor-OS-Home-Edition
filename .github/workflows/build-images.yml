@@ -244,7 +244,7 @@ jobs:
           # engine build, game-UDP decoys) to the pristine upstream checkout.
           # The patch lives in the Raptor repo; upstream itself stays clean.
           git apply "$GITHUB_WORKSPACE/files/scripts/shroudly-raptor/raptor-shroudly.patch"
-          grep -q 'Ported and updated for compatibility by cerberus' app/page.js
+          grep -q 'Ported and updated for compatibility by Cerberus-9dev' app/page.js
           npm ci
           npm run build:core
           # Upstream's own dist:all builds both engines; Raptor used to build
