@@ -1331,7 +1331,7 @@ assert_contains files/scripts/shroudly-raptor/install.sh 'me.codeshare.shroudly.
 assert_contains .github/workflows/build-images.yml 'raptor-shroudly.patch'
 assert_contains .github/workflows/build-images.yml 'npm run build:core:advanced'
 assert_contains .github/workflows/build-images.yml 'shroudly-core-adv'
-assert_contains files/scripts/shroudly-raptor/raptor-shroudly.patch 'Ported and updated for compatibility by cerberus'
+assert_contains files/scripts/shroudly-raptor/raptor-shroudly.patch 'Ported and updated for compatibility by Cerberus-9dev'
 assert_contains files/scripts/shroudly-raptor/raptor-shroudly.patch 'Raptor: other UDP on the queued ports'
 assert_contains files/scripts/shroudly-raptor/raptor-shroudly.patch '49152:65535'
 assert_contains files/scripts/shroudly-raptor/install.sh 'shroudly-core-adv'
