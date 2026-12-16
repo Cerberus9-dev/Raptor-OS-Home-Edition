@@ -720,6 +720,7 @@ from concurrent.futures import ThreadPoolExecutor
 import os
 import shutil
 import time
+from pathlib import Path
 
 UPDATE_HELPER         = "/usr/lib/raptor/update-helper"
 CHECK_HELPER          = "/usr/lib/raptor/check-helper"
@@ -1561,6 +1562,94 @@ def _needs_authoritative_check(status):
     return False
 
 
+# rpm-ostree only accepts these AutomaticUpdatePolicy values. Anything else
+# (notably "disabled") makes the daemon refuse to start, which breaks every
+# update/refresh with a RegisterClient/NameHasNoOwner error.
+_RPM_OSTREED_VALID_POLICIES = {"", "none", "mirror", "check", "apply"}
+
+
+def _ensure_rpm_ostree_daemon(emit=None):
+    """Self-heal a broken/unstarted rpm-ostree daemon so checks can run.
+
+    Two common failures are repaired here, once, before a check:
+      * /etc/rpm-ostreed.conf has an invalid AutomaticUpdatePolicy (e.g.
+        "disabled"), which makes the daemon exit immediately. Rewrite it to
+        "check" (metadata-only; downloads/applies nothing) and restart it.
+      * the daemon is in a failed/start-limit-hit state. Reset the failure and
+        start it (it is also socket-activated on demand).
+
+    Returns True when the daemon is healthy (or was just repaired), False if it
+    could not be fixed. Never raises; safe to call from worker threads.
+    """
+    def log(msg):
+        if emit is not None:
+            emit(msg + "\n")
+
+    fixed = False
+    # 1) Fix an invalid AutomaticUpdatePolicy in the config file.
+    try:
+        config = Path(os.environ.get("RAPTOR_RPM_OSTREED_CONFIG", "/etc/rpm-ostreed.conf"))
+        if config.is_file():
+            text = config.read_text(encoding="utf-8", errors="replace")
+            m = re.search(r"(?im)^\s*AutomaticUpdatePolicy\s*=\s*(\S*)", text)
+            current = m.group(1) if m else None
+            if current is not None and current not in _RPM_OSTREED_VALID_POLICIES:
+                new_text = re.sub(
+                    r"(?im)^(\s*AutomaticUpdatePolicy\s*=\s*)\S*",
+                    r"\g<1>check",
+                    text,
+                )
+                if new_text == text:  # no match (shouldn't happen); append under [Daemon]
+                    new_text = re.sub(r"(?m)^(\[Daemon\])", r"\1\nAutomaticUpdatePolicy=check", text, count=1)
+                try:
+                    config.write_text(new_text, encoding="utf-8")
+                    fixed = True
+                    log(f"Corrected AutomaticUpdatePolicy '{current}' -> 'check' in {config}")
+                except OSError as exc:
+                    log(f"Could not write {config}: {exc}")
+            elif current is None:
+                # Key missing: add it under [Daemon] if present, else create.
+                if re.search(r"(?m)^\s*\[Daemon\]", text):
+                    new_text = re.sub(r"(?m)^(\[Daemon\])", r"\1\nAutomaticUpdatePolicy=check", text, count=1)
+                else:
+                    new_text = text.rstrip() + "\n\n[Daemon]\nAutomaticUpdatePolicy=check\n"
+                try:
+                    config.write_text(new_text, encoding="utf-8")
+                    fixed = True
+                    log(f"Added AutomaticUpdatePolicy=check to {config}")
+                except OSError as exc:
+                    log(f"Could not write {config}: {exc}")
+    except OSError as exc:
+        log(f"Could not read {os.environ.get('RAPTOR_RPM_OSTREED_CONFIG', '/etc/rpm-ostreed.conf')}: {exc}")
+
+    # 2) Reset a failed/start-limit-hit daemon and start it (ignore errors if
+    #    it is already running or socket-activated on demand).
+    if fixed or True:
+        for cmd in (
+            ["systemctl", "reset-failed", "rpm-ostreed.service"],
+            ["systemctl", "restart", "rpm-ostreed.service"],
+        ):
+            try:
+                subprocess.run(cmd, capture_output=True, text=True, timeout=30)
+            except (OSError, subprocess.SubprocessError):
+                pass
+        # Give it a moment, then confirm the daemon answers.
+        time.sleep(2)
+        try:
+            probe = subprocess.run(
+                ["rpm-ostree", "status"],
+                capture_output=True, text=True, timeout=30,
+            )
+            if probe.returncode == 0 or "Loaded:" in (probe.stdout or "") or "Object:" in (probe.stdout or ""):
+                return True
+        except (OSError, subprocess.SubprocessError):
+            pass
+
+    # 3) Even if the probe is inconclusive, a successful config write is worth
+    #    reporting; the next retry may succeed once the daemon is up.
+    return fixed
+
+
 def check_for_updates(emit=None):
     """Check for a system update: saved state first, live check when it is silent.
 
@@ -1586,6 +1675,10 @@ def check_for_updates(emit=None):
     download-only transaction, because a matching base digest does not prove
     that every pending image layer or layered package is present.
     """
+    # Self-heal a broken/unstarted rpm-ostree daemon (e.g. an invalid
+    # AutomaticUpdatePolicy left over from a bad config) so the check below can
+    # actually talk to it. One attempt; if it can't fix things we report clearly.
+    _ensure_rpm_ostree_daemon(emit)
     status, error = _read_ostree_status()
     if status is None:
         # A cold or busy daemon can fail this short local read while the live
@@ -1625,6 +1718,10 @@ def check_for_updates(emit=None):
         # A clearly offline/failed-network check is different: downloading the
         # full transaction cannot succeed and would only make the user wait.
         if not _looks_like_connectivity_failure(live_msg):
+            # Before the privileged (download-only) fallback, try to heal a
+            # broken/unstarted daemon once — an invalid AutomaticUpdatePolicy
+            # would otherwise make both the live and privileged checks fail.
+            _ensure_rpm_ostree_daemon(emit)
             checked, checked_msg = _privileged_update_check(emit)
             if checked is not None:
                 return checked, checked_msg
