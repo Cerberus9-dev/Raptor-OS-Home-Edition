@@ -1534,12 +1534,20 @@ def format_boost_summary(gpu_profile, paused, freed, before, after, shader_freed
     return title, " · ".join(subtitle_parts)
 
 
-def get_cpu_load_percent(window=10):
-    """Return total CPU utilization over the last `window` samples, or None.
+# Sampling gap for /proc-based readers (CPU load / top processes). One
+# second is enough for process CPU ticks and per-CPU idle ticks to actually
+# accumulate; 50ms usually reads 0 and looks broken. These run off the UI
+# thread, so the delay is not noticeable.
+_CPU_SAMPLE_SECS = 1.0
 
-    Reads /proc/stat twice with a short sleep between reads so the result is
-    not skewed by the single instant the reader happened to start. Returns
-    None when /proc/stat is unreadable.
+
+def get_cpu_load_percent(window=10):
+    """Return total CPU utilization over a short sampling window, or None.
+
+    Reads /proc/stat twice a second apart so the result reflects real activity
+    (a 50ms gap is usually 0 ticks and reads 0% on an otherwise-busy machine).
+    Runs off the UI thread (the glance refresh fans readers out to worker
+    threads), so the delay is not noticeable.
     """
     def _snap():
         try:
@@ -1554,7 +1562,7 @@ def get_cpu_load_percent(window=10):
     first = _snap()
     if first is None:
         return None
-    time.sleep(0.05)
+    time.sleep(_CPU_SAMPLE_SECS)
     second = _snap()
     if second is None:
         return None
@@ -1604,8 +1612,19 @@ def get_top_processes(count=8):
     first = _snapshot()
     if first is None:
         return []
-    time.sleep(0.05)
+    # Capture the aggregate CPU counter before the window so the denominator
+    # is the CPU time that actually elapsed (not cumulative uptime).
+    def _cpu_total_ticks():
+        try:
+            with open("/proc/stat") as f:
+                parts = f.readline().split()
+            return sum(int(x) for x in parts[1:])
+        except (OSError, ValueError, IndexError):
+            return None
+    cpu_before = _cpu_total_ticks()
+    time.sleep(_CPU_SAMPLE_SECS)
     second = _snapshot()
+    cpu_after = _cpu_total_ticks()
     if second is None:
         return []
     totals = {}
@@ -1619,18 +1638,19 @@ def get_top_processes(count=8):
         totals[name] = (total_ticks, rss_kb)
     if not totals:
         return []
-    try:
-        with open("/proc/stat") as f:
-            parts = f.readline().split()
-        cpu_ticks = sum(int(x) for x in parts[1:])
-    except (OSError, ValueError, IndexError):
+    if cpu_before is None or cpu_after is None or cpu_after <= cpu_before:
         return []
-    if cpu_ticks <= 0:
+    cpu_window_ticks = cpu_after - cpu_before  # total CPU ticks elapsed
+    if cpu_window_ticks <= 0:
         return []
     clock_ticks = os.sysconf("SC_CLK_TCK")
+    # Each process's ticks / (total CPU ticks in the window) = its share of
+    # one CPU-second per CPU-second across the machine. Multiply by number of
+    # CPUs so a process on one of N CPUs shows a realistic per-core-ish load.
+    ncpus = os.cpu_count() or 1
     ranked = sorted(totals.items(), key=lambda kv: kv[1][0], reverse=True)[:count]
     return [
-        (name, round(100.0 * ticks / (cpu_ticks / clock_ticks)), rss_kb)
+        (name, round(100.0 * ticks * ncpus / cpu_window_ticks), rss_kb)
         for name, (ticks, rss_kb) in ranked
     ]
 
