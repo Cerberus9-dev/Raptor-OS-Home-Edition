@@ -380,6 +380,11 @@ for dev in $(wifi_devs); do
                 touch "$STATE_DIR/wifi-last-connected" 2>/dev/null || true
                 continue
             fi
+            # Refresh the scan list instead of trusting a possibly stale
+            # cached one: a network that just appeared must show up before we
+            # try to activate a profile for it.
+            timeout 12 nmcli device wifi rescan >/dev/null 2>&1 || true
+            sleep 2
             if connect_known; then
                 log "live: $dev reconnected to a known network"
             else
