@@ -315,9 +315,12 @@ assert_contains files/scripts/raptor-update/install.sh "UPDATE_MANAGER_SHELL_SYN
 assert_contains files/scripts/raptor-update/install.sh "def stream_process"
 assert_contains files/scripts/raptor-update/install.sh "ThreadPoolExecutor(max_workers=2)"
 assert_contains files/scripts/raptor-update/install.sh "timeout=8"
-assert_contains files/scripts/raptor-update/install.sh 'Install Update and Reboot?'
-assert_contains files/scripts/raptor-update/install.sh 'REBOOT_COUNTDOWN_SECS = 30'
-assert_contains files/scripts/raptor-update/install.sh 'self._countdown(REBOOT_COUNTDOWN_SECS)'
+# The update flow is manual: staging an update shows a separate Reboot Now
+# button and never starts an automatic reboot countdown.
+assert_contains files/scripts/raptor-update/install.sh "Update installed — press Reboot when you're ready."
+assert_contains files/scripts/raptor-update/install.sh 'Gtk.Button(label="Reboot Now")'
+assert_contains files/scripts/raptor-update/install.sh 'def _show_reboot_button(self):'
+assert_not_contains files/scripts/raptor-update/install.sh 'self._countdown('
 assert_contains files/scripts/raptor-update/install.sh "start_new_session=True"
 assert_contains files/scripts/raptor-update/install.sh "os.killpg"
 assert_contains files/scripts/raptor-update/install.sh "timeout=3 * 60 * 60"
@@ -331,7 +334,9 @@ assert_contains files/scripts/raptor-update/install.sh "restore_wifi_power_save"
 assert_contains files/scripts/raptor-update/install.sh "_stop_process_group(proc)"
 assert_contains files/scripts/raptor-update/install.sh "/etc/rpm-ostreed.conf"
 assert_contains files/scripts/raptor-update/install.sh "AutomaticUpdatePolicy=check"
-assert_contains files/scripts/raptor-update/install.sh "systemctl enable rpm-ostreed-automatic.timer"
+# Nothing updates in the background: the automatic timer stays disabled.
+assert_not_contains files/scripts/raptor-update/install.sh "systemctl enable rpm-ostreed-automatic.timer"
+assert_contains files/scripts/raptor-update/install.sh "systemctl disable --now rpm-ostreed-automatic.timer"
 assert_not_contains files/scripts/raptor-update/install.sh "rpm-ostreed.conf.d"
 # Broken third-party repos (e.g. Cloudflare WARP's 404'd pkg.cloudflareclient.com)
 # abort every rpm-ostree transaction. The Update Manager repairs them, protecting
@@ -1713,8 +1718,9 @@ assert_contains files/scripts/raptor-update/install.sh 'NOPASSWD: /usr/lib/rapto
 assert_contains files/scripts/raptor-update/install.sh 'def _read_ostree_status'
 assert_contains files/scripts/raptor-update/install.sh 'The rpm-ostreed automatic check timer refreshes remote metadata'
 assert_contains files/scripts/raptor-update/install.sh 'ThreadPoolExecutor(max_workers=2)'
-assert_contains files/scripts/raptor-update/install.sh 'Install Update and Reboot?'
-assert_contains files/scripts/raptor-update/install.sh 'self._countdown(REBOOT_COUNTDOWN_SECS)'
+assert_contains files/scripts/raptor-update/install.sh "Update installed — press Reboot when you're ready."
+assert_contains files/scripts/raptor-update/install.sh 'self._show_reboot_button()'
+assert_not_contains files/scripts/raptor-update/install.sh 'self._countdown('
 # A quiet check-only answer on a container image is confirmed against the
 # published tag: rpm-ostree --check can say "no update" while an ordinary
 # upgrade finds the newer image (the terminal updated, the app did not).
@@ -1966,6 +1972,7 @@ calls = []
 namespace["_read_ostree_status"] = lambda: ({"deployments": [{"booted": True}]}, "")
 namespace["_local_update_signal"] = lambda _status: (False, "")
 namespace["_repair_broken_repositories"] = lambda _emit=None: False
+namespace["_ensure_rpm_ostree_daemon"] = lambda *_args, **_kwargs: None
 
 def fallback(_emit=None):
     calls.append(True)
@@ -2063,11 +2070,14 @@ PY
 grep -Fq 'ROLLBACK_HELPER       = "/usr/lib/raptor/rollback-helper"' "$update_tmp"
 grep -Fq 'def on_rollback_clicked(self, _btn):' "$update_tmp"
 grep -Fq 'def _run_rollback(self):' "$update_tmp"
-# A staged rollback must leave the user with the working reboot action.
+# A staged rollback must leave the user with the working reboot action:
+# the manual Reboot Now button, not a relabel of the Update button.
 grep -A25 'def _on_rollback_done(self, rc, error):' "$update_tmp" \
-    | grep -Fq 'self._reboot_pending = True'
-grep -A25 'def _on_rollback_done(self, rc, error):' "$update_tmp" \
-    | grep -Fq 'self.update_btn.set_label("Reboot Now")'
+    | grep -Fq 'self._show_reboot_button()'
+grep -A30 'def _show_reboot_button(self):' "$update_tmp" \
+    | grep -Fq 'self.reboot_btn.set_visible(True)'
+grep -A30 'def _show_reboot_button(self):' "$update_tmp" \
+    | grep -Fq 'self.update_btn.set_sensitive(False)'
 # A check already in flight must not overwrite the rollback's Reboot Now.
 grep -A15 'def _on_rollback_confirmed(self, _dialog, response):' "$update_tmp" \
     | grep -Fq 'self._rollback_running = True'
