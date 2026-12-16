@@ -369,11 +369,75 @@ for dev in $(wifi_devs); do
                 log "watch: repeated Wi-Fi failures; automatic driver reload is disabled (use explicit recovery if needed)"
             fi
             ;;
+        live)
+            # Event-driven (NetworkManager dispatcher): react promptly when a
+            # known network appears or the link changes. Fast path only — no
+            # long escalation, no driver reload; the periodic watchdog still
+            # handles stubborn cases. Never touches a manual/off profile.
+            have_profiles || continue
+            [[ "$(nmcli_status radio wifi)" == enabled ]] || continue
+            if connected "$dev"; then
+                touch "$STATE_DIR/wifi-last-connected" 2>/dev/null || true
+                continue
+            fi
+            if connect_known; then
+                log "live: $dev reconnected to a known network"
+            else
+                log "live: no known network in range on $dev"
+            fi
+            ;;
     esac
 done
 exit 0
 WIFI
 chmod +x /usr/lib/raptor/wifi-recover
+
+# Live Wi-Fi refresh: react to NetworkManager events (link up, connectivity
+# change, DHCP change, scan results) and promptly re-activate the best known
+# profile — without toggling Wi-Fi off/on. The periodic watchdog still exists
+# as a backstop; this makes the refresh immediate when a network appears.
+cat << 'LIVEDISP' > /etc/NetworkManager/dispatcher.d/99-raptor-wifi-live
+#!/bin/bash
+# Raptor OS: live Wi-Fi refresh. Fires on NetworkManager dispatcher events.
+# Re-activates a known profile whose network is in range when the link comes
+# up or connectivity changes, so we reconnect promptly without a manual
+# off/on cycle. Never disables autoconnect or touches user-disabled profiles.
+ACTION="$1"
+INTERFACE="$2"
+case "$ACTION" in
+    up|connectivity|dhcp4-change|dhcp6-change|wifi-scan|ready)
+        # Only act on Wi-Fi devices; leave ethernet/vpn alone.
+        case "${INTERFACE}" in
+            wlp*|wlan*|wlx*) ;;
+            *) exit 0 ;;
+        esac
+        ;;
+    *)
+        exit 0
+        ;;
+esac
+
+LIB="/usr/lib/raptor"
+[ -x "$LIB/wifi-recover" ] || exit 0
+
+# Light debounce: rapid scan/connectivity events should not spawn many passes.
+LOCK="/run/raptor/wifi-live.lock"
+exec 9>"$LOCK" 2>/dev/null || exit 0
+flock -n 9 || exit 0
+
+# If already connected and healthy, do nothing (avoid needless reactivation).
+if timeout 5 nmcli -t -f GENERAL.STATE device show "$INTERFACE" 2>/dev/null | grep -q '^100'; then
+    exit 0
+fi
+
+# Ask wifi-recover to reactivate a known in-range profile (fast path).
+timeout 40 "$LIB/wifi-recover" live "$INTERFACE" >/dev/null 2>&1 || true
+exit 0
+LIVEDISP
+# Ensure the dispatcher dir exists (NetworkManager runs scripts there).
+mkdir -p /etc/NetworkManager/dispatcher.d 2>/dev/null || true
+chmod 0755 /etc/NetworkManager/dispatcher.d 2>/dev/null || true
+chmod 0755 /etc/NetworkManager/dispatcher.d/99-raptor-wifi-live 2>/dev/null || true
 
 # ── Bluetooth: escalating recovery (pre | resume | force) ────────────────────
 cat << 'BT' > /usr/lib/raptor/bt-recover
