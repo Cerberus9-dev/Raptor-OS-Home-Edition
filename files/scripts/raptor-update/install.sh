@@ -666,7 +666,7 @@ section_start = next(
 if section_start is None:
     if lines and lines[-1].strip():
         lines.append("")
-    lines.extend(["[Daemon]", "AutomaticUpdatePolicy=disabled"])
+    lines.extend(["[Daemon]", "AutomaticUpdatePolicy=check"])
 else:
     section_end = next(
         (index for index in range(section_start + 1, len(lines))
@@ -678,21 +678,23 @@ else:
     for line in lines[section_start:section_end]:
         if re.match(r"^\s*#?\s*AutomaticUpdatePolicy\s*=", line, re.IGNORECASE):
             if not inserted:
-                updated.append("AutomaticUpdatePolicy=disabled")
+                updated.append("AutomaticUpdatePolicy=check")
                 inserted = True
             continue
         updated.append(line)
     if not inserted:
-        updated.insert(1, "AutomaticUpdatePolicy=disabled")
+        updated.insert(1, "AutomaticUpdatePolicy=check")
     lines[section_start:section_end] = updated
 
 config.parent.mkdir(parents=True, exist_ok=True)
 config.write_text("\n".join(lines).rstrip() + "\n", encoding="utf-8")
 RAPTOR_OSTREE_CONFIG
-# Automatic updates are DISABLED by design: the system only updates when the
-# user presses Update in this manager, and only reboots when they press the
-# Reboot button that appears afterwards. Make sure no automatic timer can
-# stage or apply updates in the background.
+# The system only updates when the user presses Update in this manager, and
+# only reboots when they press the Reboot button that appears afterwards.
+# AutomaticUpdatePolicy=check (NOT "disabled" — rpm-ostree rejects that value
+# and the daemon fails to start) only refreshes metadata without downloading
+# or applying anything, and the automatic timer below is disabled so nothing
+# runs in the background.
 systemctl disable --now rpm-ostreed-automatic.timer 2>/dev/null \
     || true
 systemctl stop rpm-ostreed-automatic.timer 2>/dev/null || true
