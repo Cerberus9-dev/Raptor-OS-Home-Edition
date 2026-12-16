@@ -1685,6 +1685,8 @@ class WallpaperCropWindow(Adw.Window):
             round(self.PREVIEW_WIDTH * self._screen_size[1]
                   / self._screen_size[0]),
         )
+        self._preview_w = self.PREVIEW_WIDTH
+        self._preview_h = self._preview_height
         self._build_ui()
         threading.Thread(target=self._load_source, daemon=True).start()
 
@@ -2743,6 +2745,7 @@ class RaptorWallpaperWindow(Adw.ApplicationWindow):
         screen_width, screen_height = self._screen_size
         preview_width = 1920
         preview_height = max(1, round(preview_width * screen_height / screen_width))
+        self._preview_w, self._preview_h = preview_width, preview_height
 
         def worker():
             try:
@@ -2763,7 +2766,10 @@ class RaptorWallpaperWindow(Adw.ApplicationWindow):
     def _set_preview(self, generation, path):
         if generation != self._preview_generation:
             return False
-        load_picture_async(self.preview, path, 1400, 900)
+        # Load at the prepared image's own dimensions so the preview is never
+        # rescaled into a mismatched (e.g. 1400x900) box and shown distorted,
+        # cropped or soft. 1920 wide at the screen's aspect keeps it sharp.
+        load_picture_async(self.preview, path, self._preview_w, self._preview_h)
         return False
 
     def _on_convert_mode_changed(self, row, _param):
