@@ -666,7 +666,7 @@ section_start = next(
 if section_start is None:
     if lines and lines[-1].strip():
         lines.append("")
-    lines.extend(["[Daemon]", "AutomaticUpdatePolicy=check"])
+    lines.extend(["[Daemon]", "AutomaticUpdatePolicy=disabled"])
 else:
     section_end = next(
         (index for index in range(section_start + 1, len(lines))
@@ -678,12 +678,12 @@ else:
     for line in lines[section_start:section_end]:
         if re.match(r"^\s*#?\s*AutomaticUpdatePolicy\s*=", line, re.IGNORECASE):
             if not inserted:
-                updated.append("AutomaticUpdatePolicy=check")
+                updated.append("AutomaticUpdatePolicy=disabled")
                 inserted = True
             continue
         updated.append(line)
     if not inserted:
-        updated.insert(1, "AutomaticUpdatePolicy=check")
+        updated.insert(1, "AutomaticUpdatePolicy=disabled")
     lines[section_start:section_end] = updated
 
 config.parent.mkdir(parents=True, exist_ok=True)
