@@ -1705,6 +1705,22 @@ assert_contains files/scripts/raptor-dolphin-stability/install.sh 'ark --batch -
 assert_contains files/scripts/raptor-dolphin-stability/install.sh 'ark --add %F'
 assert_contains files/scripts/raptor-dolphin-stability/install.sh 'chmod 0755 "$SERVICE_MENU_DIR/raptor-ark-create.desktop"'
 
+# ARK extraction safety: Raptor does not reimplement extraction; it drives
+# Ark's own CLI in batch mode, and Ark/libarchive handles path traversal,
+# unicode filenames, and overwrite prompts. Assert we never bypass Ark with an
+# unsafe raw extractor and that the Dolphin freeze/crash workaround is intact.
+assert_contains files/scripts/raptor-dolphin-stability/install.sh 'ark --batch --autodestination --autosubfolder %F'
+assert_contains files/scripts/raptor-dolphin-stability/install.sh 'ark --batch --dialog %F'
+assert_contains files/scripts/raptor-dolphin-stability/install.sh 'ark --add %F'
+assert_contains files/scripts/raptor-dolphin-stability/install.sh 'kfilemetadata'
+assert_contains files/scripts/raptor-dolphin-stability/install.sh 'extractfileitemaction'
+# No Raptor script should pipe an archive into a raw extractor that bypasses
+# Ark's safety checks (the supported path is Ark itself).
+if grep -rlE 'unzip .*-o |tar -xf .*/\.|bsdtar -xf' files/scripts/raptor-dolphin-stability/ 2>/dev/null | grep -q .; then
+  echo "FAIL: raptor-dolphin-stability bypasses Ark with a raw extractor"
+  exit 1
+fi
+
 
 echo "=== Checking Cortex multi-page control center ==="
 assert_contains files/scripts/raptor-cortex/install.sh 'Adw.ViewStack()'
