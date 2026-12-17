@@ -5653,10 +5653,10 @@ fn play_spotify_track_with_youtube_audio(
     active_entry: Arc<Mutex<Option<Uuid>>>,
 ) {
     let player = Arc::clone(player);
-    let query = if artists.trim().is_empty() {
-        title.clone()
+    let artist_list: Vec<String> = if artists.trim().is_empty() {
+        Vec::new()
     } else {
-        format!("{artists} {title}")
+        artists.split(',').map(|item| item.trim().to_string()).filter(|item| !item.is_empty()).collect()
     };
     let ui_for_status = ui_weak.clone();
     let _ = slint::invoke_from_event_loop(move || {
@@ -5665,7 +5665,10 @@ fn play_spotify_track_with_youtube_audio(
         }
     });
     std::thread::spawn(move || {
-        let found = YouTubeAdapter::search_best_match(&query);
+        // Verify the YouTube result against the track's title and artists
+        // instead of trusting the first search hit, which may be a cover or an
+        // unrelated upload.
+        let found = YouTubeAdapter::search_best_matching_video(&title, &artist_list);
         let (play_result, failure) = match found {
             Ok(Some(video_id)) => {
                 // Hold the active-session lock across the check and the Play
@@ -5708,10 +5711,16 @@ fn play_spotify_track_with_youtube_audio(
             *active_entry.lock().unwrap() = None;
             let label = match failure {
                 Some(error) if error.contains("yt-dlp is not installed") => {
-                    "Spotify matched no in-app audio, and yt-dlp is not installed".to_string()
+                    "Could not resolve audio: yt-dlp is not installed (it ships with Raptor OS — update the image).".to_string()
                 }
-                Some(error) => format!("Spotify matched no in-app audio: {}", short_error(&error)),
-                None => "Spotify matched no in-app audio; try a YouTube or SoundCloud result".to_string(),
+                Some(error) if error.contains("ffmpeg") => {
+                    "Could not resolve audio: ffmpeg is missing or yt-dlp needs it to remux this stream.".to_string()
+                }
+                Some(error) if error.contains("Node") || error.contains("node") || error.contains("js-runtime") || error.contains("ejs") => {
+                    "Could not resolve audio: yt-dlp needs a JavaScript runtime (Node.js) for YouTube.".to_string()
+                }
+                Some(error) => format!("Could not find a matching audio stream for this track: {}", short_error(&error)),
+                None => "No matching audio found on YouTube for this track; try a YouTube or SoundCloud result.".to_string(),
             };
             let _ = slint::invoke_from_event_loop(move || {
                 if let Some(ui) = ui_weak.upgrade() {
