@@ -190,7 +190,7 @@ mkdir -p "$pt_store/r/drive_c"; : > "$pt_store/r/system.reg"; : > "$pt_store/r/u
 echo keep > "$pt_store/r/drive_c/marker"
 bash "$pt_store/tool" restore "$pt_store/bak" "$pt_store/r" >/dev/null 2>&1
 test ! -e "$pt_store/r/drive_c/marker" || { echo "FAIL: prefix restore did not replace target"; exit 1; }
-ls -d "$pt_store/r.pre-restore-*" >/dev/null 2>&1 || { echo "FAIL: prefix restore did not keep the old prefix aside"; exit 1; }
+ls -d "$pt_store"/r.pre-restore-* >/dev/null 2>&1 || { echo "FAIL: prefix restore did not keep the old prefix aside"; exit 1; }
 rm -rf "$pt_store" "$pt_tmp"
 echo "Raptor Proton prefix tool contracts passed."
 assert_contains files/scripts/raptor-wine/install.sh 'chmod 600 "$log"'
