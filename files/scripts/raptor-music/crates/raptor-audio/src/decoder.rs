@@ -245,24 +245,27 @@ mod tests {
 
     fn write_test_wav(path: &Path, seconds: u32) -> std::io::Result<()> {
         let sample_rate = 8_000u32;
-        let samples = sample_rate * seconds;
-        let data_len = samples * 2;
+        let frames = sample_rate * seconds;
+        let channels = 2u16;
+        let bytes_per_sample = 2u16;
+        let data_len = frames * channels as u32 * bytes_per_sample as u32;
         let mut file = File::create(path)?;
         file.write_all(b"RIFF")?;
         file.write_all(&(36 + data_len).to_le_bytes())?;
         file.write_all(b"WAVEfmt ")?;
         file.write_all(&16u32.to_le_bytes())?;
-        file.write_all(&1u16.to_le_bytes())?;
-        file.write_all(&1u16.to_le_bytes())?;
+        file.write_all(&1u16.to_le_bytes())?; // PCM
+        file.write_all(&channels.to_le_bytes())?;
         file.write_all(&sample_rate.to_le_bytes())?;
-        file.write_all(&(sample_rate * 2).to_le_bytes())?;
-        file.write_all(&2u16.to_le_bytes())?;
-        file.write_all(&16u16.to_le_bytes())?;
+        file.write_all(&(sample_rate * channels as u32 * bytes_per_sample as u32).to_le_bytes())?;
+        file.write_all(&(channels * bytes_per_sample).to_le_bytes())?;
+        file.write_all(&16u16.to_le_bytes())?; // bits per sample
         file.write_all(b"data")?;
         file.write_all(&data_len.to_le_bytes())?;
-        for index in 0..samples {
+        for index in 0..frames {
             let sample = ((index % 100) as i16 - 50) * 200;
-            file.write_all(&sample.to_le_bytes())?;
+            file.write_all(&sample.to_le_bytes())?; // left
+            file.write_all(&sample.to_le_bytes())?; // right
         }
         Ok(())
     }
@@ -284,4 +287,53 @@ mod tests {
         let packet = decoder.next_packet_samples().unwrap();
         assert!(packet.is_some(), "decoder produced no samples after seeking");
     }
+
+    #[test]
+    fn local_wav_decodes_to_non_silent_samples_with_correct_duration() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("music.wav");
+        write_test_wav(&path, 2).unwrap();
+
+        let metadata = AudioDecoder::extract_metadata(&path).unwrap();
+        assert_eq!(metadata.duration_secs, Some(2));
+        assert_eq!(metadata.title, "music");
+
+        let mut decoder = AudioDecoder::new(&path).unwrap();
+        assert_eq!(decoder.sample_rate(), 8_000);
+        assert_eq!(decoder.channels(), 2);
+        assert_eq!(decoder.duration_secs(), Some(2));
+
+        // Read a batch of samples and confirm they are non-silent (the test WAV
+        // alternates between positive and negative values).
+        let mut total = 0usize;
+        let mut loud = 0usize;
+        while let Some(samples) = decoder.next_packet_samples().unwrap() {
+            total += samples.len();
+            if samples.iter().any(|s| s.abs() > 0.1) {
+                loud += 1;
+            }
+            if total > 8_000 * 4 {
+                break;
+            }
+        }
+        assert!(total > 0, "expected decoded samples");
+        assert!(loud > 0, "expected non-silent audio, got all-silent samples");
+    }
+
+    #[test]
+    fn missing_local_file_is_a_clear_error_not_a_hang() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("does-not-exist.wav");
+        assert!(AudioDecoder::new(&path).is_err());
+        assert!(AudioDecoder::extract_metadata(&path).is_err());
+    }
+
+    #[test]
+    fn unsupported_or_non_audio_file_is_a_clear_error() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("not-audio.txt");
+        std::fs::write(&path, b"this is not audio").unwrap();
+        assert!(AudioDecoder::new(&path).is_err());
+    }
 }
+

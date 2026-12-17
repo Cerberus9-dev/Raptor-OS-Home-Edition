@@ -651,7 +651,8 @@ use raptor_library::{LibraryDatabase, Playlist, QueueEntry};
 use raptor_core::models::{Track, PlaybackSource, PlayerState, PlayerEvent, UnifiedTrack, PlaybackTarget, AudioSourceKind, PlaybackAccess, ProviderTrackRecord};
 use raptor_core::podcast::{parse_feed, parse_itunes_search, PodcastShow};
 use raptor_core::playback::{
-    decide_queue_advance, plan_queue_replacement, radio_append_positions, QueueAdvance,
+    decide_queue_advance, decide_previous, next_index, plan_queue_replacement,
+    radio_append_positions, PreviousAction, QueueAdvance,
 };
 
 /// A monotonically increasing token for "the user wants this playback now".
@@ -700,6 +701,13 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let player = Arc::new(AudioPlayer::new());
 
     let ui = MainWindow::new()?;
+    // Preflight the external tools YouTube/SoundCloud playback depends on and
+    // surface a clear warning up front instead of a generic failure mid-play.
+    let dependencies = raptor_audio::adapters::ytdlp::check_media_dependencies();
+    if !dependencies.ok() {
+        eprintln!("Raptor Music: {}", dependencies.summary());
+        ui.set_player_state_label(dependencies.summary().into());
+    }
     let autoplay_setting = Arc::new(AtomicBool::new(true));
     // Radio results prepared while the last queued song is still playing.
     // The key is the seed track id so a stale result can never be used for a
@@ -2315,14 +2323,17 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         } else {
             ui.get_selected_queue_index()
         };
-        let next = if base < 0 { 0 } else { base + 1 };
-        if (next as usize) < queue.len() {
-            ui.set_selected_queue_index(next);
+        let base = base.max(0) as usize;
+        // At the last row there is no next track; leave the selection alone
+        // rather than restarting or jumping (matches the prior behavior).
+        if let Some(next) = next_index(queue.len(), Some(base), false) {
+            ui.set_selected_queue_index(next as i32);
             ui.invoke_play_clicked();
         }
     });
 
     let db_for_previous = Arc::clone(&db);
+    let player_for_previous = Arc::clone(&player);
     let ui_handle_previous = ui.as_weak();
     ui.on_previous_clicked(move || {
         let ui = match ui_handle_previous.upgrade() {
@@ -2333,15 +2344,28 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         if queue.is_empty() {
             return;
         }
-        let base = if ui.get_playing_queue_index() >= 0 {
-            ui.get_playing_queue_index()
+        let playing = ui.get_playing_queue_index();
+        let base = if playing >= 0 {
+            playing
         } else {
             ui.get_selected_queue_index()
         };
-        let previous = if base < 0 { return; } else { base - 1 };
-        if previous >= 0 {
-            ui.set_selected_queue_index(previous);
-            ui.invoke_play_clicked();
+        if base < 0 {
+            return;
+        }
+        let position = player_for_previous.get_position_secs();
+        match decide_previous(queue.len(), Some(base as usize), position as f64, 3.0) {
+            // Within the restart window (or first row): replay the current
+            // track from the start by re-selecting and playing it.
+            Some(PreviousAction::RestartCurrent) => {
+                ui.set_selected_queue_index(playing.max(0) as i32);
+                ui.invoke_play_clicked();
+            }
+            Some(PreviousAction::PlayPrevious(index)) => {
+                ui.set_selected_queue_index(index as i32);
+                ui.invoke_play_clicked();
+            }
+            None => {}
         }
     });
 
@@ -5653,10 +5677,10 @@ fn play_spotify_track_with_youtube_audio(
     active_entry: Arc<Mutex<Option<Uuid>>>,
 ) {
     let player = Arc::clone(player);
-    let query = if artists.trim().is_empty() {
-        title.clone()
+    let artist_list: Vec<String> = if artists.trim().is_empty() {
+        Vec::new()
     } else {
-        format!("{artists} {title}")
+        artists.split(',').map(|item| item.trim().to_string()).filter(|item| !item.is_empty()).collect()
     };
     let ui_for_status = ui_weak.clone();
     let _ = slint::invoke_from_event_loop(move || {
@@ -5665,7 +5689,10 @@ fn play_spotify_track_with_youtube_audio(
         }
     });
     std::thread::spawn(move || {
-        let found = YouTubeAdapter::search_best_match(&query);
+        // Verify the YouTube result against the track's title and artists
+        // instead of trusting the first search hit, which may be a cover or an
+        // unrelated upload.
+        let found = YouTubeAdapter::search_best_matching_video(&title, &artist_list);
         let (play_result, failure) = match found {
             Ok(Some(video_id)) => {
                 // Hold the active-session lock across the check and the Play
@@ -5708,10 +5735,16 @@ fn play_spotify_track_with_youtube_audio(
             *active_entry.lock().unwrap() = None;
             let label = match failure {
                 Some(error) if error.contains("yt-dlp is not installed") => {
-                    "Spotify matched no in-app audio, and yt-dlp is not installed".to_string()
+                    "Could not resolve audio: yt-dlp is not installed (it ships with Raptor OS — update the image).".to_string()
                 }
-                Some(error) => format!("Spotify matched no in-app audio: {}", short_error(&error)),
-                None => "Spotify matched no in-app audio; try a YouTube or SoundCloud result".to_string(),
+                Some(error) if error.contains("ffmpeg") => {
+                    "Could not resolve audio: ffmpeg is missing or yt-dlp needs it to remux this stream.".to_string()
+                }
+                Some(error) if error.contains("Node") || error.contains("node") || error.contains("js-runtime") || error.contains("ejs") => {
+                    "Could not resolve audio: yt-dlp needs a JavaScript runtime (Node.js) for YouTube.".to_string()
+                }
+                Some(error) => format!("Could not find a matching audio stream for this track: {}", short_error(&error)),
+                None => "No matching audio found on YouTube for this track; try a YouTube or SoundCloud result.".to_string(),
             };
             let _ = slint::invoke_from_event_loop(move || {
                 if let Some(ui) = ui_weak.upgrade() {
