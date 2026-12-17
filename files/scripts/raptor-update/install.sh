@@ -475,6 +475,42 @@ exec systemctl reboot
 EOF
 chmod +x /usr/lib/raptor/reboot-helper
 
+# Authoritative "is a deployment staged and waiting for a reboot?" query for
+# the GUI. Mirrors the `has_staged_deployment` shell check used by the update
+# helpers: exit 0 = staged, 1 = nothing staged, 2 = could not determine. The
+# GUI uses this instead of grepping the update-check message for the word
+# "reboot", so a staged deployment that doesn't mention "reboot" in its output
+# still shows the Reboot Now button.
+cat << 'EOF' > /usr/lib/raptor/has-staged-deployment
+#!/bin/bash
+command -v python3 >/dev/null 2>&1 || exit 2
+status_json="$(timeout 20 rpm-ostree status --json 2>/dev/null)" || exit 2
+printf '%s' "$status_json" | python3 -c '
+import json
+import sys
+
+try:
+    deployments = json.load(sys.stdin).get("deployments", [])
+except Exception:
+    sys.exit(2)
+if any(item.get("staged") is True for item in deployments):
+    sys.exit(0)
+booted = next((item for item in deployments if item.get("booted") is True), None)
+first = deployments[0] if deployments else None
+if (deployments and booted is not None and booted is not first
+        and not (isinstance(first, dict) and first.get("pinned") is True)):
+    sys.exit(0)
+sys.exit(1)
+' 2>/dev/null
+rc=$?
+case "$rc" in
+    0) exit 0 ;;
+    1) exit 1 ;;
+    *) exit 2 ;;
+esac
+EOF
+chmod +x /usr/lib/raptor/has-staged-deployment
+
 # Rollback only changes the next boot's default deployment. It does not reboot,
 # delete user data, or alter the current deployment. Keep the helper conservative:
 # require valid rpm-ostree JSON and at least two available deployments.
@@ -2690,14 +2726,25 @@ class RaptorUpdateWindow(Adw.ApplicationWindow):
             marker in (ostree_msg or "").lower()
             for marker in ("could not", "timed out", "error:", "not found", "failed")
         ))
-        reported_pending = bool(
-            ostree_has and "reboot" in (ostree_msg or "").lower()
-        )
-        # A failed check is not evidence that a known staged deployment
-        # vanished. Keep Reboot Now so the user can still finish the update
-        # or rollback; only a successful check may clear it.
-        if not ostree_failed:
-            self._reboot_pending = reported_pending
+        # Authoritative staged state (exit 0 = staged, 1 = none, 2 = unknown). Do not
+        # infer it by grepping the check message for the word "reboot": a staged
+        # deployment whose output omits that word would otherwise hide Reboot
+        # Now, and a failed check must not erase a real pending reboot.
+        staged_rc = 2
+        try:
+            staged_proc = subprocess.run(
+                ["/usr/lib/raptor/has-staged-deployment"],
+                stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True, timeout=30)
+            staged_rc = staged_proc.returncode
+        except (OSError, subprocess.SubprocessError):
+            staged_rc = 2
+        if staged_rc == 0:
+            self._reboot_pending = True
+        elif staged_rc == 1:
+            # The check completed and positively reports no staged deployment.
+            self._reboot_pending = False
+        # staged_rc == 2 (could not determine) or a failed check: keep whatever
+        # we had so Reboot Now is never hidden because of an inconclusive check.
         any_update = ostree_has or fp_has
 
         self.check_spinner.stop()
