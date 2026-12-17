@@ -155,6 +155,17 @@ impl YouTubeAdapter {
         )
     }
 
+    /// Finds a verified YouTube video for a Spotify metadata result. Unlike a
+    /// plain first-result search, the winner must plausibly match the requested
+    /// title and artists, so a cover or unrelated upload is not played.
+    /// Returns the video id, or None when nothing plausibly matches.
+    pub fn search_best_matching_video(
+        title: &str,
+        artists: &[String],
+    ) -> Result<Option<String>, PlaybackError> {
+        search_best_matching_video(title, artists)
+    }
+
     /// Resolves a YouTube video id to its direct audio URL. The player
     /// downloads from that URL; it must be a googlevideo host.
     pub fn direct_audio_url(video_id: &str) -> Result<String, PlaybackError> {
