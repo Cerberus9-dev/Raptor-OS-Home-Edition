@@ -160,6 +160,48 @@ HELP
   [[ $# -gt 0 ]] || exit 0
 fi
 
+# Self-test: exercise the Vulkan parsing/renderer decision with fixtures and
+# exit without launching anything or needing UMU. Used by image validation
+# and by raptor-wine-doctor.
+if [[ "${1:-}" == "--self-test" ]]; then
+  # Pure helpers (defined here so the self-test runs before the UMU/target
+  # checks that follow).
+  raptor_highest_vulkan() { grep -oE '[0-9]+\.[0-9]+' | sort -V | tail -n 1; }
+  raptor_classify_renderer() {
+    local override="$1" vulkan="$2"
+    case "$override" in
+      wined3d|dxvk) printf '%s' "$override"; return 0 ;;
+      auto|"") ;;
+      *) override="auto" ;;
+    esac
+    # DXVK 2.x needs Vulkan 1.3; anything older (or unknown) uses wined3d.
+    # Compare major.minor numerically so "1.2.175" and "1.3" are handled.
+    local major minor
+    major="$(printf '%s' "$vulkan" | grep -oE '^[0-9]+' | head -n1)"
+    minor="$(printf '%s' "$vulkan" | grep -oE '^[^.]+\.[0-9]+' | grep -oE '[0-9]+$')"
+    if [[ -n "$major" && -n "$minor" ]] && (( major > 1 || (major == 1 && minor >= 3) )); then
+      printf 'dxvk'
+    else
+      printf 'wined3d'
+    fi
+  }
+  fail=0
+  check() {
+    if [[ "$1" != "$2" ]]; then echo "  FAIL: $3 (expected '$1', got '$2')" >&2; fail=1
+    else echo "  ok: $3"; fi
+  }
+check "wined3d" "$(raptor_classify_renderer auto 1.2.175)" "Vulkan 1.2.175 -> wined3d"
+  check "wined3d" "$(raptor_classify_renderer auto 1.2)" "Vulkan 1.2 -> wined3d"
+  check "dxvk" "$(raptor_classify_renderer auto 1.3.280)" "Vulkan 1.3.280 -> dxvk"
+  check "dxvk" "$(raptor_classify_renderer auto 1.3)" "Vulkan 1.3 -> dxvk"
+  check "wined3d" "$(raptor_classify_renderer auto '')" "no Vulkan -> wined3d"
+  check "dxvk" "$(raptor_classify_renderer dxvk 1.2.175)" "explicit dxvk wins"
+  check "wined3d" "$(raptor_classify_renderer wined3d 1.3.280)" "explicit wined3d wins"
+  check "1.3" "$(printf 'apiVersion = 1.1.0\napiVersion = 1.3.280\n' | raptor_highest_vulkan)" "highest of 1.1/1.3 -> 1.3"
+  check "1.3" "$(printf '"api_version": "1.2.175"\n"api_version": "1.3.266"\n' | raptor_highest_vulkan)" "highest ICD -> 1.3"
+  exit "$fail"
+fi
+
 # UMU comes with the Wine picker entry now, so it may not be here yet.
 # Say so plainly instead of failing with "umu-run: command not found".
 command -v umu-run >/dev/null 2>&1 || {
@@ -274,19 +316,12 @@ case "$renderer" in
 esac
 if [[ "$renderer" == "auto" ]]; then
   vulkan_version="$(raptor_vulkan_version)"
-  case "$vulkan_version" in
-    1.0|1.1|1.2)
-      renderer="wined3d"
-      echo "Raptor Proton: this graphics card only supports Vulkan $vulkan_version, so the game will run with Wine's OpenGL renderer instead of DXVK. Some newer games may run slower or not at all — that is a limit of the graphics card, not the game."
-      ;;
-    "")
-      renderer="wined3d"
-      echo "Raptor Proton: no Vulkan driver was found on this system, so the game will run with Wine's OpenGL renderer instead of DXVK. If your card does support Vulkan, run with RAPTOR_WINE_RENDERER=dxvk to use the normal Proton path."
-      ;;
-    *)
-      renderer="dxvk"
-      ;;
-  esac
+  renderer="$(raptor_classify_renderer auto "$vulkan_version")"
+  if [[ -z "$vulkan_version" ]]; then
+    echo "Raptor Proton: no Vulkan driver was found on this system, so the game will run with Wine's OpenGL renderer instead of DXVK. If your card does support Vulkan, run with RAPTOR_WINE_RENDERER=dxvk to use the normal Proton path."
+  elif [[ "$renderer" == "wined3d" ]]; then
+    echo "Raptor Proton: this graphics card only supports Vulkan $vulkan_version, so the game will run with Wine's OpenGL renderer instead of DXVK. Some newer games may run slower or not at all — that is a limit of the graphics card, not the game."
+  fi
 fi
 if [[ "$renderer" == "wined3d" ]]; then
   # wined3d handles Direct3D 9/10/11 through OpenGL; keep VKD3D-Proton
@@ -294,6 +329,7 @@ if [[ "$renderer" == "wined3d" ]]; then
   export PROTON_USE_WINED3D=1
   export PROTON_NO_D3D12=1
 fi
+
 target="$(realpath -e -- "$target")"
 target_dir="$(dirname "$target")"
 target_name="$(basename "$target")"
