@@ -76,6 +76,125 @@ pub fn decide_queue_advance(
     }
 }
 
+/// Next queue index from `current`, honoring the transport's behavior:
+/// - `None`/negative current (nothing selected) starts at 0.
+/// - If `wrap` is false, past the last index yields `None` (caller stops/keeps
+///   the current track); if true, it wraps to 0.
+pub fn next_index(len: usize, current: Option<usize>, wrap: bool) -> Option<usize> {
+    if len == 0 {
+        return None;
+    }
+    let base = current?;
+    let candidate = base + 1;
+    if candidate < len {
+        Some(candidate)
+    } else if wrap {
+        Some(0)
+    } else {
+        None
+    }
+}
+
+/// Previous queue index from `current`. If `current` is `None`/negative the
+/// queue has no anchor; with `restart_current` the caller should restart the
+/// playing track instead of moving. A negative result means "no previous row".
+/// `restart_window_secs` models the common "press previous within the first N
+/// seconds of a track -> restart it" behavior: the pure part here only
+/// decides the index, so the caller passes the effective current index
+/// (the current one when restarting).
+pub fn previous_index(len: usize, current: Option<usize>) -> Option<usize> {
+    if len == 0 {
+        return None;
+    }
+    let base = current?;
+    if base == 0 {
+        Some(0)
+    } else {
+        Some(base - 1)
+    }
+}
+
+/// What a "previous" press should do, given how far into the current track the
+/// user is and the restart window. Returns the index to play, or `None` when
+/// the action is a no-op (empty queue). When within the restart window the
+/// caller replays the current index; otherwise it moves to the previous row
+/// (clamping to 0 on the first row).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PreviousAction {
+    RestartCurrent,
+    PlayPrevious(usize),
+}
+
+pub fn decide_previous(
+    len: usize,
+    current: Option<usize>,
+    position_secs: f64,
+    restart_window_secs: f64,
+) -> Option<PreviousAction> {
+    if len == 0 {
+        return None;
+    }
+    match current {
+        None => Some(PreviousAction::PlayPrevious(0)),
+        Some(0) => Some(PreviousAction::RestartCurrent),
+        Some(index) if position_secs < restart_window_secs => Some(PreviousAction::RestartCurrent),
+        Some(index) => Some(PreviousAction::PlayPrevious(index - 1)),
+    }
+}
+
+#[cfg(test)]
+mod navigation_tests {
+    use super::*;
+
+    #[test]
+    fn next_advances_and_stops_at_the_end_without_wrap() {
+        assert_eq!(next_index(5, Some(0), false), Some(1));
+        assert_eq!(next_index(5, Some(3), false), Some(4));
+        assert_eq!(next_index(5, Some(4), false), None);
+    }
+
+    #[test]
+    fn next_wraps_when_asked() {
+        assert_eq!(next_index(5, Some(4), true), Some(0));
+    }
+
+    #[test]
+    fn next_on_empty_or_no_anchor_is_none() {
+        assert_eq!(next_index(0, Some(0), false), None);
+        assert_eq!(next_index(5, None, false), None);
+    }
+
+    #[test]
+    fn previous_steps_back_and_clamps_on_the_first_row() {
+        assert_eq!(previous_index(5, Some(3)), Some(2));
+        assert_eq!(previous_index(5, Some(0)), Some(0));
+        assert_eq!(previous_index(0, Some(0)), None);
+        assert_eq!(previous_index(5, None), None);
+    }
+
+    #[test]
+    fn previous_restarts_within_the_window_and_moves_otherwise() {
+        assert_eq!(
+            decide_previous(5, Some(2), 2.0, 3.0),
+            Some(PreviousAction::RestartCurrent)
+        );
+        assert_eq!(
+            decide_previous(5, Some(2), 4.0, 3.0),
+            Some(PreviousAction::PlayPrevious(1))
+        );
+        // First row always restarts (there is nothing before it).
+        assert_eq!(
+            decide_previous(5, Some(0), 100.0, 3.0),
+            Some(PreviousAction::RestartCurrent)
+        );
+        assert_eq!(decide_previous(0, Some(0), 0.0, 3.0), None);
+        assert_eq!(
+            decide_previous(5, None, 0.0, 3.0),
+            Some(PreviousAction::PlayPrevious(0))
+        );
+    }
+}
+
 /// Queue positions for tracks appended by an end-of-queue radio refill.
 /// The base is the highest stored position, not the row count: a queue can
 /// contain gaps after a failed upsert, and using its length would insert new
