@@ -655,18 +655,30 @@ connected_macs() {
 
 removed=0
 connected="$(connected_macs)"
+# A device that is not connected right now may simply be sleeping/out of range
+# and trying to come back; removing its record every minute would force a
+# re-pair/reconnect and look like "Bluetooth randomly disconnects". So a
+# keyed-less record is only pruned when it is an unambiguous duplicate: a
+# keyed device with the SAME name is currently connected, the candidate is
+# not connected, and the candidate is genuinely stale (hours old, not minutes).
+stale_minutes="${RAPTOR_BT_PRUNE_STALE_MIN:-120}"
 for adapter_dir in "$STORE"/*/; do
     [ -d "$adapter_dir" ] || continue
     adapter="$(basename "$adapter_dir")"
     [[ "$adapter" =~ ^([[:xdigit:]]{2}:){5}[[:xdigit:]]{2}$ ]] || continue
-    declare -A paired=()
+    declare -A paired=()        # name -> 1 if a keyed device exists
+    declare -A connected_paired=()  # name -> 1 if a keyed device is connected
     for dev_dir in "$adapter_dir"*/; do
         [ -f "$dev_dir/info" ] || continue
         has_keys "$dev_dir/info" || continue
         name="$(name_of "$dev_dir/info")"
         [ -n "$name" ] && paired["$name"]=1
+        mac="$(basename "$dev_dir")"
+        if grep -Fqx "$mac" <<<"$connected"; then
+            [ -n "$name" ] && connected_paired["$name"]=1
+        fi
     done
-    (( ${#paired[@]} )) || { unset paired; continue; }
+    (( ${#paired[@]} )) || { unset paired connected_paired; continue; }
     for dev_dir in "$adapter_dir"*/; do
         info="$dev_dir/info"
         [ -f "$info" ] || continue
@@ -675,16 +687,20 @@ for adapter_dir in "$STORE"/*/; do
         has_keys "$info" && continue
         name="$(name_of "$info")"
         [ -n "$name" ] && [ -n "${paired[$name]:-}" ] || continue
+        # Only prune when a keyed device with this name is actually connected
+        # (so this is a duplicate of a live device, not the device the user is
+        # trying to reconnect) and the candidate is genuinely stale.
+        [ -n "${connected_paired[$name]:-}" ] || continue
         grep -Fqx "$mac" <<<"$connected" && continue
-        find "$info" -mmin -10 2>/dev/null | grep -q . && continue
+        find "$info" -mmin -"$stale_minutes" 2>/dev/null | grep -q . && continue
         if command -v bluetoothctl >/dev/null 2>&1; then
             printf 'select %s\nremove %s\n' "$adapter" "$mac" | timeout 10 bluetoothctl >/dev/null 2>&1 || true
         fi
         [ -d "$dev_dir" ] && rm -rf "$dev_dir"
-        log "removed the duplicate record $name ($mac) on $adapter"
+        log "removed the stale duplicate record $name ($mac) on $adapter"
         removed=$((removed + 1))
     done
-    unset paired
+    unset paired connected_paired
 done
 (( removed )) && log "removed $removed duplicate Bluetooth record(s)"
 exit 0
@@ -1608,11 +1624,10 @@ After=NetworkManager.service sound.target
 Type=oneshot
 ExecStart=-/usr/lib/raptor/leds-sync
 ExecStart=-/usr/lib/raptor/wifi-recover watch
-# Re-apply the friendly adapter alias and drop duplicate records every minute:
-# a controller that appears after boot, or after a resume, would otherwise keep
-# showing its kernel name (hci0) until the next reboot.
+# Re-apply the friendly adapter alias every minute (safe: it only sets the
+# alias). Prune duplicate/stale Bluetooth records on a separate hourly timer,
+# not every minute, so a device that is reconnecting is never churned.
 ExecStart=-/usr/lib/raptor/bt-name
-ExecStart=-/usr/lib/raptor/bt-prune
 EOF
 cat << 'EOF' > /usr/lib/systemd/system/raptor-hardware.timer
 [Unit]
@@ -1626,6 +1641,31 @@ AccuracySec=10s
 [Install]
 WantedBy=timers.target
 EOF
+
+# Prune stale/duplicate Bluetooth records hourly (see bt-prune): the guard
+# requires a connected same-name device and a >2h-old candidate, so a device
+# that is merely reconnecting is never removed.
+cat << 'EOF' > /usr/lib/systemd/system/raptor-bt-prune.service
+[Unit]
+Description=Raptor OS -- prune stale/duplicate Bluetooth records
+
+[Service]
+Type=oneshot
+ExecStart=-/usr/lib/raptor/bt-prune
+EOF
+cat << 'EOF' > /usr/lib/systemd/system/raptor-bt-prune.timer
+[Unit]
+Description=Raptor OS -- hourly Bluetooth record pruning
+
+[Timer]
+OnBootSec=10min
+OnUnitActiveSec=1h
+AccuracySec=1min
+
+[Install]
+WantedBy=timers.target
+EOF
+systemctl enable raptor-bt-prune.timer 2>/dev/null || true
 systemctl enable raptor-hardware.timer 2>/dev/null || true
 
 # USB Bluetooth adapters must never autosuspend: a suspended adapter that fails
