@@ -701,6 +701,13 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let player = Arc::new(AudioPlayer::new());
 
     let ui = MainWindow::new()?;
+    // Preflight the external tools YouTube/SoundCloud playback depends on and
+    // surface a clear warning up front instead of a generic failure mid-play.
+    let dependencies = raptor_audio::adapters::ytdlp::check_media_dependencies();
+    if !dependencies.ok() {
+        eprintln!("Raptor Music: {}", dependencies.summary());
+        ui.set_player_state_label(dependencies.summary().into());
+    }
     let autoplay_setting = Arc::new(AtomicBool::new(true));
     // Radio results prepared while the last queued song is still playing.
     // The key is the seed track id so a stale result can never be used for a
