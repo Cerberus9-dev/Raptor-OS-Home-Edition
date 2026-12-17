@@ -2923,7 +2923,7 @@ assert_contains "$hardware_sh" 'tune_power_save "$dev"'
 # Bluetooth: duplicate records are pruned, and the friendly adapter alias is
 # re-applied from the minute timer so a controller never keeps showing hci0.
 assert_contains "$hardware_sh" "cat << 'BTPRUNE' > /usr/lib/raptor/bt-prune"
-assert_contains "$hardware_sh" 'removed the duplicate record'
+assert_contains "$hardware_sh" 'removed the stale duplicate record'
 assert_contains "$hardware_sh" 'has_keys '
 assert_contains "$hardware_sh" 'ExecStart=-/usr/lib/raptor/bt-name'
 assert_contains "$hardware_sh" 'ExecStart=-/usr/lib/raptor/bt-prune'
@@ -3078,8 +3078,9 @@ test ! -e "$wifi_resume/state/connected"
 rm -rf "$wifi_resume"
 
 # Duplicate pruning: an empty record that shares a paired device's name is
-# removed; the record with key material, and an unpaired record with its own
-# name, are kept.
+# removed only when that paired device is currently connected and the empty
+# record is genuinely stale (>2h); an empty record with its own name, and a
+# RECENT empty duplicate (a device that may be reconnecting), are kept.
 bt_store="$(mktemp -d)"
 mkdir -p "$bt_store/bin" "$bt_store/AA:BB:CC:DD:EE:FF/11:22:33:44:55:66" \
          "$bt_store/AA:BB:CC:DD:EE:FF/11:22:33:44:55:77" \
@@ -3089,8 +3090,13 @@ printf 'Name=Headset\n' > "$bt_store/AA:BB:CC:DD:EE:FF/11:22:33:44:55:77/info"
 printf '\\nName=Keyboard\n' > "$bt_store/AA:BB:CC:DD:EE:FF/11:22:33:44:55:88/info"
 touch -d '2 hours ago' "$bt_store/AA:BB:CC:DD:EE:FF/11:22:33:44:55:77/info" \
       "$bt_store/AA:BB:CC:DD:EE:FF/11:22:33:44:55:88/info"
+# ...66 is the connected paired device; ...77 is a stale duplicate of it and
+# is pruned; ...88 has its own name and is kept.
 cat > "$bt_store/bin/bluetoothctl" <<'BTCTL'
 #!/bin/sh
+if [ "$1" = "devices" ] && [ "$2" = "Connected" ]; then
+  echo "Device 11:22:33:44:55:66"
+fi
 exit 0
 BTCTL
 chmod +x "$bt_store/bin/bluetoothctl"
@@ -3098,7 +3104,16 @@ PATH="$bt_store/bin:$PATH" RAPTOR_BT_STORE="$bt_store" bash "$bt_prune_tmp"
 test ! -e "$bt_store/AA:BB:CC:DD:EE:FF/11:22:33:44:55:77"
 test -e "$bt_store/AA:BB:CC:DD:EE:FF/11:22:33:44:55:66/info"
 test -e "$bt_store/AA:BB:CC:DD:EE:FF/11:22:33:44:55:88"
-rm -rf "$bt_store"
+# A RECENT empty duplicate of a connected device must be kept (reconnecting).
+bt_recent="$(mktemp -d)"
+mkdir -p "$bt_recent/AA:BB:CC:DD:EE:FF/11:22:33:44:55:66" \
+         "$bt_recent/AA:BB:CC:DD:EE:FF/11:22:33:44:55:77"
+printf '[LinkKey]\nKey=abc\nName=Headset\n' > "$bt_recent/AA:BB:CC:DD:EE:FF/11:22:33:44:55:66/info"
+printf 'Name=Headset\n' > "$bt_recent/AA:BB:CC:DD:EE:FF/11:22:33:44:55:77/info"
+touch "$bt_recent/AA:BB:CC:DD:EE:FF/11:22:33:44:55:77/info"
+PATH="$bt_store/bin:$PATH" RAPTOR_BT_STORE="$bt_recent" bash "$bt_prune_tmp"
+test -e "$bt_recent/AA:BB:CC:DD:EE:FF/11:22:33:44:55:77"
+rm -rf "$bt_store" "$bt_recent"
 
 # Headset audio: a card stuck on the phone profile is returned to A2DP while
 # media plays, and never while something is capturing from the mic.
