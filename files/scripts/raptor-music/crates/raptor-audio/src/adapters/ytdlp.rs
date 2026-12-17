@@ -94,10 +94,18 @@ fn ytdlp_missing(error: &std::io::Error) -> String {
 /// The minimum yt-dlp release that handles YouTube's 2026-11-23 player change.
 const MIN_YTDLP_VERSION: &str = "2026.11.23";
 
-/// Finds the best available yt-dlp binary: user-installed locations first
-/// (which may carry a newer release than the distro package), then PATH.
-/// Returns the path to use, falling back to "yt-dlp" on PATH.
+/// Finds the best available yt-dlp binary: an explicit `RAPTOR_YTDLP`
+/// override first (used by tests and for power users who ship a custom
+/// binary), then user-installed locations (which may carry a newer release
+/// than the distro package), then PATH. Returns the path to use, falling back
+/// to "yt-dlp" on PATH.
 fn resolve_ytdlp_binary() -> String {
+    if let Some(override_path) = std::env::var("RAPTOR_YTDLP").ok()
+        .map(|value| value.trim().to_string())
+        .filter(|value| !value.is_empty())
+    {
+        return override_path;
+    }
     let home = std::env::var("HOME").unwrap_or_default();
     let candidates = [
         format!("{home}/.local/bin/yt-dlp"),
