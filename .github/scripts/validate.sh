@@ -168,6 +168,31 @@ assert_contains files/system_files/10-raptor-wine.conf "WINEDEBUG=-all,+err"
 assert_contains files/scripts/raptor-wine/install.sh 'export UMU_LOG="${UMU_LOG:-1}"'
 assert_contains files/scripts/raptor-wine/install.sh "Raptor compatibility launch diagnostics"
 assert_contains files/scripts/raptor-wine/install.sh 'log="$state_dir/${mode}-${stamp}-$$.log"'
+
+# Prefix tool: safe non-destructive inspect/backup/restore/migrate. Verify it
+# installs, passes its self-test, and refuses to overwrite / destroys data.
+pt_tmp="$(mktemp --suffix=.sh)"
+awk "/^cat <<'PREFIXTOOL' > \/usr\/bin\/raptor-proton-prefix-tool\$/ { inside=1; next } /^PREFIXTOOL\$/ && inside { exit } inside { print }" files/scripts/raptor-wine/install.sh > "$pt_tmp"
+test -s "$pt_tmp"
+bash -n "$pt_tmp"
+PATH="/usr/bin:/bin:/usr/local/bin:$PATH" bash "$pt_tmp" self-test >/dev/null 2>&1 \
+  || { echo "FAIL: raptor-proton-prefix-tool self-test failed"; exit 1; }
+# backup refuses to overwrite an existing destination
+pt_store="$(mktemp -d)"
+mkdir -p "$pt_store/p/drive_c"; : > "$pt_store/p/system.reg"; : > "$pt_store/p/user.reg"
+install -m 0755 "$pt_tmp" "$pt_store/tool"
+bash "$pt_store/tool" backup "$pt_store/p" "$pt_store/bak" >/dev/null 2>&1
+if bash "$pt_store/tool" backup "$pt_store/p" "$pt_store/bak" >/dev/null 2>&1; then
+  echo "FAIL: prefix tool backup overwrote an existing destination"; exit 1
+fi
+# restore moves the current prefix aside rather than deleting it
+mkdir -p "$pt_store/r/drive_c"; : > "$pt_store/r/system.reg"; : > "$pt_store/r/user.reg"
+echo keep > "$pt_store/r/drive_c/marker"
+bash "$pt_store/tool" restore "$pt_store/bak" "$pt_store/r" >/dev/null 2>&1
+test ! -e "$pt_store/r/drive_c/marker" || { echo "FAIL: prefix restore did not replace target"; exit 1; }
+ls -d "$pt_store/r.pre-restore-*" >/dev/null 2>&1 || { echo "FAIL: prefix restore did not keep the old prefix aside"; exit 1; }
+rm -rf "$pt_store" "$pt_tmp"
+echo "Raptor Proton prefix tool contracts passed."
 assert_contains files/scripts/raptor-wine/install.sh 'chmod 600 "$log"'
 assert_not_contains files/scripts/raptor-wine/install.sh '${stamp}-$.log"'
 assert_contains files/scripts/raptor-wine/install.sh "wine --version"

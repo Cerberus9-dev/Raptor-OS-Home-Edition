@@ -1143,7 +1143,241 @@ appid="$1"; shift
 [[ "$appid" =~ ^[0-9]+$ ]] || { echo 'Invalid Steam app ID.' >&2; exit 2; }
 exec protontricks-launch --appid "$appid" "$@"
 PREFIXOPEN
-chmod 0755 /usr/bin/raptor-proton-prefix-manager /usr/bin/raptor-proton-prefix-open
+chmod 0755 /usr/bin/raptor-proton-prefix-manager /usr/bin/raptor-proton-prefix-open /usr/bin/raptor-proton-prefix-tool
+# ── Prefix tool: safe, non-destructive prefix inspect/backup/restore/migrate ──
+# Never silently deletes or overwrites a prefix: backups go to a new destination
+# (refusing to overwrite) and restores move the current prefix aside first.
+cat <<'PREFIXTOOL' > /usr/bin/raptor-proton-prefix-tool
+#!/usr/bin/env bash
+# Raptor Proton prefix tool: safe, non-destructive prefix inspection,
+# backup/restore, and migration staging. Never silently deletes or overwrites
+# a prefix: backups are written to a new destination (refusing to overwrite),
+# and restores move the current prefix aside first.
+set -euo pipefail
+
+PROG="$(basename -- "$0")"
+log()  { printf '%s\n' "$*" >&2; }
+die()  { printf '%s: %s\n' "$PROG" "$*" >&2; exit 1; }
+
+# A healthy prefix has a fake C: drive and a Wine registry. Read-only.
+prefix_validate() {
+  local prefix="${1:-}"
+  [[ -n "$prefix" ]] || return 2
+  [[ -d "$prefix" ]] || { log "not a directory: $prefix"; return 3; }
+  local problems=()
+  [[ -d "$prefix/drive_c" ]] || problems+=("no drive_c")
+  [[ -f "$prefix/system.reg" ]] || problems+=("no system.reg")
+  [[ -f "$prefix/user.reg" ]] || problems+=("no user.reg")
+  if (( ${#problems[@]} )); then
+    log "incomplete prefix $prefix: ${problems[*]}"
+    return 1
+  fi
+  log "healthy prefix: $prefix"
+  return 0
+}
+
+# Is anything currently using the prefix? (a wineserver for it or a live process)
+prefix_in_use() {
+  local prefix="${1:-}"
+  # A running wineserver bound to this prefix is the main signal.
+  if pgrep -f "wineserver.*${prefix}" >/dev/null 2>&1; then return 0; fi
+  if pgrep -f "WINEPREFIX=${prefix}" >/dev/null 2>&1; then return 0; fi
+  return 1
+}
+
+# List prefixes: Steam Proton compatdata and Raptor umu prefixes.
+prefix_list() {
+  local roots=(
+    "$HOME/.steam/steam/steamapps/compatdata"
+    "$HOME/.local/share/Steam/steamapps/compatdata"
+    "$HOME/.var/app/com.valvesoftware.Steam/.local/share/Steam/steamapps/compatdata"
+    "$HOME/Games/umu"
+  )
+  local root p found=0
+  for root in "${roots[@]}"; do
+    [[ -d "$root" ]] || continue
+    for p in "$root"/*/pfx; do
+      [[ -d "$p" ]] || continue
+      printf '%s\t%s\n' "$(basename "$(dirname "$p")")" "$p"
+      found=1
+    done
+    # umu prefixes are the game dirs themselves (contain drive_c)
+    for p in "$root"/*/; do
+      [[ -d "$p/drive_c" ]] || continue
+      [[ "$p" == */pfx ]] && continue
+      printf '%s\t%s\n' "$(basename "$p")" "$p"
+      found=1
+    done
+  done
+  (( found )) || { log "no prefixes found"; return 1; }
+  return 0
+}
+
+# Backup a prefix to a NEW destination. Refuses to overwrite an existing
+# destination and refuses to run while the prefix is in use. Never deletes source.
+prefix_backup() {
+  local prefix="${1:-}" dest="${2:-}"
+  [[ -n "$prefix" && -n "$dest" ]] || { log "usage: backup <prefix> <dest>"; return 2; }
+  prefix_validate "$prefix" >/dev/null 2>&1 || die "refusing to backup an invalid prefix: $prefix"
+  prefix_in_use "$prefix" && die "prefix $prefix is in use; close it before backing up"
+  [[ -e "$dest" ]] && die "destination already exists (refusing to overwrite): $dest"
+  mkdir -p -- "$(dirname -- "$dest")" || die "cannot create parent of $dest"
+  # cp -a preserves everything; write to dest directly (dest was checked absent).
+  cp -a -- "$prefix" "$dest" || die "backup failed"
+  log "backed up $prefix -> $dest"
+}
+
+# Restore a backup into a target prefix. Moves the current prefix aside (never
+# deletes it) and copies the backup back. Refuses if target doesn't exist or
+# backup is missing/invalid.
+prefix_restore() {
+  local backup="${1:-}" target="${2:-}"
+  [[ -n "$backup" && -n "$target" ]] || { log "usage: restore <backup> <target>"; return 2; }
+  [[ -d "$backup" ]] || die "backup not found: $backup"
+  prefix_validate "$backup" >/dev/null 2>&1 || die "backup is not a valid prefix: $backup"
+  [[ -d "$target" ]] || die "target prefix does not exist: $target (create it first)"
+  prefix_in_use "$target" && die "target $target is in use; close it before restoring"
+  local aside="${target}.pre-restore-$(date +%Y%m%d-%H%M%S)"
+  mv -- "$target" "$aside" || die "could not move current prefix aside: $target"
+  if cp -a -- "$backup" "$target"; then
+    log "restored $backup -> $target (previous prefix kept at $aside)"
+    return 0
+  fi
+  # roll back
+  mv -- "$aside" "$target" 2>/dev/null || true
+  die "restore failed; rolled back to $target"
+}
+
+# Print a migration plan: back up first, then note the safe next step. Does
+# not modify anything unless --execute is given, and even then it only backs
+# up (it never deletes the old prefix); version switching is left to the
+# user/toolchain after a verified backup.
+prefix_migrate() {
+  local prefix="${1:-}" backupdir="${2:-}" execute="${3:-no}"
+  [[ -n "$prefix" && -n "$backupdir" ]] || { log "usage: migrate <prefix> <backupdir> [--execute]"; return 2; }
+  prefix_validate "$prefix" >/dev/null 2>&1 || die "refusing to migrate an invalid prefix: $prefix"
+  local stamp; stamp="$(date +%Y%m%d-%H%M%S)"
+  local dest="$backupdir/${prefix##*/}.-$stamp"
+  if [[ "$execute" == "--execute" ]]; then
+    prefix_backup "$prefix" "$dest" || die "migration backup failed; aborting"
+    log "migration backup complete: $dest"
+    log "next: recreate/switch the prefix against the new Proton/Wine toolchain, then verify with 'validate'."
+    log "The old prefix was NOT deleted; it is preserved at $prefix (and backed up at $dest)."
+  else
+    log "migration plan for $prefix:"
+    log "  1. backup  -> $dest  (run: '$PROG migrate $prefix $backupdir --execute')"
+    log "  2. switch the prefix to the new toolchain, keeping the old prefix intact."
+    log "  3. validate the new prefix; restore with '$PROG restore <backup> <prefix>' if needed."
+  fi
+}
+
+
+PREFIX_TOOL_TEST_ROOT=""
+run_self_test() {
+  local fails=0
+  PREFIX_TOOL_TEST_ROOT="$(mktemp -d)"
+  t() { # desc condition-command...
+    local desc="$1"; shift
+    if "$@" >/dev/null 2>&1; then printf '  ok: %s\n' "$desc"
+    else printf '  FAIL: %s\n' "$desc"; fails=$((fails+1)); fi
+  }
+  local root="$PREFIX_TOOL_TEST_ROOT"
+
+  # fixtures: a healthy prefix and an incomplete one
+  mkdir -p "$root/good/drive_c"
+  : > "$root/good/system.reg"; : > "$root/good/user.reg"
+  mkdir -p "$root/bad/drive_c"            # missing registries
+
+  t "validate healthy" prefix_validate "$root/good"
+  if prefix_validate "$root/bad" >/dev/null 2>&1; then
+    printf '  FAIL: validate accepted an incomplete prefix\n'; fails=$((fails+1))
+  else printf '  ok: validate rejects incomplete\n'; fi
+
+  # backup to a new dest succeeds and preserves the source
+  prefix_backup "$root/good" "$root/good.bak" 2>/dev/null
+  t "backup creates dest" test -d "$root/good.bak"
+  t "backup preserves source" test -d "$root/good/drive_c"
+  t "backup has registry" test -f "$root/good.bak/system.reg"
+  # backup refuses to overwrite an existing dest (subshell: die exits the subshell)
+  if ( prefix_backup "$root/good" "$root/good.bak" ) >/dev/null 2>&1; then
+    printf '  FAIL: backup overwrote an existing destination\n'; fails=$((fails+1))
+  else printf '  ok: backup refuses to overwrite\n'; fi
+  # backup refuses an invalid prefix
+  if ( prefix_backup "$root/bad" "$root/bad.bak" ) >/dev/null 2>&1; then
+    printf '  FAIL: backup accepted an invalid prefix\n'; fails=$((fails+1))
+  else printf '  ok: backup rejects invalid prefix\n'; fi
+
+  # restore: moves current aside, restores backup, keeps the aside
+  mkdir -p "$root/rest/drive_c"
+  : > "$root/rest/system.reg"; : > "$root/rest/user.reg"
+  echo original > "$root/rest/drive_c/marker"
+  prefix_restore "$root/good.bak" "$root/rest" 2>/dev/null
+  t "restore replaces target with backup" bash -c "test -f '$root/rest/system.reg' && test ! -e '$root/rest/drive_c/marker'"
+  t "restore keeps current aside" bash -c 'ls -d "$0".pre-restore-* >/dev/null 2>&1' "$root/rest"
+  # restore rollbacks: invalid backup should not destroy target
+  mkdir -p "$root/rest2/drive_c"
+  : > "$root/rest2/system.reg"; : > "$root/rest2/user.reg"
+  echo keep > "$root/rest2/drive_c/marker"
+  if ( prefix_restore "$root/bad" "$root/rest2" ) >/dev/null 2>&1; then
+    printf '  FAIL: restore accepted an invalid backup\n'; fails=$((fails+1))
+  else
+    t "restore rejects invalid backup" test -f "$root/rest2/drive_c/marker"
+  fi
+
+  # migrate plan (no execute) prints and changes nothing; execute backs up
+  before="$(ls -A "$root")"
+  prefix_migrate "$root/good" "$root/migs" >/dev/null 2>&1
+  t "migrate plan does not modify" test "$(ls -A "$root")" = "$before"
+  prefix_migrate "$root/good" "$root/migs" --execute >/dev/null 2>&1
+  t "migrate execute creates backup" bash -c 'ls -d "$0"/*/ 2>/dev/null | grep -q . || ls -d "$0".* >/dev/null 2>&1' "$root/migs"
+
+  echo
+  if (( fails )); then printf 'self-test: %d failure(s)\n' "$fails"; exit 1; fi
+  printf 'prefix tool self-test: all passed\n'
+  rm -rf "$PREFIX_TOOL_TEST_ROOT"
+  PREFIX_TOOL_TEST_ROOT=""
+}
+
+usage() {
+  cat >&2 <<EOF
+Usage: $PROG <command> [args]
+
+Commands:
+  list                       List known prefixes (Steam compatdata + ~/Games/umu)
+  validate <prefix>          Report whether a prefix is healthy (read-only)
+  backup <prefix> <dest>     Back up a prefix to a NEW dest (refuses to overwrite/in-use)
+  restore <backup> <target>  Restore a backup, moving the current prefix aside first
+  migrate <prefix> <dir> [--execute]
+                             Print/perform a safe migration backup (never deletes)
+  self-test                  Run built-in tests with fixtures
+EOF
+}
+
+case "${1:-}" in
+  list)     shift; prefix_list "$@" ;;
+  validate) shift; prefix_validate "$@" ;;
+  backup)   shift; prefix_backup "$@" ;;
+  restore)  shift; prefix_restore "$@" ;;
+  migrate)  shift; prefix_migrate "$@" ;;
+  self-test) shift; run_self_test ;;
+  *)        usage; exit 2 ;;
+esac
+PREFIXTOOL
+chmod 0755 /usr/bin/raptor-proton-prefix-tool
+
+cat <<'PREFIXTOOLDESK' > /usr/share/applications/raptor-proton-prefix-tool.desktop
+[Desktop Entry]
+Type=Application
+Version=1.1
+Name=Raptor Proton Prefix Tool
+GenericName=Prefix management
+Comment=Back up, restore and safely inspect Proton/Wine prefixes
+Exec=raptor-proton-prefix-tool validate %f
+Icon=applications-system
+Terminal=false
+Categories=X-RaptorOS;System;Utility;
+PREFIXTOOLDESK
+
 chmod 0755 /usr/bin/raptor-wine-manager /usr/bin/raptor-proton-manager
 cat <<'DESKTOP' > /usr/share/applications/raptor-wine-manager.desktop
 [Desktop Entry]
@@ -1241,4 +1475,6 @@ bash -n /usr/bin/raptor-wine-manager
 bash -n /usr/bin/raptor-proton-manager
 bash -n /usr/bin/raptor-proton-prefix-manager
 bash -n /usr/bin/raptor-proton-prefix-open
+bash -n /usr/bin/raptor-proton-prefix-tool
+/usr/bin/raptor-proton-prefix-tool self-test >/dev/null 2>&1 || { echo "PREFIX_TOOL_SELF_TEST_FAILED" >&2; exit 1; }
 echo "RAPTOR_WINE_READY: Wine plus UMU/Proton, installer registration and application launchers"
