@@ -1143,7 +1143,7 @@ appid="$1"; shift
 [[ "$appid" =~ ^[0-9]+$ ]] || { echo 'Invalid Steam app ID.' >&2; exit 2; }
 exec protontricks-launch --appid "$appid" "$@"
 PREFIXOPEN
-chmod 0755 /usr/bin/raptor-proton-prefix-manager /usr/bin/raptor-proton-prefix-open /usr/bin/raptor-proton-prefix-tool
+chmod 0755 /usr/bin/raptor-proton-prefix-manager /usr/bin/raptor-proton-prefix-open
 # ── Prefix tool: safe, non-destructive prefix inspect/backup/restore/migrate ──
 # Never silently deletes or overwrites a prefix: backups go to a new destination
 # (refusing to overwrite) and restores move the current prefix aside first.
