@@ -4515,7 +4515,7 @@ fn short_error(error: &str) -> String {
     if trimmed.chars().count() <= 200 {
         trimmed.to_owned()
     } else {
-        format!("{}", trimmed.chars().take(197).collect::<String>())
+        format!("{}...", trimmed.chars().take(195).collect::<String>())
     }
 }
 
@@ -5161,7 +5161,7 @@ mod merged_provider_search_tests {
         assert_eq!(short_error(&long).chars().count(), 200);
         let longer = "x".repeat(300);
         assert_eq!(short_error(&longer).chars().count(), 198);
-        assert!(short_error(&longer).ends_with(''));
+        assert!(short_error(&longer).ends_with("..."));
     }
 }
 
