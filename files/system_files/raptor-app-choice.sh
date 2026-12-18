@@ -286,7 +286,7 @@ APP_CATALOGUE=(
     "Passwords & 2FA|Proton Pass|me.proton.Pass|Proton's password manager"
     "Passwords & 2FA|Authenticator|com.belmoussaoui.Authenticator|Two-factor (TOTP) code generator"
     # Privacy & Security
-    "Privacy & Security|Tor Browser|org.torproject.torbrowser-launcher|Anonymity network browser, reaches.onion sites"
+    "Privacy & Security|Tor Browser|org.torproject.torbrowser-launcher|Anonymity network browser, reaches .onion sites"
     "Privacy & Security|Mullvad Browser|net.mullvad.MullvadBrowser|Tor-Browser-based browser without Tor, anti-fingerprinting"
     "Privacy & Security|OnionShare|org.onionshare.OnionShare|Anonymous file sharing over Tor"
     "Privacy & Security|Proton VPN|com.protonvpn.www|Privacy-first VPN"

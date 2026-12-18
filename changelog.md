@@ -2,7 +2,7 @@
 
 ## [Unreleased]
 
-v3.0.0 includes the changes below. They'll be folded into the next release notes when it ships.
+Here's what I changed since v3.0.0. I'll fold this into the next release notes when it ships.
 
 ### Requirements and installer builds
 - The Xfce image is now the named pick for a 4 GB machine and a low-power Intel Processor N200/N100 or older i3. Both CPU rows in the requirements table list the N200/N100 (4 cores, 4 threads), and a new section states plainly what to expect on that class of hardware: the desktop and Raptor apps run normally, browsing is comfortable with a few tabs, gaming wants 8 GB, and boot time, idle memory and frame rates on 4 GB and low-power CPUs have not been benchmarked on real hardware yet.
@@ -206,7 +206,7 @@ v3.0.0 is the release where the Raptor apps got a full fix round. Music search w
 - Everything from the low-end round that applies carries over: Wine in the app picker, the Bluetooth headset fix, Raptor Wine and Proton picking the right renderer for the card, and the memory guard staying off while you game.
 - The first-boot setup works the same on Xfce: the welcome dialog, browser choice, chat choice, and the app picker all run at first login, and the picker now offers GNOME Disks and GParted too. Vesktop no longer gets forced onto Wayland on this image, Electron picks its backend from the session, so it works on X11. File Roller ships in the base image, so the Thunar archive plugin has a backend and right-click Extract works.
 - The Wallpaper app sets the backdrop on Xfce now, through xfconf, the Plasma paths are still there for the Plasma image, and the lock-screen button works here too: Xfce's lock screen shows the desktop wallpaper, so the button sets the backdrop and says so. More of the Raptor HUD carries over than before: the RaptorOS-GTK theme (pick it in Settings → Appearance) and the "Raptor OS" launcher category in the menu, plus the HUD terminal profile in the Xfce terminal (same colors, font, and size) and a bottom panel with the menu, window buttons, tray, and clock, laid out like the HUD taskbar.
-- The right-click Wine entries work on Xfce now, as Thunar custom actions, right-click a.exe or.msi and pick Run with Raptor Wine or Run with Raptor Proton, same as on Plasma. The battery and AC defaults from the gaming setup carry over as xfce4-power-manager settings (screen blanking, lid actions, and hibernating on a critical battery). GameMode now switches the xfwm4 compositor off while a game runs and restores it after, where it used to do nothing on Xfce.
+- The right-click Wine entries work on Xfce now, as Thunar custom actions, right-click a .exe or .msi and pick Run with Raptor Wine or Run with Raptor Proton, same as on Plasma. The battery and AC defaults from the gaming setup carry over as xfce4-power-manager settings (screen blanking, lid actions, and hibernating on a critical battery). GameMode now switches the xfwm4 compositor off while a game runs and restores it after, where it used to do nothing on Xfce.
 - Windows feel like Windows on the Xfce image too. The same windowing defaults from the Plasma image are ported over as xfwm4 settings: the app menu on the left of the title bar with minimize, maximize, and close on the right, edge and window snapping, dragging to a screen edge to tile or maximize, click to focus, and double-clicking a title bar to maximize. Files and folders open on a double-click in Thunar, same as on Plasma.
 - A few things still don't carry over, and they can't: the Raptor HUD shell itself is Plasma-only, its plasmoid files still land but sit inert, and the KWin-only pieces (the DrKonqi mask, Flight Deck, Dolphin stability) have no Xfce equivalent to port to.
 - Both images build in one run now, each through its own recipe and tag, `raptor-os` for Plasma and `raptor-os-xfce` for Xfce, with the same checks: the apps build and pass their tests, the image size is reported, and both apps are verified inside the published image. The installer ISO build produces both variants in one run, `raptor-os-home-edition.iso` for Plasma and `raptor-os-xfce-edition.iso` for Xfce, each with its own checksum and pinned image digest.
@@ -999,7 +999,7 @@ v3.0.0 is the release where the Raptor apps got a full fix round. Music search w
   silently broken GPU profile switching as well. All three now fail the
   build on an invalid file.
 
-- **Dolphin still froze/crashed on selecting a.zip despite the earlier
+- **Dolphin still froze/crashed on selecting a .zip despite the earlier
   fix**, the old `ShowPreview=false` key doesn't exist in Dolphin's
   schema and is silently ignored, so the F4 Information Panel kept
   parsing selected archives with KFileMetaData in the main process and
@@ -1021,7 +1021,7 @@ v3.0.0 is the release where the Raptor apps got a full fix round. Music search w
   Dolphin via kerfuffle (KDE bugs 482016/420429). Double-clicking an
   archive to open it in Ark (via `raptor-mimeapps.list`) is unaffected, only the right-click compress/extract entries are dropped.
 
-- **Dolphin still froze on selecting a.zip *after the laptop had been on
+- **Dolphin still froze on selecting a .zip *after the laptop had been on
   a while***, the Baloo half of the earlier fix never landed: Plasma 6
   reads `~/.config/baloofilerc`, but the image shipped `/etc/xdg/baloorc`
   and the login migration wrote `~/.config/baloorc` (wrong filename), and
@@ -1957,7 +1957,7 @@ v3.0.0 is the release where the Raptor apps got a full fix round. Music search w
 
 #### New Optional Apps in Firstboot Picker
 - **Protontricks**: configure Steam/Proton game prefixes; install DirectX, Visual C++
-  runtimes,.NET, and other Windows components for games that require them
+  runtimes, .NET, and other Windows components for games that require them
 - **EasyEffects**: PipeWire-native audio processing: EQ, bass boost, noise suppression
   for headset microphones
 - **Warehouse**: browse, manage, and clean up installed Flatpak apps and accumulated

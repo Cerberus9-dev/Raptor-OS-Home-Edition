@@ -1,14 +1,14 @@
 #!/bin/bash
 set -euo pipefail
 
-# ═════════════════════════════════════════════════════════════════[~~~]
+# ═════════════════════════════════════════════════════════════════[...]
 # Raptor OS, Gaming & System Optimization  v2.6
 # Covers: app launcher configs (Lutris, Steam), browser hardening (Firefox,
 #         Brave), background process trimmer, I/O scheduler tuning, MangoHud
 #         theme, gamemode.ini, input udev rules, fastfetch config, network
 #         sysctl, DNS, journald caps, and systemd
 #         cgroup memory caps for background services.
-# ════════════════════════════════════════════════════════════════��[~~~]
+# ════════════════════════════════════════════════════════════════��[...]
 
 # ── Ensure required directories exist ─────────────────────────────────────────
 mkdir -p /usr/local/bin \
@@ -16,7 +16,7 @@ mkdir -p /usr/local/bin \
          /usr/lib/raptor \
          /usr/lib/systemd/system
 
-# ── Lutris ────────────────────────────────────────────────────────────[~~~]
+# ── Lutris ────────────────────────────────────────────────────────────[...]
 mkdir -p /etc/skel/.config/lutris
 cat << 'EOF' > /etc/skel/.config/lutris/lutris.conf
 [lutris]
@@ -31,7 +31,7 @@ EOF
 # Steam retains its own defaults. Avoid globally forcing undocumented
 # download, HTTP/2, or shader-cache settings across different networks.
 
-# ── ulimits ───────────────────────────────────────────────────────────��[~~~]
+# ── ulimits ───────────────────────────────────────────────────────────��[...]
 cat << 'EOF' > /etc/security/limits.d/raptor-gaming.conf
 # Raptor OS gaming ulimits
 # Large open-file limit (Unity asset streaming, shader caches)
@@ -65,7 +65,7 @@ ACTION=="add|change", KERNEL=="sd[a-z]", ATTR{queue/rotational}=="0", ATTR{queue
 EOF
 udevadm control --reload-rules 2>/dev/null || true
 
-# ── ZRAM swap ───────────────────────────────────────────────────────────[~~~]
+# ── ZRAM swap ───────────────────────────────────────────────────────────[...]
 # ZRAM is configured via /etc/systemd/zram-generator.conf (installed by the
 # files module in recipe.yml). systemd-zram-generator handles device creation
 # automatically at boot, no separate service or script is needed here.
@@ -146,7 +146,7 @@ setup_firefox_optimizations() {
 // cannot read the host's /etc/firefox/policies.json through its sandbox.
 // Users can override these defaults in about:config or their user.js.
 
-// ── GPU / WebRender ────────────────────────────────────────────────────────�[~~~]
+// ── GPU / WebRender ────────────────────────────────────────────────────────�[...]
 user_pref("layers.acceleration.enabled", true);
 user_pref("gfx.webrender.all", true);
 user_pref("gfx.webrender.compositor", true);
@@ -180,7 +180,7 @@ user_pref("browser.cache.disk.enable", true);
 user_pref("browser.cache.disk.capacity", 524288);
 user_pref("browser.cache.memory.enable", true);
 
-// ── Network ───────────────────────────────────────────────────────────[~~~]
+// ── Network ───────────────────────────────────────────────────────────[...]
 // HTTP/2 + QUIC (HTTP/3), pipelining was removed in Firefox 83, do not set it
 user_pref("network.http.max-connections", 900);
 user_pref("network.http.max-connections-per-server", 32);
@@ -218,7 +218,7 @@ user_pref("browser.newtabpage.activity-stream.showSponsoredTopSites", false);
 user_pref("breakpad.reportURL", "");
 user_pref("browser.tabs.crashReporting.sendReport", false);
 
-// ── Scroll smoothness ───────────────────────────────────────────────────────��[~~~]
+// ── Scroll smoothness ───────────────────────────────────────────────────────��[...]
 user_pref("apz.allow_zooming", true);
 user_pref("general.smoothScroll", true);
 user_pref("general.smoothScroll.mouseWheel.durationMinMS", 80);
@@ -243,7 +243,7 @@ setup_firefox_optimizations "/etc/skel/.mozilla/firefox/raptor-default"
 mkdir -p /etc/skel/.var/app/org.mozilla.firefox/.mozilla/firefox/raptor-default
 setup_firefox_optimizations "/etc/skel/.var/app/org.mozilla.firefox/.mozilla/firefox/raptor-default"
 
-# ── Brave optimization ───────────────────────────────────────────────────────��[~~~]
+# ── Brave optimization ───────────────────────────────────────────────────────��[...]
 setup_brave_optimizations() {
     local BRAVE_CONFIG_DIR="$1"
     mkdir -p "$BRAVE_CONFIG_DIR"
@@ -628,7 +628,7 @@ toggle_fps_limit=Shift_R+F1
 toggle_logging=Shift_R+F2
 reload_cfg=Shift_R+F4
 
-# ── Layout ───────────────────────────���───────────────────────────────��[~~~]
+# ── Layout ───────────────────────────���───────────────────────────────��[...]
 position=top-left
 legacy_layout=false
 hud_compact=false
@@ -640,7 +640,7 @@ font_file=/usr/share/fonts/jetbrains-mono/JetBrainsMono-Regular.ttf
 text_outline=true
 text_outline_thickness=1
 
-# ── GPU metrics ──────────────────────────────────────────────────────────[~~~]
+# ── GPU metrics ──────────────────────────────────────────────────────────[...]
 gpu_stats
 gpu_temp
 gpu_junction_temp
@@ -652,13 +652,13 @@ gpu_load_change
 throttling_status
 vram
 
-# ── CPU metrics ──────────────────────────────────────────────────────────[~~~]
+# ── CPU metrics ──────────────────────────────────────────────────────────[...]
 cpu_stats
 cpu_temp
 cpu_mhz
 cpu_power
 
-# ── System ───────────────────────────────────────────────────────────��[~~~]
+# ── System ───────────────────────────────────────────────────────────��[...]
 ram
 swap
 io_read
@@ -671,7 +671,7 @@ arch
 os
 kernel
 
-# ── FPS / Frametimes ────────────────────────────────────────────────────────�[~~~]
+# ── FPS / Frametimes ────────────────────────────────────────────────────────�[...]
 fps
 fps_color_change=1
 fps_value=30,60
@@ -764,7 +764,7 @@ GameMode wrapper in that client's launch-command / launch-options field:
 
 For a standalone executable:
 
-    gamemoderun./game
+    gamemoderun ./game
 
 This wrapper works with any game executable that can be launched through it;
 it is not limited to a fixed list of game titles. A launcher that does not
@@ -874,7 +874,7 @@ tcp_bbr
 sch_fq_codel
 MODULES
 
-# ── DNS-over-TLS ─────────────────────────────────────────────────────────��[~~~]
+# ── DNS-over-TLS ─────────────────────────────────────────────────────────��[...]
 mkdir -p /etc/systemd/resolved.conf.d
 cat << 'RESOLVED' > /etc/systemd/resolved.conf.d/raptor-dns.conf
 # Raptor OS: fast public DoT resolvers as a FALLBACK.

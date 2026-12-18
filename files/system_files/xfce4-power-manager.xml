@@ -15,7 +15,6 @@
      4 shutdown, 5 hybrid sleep).
      Deliberately NOT set here: brightness (the property's units changed
      between releases, a hardware level on some, a percentage on others.
-
      so a baked-in value could mean the wrong thing) and the power-button
      action (xfce4-power-manager has one power-button-action for both AC
      and battery, so the per-profile AC/Battery split PowerDevil had

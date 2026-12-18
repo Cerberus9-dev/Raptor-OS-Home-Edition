@@ -14,7 +14,6 @@
 # The actions mirror the Dolphin entries exactly: same names, same icons,
 # same commands (raptor-wine-open / raptor-proton-open), same *.exe/*.msi
 # patterns. The Wine installer still writes the servicemenu files too.
-
 # they are harmless on Xfce, but only the uca.xml actions are reachable
 # from Thunar's right-click menu.
 set -euo pipefail

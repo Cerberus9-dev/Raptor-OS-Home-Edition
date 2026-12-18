@@ -34,10 +34,10 @@ pub struct SoundCloudAdapter {
 impl SoundCloudAdapter {
     pub fn new() -> Result<Self, PlaybackError> {
         let client = crate::public_http_client_builder()
-           .timeout(Duration::from_secs(15))
-           .user_agent(concat!("RaptorMusic/", env!("CARGO_PKG_VERSION")))
-           .build()
-           .map_err(|error| PlaybackError::SourceResolution(error.to_string()))?;
+            .timeout(Duration::from_secs(15))
+            .user_agent(concat!("RaptorMusic/", env!("CARGO_PKG_VERSION")))
+            .build()
+            .map_err(|error| PlaybackError::SourceResolution(error.to_string()))?;
         Ok(Self { client, client_id: Mutex::new(None) })
     }
 
@@ -47,13 +47,13 @@ impl SoundCloudAdapter {
     /// first `client_id:"..."` value it finds.
     fn scrape_client_id(client: &Client) -> Result<String, PlaybackError> {
         let homepage = client.get("https://soundcloud.com/")
-           .header(reqwest::header::USER_AGENT, BROWSER_USER_AGENT)
-           .send()
-           .map_err(|error| PlaybackError::SourceResolution(format!("SoundCloud homepage failed: {error}")))?
-           .error_for_status()
-           .map_err(|error| PlaybackError::SourceResolution(format!("SoundCloud homepage returned an error: {error}")))?
-           .text()
-           .map_err(|error| PlaybackError::SourceResolution(format!("SoundCloud homepage was unreadable: {error}")))?;
+            .header(reqwest::header::USER_AGENT, BROWSER_USER_AGENT)
+            .send()
+            .map_err(|error| PlaybackError::SourceResolution(format!("SoundCloud homepage failed: {error}")))?
+            .error_for_status()
+            .map_err(|error| PlaybackError::SourceResolution(format!("SoundCloud homepage returned an error: {error}")))?
+            .text()
+            .map_err(|error| PlaybackError::SourceResolution(format!("SoundCloud homepage was unreadable: {error}")))?;
         let mut bundle_urls = Vec::new();
         for part in homepage.split("https://a-v2.sndcdn.com/assets/") {
             let Some(end) = part.find(".js") else { continue };
@@ -64,10 +64,10 @@ impl SoundCloudAdapter {
         }
         for url in bundle_urls {
             let Ok(body) = client.get(&url)
-               .header(reqwest::header::USER_AGENT, BROWSER_USER_AGENT)
-               .send()
-               .and_then(|response| response.error_for_status())
-               .and_then(|response| response.text()) else { continue };
+                .header(reqwest::header::USER_AGENT, BROWSER_USER_AGENT)
+                .send()
+                .and_then(|response| response.error_for_status())
+                .and_then(|response| response.text()) else { continue };
             if let Some(id) = extract_client_id(&body) {
                 return Ok(id);
             }
@@ -82,7 +82,7 @@ impl SoundCloudAdapter {
             return Ok(id);
         }
         let id = Self::scrape_client_id(&self.client)
-           .unwrap_or_else(|_| FALLBACK_CLIENT_ID.to_string());
+            .unwrap_or_else(|_| FALLBACK_CLIENT_ID.to_string());
         *self.client_id.lock().unwrap() = Some(id.clone());
         Ok(id)
     }
@@ -93,9 +93,9 @@ impl SoundCloudAdapter {
 
     fn search_with_client_id(&self, query: &str, client_id: &str) -> Result<reqwest::blocking::Response, PlaybackError> {
         self.client.get(SEARCH_ENDPOINT)
-           .query(&[("q", query.trim()), ("limit", "20"), ("client_id", client_id)])
-           .send()
-           .map_err(|error| PlaybackError::SourceResolution(format!("SoundCloud search failed: {error}")))
+            .query(&[("q", query.trim()), ("limit", "20"), ("client_id", client_id)])
+            .send()
+            .map_err(|error| PlaybackError::SourceResolution(format!("SoundCloud search failed: {error}")))
     }
 
     fn parse_track(item: &Value) -> Option<UnifiedTrack> {
@@ -105,14 +105,14 @@ impl SoundCloudAdapter {
             return None;
         }
         let artist = item.pointer("/user/username").and_then(Value::as_str)
-           .filter(|name| !name.trim().is_empty())
-           .unwrap_or("Unknown artist")
-           .to_owned();
+            .filter(|name| !name.trim().is_empty())
+            .unwrap_or("Unknown artist")
+            .to_owned();
         let artwork_url = item.get("artwork_url").and_then(Value::as_str)
-           .map(|url| url.replace("-large.", "-t500x500."))
-           .filter(|url| url.starts_with("https://"));
+            .map(|url| url.replace("-large.", "-t500x500."))
+            .filter(|url| url.starts_with("https://"));
         let permalink = item.get("permalink_url").and_then(Value::as_str)
-           .filter(|url| url.starts_with("https://soundcloud.com/"))?;
+            .filter(|url| url.starts_with("https://soundcloud.com/"))?;
         let duration_secs = item.get("duration").and_then(Value::as_u64).map(|ms| ms / 1_000);
 
         let record = ProviderTrackRecord {
@@ -137,7 +137,7 @@ impl SoundCloudAdapter {
 
     fn parse_search_payload(payload: &Value) -> Result<Vec<UnifiedTrack>, PlaybackError> {
         let items = payload.get("collection").and_then(Value::as_array)
-           .ok_or_else(|| PlaybackError::SourceResolution(
+            .ok_or_else(|| PlaybackError::SourceResolution(
                 "SoundCloud search response did not contain a track list".into()
             ))?;
         Ok(items.iter().filter_map(Self::parse_track).collect())
@@ -147,16 +147,16 @@ impl SoundCloudAdapter {
     /// downloads from that URL; it must be a SoundCloud media host.
     pub fn direct_audio_url(permalink_url: &str) -> Result<String, PlaybackError> {
         let parsed = reqwest::Url::parse(permalink_url)
-           .map_err(|_| PlaybackError::SourceResolution("SoundCloud track link is not a valid URL".into()))?;
+            .map_err(|_| PlaybackError::SourceResolution("SoundCloud track link is not a valid URL".into()))?;
         if parsed.scheme() != "https" || parsed.host_str() != Some("soundcloud.com") {
             return Err(PlaybackError::SourceResolution(
                 "SoundCloud playback must start from a soundcloud.com track link".into(),
             ));
         }
         let url = crate::adapters::ytdlp::best_audio_url(permalink_url)
-           .map_err(PlaybackError::SourceResolution)?;
+            .map_err(PlaybackError::SourceResolution)?;
         crate::adapters::ytdlp::check_direct_audio_host(&url, &["sndcdn.com"])
-           .map_err(PlaybackError::SourceResolution)?;
+            .map_err(PlaybackError::SourceResolution)?;
         Ok(url)
     }
 }
@@ -189,16 +189,16 @@ impl AudioSource for SoundCloudAdapter {
                 // The cached id expired. Scrape a fresh one and try once more.
                 self.forget_client_id();
                 client_id = Self::scrape_client_id(&self.client)
-                   .map_err(|_| PlaybackError::SourceResolution(
+                    .map_err(|_| PlaybackError::SourceResolution(
                         "SoundCloud rejected its client id and a fresh one could not be found".into()
                     ))?;
                 *self.client_id.lock().unwrap() = Some(client_id.clone());
                 continue;
             }
             let response = response.error_for_status()
-               .map_err(|error| PlaybackError::SourceResolution(format!("SoundCloud search returned an error: {error}")))?;
+                .map_err(|error| PlaybackError::SourceResolution(format!("SoundCloud search returned an error: {error}")))?;
             let payload: Value = response.json()
-               .map_err(|error| PlaybackError::SourceResolution(format!("SoundCloud returned unreadable search data: {error}")))?;
+                .map_err(|error| PlaybackError::SourceResolution(format!("SoundCloud returned unreadable search data: {error}")))?;
             return Self::parse_search_payload(&payload);
         }
         Err(PlaybackError::SourceResolution("SoundCloud search failed".into()))
@@ -209,7 +209,7 @@ impl AudioSource for SoundCloudAdapter {
             return Err(PlaybackError::SourceResolution("SoundCloud adapter received a non-SoundCloud track".into()));
         }
         let permalink = match &track.target {
-            PlaybackTarget::Native(PlaybackSource::RemoteStream { provider_track_id,.. }) => provider_track_id.clone(),
+            PlaybackTarget::Native(PlaybackSource::RemoteStream { provider_track_id, .. }) => provider_track_id.clone(),
             _ => return Err(PlaybackError::SourceResolution(
                 "SoundCloud track has no track link to play from".into()
             )),

@@ -116,7 +116,6 @@ _apply_usb_autosuspend() {
     #
     # Skips any device (or interface) bound to btusb (Bluetooth adapters),
     # usbhid (USB keyboards/mice/HID), or snd-usb-audio (USB audio devices.
-
     # this covers wireless headset/gaming dongles, which almost always
     # enumerate as a USB audio device regardless of the RF protocol they use
     # internally). The previous version only excluded btusb/usbhid, missing
@@ -2927,7 +2926,6 @@ class RaptorCortexWindow(Adw.ApplicationWindow):
         for game in self._games:
             row = self._build_game_row(game)
             # Insert before the "Add a Game" row, which is always last.
-
             # PreferencesGroup doesn't expose insert-at-index, so remove and
             # re-add "Add a Game" isn't needed since new rows always append
             # above it as long as we build games first at startup. For rows
@@ -3746,7 +3744,7 @@ exit $rc
 EOF
 chmod +x /usr/bin/raptor-cortex-launcher
 
-# ──.desktop entry ────────────────────────────────────────────────────────────
+# ── .desktop entry ────────────────────────────────────────────────────────────
 mkdir -p /usr/share/applications
 cat << 'EOF' > /usr/share/applications/raptor-cortex.desktop
 [Desktop Entry]

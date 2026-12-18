@@ -70,7 +70,7 @@ def load_state():
 
     A single bad entry no longer throws the whole file away: it is skipped
     and counted, and the notice tells the user how many were dropped. Only
-    a file that cannot be parsed at all is moved aside as.json.corrupt.
+    a file that cannot be parsed at all is moved aside as .json.corrupt.
     Files saved before settings existed (a plain list of tasks) still load.
     """
     tasks, settings, notice = [], dict(DEFAULT_SETTINGS), None
@@ -593,7 +593,7 @@ if __name__ == "__main__":
 PYEOF
 chmod +x /usr/bin/raptor-tasks
 
-# ──.desktop ──────────────────────────────────────────────────────────────────
+# ── .desktop ──────────────────────────────────────────────────────────────────
 cat << 'EOF' > /usr/share/applications/io.github.cerberus9dev.RaptorTasks.desktop
 [Desktop Entry]
 Version=1.1

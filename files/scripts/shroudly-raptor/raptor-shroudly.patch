@@ -4,13 +4,13 @@ index c448c95..469b81b 100644
 +++ b/app/layout.js
 @@ -2,7 +2,7 @@ import './globals.css'
  import { LanguageProvider } from '@/contexts/LanguageContext'
-
+ 
  export const metadata = {
 -  title: 'Shroudly - Unseen. Unstoppable.',
 +  title: 'Raptor Shroudly - Unseen. Unstoppable.',
    description: 'Advanced DPI Bypass Technology by Codeshare Technology Ltd',
  }
-
+ 
 diff --git a/app/page.js b/app/page.js
 index a09d014..54f8d2e 100644
 --- a/app/page.js
@@ -88,7 +88,7 @@ index 2bd765f..5b65c8f 100644
 +            </div>
 +          )}
          </div>
-
+ 
          {/* Primary action, and under it, quietly, the way to support
 diff --git a/components/SettingsPanel.js b/components/SettingsPanel.js
 index e233bc0..8cd8e61 100644
@@ -117,21 +117,21 @@ index e233bc0..8cd8e61 100644
    const [defaultList, setDefaultList] = useState([]);
 @@ -717,7 +722,7 @@ export default function SettingsPanel({ active = false }) {
    }
-
+ 
    const loadApps = (running) => window.electron?.appsStatus?.({ running: running === true })
--   .then((a) => setApps({ available: !!a?.available, on: a?.mode === true, store: !!a?.storeEdition }))
-+   .then((a) => setApps({ available: !!a?.available, on: a?.mode === true, store: !!a?.storeEdition, web: !!a?.web }))
-    .catch(() => {});
+-    .then((a) => setApps({ available: !!a?.available, on: a?.mode === true, store: !!a?.storeEdition }))
++    .then((a) => setApps({ available: !!a?.available, on: a?.mode === true, store: !!a?.storeEdition, web: !!a?.web }))
+     .catch(() => {});
    useEffect(() => {
      loadApps(true);
 @@ -761,10 +766,26 @@ export default function SettingsPanel({ active = false }) {
      })();
    }, []);
-
+ 
 +  /* Raptor: what there is to check, and whether the proxy's UDP relay is
 +   * carrying game traffic right now (Advanced or Games and apps running). */
 +  const loadUdp = () => window.electron?.gameUdpInfo?.()
-+   .then((i) => {
++    .then((i) => {
 +      if (!i) return;
 +      setUdpInfo(i);
 +      // A live answer replaces an older one, and a live answer left over from
@@ -141,7 +141,7 @@ index e233bc0..8cd8e61 100644
 +      setUdpResult((prev) => (i.live ? i.live
 +        : prev && (prev.live || (!i.proxy && prev.kind !== 'network')) ? null : prev));
 +    })
-+   .catch(() => {});
++    .catch(() => {});
 +
    // Whatever the autopilot turns on by itself shows here as it happens.
    useEffect(() => {
@@ -152,7 +152,7 @@ index e233bc0..8cd8e61 100644
      const off = window.electron?.onAutoNotice?.(() => {
        window.electron.advancedAvailable?.().then((i) => i && setAdvInfo(i)).catch(() => {});
 @@ -878,6 +899,21 @@ export default function SettingsPanel({ active = false }) {
-
+ 
    async function refreshAdv() {
      try { const i = await window.electron.advancedAvailable(); if (i) setAdvInfo(i); } catch {}
 +    loadUdp();
@@ -171,7 +171,7 @@ index e233bc0..8cd8e61 100644
 +    }
 +    setUdpBusy(false);
    }
-
+ 
    async function enableAdvanced() {
 @@ -1143,6 +1179,68 @@ export default function SettingsPanel({ active = false }) {
                        checked={settings.advancedAtLaunch === true} onChange={(v) => save('advancedAtLaunch', v)} />
@@ -240,7 +240,7 @@ index e233bc0..8cd8e61 100644
 +            </div>
 +          )}
          </Section>
-
+ 
          {/* The modes for apps that ignore the system proxy: in sight, as the
 @@ -1200,13 +1298,14 @@ export default function SettingsPanel({ active = false }) {
                      checked={settings.preferIpv6}
@@ -259,7 +259,7 @@ index e233bc0..8cd8e61 100644
 -            {settings.torLastResort !== false && !settings.ownServer && <TorPrepare t={t} />}
 +            {settings.torLastResort === true && !settings.ownServer && <TorPrepare t={t} />}
            </div>
-
+ 
            {active && (
 diff --git a/components/TitleBar.js b/components/TitleBar.js
 index 958be94..418f5c5 100644
@@ -285,19 +285,19 @@ index 328d7d0..c6b8d01 100644
 -    document.title = `Shroudly — ${t('tagline')}`;
 +    document.title = `Raptor Shroudly — ${t('tagline')}`;
    }, [t, isLoaded]);
-
+ 
    const value = useMemo(() => ({
 diff --git a/core/Makefile b/core/Makefile
 index 9d911de..e71d7b3 100644
 --- a/core/Makefile
 +++ b/core/Makefile
 @@ -24,9 +24,9 @@ ENGINE_DEPS = src/platform.c src/proto.c src/strategy.c src/desync.c src/fake.c
-
+ 
  # The engine run inside another program's process (the Android app): main.c
  # without its main(), and what it needs.
 -EMBED_SRC = $(ENGINE_DEPS) src/engine.c src/probe.c src/main.c src/watchdog.c
 +EMBED_SRC = $(ENGINE_DEPS) src/engine.c src/probe.c src/main.c src/watchdog.c src/udprelay.c
-
+ 
 -test: test/test_proto.c test/test_udpdpi.c test/test_desync.c test/test_bogon.c test/test_engine.c test/test_tcpdpi.c test/test_rawscope.c test/test_socksudp.c test/test_embedded.c test/test_adblock.c test/test_dnsgate.c test/test_nfq.c $(SRC)
 +test: test/test_proto.c test/test_udpdpi.c test/test_desync.c test/test_bogon.c test/test_engine.c test/test_tcpdpi.c test/test_rawscope.c test/test_socksudp.c test/test_udprelay.c test/test_embedded.c test/test_adblock.c test/test_dnsgate.c test/test_nfq.c $(SRC)
  	$(CC) -std=c11 -O2 -Wall -o /tmp/shroudly_test_proto src/proto.c src/strategy.c test/test_proto.c
@@ -431,7 +431,7 @@ index 91874ec..ebf0163 100644
 @@ -297,6 +310,33 @@ int engine_main(int argc, char **argv, FILE *in, FILE *out, int embedded) {
      engine_printf("{\"type\":\"fallback\",\"ok\":0,\"why\":\"file unusable\"}\n");
    }
-
+ 
 +  /* Raptor: the window's own check (Settings: "Check game UDP"), a process of
 +   * its own: one association and one test datagram through it, then exit. It
 +   * needs no elevation and leaves nothing running. */
@@ -461,7 +461,7 @@ index 91874ec..ebf0163 100644
 +
  #if defined(SHROUDLY_RAW)
    /* Advanced (packet-layer) mode: run the per-OS fake-packet backend instead of
-    * the userspace proxy. It runs with extra privileges; supervise.c handles stopping. Only
+    * the userspace proxy. It runs elevated; supervise.c handles stopping. Only
 @@ -314,10 +354,18 @@ int engine_main(int argc, char **argv, FILE *in, FILE *out, int embedded) {
      rc.fake_pattern = (uint8_t)g_fake_pat;
      rc.quic_block = g_quic_block;
@@ -506,7 +506,7 @@ index 7742446..be64bb5 100644
 +  char     upstream_user[256];
 +  char     upstream_pass[256];
  } raw_config;
-
+ 
  /* Sensible defaults: the strictly-additive, always-safe protections are on:
 @@ -88,6 +104,12 @@ static inline void raw_config_defaults(raw_config *c, int fake_ttl) {
    c->fake_repeats = 6;
@@ -519,7 +519,7 @@ index 7742446..be64bb5 100644
 +  c->upstream_user[0] = 0;
 +  c->upstream_pass[0] = 0;
  }
-
+ 
  #endif
 diff --git a/core/src/raw_linux.c b/core/src/raw_linux.c
 index 5c2d2fb..9add255 100644
@@ -530,7 +530,7 @@ index 5c2d2fb..9add255 100644
  #include "rawscope.h"
  #include "dnsgate.h"
 +#include "udprelay.h"
-
+ 
  static int g_raw_fd = -1;
  static raw_config g_cfg;
 @@ -108,6 +109,7 @@ static enum { RULE_NONE, RULE_IPTABLES, RULE_NFT } g_rule = RULE_NONE;
@@ -538,8 +538,8 @@ index 5c2d2fb..9add255 100644
  static int g_alert_watch = 0;     /* 1: the inbound TLS alert rule is in place */
  static int g_gate = 0;            /* 1: DNS questions go to the gate (dnsgate.h) */
 +static int g_udp_relay = 0;       /* 1: game UDP goes through the proxy (udprelay.h) */
-
-
+ 
+ 
  /* Run a firewall tool quietly. Returns its exit status, or -1. */
 @@ -130,7 +132,9 @@ static int run_quiet(char *const argv[]) {
  static void build_udp_ports(void) {
@@ -554,7 +554,7 @@ index 5c2d2fb..9add255 100644
      if (ipt[0]) { char t[128]; snprintf(t, sizeof(t), "%s,%s", ipt, i2); snprintf(ipt, sizeof(ipt), "%s", t); }
 @@ -154,31 +158,40 @@ static int ipt_out(const char *op) {
  }
-
+ 
  /* The UDP counterparts of the TCP rule, over the same NFQUEUE, our own marked
 - * fakes excluded. UDPR_QUIC, UDPR_DISCOVERY and UDPR_STUN each queue one kind
 - * of datagram, tested by the u32 match; UDPR_PORTS is the fallback without
@@ -607,7 +607,7 @@ index 5c2d2fb..9add255 100644
 @@ -186,22 +199,59 @@ static int iptables_udp_rule(const char *op, int which) {
    return run_quiet(argv);
  }
-
+ 
 +static int iptables_udp_rule(const char *op, int which) {
 +  return iptables_udp_rule_pos(op, which, 0);
 +}
@@ -616,7 +616,7 @@ index 5c2d2fb..9add255 100644
  static void iptables_udp_drain(int which) {
    for (int i = 0; i < 8 && iptables_udp_rule("-D", which) == 0; i++) {}
  }
-
+ 
  /* The UDP rules for the features that are on: the tested ones when the
 - * kernel has u32, else the ports alone. Best effort: TCP works without any. */
 -static void iptables_udp_install(void) {
@@ -668,7 +668,7 @@ index 5c2d2fb..9add255 100644
 +  for (int k = UDPR_QUIC; k <= UDPR_ACK443; k++) iptables_udp_drain(k);
 +  return iptables_udp_rule("-I", UDPR_PORTS) == 0;
  }
-
+ 
  /* INBOUND rule: queue inbound tcp from 80/443 whose flags match `flags`/`mask`
 @@ -270,6 +320,20 @@ static void ipt_clean_all(void) {
  static int install_rule(void) {
@@ -869,7 +869,7 @@ index 5c2d2fb..9add255 100644
      if (sendto(g_raw_fd, buf, (size_t)n, 0, (struct sockaddr *)&dst, sizeof(dst)) == n)
        rawscope_count(RAWSCOPE_UDP_DECOYS);
 @@ -771,9 +960,11 @@ static uint32_t judge(const nfq_packet *q) {
-
+ 
      /* (1) QUIC: drop the Initial so the browser falls back to TCP (which the
       * proxy handles). Everything else on 443, and any QUIC to a local
 -     * address, is accepted unchanged. */
@@ -886,7 +886,7 @@ index 5c2d2fb..9add255 100644
 @@ -787,6 +978,26 @@ static uint32_t judge(const nfq_packet *q) {
        return NF_ACCEPT;
      }
-
+ 
 +    /* (0) Raptor: the network's proxy carries game UDP (udprelay.h). The
 +     * datagram is handed to its SOCKS5 UDP relay instead of going straight
 +     * out — on a network where only the proxy gets out, that is the
@@ -927,11 +927,11 @@ index 5c2d2fb..9add255 100644
 +    }
      return NF_ACCEPT;
    }
-
+ 
 @@ -822,6 +1044,10 @@ int raw_linux_start(int queue_num, const raw_config *cfg) {
    rawscope_nodecoy_reset();
    rawscope_escalate_reset();
-
+ 
 +  mutex_init(&g_nat_lock);
 +  memset(g_nat, 0, sizeof(g_nat));
 +  g_udp_relay = 0;
@@ -942,7 +942,7 @@ index 5c2d2fb..9add255 100644
 @@ -833,10 +1059,36 @@ int raw_linux_start(int queue_num, const raw_config *cfg) {
      perror("SO_MARK"); close(g_raw_fd); g_raw_fd = -1; return -1;
    }
-
+ 
 +  /* Raptor: game UDP through the proxy the userspace engine also uses
 +   * (--upstream-file: the user's own server, or the proxy this network set).
 +   * Started before the rules, so they can queue the game's ports when — and
@@ -976,7 +976,7 @@ index 5c2d2fb..9add255 100644
 +    g_udp_relay = 0;
      return -1;
    }
-
+ 
 @@ -846,8 +1098,9 @@ int raw_linux_start(int queue_num, const raw_config *cfg) {
    int fd = g_nfq;
    /* A whole packet (up to the 64 KB copied) and its headers, at once. */
@@ -990,7 +990,7 @@ index 5c2d2fb..9add255 100644
    while (g_run) {
      int rv = recv(fd, buf, sizeof(buf), 0);
 @@ -861,6 +1114,8 @@ int raw_linux_start(int queue_num, const raw_config *cfg) {
-
+ 
  void raw_linux_stop(void) {
    g_run = 0;
 +  udprelay_stop();                 /* its thread sends through g_raw_fd */
@@ -1021,7 +1021,7 @@ index b68b5c3..8a28d20 100644
      rawscope_counter(RAWSCOPE_GROWN), rawscope_counter(RAWSCOPE_DECOY_NAMED),
 @@ -391,7 +393,7 @@ int rawscope_stats_json(char *buf, size_t cap) {
  }
-
+ 
  void rawscope_stats_print(void) {
 -  char line[768];
 +  char line[1024];
@@ -1041,9 +1041,9 @@ index e2493c9..4b97c9e 100644
 +  RAWSCOPE_UDP_REPLIES,  /* replies injected back into the program by that relay */
    RAWSCOPE_QUIC_DROPPED, /* QUIC Initials dropped so the browser takes TCP */
    RAWSCOPE_DNS_ANSWERED, /* other programs' DNS questions answered from encrypted DNS (dnsgate.h) */
-   RAWSCOPE_DNS_PASSED,   /* and sent on to their own server unchanged */
+   RAWSCOPE_DNS_PASSED,   /* ... and sent on to their own server unchanged */
 @@ -221,9 +224,10 @@ void          rawscope_counters_reset(void);
-
+ 
  /* The counters as one status line, without a newline:
   *   {"type":"raw_stats","desynced":N,"skipped":N,"rst_dropped":N,"rst_passed":N,
 - *    "nodecoy":N,"decoy_hurt":N,"udp_seen":N,"udp_decoys":N,"quic_dropped":N,
@@ -1063,7 +1063,7 @@ index 24ea849..f6ce298 100644
 @@ -43,6 +43,26 @@ int quic_version_negotiation(const uint8_t *p, int len, uint8_t *out, int cap) {
    return k;
  }
-
+ 
 +
 +int udp_is_quic_payload(const uint8_t *p, int len) {
 +  if (!p || len < 1 || (p[0] & 0x40) == 0) return 0;  /* RakNet: fixed bit clear */
@@ -1089,7 +1089,7 @@ index 24ea849..f6ce298 100644
    /* type 0x0001, length 0x0046 (70), 70 + 4 == 74 total. Exact match. */
 @@ -66,7 +86,7 @@ int udp_is_discord_voice(const uint8_t *p, int len) {
  }
-
+ 
  int discord_voice_port(uint16_t dport_host) {
 -  if (dport_host >= 50000) return 1;            /* 50000-65535 media range */
 +  if (dport_host >= 49152) return 1;            /* 49152-65535 media and game range (Raptor: games use the full ephemeral range) */
@@ -1135,7 +1135,7 @@ index 24ea849..f6ce298 100644
 +        break;
 +    }
 +  }
-
+ 
    /* UDP checksum over the pseudo-header + UDP header + payload */
    uint32_t sum = 0;
 @@ -239,3 +287,42 @@ int quic_vn_ipv4_reply(const uint8_t *pkt, int len, uint8_t *out, int cap) {
@@ -1188,7 +1188,7 @@ index 5d10259..8bd4c25 100644
 @@ -43,6 +43,16 @@ int quic_version_negotiation(const uint8_t *p, int len, uint8_t *out, int cap);
   * answer does not fit. */
  int quic_vn_ipv4_reply(const uint8_t *pkt, int len, uint8_t *out, int cap);
-
+ 
 +
 +/* True if a UDP payload that the 443 pre-filter let through is QUIC rather
 + * than a game's RakNet. QUIC always has the fixed bit (0x40) set, a short
@@ -1204,12 +1204,12 @@ index 5d10259..8bd4c25 100644
   * total 74 bytes. Exact match only. */
 @@ -58,7 +68,7 @@ int stun_is_binding_request(const uint8_t *p, int len);
  int udp_is_discord_voice(const uint8_t *p, int len);
-
+ 
  /* True if `dport_host` (host byte order) is a port Discord voice / STUN uses:
 - * the media range 50000-65535, or STUN on 3478 or 19302-19309. */
 + * the media range 49152-65535 (Raptor: the full ephemeral range, games included), or STUN on 3478 or 19302-19309. */
  int discord_voice_port(uint16_t dport_host);
-
+ 
  /* ── Kernel pre-filters ────────────────────────────────────────────────────
 @@ -78,8 +88,10 @@ int discord_voice_port(uint16_t dport_host);
   * payload starts 00 01 00 46; a STUN Binding request starts 00 01 and carries
@@ -1221,13 +1221,13 @@ index 5d10259..8bd4c25 100644
 + * games use (Roblox and the like) is queued, not just Discord's media range. */
 +#define UDP_PORTS_IPT     "3478,19302:19309,49152:65535"   /* iptables multiport */
 +#define UDP_PORTS_NFT     "3478, 19302-19309, 49152-65535" /* nft set */
-
+ 
  /* iptables u32 (payload at IP header length + 8). */
  #define UDP_U32_QUIC_LONG "0>>22&0x3C@8>>24&0x80=0x80"
 @@ -91,6 +103,17 @@ int discord_voice_port(uint16_t dport_host);
  #define UDP_NFT_DISCOVERY "udp length 82 @th,64,32 0x00010046"
  #define UDP_NFT_STUN      "@th,64,16 0x0001 @th,96,32 0x2112a442"
-
+ 
 +/* Raptor: a game server on UDP 443 (RakNet there, not QUIC). RakNet data,
 + * NAK and connection requests have the fixed bit 0x40 clear, so they are
 + * queued by the first rule. A RakNet ACK starts 0xC0, which shares QUIC's
@@ -1240,7 +1240,7 @@ index 5d10259..8bd4c25 100644
 +#define UDP_NFT_ACK443    "@th,64,8 & 0xF0 == 0xC0"
 +
  enum { UDP_PREFILTER_PORTS = 0, UDP_PREFILTER_PAYLOAD = 1 };
-
+ 
  /* The UDP part of a WinDivert filter for the features that are on (quic:
 @@ -108,7 +131,7 @@ int udp_windivert_clause(char *buf, size_t cap, int quic, int voice, int how);
   */
@@ -1248,13 +1248,13 @@ index 5d10259..8bd4c25 100644
  #define UDP_FLOW_EXPIRE_MS  10000  /* a flow older than this is forgotten */
 -#define UDP_FLOW_FIRST_N    2      /* decoys only for the first N datagrams */
 +#define UDP_FLOW_FIRST_N    8      /* decoys only for the first N datagrams: a game handshake is several distinct packets, not two */
-
+ 
  typedef struct {
    int      used;
 @@ -145,4 +168,17 @@ int udp_build_decoy(uint8_t *buf, int cap, uint32_t saddr, uint32_t daddr,
                      uint16_t sport, uint16_t dport, int payload_len,
                      int ttl, uint16_t ip_id, uint32_t rng_seed);
-
+ 
 +/* ── Reply datagram builder ────────────────────────────────────────────────
 + * Build a complete IPv4 + UDP datagram into `buf` (capacity `cap`) from
 + * `saddr`:`sport` to `daddr`:`dport`, carrying `payload` as it is: what a
@@ -2104,7 +2104,7 @@ index dfb5736..524c1b0 100644
 +++ b/core/test/test_rawscope.c
 @@ -502,11 +502,11 @@ static void test_escalate(void) {
  }
-
+ 
  static void test_stats(void) {
 -  char line[768];
 +  char line[1024];
@@ -2161,7 +2161,7 @@ index 6d34fdb..977c244 100644
 +++ b/core/test/test_udpdpi.c
 @@ -18,6 +18,46 @@ static uint16_t verify_csum(const uint8_t *d, int len, uint32_t init) {
  }
-
+ 
  /* ── QUIC Initial ──────────────────────────────────────────────────────── */
 +static void test_quic_vs_raknet(void) {
 +  /* A v1 Initial with a real version and a short header are QUIC; the game
@@ -2219,7 +2219,7 @@ index 6d34fdb..977c244 100644
    CHECK(discord_voice_port(19302) == 1);
 @@ -151,16 +193,18 @@ static void test_flow(void) {
    uint16_t sp = 0x1234, dp = 0x9876;
-
+ 
    /* first UDP_FLOW_FIRST_N datagrams trigger, the rest do not */
 -  CHECK(udp_flow_note(&t, A, sp, B, dp, 1000) == 1);
 -  CHECK(udp_flow_note(&t, A, sp, B, dp, 1001) == 1);
@@ -2229,18 +2229,18 @@ index 6d34fdb..977c244 100644
 +    CHECK(udp_flow_note(&t, A, sp, B, dp, 1000 + (uint32_t)i) == 1);
 +  CHECK(udp_flow_note(&t, A, sp, B, dp, 2000) == 0);
 +  CHECK(udp_flow_note(&t, A, sp, B, dp, 2001) == 0);
-
+ 
    /* a different flow is independent */
 -  CHECK(udp_flow_note(&t, A, 0x5555, B, dp, 1004) == 1);
 +  CHECK(udp_flow_note(&t, A, 0x5555, B, dp, 2002) == 1);
-
+ 
 -  /* after expiry the same flow starts over */
 -  CHECK(udp_flow_note(&t, A, sp, B, dp, 1002 + UDP_FLOW_EXPIRE_MS + 1) == 1);
 +  /* expiry runs from the last datagram: an active flow does not start
 +   * over, a quiet one does */
 +  CHECK(udp_flow_note(&t, A, sp, B, dp, 2001 + UDP_FLOW_EXPIRE_MS - 1) == 0);
 +  CHECK(udp_flow_note(&t, A, sp, B, dp, 2001 + 2 * UDP_FLOW_EXPIRE_MS) == 1);
-
+ 
    /* bounded: fill the table with distinct flows, then one more still works */
    udp_flow_init(&t);
 @@ -169,9 +213,10 @@ static void test_flow(void) {
@@ -2255,12 +2255,12 @@ index 6d34fdb..977c244 100644
 +    CHECK(udp_flow_note(&t, A, 0xffff, B, dp, 2001 + (uint32_t)i) == 1);
 +  CHECK(udp_flow_note(&t, A, 0xffff, B, dp, 2100) == 0);
  }
-
+ 
  /* ── Decoy builder ─────────────────────────────────────────────────────── */
 @@ -432,7 +477,49 @@ static void test_quic_vn_ipv4(void) {
    CHECK(quic_vn_ipv4_reply(pkt, 20, out, sizeof(out)) == 0);
  }
-
+ 
 +
 +/* The reply builder: a datagram from the game server to the program's socket,
 + * carrying the proxy's answer (udprelay.h sends these). Valid checksums, the
@@ -2813,7 +2813,7 @@ index 89ef1a0..4fb499e 100644
 --- a/electron/adblock.js
 +++ b/electron/adblock.js
 @@ -29,6 +29,16 @@ const TIMEOUT_MS = 90 * 1000;
-
+ 
  /* The user's exceptions, as written in Settings: one domain each, any case,
   * "www."/"*." and a path or port left out; what is not a domain is dropped. */
 +/* Developer and AI-tool domains the combined list must never take: the
@@ -2832,7 +2832,7 @@ index 89ef1a0..4fb499e 100644
 @@ -177,4 +187,4 @@ class AdblockList {
    }
  }
-
+ 
 -module.exports = { AdblockList, cleanAllow, dechunk, SOURCE, REFRESH_MS, RETRY_MS };
 +module.exports = { AdblockList, cleanAllow, DEV_ALLOW, dechunk, SOURCE, REFRESH_MS, RETRY_MS };
 diff --git a/electron/advanced-mode.js b/electron/advanced-mode.js
@@ -2859,7 +2859,7 @@ index eacb5b6..bc183d5 100644
 @@ -212,6 +222,39 @@ function buildArgs(o) {
    return args;
  }
-
+ 
 +/* Raptor: a school or company proxy already set on this network is the only
 + * way out. Do not force its QUIC to TCP or send its DNS to our forwarder. */
 +function networkOptions(priorProxy, quicBlock, dohPort) {
@@ -2899,7 +2899,7 @@ index eacb5b6..bc183d5 100644
 @@ -255,6 +298,94 @@ function launcherArgs(bin, args) {
    return ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-EncodedCommand', encoded];
  }
-
+ 
 +/* The check's own last line (core/src/udprelay.h, --udp-check): what it found,
 + * and a few words for the window. Anything else it printed is ignored; a
 + * check that said nothing is a failed one, not "no UDP". Pure, so it can be
@@ -2988,7 +2988,7 @@ index eacb5b6..bc183d5 100644
 +  return relayCheckResult(status.state, status.why, status.relayed, status.replies);
 +}
 +
- /* A program that could not be started at all (ENOENT) or ran out of
+ /* A program that could not be started at all (ENOENT...) or ran out of
   * time says so in stderr: "PowerShell exited with -1" alone told nobody why. */
  function run(cmd, args, timeout) {
 @@ -275,6 +406,7 @@ class AdvancedMode {
@@ -3074,17 +3074,17 @@ index eacb5b6..bc183d5 100644
 +    if (parsed.state) return parsed;
 +    return { state: 0, why: r.stderr.trim() || parsed.why };
    }
-
+ 
    /* The engine ended before it was ready: why, as an AdvError. A WinDivert
 @@ -527,6 +706,14 @@ class AdvancedMode {
      return this._starting;
    }
-
+ 
 +  /* Raptor: Games and apps mode — the packet engine for UDP only. Same binary
 +   * and elevation as Advanced mode, but the engine installs no TCP rules. */
 +  startUdpOnly(fakeTtl, opts) {
 +    if (this.active) return Promise.resolve({ success: true, alreadyActive: true });
-+    if (!this._starting) this._starting = this._start(fakeTtl, {...(opts || {}), udpOnly: true }).finally(() => { this._starting = null; });
++    if (!this._starting) this._starting = this._start(fakeTtl, { ...(opts || {}), udpOnly: true }).finally(() => { this._starting = null; });
 +    return this._starting;
 +  }
 +
@@ -3098,7 +3098,7 @@ index eacb5b6..bc183d5 100644
 -      queueNum: QUEUE_NUM, quicBlock: o.quicBlock, udpFake: o.udpFake, fakeRepeats: o.fakeRepeats, dnsGate: o.dnsGate, decoyNames: o.decoyNames, opts: o,
 +      queueNum: QUEUE_NUM, quicBlock: o.quicBlock, udpFake: o.udpFake, fakeRepeats: o.fakeRepeats, dnsGate: o.dnsGate, decoyNames: o.decoyNames, udpOnly: o.udpOnly, upstreamFile: o.upstreamFile, opts: o,
      });
-
+ 
      this.log('info', 'Advanced mode: asking for administrator permission');
 @@ -557,7 +744,12 @@ class AdvancedMode {
        const fixedBy = this._readStatus();
@@ -3138,7 +3138,7 @@ index eacb5b6..bc183d5 100644
 @@ -573,6 +779,7 @@ class AdvancedMode {
        return { success: true };
      } catch (e) {
-       // main.js logs the failure ("Advanced mode failed:")
+       // main.js logs the failure ("Advanced mode failed: ...")
 +      this.networkProxy = null;
        await this._requestStop();
        this._removeDir();
@@ -3179,9 +3179,9 @@ index eacb5b6..bc183d5 100644
 +    this.log('success', wasUdpOnly ? 'Games and apps UDP engine stopped' : 'Advanced mode stopped');
      return { success: true };
    }
-
+ 
 @@ -695,6 +921,9 @@ class AdvancedMode {
-
+ 
  module.exports = AdvancedMode;
  module.exports.buildArgs = buildArgs;
 +module.exports.appUdpOptions = appUdpOptions;
@@ -3189,7 +3189,7 @@ index eacb5b6..bc183d5 100644
 +module.exports.networkOptions = networkOptions;
  module.exports.winQuoteArg = winQuoteArg;
  /* The TCP options' own name for the same argv (fakeTtl, opts). */
- module.exports.buildAdvancedArgs = ({ fakeTtl, opts,...rest }) => buildArgs({...rest, ttl: fakeTtl, opts });
+ module.exports.buildAdvancedArgs = ({ fakeTtl, opts, ...rest }) => buildArgs({ ...rest, ttl: fakeTtl, opts });
 @@ -703,3 +932,8 @@ module.exports.AdvError = AdvError;
  module.exports.wrongBuild = wrongBuild;
  module.exports.launcherArgs = launcherArgs;
@@ -3275,14 +3275,14 @@ index b760ebd..2e110f8 100644
 +  }
    return null;
  }
-
+ 
 @@ -277,7 +334,7 @@ class AppEnv {
      this.broadcast = null;  // what the last change announcement returned (Windows: its process)
    }
-
+ 
 -  static supported(platform = process.platform) { return platform === 'darwin' || platform === 'win32'; }
 +  static supported(platform = process.platform) { return platform === 'darwin' || platform === 'win32' || platform === 'linux'; }
-
+ 
    /* Our address if our values are in place, else null. */
    current() {
 diff --git a/electron/browser-check.js b/electron/browser-check.js
@@ -3292,7 +3292,7 @@ index d43ca4b..d6d7bd6 100644
 @@ -115,6 +115,47 @@ function firefoxFixed(prefs) {
    return String(prefs).replace(/^user_pref\("network\.proxy\.type",\s*\d+\);\s*\r?\n?/m, '');
  }
-
+ 
 +/* On KDE, Firefox's "Use system proxy settings" (type 5) follows GNOME's
 + * settings, not KDE's kioslaverc that Shroudly sets, so Firefox goes around
 + * Shroudly while looking correctly configured. Point such a profile at
@@ -3308,8 +3308,8 @@ index d43ca4b..d6d7bd6 100644
 +  if (t === 2 && ours && text.includes(`"${pacUrl}"`)) return null;  // already right
 +  if (!(t === 5 || t === 0 || t === 4 || (t === 2 && ours))) return null;
 +  let out = text
-+   .replace(/^user_pref\("network\.proxy\.type",\s*\d+\);\s*\r?\n?/m, '')
-+   .replace(/^user_pref\("network\.proxy\.autoconfig_url",.*\);\s*\r?\n?/m, '');
++    .replace(/^user_pref\("network\.proxy\.type",\s*\d+\);\s*\r?\n?/m, '')
++    .replace(/^user_pref\("network\.proxy\.autoconfig_url",.*\);\s*\r?\n?/m, '');
 +  if (out && !out.endsWith('\n')) out += '\n';
 +  return out + `user_pref("network.proxy.type", 2);\nuser_pref("network.proxy.autoconfig_url", "${pacUrl}");\n`;
 +}
@@ -3338,7 +3338,7 @@ index d43ca4b..d6d7bd6 100644
    const roots = platform === 'win32'
      ? [path.join(env.APPDATA || path.join(home, 'AppData', 'Roaming'), 'Mozilla', 'Firefox', 'Profiles')]
 @@ -200,5 +241,5 @@ async function around(ports, platform = process.platform) {
-
+ 
  module.exports = {
    BROWSERS, parseProcesses, browsersIn, goesAround, firefoxProxyType, firefoxFixed,
 -  firefoxProfileDirs, firefoxProfiles, fixFirefox, firefoxLookout, runningBrowsers, around,
@@ -3351,7 +3351,7 @@ index 032b8d4..afcd122 100644
 @@ -148,6 +148,44 @@ async function processList() {
      : await run('/bin/ps', ['-A', '-o', 'comm=']);
  }
-
+ 
 +/* Full command lines, to tell Shroudly's own Tor from the user's. Only where
 + * ps is (macOS and Linux); on Windows the names alone have to do. Its own
 + * buffer: a desktop's whole command-line table is larger than the small
@@ -3396,7 +3396,7 @@ index 032b8d4..afcd122 100644
 @@ -165,27 +203,34 @@ function tunnelUp(c, routeIf, ifs) {
      c.tunnel.test(name) && (addrs || []).some((a) => !a.internal));
  }
-
+ 
 -/* Tools that are steering traffic right now. With `details`, also the VPN
 - * clients that are installed and running but not connected, for the log. */
  /* Whether a Tor that is not Shroudly's own runs: more tor processes than
@@ -3411,7 +3411,7 @@ index 032b8d4..afcd122 100644
    if (/tor ?browser/i.test(out)) return true;
    return (out.match(/(^|["\\/])tor(\.exe)?("|$)/gim) || []).length > ownTor;
  }
-
+ 
 +/* Tools that are steering traffic right now. With `details`, also the VPN
 + * clients that are installed and running but not connected, for the log. */
  async function runningTools({ details = false, probe = {}, ownTor = 0 } = {}) {
@@ -3450,7 +3450,7 @@ index 1888e1d..9b23450 100644
 +  { id: 'google-engine', op: 'google', ip: '8.8.8.8', sni: 'dns.google', viaEngine: true },
 +  { id: 'quad9-engine', op: 'quad9', ip: '9.9.9.9', sni: 'dns.quad9.net', viaEngine: true },
  ];
-
+ 
  const QUERY_TIMEOUT_MS = 2500;  // per route; they are raced, not chained
 diff --git a/electron/engine-manager.js b/electron/engine-manager.js
 index c7bc169..ee43d99 100644
@@ -3476,14 +3476,14 @@ index c7bc169..ee43d99 100644
      // with Games and apps and the Discord relay (main.js).
      this.logGate = hooks.logGate || new LogGate();
 @@ -456,7 +459,7 @@ class EngineManager {
-       siteList: Families.expand(withDiscord([...new Set([...this.siteList(),...(Array.isArray(s.siteList) ? s.siteList : [])])])),
+       siteList: Families.expand(withDiscord([...new Set([...this.siteList(), ...(Array.isArray(s.siteList) ? s.siteList : [])])])),
        port: Number(s.listenPort) || DEFAULT_PORT,
        adBlock: s.adBlock === true,
 -      adBlockAllow: cleanAllow(s.adBlockAllow),
-+      adBlockAllow: cleanAllow([...DEV_ALLOW,...(Array.isArray(s.adBlockAllow) ? s.adBlockAllow : [])]),
++      adBlockAllow: cleanAllow([...DEV_ALLOW, ...(Array.isArray(s.adBlockAllow) ? s.adBlockAllow : [])]),
      };
    }
-
+ 
 @@ -532,13 +535,13 @@ class EngineManager {
     * or it could not be set up). */
    torFor() {
@@ -3493,17 +3493,17 @@ index c7bc169..ee43d99 100644
      if (!this.active || !this._torFile) return null;
      return this.store.get('torApproved', false) === true ? 'carries' : 'asks';
    }
-
+ 
    torOffByUser() {
 -    return !!this.tor && this.store.get('torLastResort', true) === false && !this.ownServer();
 +    return !!this.tor && this.store.get('torLastResort', false) !== true && !this.ownServer();
    }
-
+ 
    /* The user's own server (Settings, "Your own server"), as stored and
 @@ -548,11 +551,120 @@ class EngineManager {
      return p.ok ? p : null;
    }
-
+ 
 -  /* Before each engine start: the file that names the server to the
 -   * engine (--upstream-file), with Shroudly's own Shadowsocks client in
 -   * between for a Shadowsocks server; or none. */
@@ -3645,7 +3645,7 @@ index c7bc169..ee43d99 100644
 +      this._setAdvice({ ownServerOn: true });
 +    }
    }
-
+ 
    /* A site no technique opened, told to the app (a notification); held a
     * moment where the last way out may carry it instead (its "fallback"
     * line cancels it). */
@@ -3674,7 +3674,7 @@ index c7bc169..ee43d99 100644
      if (t.unref) t.unref();
      this._blockedHold.set(host, t);
    }
-
+ 
 -  /* The last way out, named to the engine (--fallback-file) unless the
 -   * user turned it off or their own server carries everything (Settings);
 -   * Tor itself starts only when the engine first needs it. */
@@ -3706,7 +3706,7 @@ index c7bc169..ee43d99 100644
 +    if (this.proxy) this.proxy.networkProxy = undefined;
      this._setAdvice({ ownServerOn: null });
    }
-
+ 
 @@ -623,7 +771,7 @@ class EngineManager {
    _watchExit() {
      clearTimeout(this._exitTimer);
@@ -3730,7 +3730,7 @@ index c7bc169..ee43d99 100644
 @@ -664,6 +816,35 @@ class EngineManager {
      return OwnServer.test(p, { trace: true });
    }
-
+ 
 +  /* The bypass tools and VPNs running now. Shroudly's own Tor (the last way
 +   * out) is not another tool: counting it told the user to quit Tor while
 +   * Shroudly was the one running it. */
@@ -3778,7 +3778,7 @@ index c7bc169..ee43d99 100644
 @@ -696,27 +882,6 @@ class EngineManager {
      } else { try { this.onTorAsk(host); } catch {} }
    }
-
+ 
 -  /* The bypass tools and VPNs running now (a seam for the tests). */
 -  _runningTools() { return diagnostics.runningTools({ ownTor: this.tor && this.tor.proc ? 1 : 0 }); }
 -
@@ -3844,7 +3844,7 @@ index c7bc169..ee43d99 100644
 +    // through it (--upstream-file).
 +    if (this.proxy) this.proxy.networkProxy = undefined;
 +    try { await this.proxy.detectNetworkProxy(); } catch {}
-
+ 
      // Start the local DoH forwarder so the engine gets real encrypted DNS.
      // If it can't start, the engine falls back to public UDP resolvers.
 @@ -1034,7 +1217,7 @@ class EngineManager {
@@ -3862,7 +3862,7 @@ index c7bc169..ee43d99 100644
      // Shroudly's own Tor (the last way out) is not another tool.
 -    try { d = await diagnostics.collect({ ownTor: this.tor && this.tor.proc ? 1 : 0 }); } catch { return; }
 +    try { d = await diagnostics.collect({ ownTor: this._ownTor() }); } catch { return; }
-
+ 
      const net = `${d.iface.name} (${d.iface.kind})`;
      const dnsList = d.dnsServers.length ? d.dnsServers.join(', ') : 'unknown';
 @@ -1527,6 +1710,15 @@ class EngineManager {
@@ -3891,7 +3891,7 @@ index c7bc169..ee43d99 100644
            break;
          }
 @@ -1650,6 +1842,15 @@ class EngineManager {
-
+ 
    networkChanged() {
      if (!this.active) return false;
 +    // The network's proxy was read while starting, before Shroudly replaced
@@ -3929,7 +3929,7 @@ index 68f817c..934fe7f 100644
 @@ -45,6 +45,18 @@ const KNOWN_APPS = [
    'com.valvesoftware.Steam',
  ];
-
+ 
 +/* What those programs are called in the window and the log. An app not
 + * listed here keeps its own id, which is still better than nothing. */
 +const KNOWN_NAMES = {
@@ -3948,7 +3948,7 @@ index 68f817c..934fe7f 100644
 @@ -55,6 +67,13 @@ function parseInstalled(out) {
    return String(out || '').split(/\r?\n/).map((l) => l.trim()).filter((l) => /^[A-Za-z0-9_.-]+$/.test(l) && l.includes('.'));
  }
-
+ 
 +/* `flatpak ps --columns=application`: one application id per line for the
 + * programs running now. A header line ("Application") has no dot and is
 + * dropped by the same rule as installed(). */
@@ -3962,7 +3962,7 @@ index 68f817c..934fe7f 100644
 @@ -126,6 +145,16 @@ class FlatpakEnv {
      return this.apps.filter((a) => have.has(a));
    }
-
+ 
 +  /* The known programs running now, optionally limited to the ones this run
 +   * changed. Empty when flatpak cannot say: a missing answer must not keep the
 +   * mode from being turned on. */
@@ -4045,7 +4045,7 @@ index 44c71a5..585c0d6 100644
 -  notify('Shroudly', s.notifyLogsCopyFailed);
 +  notify('Raptor Shroudly', s.notifyLogsCopyFailed);
  }
-
+ 
  /* From the tray: saved, the file shown in the file manager and named in a
   * notification. */
  function traySaveLogs(s) {
@@ -4055,7 +4055,7 @@ index 44c71a5..585c0d6 100644
 +  if (r.ok) notify('Raptor Shroudly', String(s.notifyLogsSaved || '').replace('{file}', r.name).replace('{folder}', r.folder));
 +  else notify('Raptor Shroudly', s.notifyLogsSaveFailed);
  }
-
+ 
  /* ── tray + status ───────────────────────────────────────────────────────── */
 @@ -671,7 +676,7 @@ function answerTor(yes) {
      addLog('info', `The last way out: allowed by the user${host ? ` (for ${host})` : ''}; Tor starts and stays allowed`);
@@ -4069,7 +4069,7 @@ index 44c71a5..585c0d6 100644
 @@ -711,19 +716,20 @@ function getJson(url, timeout) {
    });
  }
-
+ 
 -/* Tor for a report that did not get through the usual way: running
 - * already, or started for it, whether or not the user has said yes to Tor
 - * for sites (the report alone goes through it; Tor is stopped again after
@@ -4114,7 +4114,7 @@ index 44c71a5..585c0d6 100644
 +    notify('Raptor Shroudly', trayWanted() ? (process.platform === 'darwin' ? tr().trayMinimizedMac : tr().trayMinimized) : tr().trayHiddenRunning);
    }
  }
-
+ 
 @@ -1130,7 +1136,7 @@ async function createWindow({ show = true, minimised = false, quiet = false } =
        spellcheck: false,
      },
@@ -4123,7 +4123,7 @@ index 44c71a5..585c0d6 100644
 +    title: `Raptor Shroudly — ${tr().tagline}`,
      // Native window buttons drawn over our own title bar (components/TitleBar):
      // traffic lights on macOS, the system caption buttons on Windows/Linux.
-    ...(process.platform === 'darwin'
+     ...(process.platform === 'darwin'
 @@ -1239,7 +1245,7 @@ async function createWindow({ show = true, minimised = false, quiet = false } =
        // notification centre. macOS has a menu bar where the others have a tray.
        if (!store.get('closeToldInTray', false)) {
@@ -4269,7 +4269,7 @@ index 44c71a5..585c0d6 100644
    startedUp = true;
 @@ -2110,12 +2147,106 @@ ipcMain.handle('dpi:start', async () => safeStart({ user: true }));
  ipcMain.handle('dpi:stop', async () => safeStop({ user: true }));
-
+ 
  /* Advanced (packet-layer) mode — for filters that follow whole connections. */
 +/* Raptor: game-UDP results are mapped in advanced-mode.js (probeCheckResult and
 + * relayCheckResult): the one-off check and the running relay have different
@@ -4301,7 +4301,7 @@ index 44c71a5..585c0d6 100644
 +  // and start that gives it one, rather than offering a check that cannot
 +  // speak for the running path.
 +  if (u && process.platform === 'linux' && u.upstream === false && u.state === 0 && proxy && proxy.ok) {
-+    proxy = {...proxy, ok: false, why: 'the running engine was started without a proxy; stop and start protection' };
++    proxy = { ...proxy, ok: false, why: 'the running engine was started without a proxy; stop and start protection' };
 +  }
 +  // The game-UDP relay exists in the Linux packet backend only. Elsewhere the
 +  // one-off check would be a statement about the proxy, not about a path
@@ -4403,7 +4403,7 @@ index 44c71a5..585c0d6 100644
 +  appMode: { available: appModeSupported(), on: store.get('appMode') === true, web: !!(AppEnv.supported() || flatpakEnv) },
    // The user's own server is not carrying connections: { server, why }.
    ownServerDown: (engine && engine.isActive() && engine.advice && engine.advice.ownServerDown) || null,
-   //...and while it does, the address sites see through it: { server, ip }.
+   // ...and while it does, the address sites see through it: { server, ip }.
 @@ -2633,7 +2778,7 @@ function tellAppUsers() {
    if (!alive.length) return;
    const apps = alive.slice(0, 4).join(', ') + (alive.length > 4 ? ', …' : '');
@@ -4411,12 +4411,12 @@ index 44c71a5..585c0d6 100644
 -  try { notify('Shroudly', tr().appUsersRestart.replace('{apps}', apps)); } catch {}
 +  try { notify('Raptor Shroudly', tr().appUsersRestart.replace('{apps}', apps)); } catch {}
  }
-
+ 
  /* The network can be beaten; a service that turns the user away itself (by
 @@ -2822,15 +2967,93 @@ function applyAppMode(on) {
    return run;
  }
-
+ 
 +/* Raptor: Games and apps mode also runs the packet engine for UDP only, so
 + * strict-UDP games (Roblox and the like) get decoys even though the proxy
 + * only handles HTTPS. The full Advanced engine already covers UDP, so this
@@ -4463,7 +4463,7 @@ index 44c71a5..585c0d6 100644
 +      try { await advanced.stop(); } catch {}
 +      if (store.get('appMode') !== true) return;
 +    }
-+    const udpOpts = {...AdvancedMode.appUdpOptions(store.get('advancedUdpFake', true)), upstreamFile };
++    const udpOpts = { ...AdvancedMode.appUdpOptions(store.get('advancedUdpFake', true)), upstreamFile };
 +    await advanced.startUdpOnly(ttl, udpOpts);
 +    appUdpUpstream = upstreamFile || null;
 +    // No upstream proxy on this network (no own server, no network proxy):
@@ -4612,7 +4612,7 @@ index 44c71a5..585c0d6 100644
 +    // just its UDP (see dpi:status below).
 +    web: !!(AppEnv.supported() || flatpakEnv),
      platform: process.platform,
-    ...appState,
+     ...appState,
    };
 @@ -2965,7 +3243,7 @@ const WINDOW_ONLY = [
  ];
@@ -4633,15 +4633,15 @@ index 44c71a5..585c0d6 100644
 +      // KDE: Firefox "system proxy" does not read kioslaverc (browser-check.js).
 +      const done = BrowserCheck.fixFirefoxPac(undefined, store.get('firefoxPacFixed', []), engine.proxy.pacUrl);
 +      if (done.length) {
-+        store.set('firefoxPacFixed', [...new Set([...store.get('firefoxPacFixed', []),...done])]);
++        store.set('firefoxPacFixed', [...new Set([...store.get('firefoxPacFixed', []), ...done])]);
 +        addLog('success', 'Firefox on KDE does not read the system proxy Shroudly sets, so Shroudly pointed Firefox at its proxy address directly. It takes effect next time Firefox starts.');
 +      }
 +    } else if (firefoxDue(list.some((b) => b.id === 'firefox')) && ffOff()) {
        const done = BrowserCheck.fixFirefox(undefined, store.get('firefoxProxyFixed', []));
        if (done.length) {
-         store.set('firefoxProxyFixed', [...store.get('firefoxProxyFixed', []),...done]);
+         store.set('firefoxProxyFixed', [...store.get('firefoxProxyFixed', []), ...done]);
 @@ -3333,17 +3619,36 @@ if (process.platform === 'win32') {
-
+ 
  /* Advanced mode, started from the window or by the autopilot. */
  async function startAdvanced() {
 +  // Raptor: Games and apps mode's UDP engine is stopped below so the full
@@ -4673,7 +4673,7 @@ index 44c71a5..585c0d6 100644
      // turn either off in settings without the browser losing TCP coverage.
      const opts = {
 -      quicBlock: store.get('advancedQuicBlock', true) !== false,
-+     ...AdvancedMode.networkOptions(priorProxy, quicChoice, engine && engine.dohPort ? engine.dohPort : 0),
++      ...AdvancedMode.networkOptions(priorProxy, quicChoice, engine && engine.dohPort ? engine.dohPort : 0),
        udpFake: store.get('advancedUdpFake', true) !== false,
 -      // Programs that ignore the proxy (a bot on Node, a launcher) get their
 -      // DNS from the encrypted-DNS forwarder too, not the network's forged
@@ -4744,7 +4744,7 @@ index 44c71a5..585c0d6 100644
 -  return store.get('torLastResort', true) === false && !store.get('ownServer') && !torUnsupported();
 +  return store.get('torLastResort', false) !== true && !store.get('ownServer') && !torUnsupported();
  }
-
+ 
  /* A site no technique opens (still blocked after them all) while Tor is
 @@ -3896,7 +4225,7 @@ ipcMain.handle('conns:tor', (e, host, on) => {
        store.set('torApproved', true);
@@ -4769,7 +4769,7 @@ index dc86cb1..7556999 100644
 --- a/electron/preload.js
 +++ b/electron/preload.js
 @@ -114,6 +114,11 @@ contextBridge.exposeInMainWorld('electron', {
-
+ 
    // Advanced (packet-layer) mode, for filters that follow whole connections
    advancedAvailable: () => ipcRenderer.invoke('advanced:available'),
 +  // Whether there is a proxy a game can be checked through, and whether its
@@ -4859,7 +4859,7 @@ index bbb1f44..1e1ebd6 100644
 @@ -1486,12 +1499,37 @@ ${argsXml}
      return !!n(b) && n(a) === n(b);
    }
-
+ 
 +  /* Shroudly's own PAC: the address this run serves (`ourPac`), or one of the
 +   * ports Shroudly serves it on (see PAC_PORT_FIRST). Another local tool's
 +   * PAC at the same /proxy.pac path on its own port (DCPS, Clash) is the
@@ -4899,7 +4899,7 @@ index bbb1f44..1e1ebd6 100644
 @@ -1542,38 +1580,309 @@ ${argsXml}
      return gone;
    }
-
+ 
 -  /* The proxy this computer had before Shroudly's, pointing elsewhere than
 -   * this computer (a company's, a school's or a hotel's: set by hand, by a
 -   * PAC file or found on the network): { kind: 'manual' | 'pac', what }, or
@@ -4936,12 +4936,12 @@ index bbb1f44..1e1ebd6 100644
 +    if (own.some((p) => Number(p) === port)) return null;
 +    let on = null;
 +    try { on = exec.listening(port); } catch {}
-+    if (on === true) return {...spec, onThisComputer: true };
++    if (on === true) return { ...spec, onThisComputer: true };
 +    // Not knowing (netstat or lsof failed) is not the same as knowing it is
 +    // off: neither is chained, but the window must not call a running proxy
 +    // stopped.
-+    if (on === false) return {...spec, url: null, down: true, onThisComputer: true };
-+    return {...spec, url: null, unknown: true, onThisComputer: true };
++    if (on === false) return { ...spec, url: null, down: true, onThisComputer: true };
++    return { ...spec, url: null, unknown: true, onThisComputer: true };
 +  }
 +
 +  /* A proxy address the engine can be pointed at through --upstream-file.
@@ -5038,7 +5038,7 @@ index bbb1f44..1e1ebd6 100644
 +      // and the same rule applies as to a manual setting: never one of
 +      // Shroudly's own, and only while it answers (see _chainLocal).
 +      const c = this._chainLocal(spec);
-+      if (c) return {...c, kind: 'pac', pac: url, what: c.what };
++      if (c) return { ...c, kind: 'pac', pac: url, what: c.what };
 +    }
 +    return { kind: 'pac', what: String(url) };
 +  }
@@ -5346,14 +5346,14 @@ index bbb1f44..1e1ebd6 100644
 @@ -2102,9 +2413,9 @@ $t = Add-Type -MemberDefinition $sig -Name WinINet -Namespace Net -PassThru
      catch { return { enabled: false, url: '' }; }
    }
-
+ 
 -  static _macOwnedAutoSync(svc) {
 +  static _macOwnedAutoSync(svc, ourPac = '') {
      const auto = SystemProxy._macReadAutoSync(svc);
 -    return auto.enabled && OUR_PAC.test(auto.url);
 +    return auto.enabled && SystemProxy._isOurPac(auto.url, ourPac);
    }
-
+ 
    // Can we run networksetup without an interactive password prompt?
 @@ -2127,7 +2438,7 @@ $t = Add-Type -MemberDefinition $sig -Name WinINet -Namespace Net -PassThru
      return names.map((name) => {
@@ -5363,7 +5363,7 @@ index bbb1f44..1e1ebd6 100644
 +      return { name, prevAuto: was && was.prevAuto && SystemProxy._isOurPac(cur.url || '', this.pacUrl) ? was.prevAuto : cur };
      });
    }
-
+ 
 @@ -2236,9 +2547,9 @@ $t = Add-Type -MemberDefinition $sig -Name WinINet -Namespace Net -PassThru
     * control character (a line break would end the command) and a leading
     * "-" networksetup could take for an option. That, a stale Shroudly PAC
@@ -5375,7 +5375,7 @@ index bbb1f44..1e1ebd6 100644
 +    if (url === '(null)' || (ourPac && SystemProxy._samePac(url, ourPac))) return '';
      return url && !/[\x00-\x1f\x7f]/.test(url) && !url.startsWith('-') ? url : '';
    }
-
+ 
 @@ -2247,7 +2558,7 @@ $t = Add-Type -MemberDefinition $sig -Name WinINet -Namespace Net -PassThru
     * off is switched off first, and again after its old value is written back:
     * off stays off. Junk read by 2.5.4 ("Port: 0", "(null)") and a stale
@@ -5408,9 +5408,9 @@ index bbb1f44..1e1ebd6 100644
          continue;
        }
 -      const gone = s.prevAuto && s.prevAuto.enabled && this._pacGone(SystemProxy._macSafeUrl(s.prevAuto.url));
--      plan.push(...SystemProxy._macRestoreArgs(gone ? {...s, prevAuto: {...s.prevAuto, enabled: false } } : s));
+-      plan.push(...SystemProxy._macRestoreArgs(gone ? { ...s, prevAuto: { ...s.prevAuto, enabled: false } } : s));
 +      const gone = s.prevAuto && s.prevAuto.enabled && this._pacGone(SystemProxy._macSafeUrl(s.prevAuto.url, this.pacUrl));
-+      plan.push(...SystemProxy._macRestoreArgs(gone ? {...s, prevAuto: {...s.prevAuto, enabled: false } } : s, this.pacUrl));
++      plan.push(...SystemProxy._macRestoreArgs(gone ? { ...s, prevAuto: { ...s.prevAuto, enabled: false } } : s, this.pacUrl));
      }
      return plan;
    }
@@ -5447,8 +5447,8 @@ index bbb1f44..1e1ebd6 100644
 +      const k = s.prevAuto && s.prevAuto.enabled ? SystemProxy._pacKind(SystemProxy._macSafeUrl(s.prevAuto.url, this.pacUrl), this.pacUrl) : null;
        if (k && k.kind === 'local' && k.port) {
          const hosts = /^127\.\d+\.\d+\.\d+$/.test(k.host) || k.host === '::1' ? [k.host] : ['127.0.0.1', '::1'];
--        const off = SystemProxy._macRestoreArgs({ name: s.name, prevAuto: {...s.prevAuto, enabled: false } }).map(cmd).join('; ');
-+        const off = SystemProxy._macRestoreArgs({ name: s.name, prevAuto: {...s.prevAuto, enabled: false } }, pacUrl).map(cmd).join('; ');
+-        const off = SystemProxy._macRestoreArgs({ name: s.name, prevAuto: { ...s.prevAuto, enabled: false } }).map(cmd).join('; ');
++        const off = SystemProxy._macRestoreArgs({ name: s.name, prevAuto: { ...s.prevAuto, enabled: false } }, pacUrl).map(cmd).join('; ');
          const none = hosts.map((h) => `! ${shq(nc)} -z -G 2 ${shq(h)} ${Number(k.port) | 0} >/dev/null 2>&1`).join(' && ');
          steps = `if [ -x ${shq(nc)} ] && ${none}; then ${off}; else ${steps}; fi`;
        }
@@ -5465,8 +5465,8 @@ index bbb1f44..1e1ebd6 100644
        try { text = fs.readFileSync(file, 'utf8'); } catch {}
        const cur = SystemProxy._kdeRead(text);
        if (cur.locked) this.log('warning', 'KDE proxy settings are locked by the administrator');
--      else if (old && old.kde && cur.type === '2' && OUR_PAC.test(cur.script || '')) this.snapshot.kde = {...old.kde, file };
-+      else if (old && old.kde && cur.type === '2' && SystemProxy._isOurPac(cur.script || '', this.pacUrl)) this.snapshot.kde = {...old.kde, file };
+-      else if (old && old.kde && cur.type === '2' && OUR_PAC.test(cur.script || '')) this.snapshot.kde = { ...old.kde, file };
++      else if (old && old.kde && cur.type === '2' && SystemProxy._isOurPac(cur.script || '', this.pacUrl)) this.snapshot.kde = { ...old.kde, file };
        else this.snapshot.kde = { file, type: cur.type, script: cur.script };
      }
      const envDesktop = ENV_DESKTOPS.has(desktop);
@@ -5480,7 +5480,7 @@ index bbb1f44..1e1ebd6 100644
        // 2.5.4 and earlier: the SOCKS proxy in manual mode.
        if (mode !== "'manual'" || (this.snapshot && this.snapshot.form === 'pac')) return false;
 @@ -2708,7 +3019,7 @@ $t = Add-Type -MemberDefinition $sig -Name WinINet -Namespace Net -PassThru
-
+ 
    /* gsettings prints strings quoted ('none'); `set` takes them unquoted. A
     * 2.5.4 snapshot also gets its SOCKS host and port back. */
 -  static _gnomeRestoreArgs(g, legacy = true) {
@@ -5504,7 +5504,7 @@ index bbb1f44..1e1ebd6 100644
 -    for (const args of SystemProxy._gnomeRestoreArgs(this._gnomeRestorable(g, legacy), legacy)) { try { exec.runSync('gsettings', args, 3000); } catch {} }
 +    for (const args of SystemProxy._gnomeRestoreArgs(this._gnomeRestorable(g, legacy), legacy, this.pacUrl)) { try { exec.runSync('gsettings', args, 3000); } catch {} }
    }
-
+ 
    async _restoreLinux() {
 @@ -2761,7 +3072,7 @@ $t = Add-Type -MemberDefinition $sig -Name WinINet -Namespace Net -PassThru
      if (g) {
@@ -5522,7 +5522,7 @@ index bbb1f44..1e1ebd6 100644
 -    return cur.type === '2' && OUR_PAC.test(cur.script || '');
 +    return cur.type === '2' && SystemProxy._isOurPac(cur.script || '', this.pacUrl);
    }
-
+ 
    _restoreKdeSync(force = false) {
      const k = this.snapshot && this.snapshot.kde;
      if (!k || (!force && !this._kdeOwnedSync())) return;
@@ -5572,7 +5572,7 @@ index 5767aab..ed8b34c 100644
 --- a/electron/tor-route.js
 +++ b/electron/tor-route.js
 @@ -2,7 +2,7 @@
-
+ 
  /*
   * The last way out (Settings → Connection, "When nothing else works: the Tor
 - * network"; on unless the user turns it off): Tor, reached through
@@ -5583,7 +5583,7 @@ index 5767aab..ed8b34c 100644
 @@ -153,6 +153,22 @@ function freePort() {
    });
  }
-
+ 
 +/* Is a SOCKS5 server answering on this loopback port? A system Tor daemon
 + * (9050) or Tor Browser (9150) already running is a perfectly good last way
 + * out; refusing to start ours beside it left sites with nothing. */
@@ -5636,7 +5636,7 @@ index 5767aab..ed8b34c 100644
      const file = path.join(this.dataDir, 'tor-route.txt');
      fs.writeFileSync(file, `socks5://127.0.0.1:${this.port}\n`, { mode: 0o600 });
 @@ -252,6 +286,7 @@ class TorRoute {
-
+ 
    /* The engine had a connection for it and found nothing listening. */
    need() {
 +    if (this.externalPort) return;   // already running here; nothing to start
@@ -6442,7 +6442,7 @@ index 0c53528..8554f97 100644
    "logForgedDnsAppsOff": "Autopilot: this network forges DNS answers ({names}), so programs that do not use the system proxy go around Shroudly; Games and apps mode was turned off by hand on {date}; turn it on in Settings for them",
    "logForgedDnsAppsFailed": "Autopilot: this network forges DNS answers ({names}), but Games and apps mode could not be turned on ({why}); turn it on in Settings to try again",
 @@ -764,10 +764,10 @@
-   "androidRemoteControlDesc": "Tasker, MacroDroid and similar apps can turn protection on and off with a broadcast to the package {package}, action {action}.START,.STOP or.TOGGLE. While this is off, no other app can.",
+   "androidRemoteControlDesc": "Tasker, MacroDroid and similar apps can turn protection on and off with a broadcast to the package {package}, action {action}.START, .STOP or .TOGGLE. While this is off, no other app can.",
    "androidAutomationNotStarted": "Protection was not turned on",
    "androidAutomationTapVpn": "An automation app asked to turn protection on, but the VPN has not been allowed yet. Tap to allow it and turn protection on.",
 -  "androidAutomationTapBattery": "An automation app asked to turn protection on, but Android lets other apps start it only when Shroudly's battery use is unrestricted. Tap to turn it on now.",
@@ -7324,7 +7324,7 @@ index 78b39bf..6908c03 100644
 --- a/scripts/installer.nsh
 +++ b/scripts/installer.nsh
 @@ -17,11 +17,21 @@
-
+ 
  !macro shroudlyResetProxy
    ReadRegStr $0 HKCU "${SHROUDLY_INET}" "ProxyServer"
 -  StrCpy $1 $0 16
@@ -7379,7 +7379,7 @@ index 0d8ab68..0a0aeba 100644
    em.proc = { stdin: { writable: true, write: (l) => sent.push(l.trim()) } };
    em.adblockApply();
 -  t.ok(JSON.stringify(sent) === JSON.stringify(['ALLOW-CLEAR', 'ALLOW example.com', `ADBLOCK ${listFile}`]), `turned on or exceptions changed: told to the running engine (${sent.join(' | ')})`);
-+  t.ok(JSON.stringify(sent) === JSON.stringify(['ALLOW-CLEAR',...require('../../electron/adblock.js').DEV_ALLOW.map((d) => `ALLOW ${d}`), 'ALLOW example.com', `ADBLOCK ${listFile}`]), `turned on or exceptions changed: told to the running engine (${sent.join(' | ')})`);
++  t.ok(JSON.stringify(sent) === JSON.stringify(['ALLOW-CLEAR', ...require('../../electron/adblock.js').DEV_ALLOW.map((d) => `ALLOW ${d}`), 'ALLOW example.com', `ADBLOCK ${listFile}`]), `turned on or exceptions changed: told to the running engine (${sent.join(' | ')})`);
    sent.length = 0; store.store.adBlock = false;
    em.adblockApply();
    t.ok(JSON.stringify(sent) === '["ADBLOCK OFF"]', 'turned off: ADBLOCK OFF, no restart');
@@ -7396,18 +7396,18 @@ index 05908e9..412f71c 100644
 +const dgram = require('dgram');
 +const { spawn } = require('child_process');
 +const { ROOT, enginePath, suite } = require('./helpers');
-
+ 
 -const { buildArgs, buildAdvancedArgs, winQuoteArg, launcherArgs } = require(path.join(ROOT, 'electron', 'advanced-mode.js'));
 +const { buildArgs, buildAdvancedArgs, winQuoteArg, launcherArgs, appUdpOptions, networkOptions, handoffFromAppUdp, parseUdpCheck, probeCheckResult, relayCheckResult, liveGameUdp } = require(path.join(ROOT, 'electron', 'advanced-mode.js'));
  const t = suite('advanced');
-
+ 
  /* The new packet-layer flags must reach the privileged engine as argv, with the
 @@ -77,6 +80,23 @@ t.ok(!def.includes('--queue'), 'win32: no NFQUEUE flag');
- const lin = buildArgs({...ubase, platform: 'linux' });
+ const lin = buildArgs({ ...ubase, platform: 'linux' });
  t.ok(lin.includes('--queue'), 'linux: --queue present');
-
+ 
 +// Games and apps mode: UDP only, and no network-wide browser/DNS changes.
-+const udpOnly = buildArgs({...ubase, platform: 'linux', udpOnly: true, quicBlock: false });
++const udpOnly = buildArgs({ ...ubase, platform: 'linux', udpOnly: true, quicBlock: false });
 +t.ok(udpOnly.includes('--udp-only'), 'udpOnly -> --udp-only');
 +t.ok(udpOnly.includes('--no-quic-block'), 'app mode leaves QUIC alone');
 +const appOpts = appUdpOptions(true);
@@ -7424,12 +7424,12 @@ index 05908e9..412f71c 100644
 +
 +
  // turning QUIC off adds only its flag
- const noQuic = buildArgs({...ubase, platform: 'linux', quicBlock: false });
+ const noQuic = buildArgs({ ...ubase, platform: 'linux', quicBlock: false });
  t.ok(noQuic.includes('--no-quic-block'), 'quicBlock:false -> --no-quic-block');
-@@ -98,6 +118,76 @@ const gate = buildArgs({...ubase, platform: 'win32', dnsGate: 53123 });
+@@ -98,6 +118,76 @@ const gate = buildArgs({ ...ubase, platform: 'win32', dnsGate: 53123 });
  t.ok(gate[gate.indexOf('--dns-gate') + 1] === '53123', 'the forwarder port -> --dns-gate <port>');
- t.ok(['0', 'x', '70000', -1].every((p) => !buildArgs({...ubase, platform: 'linux', dnsGate: p }).includes('--dns-gate')), 'no port, or not a port: no DNS gate');
-
+ t.ok(['0', 'x', '70000', -1].every((p) => !buildArgs({ ...ubase, platform: 'linux', dnsGate: p }).includes('--dns-gate')), 'no port, or not a port: no DNS gate');
+ 
 +// Raptor: the one-off check the window offers (core/src/udprelay.h). Its last
 +// line is read as it is written; noise around it is ignored, and a check that
 +// said nothing is a failed check, never "no UDP".
@@ -7495,13 +7495,13 @@ index 05908e9..412f71c 100644
 +// ride it (core/src/udprelay.h). Nothing passed when no proxy is set: the
 +// engine then keeps every datagram on its old, direct path.
 +t.ok(!def.includes('--upstream-file') && !dLinux.includes('--upstream-file'), 'no proxy: no --upstream-file');
-+const up = buildArgs({...ubase, platform: 'linux', upstreamFile: '/home/u/.local/share/shroudly/own-server.txt' });
++const up = buildArgs({ ...ubase, platform: 'linux', upstreamFile: '/home/u/.local/share/shroudly/own-server.txt' });
 +t.ok(argval(up, '--upstream-file') === '/home/u/.local/share/shroudly/own-server.txt', 'the proxy file -> --upstream-file <path>');
-+t.ok(buildAdvancedArgs({...base, platform: 'linux', upstreamFile: '/tmp/up.txt' }).includes('--upstream-file'), 'the same file through the other name of the same argv');
-+t.ok(buildArgs({...ubase, platform: 'win32', udpOnly: true, upstreamFile: 'C:\\up.txt' }).includes('--upstream-file'), 'Games and apps mode gets it too (Windows argv is quoted by the launcher)');
++t.ok(buildAdvancedArgs({ ...base, platform: 'linux', upstreamFile: '/tmp/up.txt' }).includes('--upstream-file'), 'the same file through the other name of the same argv');
++t.ok(buildArgs({ ...ubase, platform: 'win32', udpOnly: true, upstreamFile: 'C:\\up.txt' }).includes('--upstream-file'), 'Games and apps mode gets it too (Windows argv is quoted by the launcher)');
 +
  // fake-repeats passed through when set, floored, ignored when not positive
- const rep = buildArgs({...ubase, platform: 'win32', fakeRepeats: 8 });
+ const rep = buildArgs({ ...ubase, platform: 'win32', fakeRepeats: 8 });
  t.ok(rep.join(' ').includes('--fake-repeats 8'), 'fakeRepeats:8 -> --fake-repeats 8');
 @@ -329,6 +419,66 @@ function windowsArgv(line) {
      t.ok(e && e.code === 'security_blocked' && e.info.kind === 'missing' && e.info.certain === true && e.info.file === 'WinDivert64.sys',
@@ -7697,7 +7697,7 @@ index 98e0fdb..7af6aa4 100644
 +++ b/tests/net/app-users.test.js
 @@ -12,7 +12,7 @@ const t = suite('app-users');
  const main = fs.readFileSync(path.join(ROOT, 'electron', 'main.js'), 'utf8');
-
+ 
  t.ok(/appEnv\.clearSync\(\); \} catch \{\}\r?\n[\s\S]{0,200}tellAppUsers\(\);\r?\n\s+if \(appProxy\) appProxy\.stop\(\);/.test(main), 'on quit: named once the address is taken out, before the proxy stops');
 -t.ok(/if \(!on\) \{\r?\n\s+try \{ appEnv\.clearSync\(\); \} catch \{\}\r?\n\s+tellAppUsers\(\);/.test(main), 'with the mode turned off: the same');
 +t.ok(/if \(!on\) \{[\s\S]{0,240}store\.set\('appMode', false\);\r?\n\s+try \{ appEnv\.clearSync\(\); \} catch \{\}\r?\n\s+tellAppUsers\(\);/.test(main), 'with the mode turned off: the same');
@@ -7708,7 +7708,7 @@ diff --git a/tests/net/diagnostics.test.js b/tests/net/diagnostics.test.js
 index 3ff34cc..26381cf 100644
 --- a/tests/net/diagnostics.test.js
 +++ b/tests/net/diagnostics.test.js
-@@ -47,6 +47,84 @@ const TAIL_UP = {...ETH, Tailscale: [{ address: '100.64.0.5', family: 'IPv4', i
+@@ -47,6 +47,84 @@ const TAIL_UP = { ...ETH, Tailscale: [{ address: '100.64.0.5', family: 'IPv4', i
      r = await D.runningTools({ probe: { processes: `"chrome.exe","1"\n${p}`, interfaces: ETH, route: 'Ethernet' } });
      t.ok(r.join() === 'Tor', `Tor itself is still recognised (${p})`);
    }
@@ -7787,7 +7787,7 @@ index 3ff34cc..26381cf 100644
 +    EM.prototype._tellBlocked.call(em, 'one.example');
 +    EM.prototype._tellBlocked.call(em, 'two.example');
 +    t.ok(blocked.length === 2 && blocked[0][1] === true && blocked[1][1] === true && logs.length === 1 && /Settings/.test(logs[0]), 'a blocked site names the last way out switch once a session');
-+    EM.prototype._tellBlocked.call({...em, _saidTorOff: false, _upstreamFile: '/tmp/upstream.txt' }, 'three.example');
++    EM.prototype._tellBlocked.call({ ...em, _saidTorOff: false, _upstreamFile: '/tmp/upstream.txt' }, 'three.example');
 +    t.ok(logs.length === 1 && blocked[2][1] === false, 'nothing points at Tor while an upstream carries the site');
 +  }
    r = await D.runningTools({ probe: { processes: '"Clash of Clans.exe","1"\n"ClashRoyale.exe","2"\n"NVXRayHelper.exe","3"', interfaces: ETH, route: 'Ethernet' } });
@@ -7809,7 +7809,7 @@ index 3f71e44..d5eba8f 100644
 @@ -121,13 +121,14 @@ async function deadWebPort() {
    t.ok(err === 'SOCKS reply 4' && un.length === 1 && un[0].stage === 'dns' && un[0].ips === 0,
      `a name that does not resolve: reported as a DNS failure (${JSON.stringify(un[0])})`);
-
+ 
 -  // Addresses that never answer at all. TEST-NET addresses (RFC 5737) go
 -  // nowhere: most networks drop them, which is what these checks need; one
 +  // Addresses that never answer at all. Deprecated 6to4 relay addresses (192.88.99.0/24) go
@@ -7848,13 +7848,13 @@ index ca088ba..31f92c7 100644
   *   - with "Only this server" (--dns-strict) the network's DNS is never
   *     asked: both connections fail.
 @@ -28,7 +28,7 @@ const { startEngine, sleep, freePort, socks, dnsStub, testServerOptions, suite }
-
+ 
  const t = suite('engine-netdns');
  const NAME = '127.0.0.1.nip.io';
 -const SAME = '192.0.2.1.nip.io';
 +const SAME = '192.88.99.1.nip.io';
  const lines = (eng, from) => eng.out.slice(from).split('\n').filter(Boolean).map((l) => { try { return JSON.parse(l); } catch { return null; } }).filter(Boolean);
-
+ 
  /* A TLS handshake through the engine to NAME: true when the server answered
 @@ -56,7 +56,7 @@ async function handshake(P, port, name = NAME) {
    const srv = tls.createServer(testServerOptions(), (c) => { c.on('error', () => {}); c.end(); });
@@ -7885,7 +7885,7 @@ index ca088ba..31f92c7 100644
 +      console.log(`  --  ${SAME} does not resolve to 192.88.99.1 here: the same-address case not checked`);
      }
      eng.stop(); await sleep(200);
-
+ 
 diff --git a/tests/net/flatpak-env.test.js b/tests/net/flatpak-env.test.js
 index 1b1eb4a..90052a2 100644
 --- a/tests/net/flatpak-env.test.js
@@ -7897,12 +7897,12 @@ index 1b1eb4a..90052a2 100644
 +t.ok(F.parseRunning('org.vinegarhq.Sober\ncom.valvesoftware.Steam\n').length === 2, 'running ids read');
 +t.ok(F.label('org.vinegarhq.Sober') === 'Sober', 'a known program gets its name, not its id');
 +t.ok(F.label('org.example.Other') === 'org.example.Other', 'an unknown program keeps its id');
-
+ 
  const show = '[Context]\nsockets=wayland;\n\n[Environment]\nhttps_proxy=http://127.0.0.1:10809\nSHROUDLY_APP_PROXY=http://127.0.0.1:10809\nLANG=tr_TR.UTF-8\n';
  const env = F.parseShowEnv(show);
 @@ -42,13 +45,14 @@ t.ok(F.unsetArgs('x').filter((a) => a.startsWith('--unset-env=')).length === F.P
  t.ok(F.emptyArgs('x').every((a) => !a.startsWith('--unset-env=')), 'the fallback empties instead of unsetting');
-
+ 
  /* ── a fake flatpak ── */
 -function fake({ installed = ['org.vinegarhq.Sober'], start = {}, noUnset = false } = {}) {
 +function fake({ installed = ['org.vinegarhq.Sober'], running = [], start = {}, noUnset = false } = {}) {
@@ -7919,7 +7919,7 @@ index 1b1eb4a..90052a2 100644
 @@ -106,14 +110,22 @@ function fake({ installed = ['org.vinegarhq.Sober'], start = {}, noUnset = false
    const e4 = new F({ run: f4.run });
    t.ok((await e4.clear()).join() === 'org.vinegarhq.Sober', 'a leftover from an earlier run is taken out');
-
+ 
 +  // what is running, by the programs this mode knows
 +  const f6 = fake({ running: ['org.vinegarhq.Sober', 'com.discordapp.Discord', 'org.example.Other'] });
 +  const e6 = new F({ run: f6.run });
@@ -7931,14 +7931,14 @@ index 1b1eb4a..90052a2 100644
    const f5 = fake({ installed: [] });
    const e5 = new F({ run: f5.run });
    t.ok((await e5.apply(URL)).length === 0 && (await e5.clear()).length === 0, 'no Flatpak programs, nothing to do');
-
+ 
    // no flatpak at all
 -  const e6 = new F({ run: async () => ({ ok: false, out: '' }) });
 -  t.ok(!(await e6.available()) && (await e6.apply(URL)).length === 0, 'without flatpak nothing is attempted');
 +  const e7 = new F({ run: async () => ({ ok: false, out: '' }) });
 +  t.ok(!(await e7.available()) && (await e7.apply(URL)).length === 0, 'without flatpak nothing is attempted');
 +  t.ok((await e7.running()).length === 0, 'without flatpak nothing is reported running');
-
+ 
    console.log(fails ? `flatpak-env: ${fails} failed` : 'flatpak-env: all passed');
    process.exit(fails ? 1 : 0);
 diff --git a/tests/net/languages.test.js b/tests/net/languages.test.js
@@ -7954,14 +7954,14 @@ index d9613ad..9f826bf 100644
 +t.ok(/key === 'language'\) \{[^}]*setAppMenu\(\)/.test(mainSrc) && /title: `Raptor Shroudly — \$\{tr\(\)\.tagline\}`/.test(mainSrc)
 +  && /document\.title = `Raptor Shroudly — \$\{t\('tagline'\)\}`/.test(ui),
    'built again on a language change; the window title in the user\'s language');
-
+ 
  console.log(`languages: ${t.count} passed`);
 diff --git a/tests/net/own-server-dns.test.js b/tests/net/own-server-dns.test.js
 index 6bb248f..146d846 100644
 --- a/tests/net/own-server-dns.test.js
 +++ b/tests/net/own-server-dns.test.js
 @@ -155,7 +155,9 @@ function answer(q) {
-
+ 
    // ── The wiring ──
    const em = fs.readFileSync(path.join(ROOT, 'electron', 'engine-manager.js'), 'utf8');
 -  t.ok(/async _prepareUpstream\(\) \{\s*const p = this\.ownServer\(\);[\s\S]{0,200}this\.doh\.setThroughEngine\(!!p\)/.test(em), 'the engine manager: on with the server, off without, at each start');
@@ -8002,16 +8002,16 @@ index 19e4ecb..71fbccc 100644
 +  // says that instead of looking like no proxy at all.
 +  {
 +    const local = { kind: 'manual', what: '127.0.0.1:1080', host: '127.0.0.1', port: 1080, url: 'socks5://127.0.0.1:1080', onThisComputer: true };
-+    em.proxy = {...realProxy, networkProxy: local, detectNetworkProxy: async () => local, priorProxy: () => local };
++    em.proxy = { ...realProxy, networkProxy: local, detectNetworkProxy: async () => local, priorProxy: () => local };
 +    const lp = await em.upstreamProbe();
-+    const down = {...local, url: null, down: true };
-+    em.proxy = {...realProxy, networkProxy: down, detectNetworkProxy: async () => down, priorProxy: () => down };
++    const down = { ...local, url: null, down: true };
++    em.proxy = { ...realProxy, networkProxy: down, detectNetworkProxy: async () => down, priorProxy: () => down };
 +    const dp = await em.upstreamProbe();
 +    t.ok(lp.present && lp.ok && lp.line === 'socks5://127.0.0.1:1080' && /SOCKS5 127\.0\.0\.1:1080/.test(lp.what)
 +      && dp.present && !dp.ok && !dp.line && /not running/.test(dp.why),
 +    'a proxy on this computer is what the game-UDP check is given; one that is not running is reported as that');
 +    // DCPS started after protection: the window asks again and finds it.
-+    em.proxy = {...realProxy, networkProxy: down, detectNetworkProxy: async () => local, priorProxy: () => down };
++    em.proxy = { ...realProxy, networkProxy: down, detectNetworkProxy: async () => local, priorProxy: () => down };
 +    em._proxyLookupAt = 0;
 +    const again = await em.upstreamProbe();
 +    t.ok(again.present && again.ok && again.network && again.line === 'socks5://127.0.0.1:1080',
@@ -8026,7 +8026,7 @@ index 19e4ecb..71fbccc 100644
 +    await listening(up);
 +    const netProxy = { kind: 'manual', what: `127.0.0.1:${up.address().port}`, host: '127.0.0.1', port: up.address().port, url: `http://127.0.0.1:${up.address().port}` };
 +    const saved = em.proxy;
-+    em.proxy = {...saved, networkProxy: netProxy, detectNetworkProxy: async () => netProxy, priorProxy: () => netProxy };
++    em.proxy = { ...saved, networkProxy: netProxy, detectNetworkProxy: async () => netProxy, priorProxy: () => netProxy };
 +    await em.start();
 +    const answer = await fetchVia(P, 'school.example', 443);
 +    t.ok(answer === 'HTTP/1.1 200 OK' && up.asked.some((a) => a.line === 'CONNECT school.example:443 HTTP/1.1'),
@@ -8038,7 +8038,7 @@ index 19e4ecb..71fbccc 100644
 +
    t.ok((await em.testOwnServer('ftp://x')).invalid === 'format' && (await em.testOwnServer(`ss://${Buffer.from('rc4-md5:x').toString('base64')}@h:1`)).method === 'rc4-md5',
      'the test of a link that cannot be read: why, without trying it');
-
+ 
 diff --git a/tests/net/proxy-notice.test.js b/tests/net/proxy-notice.test.js
 index 473aa45..0820d9d 100644
 --- a/tests/net/proxy-notice.test.js
@@ -8058,13 +8058,13 @@ index 6e52702..5dcc293 100644
 +++ b/tests/net/report-settings.test.js
 @@ -11,13 +11,13 @@ const R = require(path.join(ROOT, 'electron', 'report-settings.js'));
  const t = suite('report-settings');
-
+ 
  let r = R.effective({});
 -t.ok(r.settings.torLastResort === true && r.settings.dnsProtection === true && r.settings.autoMode === true && r.settings.routeMode === 'all',
 +t.ok(r.settings.torLastResort === false && r.settings.dnsProtection === true && r.settings.autoMode === true && r.settings.routeMode === 'all',
    'nothing stored: the defaults, as they act');
  t.ok(r.changed.length === 0, 'nothing stored: nothing changed');
-
+ 
 -r = R.effective({ torLastResort: false, autoMode: true, ownServer: 'ss://secret@203.0.113.9:8388', customDns: 'https://dns.example/q',
 +r = R.effective({ torLastResort: true, autoMode: true, ownServer: 'ss://secret@203.0.113.9:8388', customDns: 'https://dns.example/q',
    siteList: ['a.example', 'b.example'], userBlocked: ['x.example'], language: 'tr', dohRoute: 'google-2', reports: [{ ref: 'SR-1' }] });
@@ -8086,7 +8086,7 @@ index 6461e5b..8dcb828 100644
 + *     that program works, game UDP included; one of ours (a loop) or one that
 + *     is not running (every connection would fail) never is
   * XFCE, LXQt and other desktops: system-proxy-env.test.js. */
-
+ 
  const fs = require('fs');
 +const http = require('http');
  const os = require('os');
@@ -8223,10 +8223,10 @@ index 6461e5b..8dcb828 100644
 +    t.ok(userPac.get('AutoConfigURL').data === 'http://127.0.0.1:7890/proxy.pac' && userPac.get('ProxyEnable').data === '1',
 +      'installer: a user PAC at the /proxy.pac path on its own port is left alone');
    }
-
+ 
    // ── macOS ───────────────────────────────────────────────────────────
 @@ -1266,26 +1323,34 @@ const readState = (file) => { try { return JSON.parse(fs.readFileSync(file, 'utf
-
+ 
    {
      // The proxy this computer had before Shroudly's, pointing elsewhere: a
 -    // company's, a school's (net-desktop-02). One on this computer, ours, or
@@ -8264,7 +8264,7 @@ index 6461e5b..8dcb828 100644
      'Linux (GNOME, KDE): the same, the network\'s own (WPAD) included');
 +    SystemProxy._setExec(null);
    }
-
+ 
    {
 @@ -1475,13 +1540,31 @@ const readState = (file) => { try { return JSON.parse(fs.readFileSync(file, 'utf
      // Reset with no state file: our PAC or our old SOCKS proxy is switched off.
@@ -8305,14 +8305,14 @@ index 6461e5b..8dcb828 100644
        const back = (url) => SystemProxy._macRestoreArgs({ name: 'Wi-Fi', prevAuto: { enabled: true, url } });
        const offOnly = JSON.stringify([['-setautoproxystate', 'Wi-Fi', 'off']]);
 -      t.ok(['http://x/a\n-evil', 'http://x/\ra', 'http://x/\u0000', 'http://x/\u0007', '-setautoproxystate', ' ', '(null)', 'http://127.0.0.1:50226/proxy.pac']
--       .every((u) => JSON.stringify(back(u)) === offOnly), 'macOS (A13): a PAC address with a control character or a leading "-", ours, or none, is switched off, never written');
+-        .every((u) => JSON.stringify(back(u)) === offOnly), 'macOS (A13): a PAC address with a control character or a leading "-", ours, or none, is switched off, never written');
 -      t.ok(['https://corp.example/p.pac', 'HTTP://wpad.lan/p.pac', 'file:///Library/Corp/proxy.pac', 'file:///Users/x/My PAC/p.pac', 'http://wpad.lan/p.pac?a=1&b=$(x)']
 +      t.ok(['http://x/a\n-evil', 'http://x/\ra', 'http://x/\u0000', 'http://x/\u0007', '-setautoproxystate', ' ', '(null)']
-+       .every((u) => JSON.stringify(back(u)) === offOnly), 'macOS (A13): a PAC address with a control character or a leading "-", or none, is switched off, never written');
++        .every((u) => JSON.stringify(back(u)) === offOnly), 'macOS (A13): a PAC address with a control character or a leading "-", or none, is switched off, never written');
 +      t.ok(JSON.stringify(SystemProxy._macRestoreArgs({ name: 'Wi-Fi', prevAuto: { enabled: true, url: 'http://127.0.0.1:10845/proxy.pac' } }, 'http://127.0.0.1:10845/proxy.pac')) === offOnly,
 +        'macOS: a recorded PAC that is exactly this run\'s is not put back');
 +      t.ok(['https://corp.example/p.pac', 'HTTP://wpad.lan/p.pac', 'file:///Library/Corp/proxy.pac', 'file:///Users/x/My PAC/p.pac', 'http://wpad.lan/p.pac?a=1&b=$(x)', 'http://127.0.0.1:50226/proxy.pac', 'http://127.0.0.1:10845/proxy.pac']
-        .every((u) => JSON.stringify(back(u)) === JSON.stringify([['-setautoproxyurl', 'Wi-Fi', u], ['-setautoproxystate', 'Wi-Fi', 'on']])),
+         .every((u) => JSON.stringify(back(u)) === JSON.stringify([['-setautoproxyurl', 'Wi-Fi', u], ['-setautoproxystate', 'Wi-Fi', 'on']])),
 -      'macOS (P5): the user\'s own PAC comes back as it was, file:// and all');
 +      'macOS (P5): the user\'s own PAC comes back as it was, file://, another tool\'s, and one on our range too');
        const own = new SystemProxy(() => {}, { platform: 'darwin', adminPrompt: (k) => (k === 'apply' ? 'In your language' : undefined) });
@@ -8351,7 +8351,7 @@ index 6461e5b..8dcb828 100644
 @@ -2688,6 +2783,183 @@ const readState = (file) => { try { return JSON.parse(fs.readFileSync(file, 'utf
      }
    }
-
+ 
 +  // A network's own proxy used to be only a warning. These turn it into
 +  // the address the engine can be pointed at.
 +  const hp = SystemProxy._proxySpec('http', '10.20.30.40', 3128);
@@ -8536,7 +8536,7 @@ diff --git a/tests/net/tor-ask.test.js b/tests/net/tor-ask.test.js
 index a3867c5..52b1149 100644
 --- a/tests/net/tor-ask.test.js
 +++ b/tests/net/tor-ask.test.js
-@@ -33,6 +33,8 @@ const read = (...p) => fs.readFileSync(path.join(ROOT,...p), 'utf8');
+@@ -33,6 +33,8 @@ const read = (...p) => fs.readFileSync(path.join(ROOT, ...p), 'utf8');
    const em = new EngineManager(store, { torRoute: tor, onTorAsk: (h) => asked.push(h) });
    em._torFile = '/tmp/tor-route.txt';
    em.active = true;
@@ -8545,15 +8545,15 @@ index a3867c5..52b1149 100644
    // The other bypass tools and VPNs running (diagnostics.runningTools): none.
    let tools = [];
    em._runningTools = async () => tools;
-@@ -83,6 +85,7 @@ const read = (...p) => fs.readFileSync(path.join(ROOT,...p), 'utf8');
+@@ -83,6 +85,7 @@ const read = (...p) => fs.readFileSync(path.join(ROOT, ...p), 'utf8');
    asked.length = 1;
-
+ 
    const main = read('electron', 'main.js');
 +  t.ok(/notifyAuto\(text, tr\(\)\.notifySiteBlockedTitle\)/.test(main), 'the blocked-site notification keeps its translated title');
    const ask = main.slice(main.indexOf('function askTor('), main.indexOf('function torUsed('));
    t.ok(/const TOR_ASK_MS = 30 \* 60 \* 1000/.test(main) && /now - torAskedAt >= TOR_ASK_MS/.test(ask) && /notifyAuto\(text\)/.test(ask) && !/showWindow\(|new BrowserWindow|dialog\./.test(ask),
      'desktop: a notification at most every 30 minutes, no window of its own');
-@@ -122,11 +125,11 @@ const read = (...p) => fs.readFileSync(path.join(ROOT,...p), 'utf8');
+@@ -122,11 +125,11 @@ const read = (...p) => fs.readFileSync(path.join(ROOT, ...p), 'utf8');
    const again = main.slice(main.indexOf('function askTorAgain('), main.indexOf('function answerTor('));
    t.ok(/const TOR_REST_MS = 24 \* 60 \* 60 \* 1000/.test(main) && /now - rest < TOR_REST_MS\) return false/.test(again) && /store\.set\('torAskRest', now\)/.test(again) && /askTor\(host\)/.test(again),
      'desktop: asked again at most once a day, the same card');

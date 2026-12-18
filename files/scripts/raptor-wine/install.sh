@@ -118,7 +118,7 @@ case "${first,,}" in
     exec wine msiexec /i "$first" "$@"
     ;;
   *.lnk)
-    # A.lnk is a Windows shortcut, not an executable. Let Wine resolve it so
+    # A .lnk is a Windows shortcut, not an executable. Let Wine resolve it so
     # shortcuts copied out of a prefix still open their target with the right
     # working directory, instead of failing with "not a valid Win32 application".
     shift
@@ -1096,7 +1096,7 @@ choice="$(dlg_pick 'Choose the Steam/Proton prefix:' "${ids[@]}")" || exit 0
 prefix="${roots[$choice]}"
 exe="$(dlg_file "$prefix/drive_c")" || exit 0
 [[ -n "$exe" && -f "$exe" ]] || exit 0
-name="$(dlg_name 'Name shown in the application launcher:' "$(basename "$exe".exe)")" || exit 0
+name="$(dlg_name 'Name shown in the application launcher:' "$(basename "$exe" .exe)")" || exit 0
 [[ -n "$name" ]] || exit 0
 safe="$(printf '%s' "$name" | tr -cd '[:alnum:] _.-' | sed 's/[[:space:]]\+/-/g')"
 safe="${safe:-app}"
@@ -1329,7 +1329,7 @@ run_self_test() {
   prefix_migrate "$root/good" "$root/migs" >/dev/null 2>&1
   t "migrate plan does not modify" test "$(ls -A "$root")" = "$before"
   prefix_migrate "$root/good" "$root/migs" --execute >/dev/null 2>&1
-  t "migrate execute creates backup" bash -c 'ls -d "$0"/*/ 2>/dev/null | grep -q. || ls -d "$0".* >/dev/null 2>&1' "$root/migs"
+  t "migrate execute creates backup" bash -c 'ls -d "$0"/*/ 2>/dev/null | grep -q . || ls -d "$0".* >/dev/null 2>&1' "$root/migs"
 
   echo
   if (( fails )); then printf 'self-test: %d failure(s)\n' "$fails"; exit 1; fi

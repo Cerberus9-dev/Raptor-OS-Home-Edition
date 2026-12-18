@@ -21,17 +21,16 @@ set -euo pipefail
 # On top of that, selecting an archive makes Dolphin compute its "Contents"
 # through KFileMetaData's in-process archive extractor (libarchive / KF6Archive).
 # On a big archive, or a slow/loaded disk, that blocking read wedges the UI.
-
 # and if Baloo was running it queues behind baloo's own content reads (KDE bug
 # 495145). We therefore also drop kfilemetadata's archive + AppImage extractors
-# (AppImage is an ISO-level reader too), so selecting a.zip can never read the
+# (AppImage is an ISO-level reader too), so selecting a .zip can never read the
 # file's contents for metadata again. Ark keeps its own kerfuffle engine, so
 # opening archives still works. The image explicitly installs Ark, 7-Zip and
 # Info-ZIP unzip, and maps common ZIP MIME aliases to Ark so opening an archive
 # from the desktop does not route it back into Dolphin (KDE bug 528054).
 #
 # KFileItemAction + kfilemetadata plugins can't be turned off through KPlugin
-# config, so we drop the plugin.so (+ metadata.json) files from the image at
+# config, so we drop the plugin .so (+ metadata .json) files from the image at
 # build time. Both the lib64 and lib Qt6 plugin roots are covered for
 # Fedora/Bazzite.
 # ═════════════════════════════════════════════════════════════════════════════

@@ -86,9 +86,9 @@ pub fn parse_authorization_callback(
     pending: &PendingAuthorization,
 ) -> Result<String, CallbackError> {
     let callback = Url::parse(callback_url)
-       .map_err(|_| CallbackError::MissingCode)?;
+        .map_err(|_| CallbackError::MissingCode)?;
     let expected_redirect = Url::parse(&pending.redirect_uri)
-       .map_err(|_| CallbackError::MissingCode)?;
+        .map_err(|_| CallbackError::MissingCode)?;
     if callback.origin() != expected_redirect.origin()
         || callback.path() != expected_redirect.path()
         || callback.username() != ""
@@ -114,7 +114,7 @@ pub fn parse_authorization_callback(
     }
     let actual_state = state.ok_or(CallbackError::MissingState)?;
     validate_callback_state(&pending.state, &actual_state)
-       .map_err(|_| CallbackError::InvalidState)?;
+        .map_err(|_| CallbackError::InvalidState)?;
     code.filter(|value| !value.trim().is_empty()).ok_or(CallbackError::MissingCode)
 }
 
@@ -145,8 +145,8 @@ impl OAuthProvider {
 fn client_secret_for(provider: OAuthProvider) -> Option<String> {
     match provider {
         OAuthProvider::YoutubeData => std::env::var("RAPTOR_GOOGLE_CLIENT_SECRET")
-           .ok()
-           .filter(|value| !value.trim().is_empty()),
+            .ok()
+            .filter(|value| !value.trim().is_empty()),
         OAuthProvider::Spotify => None,
     }
 }
@@ -166,7 +166,7 @@ pub fn create_pkce_pair() -> (String, String) {
 /// Spotify does.
 fn client_id_for(provider: OAuthProvider, client_env: &'static str) -> Result<String, AuthorizationError> {
     if let Some(id) = std::env::var(client_env).ok()
-       .filter(|value| !value.trim().is_empty())
+        .filter(|value| !value.trim().is_empty())
     {
         return Ok(id);
     }
@@ -185,8 +185,8 @@ fn redirect_uri_for(
     redirect_override: Option<&str>,
 ) -> Result<String, AuthorizationError> {
     if let Some(uri) = redirect_override.map(str::to_owned)
-       .or_else(|| std::env::var(redirect_env).ok())
-       .filter(|value| !value.trim().is_empty())
+        .or_else(|| std::env::var(redirect_env).ok())
+        .filter(|value| !value.trim().is_empty())
     {
         return Ok(uri);
     }
@@ -202,10 +202,10 @@ fn redirect_uri_for(
 /// "close another app using it" error from the callback listener.
 fn loopback_redirect_uri() -> Result<String, AuthorizationError> {
     let listener = std::net::TcpListener::bind("127.0.0.1:0")
-       .map_err(|_| AuthorizationError::InvalidRedirectUri)?;
+        .map_err(|_| AuthorizationError::InvalidRedirectUri)?;
     let port = listener.local_addr()
-       .map_err(|_| AuthorizationError::InvalidRedirectUri)?
-       .port();
+        .map_err(|_| AuthorizationError::InvalidRedirectUri)?
+        .port();
     Ok(format!("http://127.0.0.1:{port}/callback"))
 }
 
@@ -292,18 +292,18 @@ fn authorization_code_form<'a>(
 
 fn provider_token_error(action: &str, status: reqwest::StatusCode, body: &str) -> String {
     let detail = serde_json::from_str::<serde_json::Value>(body)
-       .ok()
-       .and_then(|value| {
+        .ok()
+        .and_then(|value| {
             let error = value.get("error").and_then(|value| value.as_str())?.trim();
             if error.is_empty() {
                 return None;
             }
             let description = value
-               .get("error_description")
-               .and_then(|value| value.as_str())
-               .map(|value| value.split_whitespace().collect::<Vec<_>>().join(" "))
-               .filter(|value| !value.is_empty())
-               .map(|value| value.chars().take(200).collect::<String>());
+                .get("error_description")
+                .and_then(|value| value.as_str())
+                .map(|value| value.split_whitespace().collect::<Vec<_>>().join(" "))
+                .filter(|value| !value.is_empty())
+                .map(|value| value.chars().take(200).collect::<String>());
             Some(match description {
                 Some(description) => format!("{error}: {description}"),
                 None => error.to_string(),
@@ -343,20 +343,20 @@ pub fn exchange_authorization_code(
     }
     let (_, _, _, token_endpoint, _) = pending.provider.settings();
     let client = reqwest::blocking::Client::builder()
-       .timeout(std::time::Duration::from_secs(20))
-       .build()
-       .map_err(|error| format!("Could not create provider connection: {error}"))?;
+        .timeout(std::time::Duration::from_secs(20))
+        .build()
+        .map_err(|error| format!("Could not create provider connection: {error}"))?;
     let response = client.post(token_endpoint)
-       .form(&authorization_code_form(pending, authorization_code))
-       .send()
-       .map_err(|error| format!("Provider token exchange failed: {error}"))?;
+        .form(&authorization_code_form(pending, authorization_code))
+        .send()
+        .map_err(|error| format!("Provider token exchange failed: {error}"))?;
     let status = response.status();
     if !status.is_success() {
         let body = response.text().unwrap_or_default();
         return Err(provider_token_error("exchange", status, &body));
     }
     response.json::<OAuthTokenResponse>()
-       .map_err(|error| format!("Provider returned an unreadable token response: {error}"))
+        .map_err(|error| format!("Provider returned an unreadable token response: {error}"))
 }
 
 
@@ -383,23 +383,23 @@ pub fn refresh_access_token(
     // sign in, so a saved connection keeps working without any setup.
     let (client_env, _redirect_env, _authorize_endpoint, token_endpoint, _) = provider.settings();
     let client_id = client_id_for(provider, client_env)
-       .map_err(|error| error.to_string())?;
+        .map_err(|error| error.to_string())?;
 
     let client = reqwest::blocking::Client::builder()
-       .timeout(std::time::Duration::from_secs(20))
-       .build()
-       .map_err(|error| format!("Could not create provider connection: {error}"))?;
+        .timeout(std::time::Duration::from_secs(20))
+        .build()
+        .map_err(|error| format!("Could not create provider connection: {error}"))?;
     let response = client.post(token_endpoint)
-       .form(&refresh_token_form(&client_id, secret.as_deref(), refresh_token))
-       .send()
-       .map_err(|error| format!("Provider token refresh failed: {error}"))?;
+        .form(&refresh_token_form(&client_id, secret.as_deref(), refresh_token))
+        .send()
+        .map_err(|error| format!("Provider token refresh failed: {error}"))?;
     let status = response.status();
     if !status.is_success() {
         let body = response.text().unwrap_or_default();
         return Err(provider_token_error("refresh", status, &body));
     }
     response.json::<OAuthTokenResponse>()
-       .map_err(|error| format!("Provider returned an unreadable refreshed token response: {error}"))
+        .map_err(|error| format!("Provider returned an unreadable refreshed token response: {error}"))
 }
 
 
@@ -427,7 +427,7 @@ fn first_image_url(value: &serde_json::Value) -> Option<String> {
 
 fn parse_spotify_profile(value: &serde_json::Value) -> Result<ProviderProfile, String> {
     let id = value.get("id").and_then(|v| v.as_str()).filter(|v| !v.is_empty())
-       .ok_or_else(|| "Spotify profile did not include an account ID".to_string())?;
+        .ok_or_else(|| "Spotify profile did not include an account ID".to_string())?;
     Ok(ProviderProfile {
         provider: "spotify".into(),
         id: id.into(),
@@ -438,7 +438,7 @@ fn parse_spotify_profile(value: &serde_json::Value) -> Result<ProviderProfile, S
 
 fn parse_spotify_playlists(value: &serde_json::Value) -> Result<Vec<ProviderPlaylist>, String> {
     let items = value.get("items").and_then(|v| v.as_array())
-       .ok_or_else(|| "Spotify playlist response did not include an items list".to_string())?;
+        .ok_or_else(|| "Spotify playlist response did not include an items list".to_string())?;
     Ok(items.iter().filter_map(|item| {
         let id = item.get("id")?.as_str()?;
         let name = item.get("name")?.as_str()?;
@@ -449,22 +449,22 @@ fn parse_spotify_playlists(value: &serde_json::Value) -> Result<Vec<ProviderPlay
             description: item.get("description").and_then(|v| v.as_str()).filter(|v| !v.is_empty()).map(str::to_owned),
             image_url: first_image_url(&item["images"]),
             item_count: item.pointer("/items/total").and_then(|v| v.as_u64())
-               .or_else(|| item.pointer("/tracks/total").and_then(|v| v.as_u64())),
+                .or_else(|| item.pointer("/tracks/total").and_then(|v| v.as_u64())),
         })
     }).collect())
 }
 
 fn parse_youtube_playlists(value: &serde_json::Value) -> Result<Vec<ProviderPlaylist>, String> {
     let items = value.get("items").and_then(|v| v.as_array())
-       .ok_or_else(|| "YouTube playlist response did not include an items list".to_string())?;
+        .ok_or_else(|| "YouTube playlist response did not include an items list".to_string())?;
     Ok(items.iter().filter_map(|item| {
         let id = item.get("id")?.as_str()?;
         let snippet = item.get("snippet")?;
         let name = snippet.get("title")?.as_str()?;
         let thumbnails = snippet.get("thumbnails")?;
         let image_url = ["maxres", "standard", "high", "medium", "default"]
-           .iter()
-           .find_map(|key| thumbnails.get(*key)?.get("url")?.as_str().map(str::to_owned));
+            .iter()
+            .find_map(|key| thumbnails.get(*key)?.get("url")?.as_str().map(str::to_owned));
         Some(ProviderPlaylist {
             provider: "youtube".into(),
             id: id.into(),
@@ -490,38 +490,38 @@ pub struct ProviderPlaylistTrack {
 
 fn parse_spotify_playlist_tracks(value: &serde_json::Value) -> Result<Vec<ProviderPlaylistTrack>, String> {
     let items = value.get("items").and_then(|v| v.as_array())
-       .ok_or_else(|| "Spotify playlist-track response did not include an items list".to_string())?;
+        .ok_or_else(|| "Spotify playlist-track response did not include an items list".to_string())?;
 
     // Keep one local placeholder for every playlist row. Spotify can return null
     // entries for removed/unavailable tracks, and local files may not have a
     // Spotify catalogue ID. Dropping those rows would silently corrupt imports.
     Ok(items.iter().enumerate().map(|(index, item)| {
         let track = item.get("item")
-           .filter(|value| !value.is_null())
-           .or_else(|| item.get("track").filter(|value| !value.is_null()));
+            .filter(|value| !value.is_null())
+            .or_else(|| item.get("track").filter(|value| !value.is_null()));
         let is_local = item.get("is_local").and_then(|value| value.as_bool()).unwrap_or(false);
         let id = track.and_then(|value| value.get("id")).and_then(|value| value.as_str())
-           .filter(|value| !value.trim().is_empty())
-           .map(str::to_owned)
-           .unwrap_or_else(|| format!("spotify-unavailable-row-{index}"));
+            .filter(|value| !value.trim().is_empty())
+            .map(str::to_owned)
+            .unwrap_or_else(|| format!("spotify-unavailable-row-{index}"));
         let title = track.and_then(|value| value.get("name")).and_then(|value| value.as_str())
-           .map(str::to_owned)
-           .unwrap_or_else(|| if is_local {
+            .map(str::to_owned)
+            .unwrap_or_else(|| if is_local {
                 "Local Spotify file (metadata unavailable)".into()
             } else {
                 "Unavailable or removed Spotify item".into()
             });
         let artists = track.and_then(|value| value.get("artists")).and_then(|v| v.as_array())
-           .map(|values| values.iter().filter_map(|artist| artist.get("name").and_then(|v| v.as_str())).collect::<Vec<_>>().join(", "))
-           .filter(|value| !value.is_empty()).unwrap_or_else(|| "Unknown artist".into());
+            .map(|values| values.iter().filter_map(|artist| artist.get("name").and_then(|v| v.as_str())).collect::<Vec<_>>().join(", "))
+            .filter(|value| !value.is_empty()).unwrap_or_else(|| "Unknown artist".into());
         let album = track.and_then(|value| value.pointer("/album/name"))
-           .and_then(|v| v.as_str()).map(str::to_owned);
+            .and_then(|v| v.as_str()).map(str::to_owned);
         let artwork_url = track.and_then(|value| value.get("album"))
-           .and_then(|album| first_image_url(&album["images"]));
+            .and_then(|album| first_image_url(&album["images"]));
         let external_url = track.and_then(|value| value.pointer("/external_urls/spotify"))
-           .and_then(|v| v.as_str()).map(str::to_owned);
+            .and_then(|v| v.as_str()).map(str::to_owned);
         let duration_secs = track.and_then(|value| value.get("duration_ms"))
-           .and_then(|v| v.as_u64()).map(|ms| ms / 1000);
+            .and_then(|v| v.as_u64()).map(|ms| ms / 1000);
         ProviderPlaylistTrack {
             provider: "spotify".into(), id, title,
             artist: artists, album, duration_secs, artwork_url, external_url,
@@ -552,7 +552,7 @@ pub struct SpotifyProfileExtras {
 
 fn parse_youtube_playlist_tracks(value: &serde_json::Value) -> Result<Vec<ProviderPlaylistTrack>, String> {
     let items = value.get("items").and_then(|v| v.as_array())
-       .ok_or_else(|| "YouTube playlist-item response did not include an items list".to_string())?;
+        .ok_or_else(|| "YouTube playlist-item response did not include an items list".to_string())?;
     Ok(items.iter().filter_map(|item| {
         let snippet = item.get("snippet")?;
         if item.pointer("/status/privacyStatus").and_then(|v| v.as_str()) == Some("private") {
@@ -562,11 +562,11 @@ fn parse_youtube_playlist_tracks(value: &serde_json::Value) -> Result<Vec<Provid
         let title = snippet.get("title")?.as_str()?;
         if title == "Private video" || title == "Deleted video" { return None; }
         let artist = snippet.get("videoOwnerChannelTitle")
-           .or_else(|| snippet.get("channelTitle"))
-           .and_then(|v| v.as_str()).unwrap_or("Unknown channel");
+            .or_else(|| snippet.get("channelTitle"))
+            .and_then(|v| v.as_str()).unwrap_or("Unknown channel");
         let thumbnails = snippet.get("thumbnails")?;
         let artwork_url = ["maxres", "standard", "high", "medium", "default"]
-           .iter().find_map(|key| thumbnails.get(*key)?.get("url")?.as_str().map(str::to_owned));
+            .iter().find_map(|key| thumbnails.get(*key)?.get("url")?.as_str().map(str::to_owned));
         Some(ProviderPlaylistTrack {
             provider: "youtube".into(), id: id.into(), title: title.into(),
             artist: artist.into(), album: None, duration_secs: None, artwork_url,
@@ -580,19 +580,19 @@ fn get_provider_json(url: &str, access_token: &str) -> Result<serde_json::Value,
         return Err("The provider access token is empty".into());
     }
     let response = reqwest::blocking::Client::builder()
-       .timeout(std::time::Duration::from_secs(20))
-       .build()
-       .map_err(|error| format!("Could not create provider connection: {error}"))?
-       .get(url)
-       .bearer_auth(access_token)
-       .send()
-       .map_err(|error| format!("Provider API request failed: {error}"))?;
+        .timeout(std::time::Duration::from_secs(20))
+        .build()
+        .map_err(|error| format!("Could not create provider connection: {error}"))?
+        .get(url)
+        .bearer_auth(access_token)
+        .send()
+        .map_err(|error| format!("Provider API request failed: {error}"))?;
     let status = response.status();
     if !status.is_success() {
         return Err(format!("Provider API returned HTTP {status}"));
     }
     response.json::<serde_json::Value>()
-       .map_err(|error| format!("Provider returned unreadable account data: {error}"))
+        .map_err(|error| format!("Provider returned unreadable account data: {error}"))
 }
 
 /// Signs in to a Google account for the YouTube playlist import.
@@ -607,21 +607,21 @@ fn get_provider_json(url: &str, access_token: &str) -> Result<serde_json::Value,
 /// for the caller to keep in the operating system's credential store.
 pub fn youtube_data_web_login() -> Result<OAuthTokenResponse, String> {
     let listener = TcpListener::bind(("127.0.0.1", 0))
-       .map_err(|error| format!("Could not start the YouTube sign-in listener: {error}"))?;
+        .map_err(|error| format!("Could not start the YouTube sign-in listener: {error}"))?;
     let port = listener.local_addr()
-       .map_err(|error| format!("Could not read the YouTube sign-in port: {error}"))?
-       .port();
+        .map_err(|error| format!("Could not read the YouTube sign-in port: {error}"))?
+        .port();
     let redirect_uri = format!("http://127.0.0.1:{port}/callback");
     let (url, pending) = begin_authorization(OAuthProvider::YoutubeData, Some(&redirect_uri))
-       .map_err(|error| error.to_string())?;
+        .map_err(|error| error.to_string())?;
     open_external_browser(url.as_str())?;
     let callback = wait_for_oauth_callback(&listener, port, Duration::from_secs(300), |callback| {
         parse_authorization_callback(callback, &pending)
-           .map(|_| ())
-           .map_err(|error| error.to_string())
+            .map(|_| ())
+            .map_err(|error| error.to_string())
     })?;
     let authorization_code = parse_authorization_callback(&callback, &pending)
-       .map_err(|error| error.to_string())?;
+        .map_err(|error| error.to_string())?;
     exchange_authorization_code(&pending, &authorization_code)
 }
 
@@ -630,11 +630,11 @@ pub fn youtube_data_web_login() -> Result<OAuthTokenResponse, String> {
 fn open_external_browser(url: &str) -> Result<(), String> {
     for (program, args) in [("xdg-open", vec![url]), ("gio", vec!["open", url])] {
         let Ok(mut child) = std::process::Command::new(program)
-           .args(args)
-           .stdin(std::process::Stdio::null())
-           .stdout(std::process::Stdio::null())
-           .stderr(std::process::Stdio::null())
-           .spawn()
+            .args(args)
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
         else {
             continue;
         };
@@ -660,7 +660,7 @@ fn wait_for_oauth_callback(
     validate: impl Fn(&str) -> Result<(), String>,
 ) -> Result<String, String> {
     listener.set_nonblocking(true)
-       .map_err(|error| format!("Could not wait for the YouTube sign-in: {error}"))?;
+        .map_err(|error| format!("Could not wait for the YouTube sign-in: {error}"))?;
     let deadline = Instant::now() + timeout;
     loop {
         match listener.accept() {
@@ -750,10 +750,10 @@ pub fn fetch_provider_profile(provider: OAuthProvider, access_token: &str) -> Re
         OAuthProvider::YoutubeData => {
             let value = get_provider_json("https://www.googleapis.com/youtube/v3/channels?part=snippet&mine=true", access_token)?;
             let channel = value.get("items").and_then(|v| v.as_array()).and_then(|v| v.first())
-               .ok_or_else(|| "No YouTube channel was returned for this Google account".to_string())?;
+                .ok_or_else(|| "No YouTube channel was returned for this Google account".to_string())?;
             let snippet = &channel["snippet"];
             let id = channel.get("id").and_then(|v| v.as_str())
-               .ok_or_else(|| "YouTube channel response did not include an ID".to_string())?;
+                .ok_or_else(|| "YouTube channel response did not include an ID".to_string())?;
             Ok(ProviderProfile {
                 provider: "youtube".into(),
                 id: id.into(),
@@ -791,7 +791,7 @@ fn fetch_youtube_playlist_pages(access_token: &str) -> Result<Vec<ProviderPlayli
     let mut seen_tokens = std::collections::HashSet::new();
     for _ in 0..200 {
         let mut url = Url::parse("https://www.googleapis.com/youtube/v3/playlists")
-           .expect("YouTube playlist endpoint is a valid URL");
+            .expect("YouTube playlist endpoint is a valid URL");
         {
             let mut query = url.query_pairs_mut();
             query.append_pair("part", "snippet,contentDetails");
@@ -826,9 +826,9 @@ fn fetch_spotify_saved_tracks(access_token: &str) -> Result<Vec<ProviderPlaylist
     let mut tracks = Vec::new();
     for page in 0..200usize {
         let mut url = Url::parse("https://api.spotify.com/v1/me/tracks")
-           .expect("Spotify saved-tracks endpoint is valid");
+            .expect("Spotify saved-tracks endpoint is valid");
         url.query_pairs_mut().append_pair("limit", "50")
-           .append_pair("offset", &(page * 50).to_string());
+            .append_pair("offset", &(page * 50).to_string());
         let value = get_provider_json(url.as_str(), access_token)?;
         let batch = parse_spotify_playlist_tracks(&value)?;
         let count = batch.len();
@@ -846,7 +846,7 @@ fn fetch_spotify_followed_artists(access_token: &str) -> Result<Vec<ProviderFoll
     let mut seen_cursors = std::collections::HashSet::new();
     for _ in 0..200 {
         let mut url = Url::parse("https://api.spotify.com/v1/me/following")
-           .expect("Spotify following endpoint is valid");
+            .expect("Spotify following endpoint is valid");
         {
             let mut query = url.query_pairs_mut();
             query.append_pair("type", "artist");
@@ -855,7 +855,7 @@ fn fetch_spotify_followed_artists(access_token: &str) -> Result<Vec<ProviderFoll
         }
         let value = get_provider_json(url.as_str(), access_token)?;
         let items = value.pointer("/artists/items").and_then(|v| v.as_array())
-           .ok_or_else(|| "Spotify followed-artist response did not include an items list".to_string())?;
+            .ok_or_else(|| "Spotify followed-artist response did not include an items list".to_string())?;
         artists.extend(items.iter().filter_map(|item| Some(ProviderFollowedArtist {
             id: item.get("id")?.as_str()?.to_owned(),
             name: item.get("name")?.as_str()?.to_owned(),
@@ -874,7 +874,7 @@ fn fetch_spotify_followed_artists(access_token: &str) -> Result<Vec<ProviderFoll
 
 fn spotify_recently_played_url(before: Option<&str>) -> Url {
     let mut url = Url::parse("https://api.spotify.com/v1/me/player/recently-played")
-       .expect("Spotify recent-history endpoint is valid");
+        .expect("Spotify recent-history endpoint is valid");
     {
         let mut query = url.query_pairs_mut();
         query.append_pair("limit", "50");
@@ -893,7 +893,7 @@ fn fetch_spotify_recently_played(access_token: &str) -> Result<Vec<ProviderListe
         let url = spotify_recently_played_url(cursor.as_deref());
         let value = get_provider_json(url.as_str(), access_token)?;
         let items = value.get("items").and_then(|v| v.as_array())
-           .ok_or_else(|| "Spotify listening-history response did not include an items list".to_string())?;
+            .ok_or_else(|| "Spotify listening-history response did not include an items list".to_string())?;
         for item in items {
             let track_value = serde_json::json!({"items": [{"track": item.get("track").cloned().unwrap_or(serde_json::Value::Null)}]});
             if let Some(track) = parse_spotify_playlist_tracks(&track_value)?.into_iter().next() {
@@ -962,14 +962,14 @@ pub fn fetch_provider_playlist_tracks(
             let mut tracks = Vec::new();
             for page in 0..200usize {
                 let mut url = Url::parse("https://api.spotify.com/v1/")
-                   .expect("Spotify API base URL is valid");
+                    .expect("Spotify API base URL is valid");
                 {
                     let mut segments = url.path_segments_mut()
-                       .map_err(|_| "Could not construct Spotify playlist URL".to_string())?;
+                        .map_err(|_| "Could not construct Spotify playlist URL".to_string())?;
                     segments.pop_if_empty().push("playlists").push(playlist_id).push("items");
                 }
                 url.query_pairs_mut().append_pair("limit", "50")
-                   .append_pair("offset", &(page * 50).to_string());
+                    .append_pair("offset", &(page * 50).to_string());
                 let value = get_provider_json(url.as_str(), access_token)?;
                 let mut batch = parse_spotify_playlist_tracks(&value)?;
                 let count = batch.len();
@@ -997,7 +997,7 @@ pub fn fetch_provider_playlist_tracks(
             let mut seen_tokens = std::collections::HashSet::new();
             for _ in 0..200 {
                 let mut url = Url::parse("https://www.googleapis.com/youtube/v3/playlistItems")
-                   .expect("YouTube playlist-item endpoint is valid");
+                    .expect("YouTube playlist-item endpoint is valid");
                 {
                     let mut query = url.query_pairs_mut();
                     query.append_pair("part", "snippet,status");
@@ -1087,7 +1087,7 @@ mod tests {
         assert!(client_id_for(OAuthProvider::YoutubeData, "RAPTOR_MUSIC_TEST_UNSET_VAR").is_err());
 
         let redirect = redirect_uri_for(OAuthProvider::Spotify, "RAPTOR_MUSIC_TEST_UNSET_VAR", None)
-           .expect("Spotify sign-in must work with no developer setup");
+            .expect("Spotify sign-in must work with no developer setup");
         assert!(redirect.starts_with("http://127.0.0.1:"));
         assert!(redirect.ends_with("/callback"));
     }
@@ -1359,7 +1359,7 @@ mod tests {
     #[test]
     fn a_missing_google_client_secret_is_named_in_the_error() {
         let error = AuthorizationError::MissingClientSecret("RAPTOR_GOOGLE_CLIENT_SECRET")
-           .to_string();
+            .to_string();
         assert!(error.contains("RAPTOR_GOOGLE_CLIENT_SECRET"), "{error}");
     }
 
@@ -1378,16 +1378,16 @@ mod tests {
         assert!(form.contains(&("grant_type", "authorization_code")));
         assert!(form.contains(&("code_verifier", "verifier")));
 
-        let without_secret = PendingAuthorization { client_secret: None,..pending };
+        let without_secret = PendingAuthorization { client_secret: None, ..pending };
         assert!(!authorization_code_form(&without_secret, "code")
-           .iter()
-           .any(|(key, _)| *key == "client_secret"));
+            .iter()
+            .any(|(key, _)| *key == "client_secret"));
 
         assert!(refresh_token_form("client", Some("secret"), "refresh")
-           .contains(&("client_secret", "secret")));
+            .contains(&("client_secret", "secret")));
         assert!(!refresh_token_form("client", None, "refresh")
-           .iter()
-           .any(|(key, _)| *key == "client_secret"));
+            .iter()
+            .any(|(key, _)| *key == "client_secret"));
     }
 
     #[test]
@@ -1397,9 +1397,9 @@ mod tests {
         let browser = std::thread::spawn(move || {
             for target in ["/favicon.ico", "/callback?code=auth-code&state=expected-state"] {
                 let mut stream = std::net::TcpStream::connect(("127.0.0.1", port))
-                   .expect("connect to callback listener");
+                    .expect("connect to callback listener");
                 write!(stream, "GET {target} HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n")
-                   .expect("write request");
+                    .expect("write request");
                 let mut response = String::new();
                 stream.read_to_string(&mut response).expect("read response");
                 let expected = if target.starts_with("/callback") { " 200 " } else { " 404 " };
@@ -1407,7 +1407,7 @@ mod tests {
             }
         });
         let callback = wait_for_oauth_callback(&listener, port, Duration::from_secs(2), |_| Ok(()))
-           .expect("callback");
+            .expect("callback");
         assert_eq!(
             callback,
             format!("http://127.0.0.1:{port}/callback?code=auth-code&state=expected-state")
@@ -1420,7 +1420,7 @@ mod tests {
         let listener = TcpListener::bind(("127.0.0.1", 0)).expect("callback listener");
         let port = listener.local_addr().expect("listener address").port();
         let error = wait_for_oauth_callback(&listener, port, Duration::from_millis(150), |_| Ok(()))
-           .expect_err("timeout");
+            .expect_err("timeout");
         assert!(error.contains("timed out"), "{error}");
     }
 
@@ -1430,12 +1430,12 @@ mod tests {
         let port = listener.local_addr().expect("listener address").port();
         let browser = std::thread::spawn(move || {
             let mut stream = std::net::TcpStream::connect(("127.0.0.1", port))
-               .expect("connect to callback listener");
+                .expect("connect to callback listener");
             write!(
                 stream,
                 "GET /callback?code=wrong&state=wrong HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n"
             )
-           .expect("write request");
+            .expect("write request");
             let mut response = String::new();
             stream.read_to_string(&mut response).expect("read response");
             assert!(response.starts_with("HTTP/1.1 400"), "{response}");
@@ -1446,7 +1446,7 @@ mod tests {
             Duration::from_secs(2),
             |_| Err("the sign-in state did not match".into()),
         )
-       .expect_err("mismatched callback");
+        .expect_err("mismatched callback");
         assert!(error.contains("state"), "{error}");
         browser.join().expect("browser thread");
     }

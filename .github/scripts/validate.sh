@@ -146,7 +146,7 @@ assert_contains files/scripts/raptor-wine/install.sh '*.msi)'
 assert_contains files/scripts/raptor-wine/install.sh 'msiexec.exe'
 assert_not_contains files/scripts/raptor-wine/install.sh 'exec umu-run wine msiexec'
 assert_contains files/scripts/raptor-wine/install.sh 'shift'
-assert_contains files/scripts/raptor-wine/install.sh 'raptor-wine-proton program.exe [arguments]'
+assert_contains files/scripts/raptor-wine/install.sh 'raptor-wine-proton program.exe [arguments...]'
 # Visible app-menu entries launch a file picker; hidden desktop handlers own MIME opens.
 assert_contains files/scripts/raptor-wine/install.sh 'Exec=raptor-wine-manager'
 assert_contains files/scripts/raptor-wine/install.sh 'Exec=raptor-proton-manager'
@@ -432,14 +432,14 @@ test "$update_helper_status" -eq 77
 run_update_helper FAKE_UPDATE_OUTPUT=""
 test "$update_helper_status" -eq 77
 # Exit 0 alone is not success: without a staged deployment it is a real error.
-run_update_helper FAKE_UPDATE_OUTPUT="Updating image registry"
+run_update_helper FAKE_UPDATE_OUTPUT="Updating image registry..."
 test "$update_helper_status" -eq 1
 # An update staged by an earlier run still makes rpm-ostree answer "No upgrade
 # available.", but the helper must report success so the GUI offers the reboot.
 run_update_helper FAKE_UPDATE_OUTPUT="No upgrade available." FAKE_STATUS_STAGED=1
 test "$update_helper_status" -eq 0
 # A successful update that stages a deployment is a success.
-run_update_helper FAKE_UPDATE_OUTPUT="Updating image registry" FAKE_STATUS_STAGED=1
+run_update_helper FAKE_UPDATE_OUTPUT="Updating image registry..." FAKE_STATUS_STAGED=1
 test "$update_helper_status" -eq 0
 # An unreadable status with explicit no-op output is still nothing to install.
 run_update_helper FAKE_UPDATE_OUTPUT="No upgrade available." FAKE_STATUS_BROKEN=1
@@ -449,7 +449,7 @@ run_update_helper FAKE_UPDATE_OUTPUT="error: nope" FAKE_UPDATE_RC=1
 test "$update_helper_status" -eq 1
 # A build that omits `staged` still staged the new first deployment; reporting
 # that as "staged no deployment" would tell the user a real update failed.
-run_update_helper FAKE_UPDATE_OUTPUT="Updating image registry" FAKE_STATUS_STAGED_NO_FLAG=1
+run_update_helper FAKE_UPDATE_OUTPUT="Updating image registry..." FAKE_STATUS_STAGED_NO_FLAG=1
 test "$update_helper_status" -eq 0
 # A pinned rollback above the booted deployment is not a pending update.
 run_update_helper FAKE_UPDATE_OUTPUT="No upgrade available." FAKE_STATUS_PINNED=1
@@ -479,11 +479,11 @@ mode="${FAKE_CHECK_MODE:-no-update}"
 if [ "$1" = "upgrade" ] && { [ "$2" = "--help" ] || [ "$2" = "-h" ]; }; then
     case "$mode" in
         old|preview-update)
-            printf '%s\n' 'Usage: rpm-ostree upgrade [OPTIONS]' \
+            printf '%s\n' 'Usage: rpm-ostree upgrade [OPTION...]' \
                 '  --preview       Just preview package differences'
             ;;
         *)
-            printf '%s\n' 'Usage: rpm-ostree upgrade [OPTIONS]' \
+            printf '%s\n' 'Usage: rpm-ostree upgrade [OPTION...]' \
                 '  --download-only             Just download latest ostree and RPM data' \
                 '  --upgrade-unchanged-exit-77 If no upgrade is available, exit 77'
             ;;
@@ -575,44 +575,44 @@ grep -Fxq 'Feature=true' "$ostree_config_tmp"
 rm -f "$ostree_script_tmp" "$ostree_config_tmp"
 # The two shared app payloads build in parallel jobs and are fetched as two
 # small artifacts; the combined job name stays as the single PR check.
-assert_contains.github/workflows/build-images.yml 'name: Build and test Raptor Music'
-assert_contains.github/workflows/build-images.yml 'name: Build and stage Raptor Shroudly'
-assert_contains.github/workflows/build-images.yml 'pattern: raptor-*-payload'
-assert_contains.github/workflows/build-images.yml 'Verify both payload jobs succeeded'
-assert_contains.github/workflows/build-images.yml 'A shared Raptor app payload job did not succeed'
+assert_contains .github/workflows/build-images.yml 'name: Build and test Raptor Music'
+assert_contains .github/workflows/build-images.yml 'name: Build and stage Raptor Shroudly'
+assert_contains .github/workflows/build-images.yml 'pattern: raptor-*-payload'
+assert_contains .github/workflows/build-images.yml 'Verify both payload jobs succeeded'
+assert_contains .github/workflows/build-images.yml 'A shared Raptor app payload job did not succeed'
 python3 - <<'PY'
 from pathlib import Path
 text = Path(".github/workflows/build-images.yml").read_text()
 step = text.split("Checkout for manual dispatch validation", 1)[1].split("- name:", 1)[0]
 assert "submodules: recursive" in step, "manual-dispatch validation needs the Shroudly submodule"
 PY
-assert_contains.github/workflows/build-images.yml 'cancel-in-progress: true'
-assert_contains.github/workflows/build-images.yml 'timeout-minutes: 75'
-assert_contains.github/workflows/build-images.yml 'cargo build --release --workspace --manifest-path files/scripts/raptor-music/Cargo.toml'
-assert_contains.github/workflows/build-images.yml 'cargo test --workspace --manifest-path files/scripts/raptor-music/Cargo.toml'
-assert_contains.github/workflows/build-images.yml 'test -x files/staging/raptor-music'
-assert_contains.github/workflows/build-images.yml 'test -x files/staging/raptor-shroudly'
-assert_contains.github/workflows/build-images.yml 'Verify both apps inside the published image'
-assert_not_contains.github/workflows/build-images.yml 'validation only: built Raptor Music without staging it into the image.'
+assert_contains .github/workflows/build-images.yml 'cancel-in-progress: true'
+assert_contains .github/workflows/build-images.yml 'timeout-minutes: 75'
+assert_contains .github/workflows/build-images.yml 'cargo build --release --workspace --manifest-path files/scripts/raptor-music/Cargo.toml'
+assert_contains .github/workflows/build-images.yml 'cargo test --workspace --manifest-path files/scripts/raptor-music/Cargo.toml'
+assert_contains .github/workflows/build-images.yml 'test -x files/staging/raptor-music'
+assert_contains .github/workflows/build-images.yml 'test -x files/staging/raptor-shroudly'
+assert_contains .github/workflows/build-images.yml 'Verify both apps inside the published image'
+assert_not_contains .github/workflows/build-images.yml 'validation only: built Raptor Music without staging it into the image.'
 # A cached app is not proof that the current source was built. The build and
 # the tests must run on every image build; only compile and download caches
 # stay, so a source-only change can never ship a stale binary.
-assert_not_contains.github/workflows/build-images.yml 'cache-hit'
-assert_not_contains.github/workflows/build-images.yml 'actions/cache/restore@v4'
-assert_not_contains.github/workflows/build-images.yml 'actions/cache/save@v4'
-assert_contains.github/workflows/build-images.yml 'npm run check:translations'
-assert_contains.github/workflows/build-images.yml 'npm run test:net'
-assert_contains.github/workflows/build-images.yml 'npm run build:core:advanced'
+assert_not_contains .github/workflows/build-images.yml 'cache-hit'
+assert_not_contains .github/workflows/build-images.yml 'actions/cache/restore@v4'
+assert_not_contains .github/workflows/build-images.yml 'actions/cache/save@v4'
+assert_contains .github/workflows/build-images.yml 'npm run check:translations'
+assert_contains .github/workflows/build-images.yml 'npm run test:net'
+assert_contains .github/workflows/build-images.yml 'npm run build:core:advanced'
 # The published image check covers every shared Raptor app, not only the two
 # compiled payloads, plus the Raptor OS category and the desktop-specific port.
 for app in raptor-cortex raptor-update raptor-tasks raptor-wallpaper raptor-cheatsheet raptor-wine raptor-wine-proton raptor-proton-open raptor-music raptor-shroudly; do
-    assert_contains.github/workflows/build-images.yml "/usr/bin/$app"
+    assert_contains .github/workflows/build-images.yml "/usr/bin/$app"
 done
-assert_contains.github/workflows/build-images.yml 'MISSING_RAPTOR_CATEGORY'
-assert_contains.github/workflows/build-images.yml '/usr/share/applications/raptor-wine-manager.desktop'
-assert_contains.github/workflows/build-images.yml 'raptor-os-xfce'
-assert_contains.github/workflows/build-images.yml '/etc/xdg/Thunar/uca.xml'
-assert_contains.github/workflows/build-images.yml '/usr/share/color-schemes/RaptorOS.colors'
+assert_contains .github/workflows/build-images.yml 'MISSING_RAPTOR_CATEGORY'
+assert_contains .github/workflows/build-images.yml '/usr/share/applications/raptor-wine-manager.desktop'
+assert_contains .github/workflows/build-images.yml 'raptor-os-xfce'
+assert_contains .github/workflows/build-images.yml '/etc/xdg/Thunar/uca.xml'
+assert_contains .github/workflows/build-images.yml '/usr/share/color-schemes/RaptorOS.colors'
 assert_not_contains files/scripts/raptor-update/install.sh "for line in user_proc.stdout"
 assert_not_contains files/scripts/raptor-update/install.sh "for line in fp_proc.stdout"
 
@@ -681,26 +681,26 @@ assert_not_contains files/scripts/raptor-wine/install.sh 'WINEPREFIX="$WINEPREFI
 assert_contains files/scripts/raptor-cortex/install.sh 'GLib.timeout_add_seconds(15, self._refresh_stats)'
 
 echo "=== Checking ISO and requirements documentation ==="
-assert_not_contains.github/workflows/build-iso.yml "jasonn3/build-container-installer"
-assert_contains.github/workflows/build-iso.yml "iso: raptor-os-home-edition.iso"
-assert_contains.github/workflows/build-iso.yml "iso: raptor-os-xfce-edition.iso"
-assert_contains.github/workflows/build-iso.yml "image: raptor-os-xfce"
+assert_not_contains .github/workflows/build-iso.yml "jasonn3/build-container-installer"
+assert_contains .github/workflows/build-iso.yml "iso: raptor-os-home-edition.iso"
+assert_contains .github/workflows/build-iso.yml "iso: raptor-os-xfce-edition.iso"
+assert_contains .github/workflows/build-iso.yml "image: raptor-os-xfce"
 # The ISO is a full installer built from Fedora's netinst with mkksiso. The
 # verified image is embedded as an unpacked OCI layout directory, so the
 # install is offline and bootc does not unpack an archive into /var/tmp.
-assert_contains.github/workflows/build-iso.yml "mkksiso"
-assert_contains.github/workflows/build-iso.yml "skopeo copy --all"
-assert_contains.github/workflows/build-iso.yml '"oci:/work/${OCI_DIR}:raptor"'
-assert_contains.github/workflows/build-iso.yml 'skopeo inspect --raw "oci:/work/${OCI_DIR}:raptor"'
-assert_contains.github/workflows/build-iso.yml '--add "/work/${OCI_DIR}"'
-assert_contains.github/workflows/build-iso.yml 'index.json'
-assert_contains.github/workflows/build-iso.yml 'oci-layout'
-assert_not_contains.github/workflows/build-iso.yml "oci-archive"
-assert_not_contains.github/workflows/build-iso.yml "OCI_ARCHIVE"
+assert_contains .github/workflows/build-iso.yml "mkksiso"
+assert_contains .github/workflows/build-iso.yml "skopeo copy --all"
+assert_contains .github/workflows/build-iso.yml '"oci:/work/${OCI_DIR}:raptor"'
+assert_contains .github/workflows/build-iso.yml 'skopeo inspect --raw "oci:/work/${OCI_DIR}:raptor"'
+assert_contains .github/workflows/build-iso.yml '--add "/work/${OCI_DIR}"'
+assert_contains .github/workflows/build-iso.yml 'index.json'
+assert_contains .github/workflows/build-iso.yml 'oci-layout'
+assert_not_contains .github/workflows/build-iso.yml "oci-archive"
+assert_not_contains .github/workflows/build-iso.yml "OCI_ARCHIVE"
 # The container build script is wrapped in bash -lc with a quoted string. A single quote
 # inside it closes the wrapper early and breaks the build after the long
 # ISO step, so check that the script has no single quote and is valid bash.
-iso_build_body="$(python3 -.github/workflows/build-iso.yml <<'PY'
+iso_build_body="$(python3 - .github/workflows/build-iso.yml <<'PY'
 import pathlib, re, sys
 text = pathlib.Path(sys.argv[1]).read_text()
 match = re.search(r"bash -lc '\n(.*?)\n            '\n", text, re.S)
@@ -716,32 +716,32 @@ test -n "$iso_build_body"
 printf '%s\n' "$iso_build_body" > /tmp/raptor-iso-build-check.sh
 bash -n /tmp/raptor-iso-build-check.sh
 rm -f /tmp/raptor-iso-build-check.sh
-assert_contains.github/workflows/build-iso.yml 'FEDORA_GPG_FINGERPRINT: "4F50A6114CD5C6976A7F1179655A4B02F577861E"'
-assert_contains.github/workflows/build-iso.yml "gpgv --keyring./fedora.gpg --status-fd 1"
-assert_contains.github/workflows/build-iso.yml 'ghcr.io/cerberus9-dev/${IMAGE}:latest'
+assert_contains .github/workflows/build-iso.yml 'FEDORA_GPG_FINGERPRINT: "4F50A6114CD5C6976A7F1179655A4B02F577861E"'
+assert_contains .github/workflows/build-iso.yml "gpgv --keyring ./fedora.gpg --status-fd 1"
+assert_contains .github/workflows/build-iso.yml 'ghcr.io/cerberus9-dev/${IMAGE}:latest'
 # One single file: the ISO. Its checksum goes in the run summary, not into
 # a second file next to the ISO.
-assert_contains.github/workflows/build-iso.yml 'sha256sum "$ISO"'
-assert_contains.github/workflows/build-iso.yml 'GITHUB_STEP_SUMMARY'
-assert_not_contains.github/workflows/build-iso.yml '.sha256'
-assert_not_contains.github/workflows/build-iso.yml 'checksum.txt'
-assert_contains.github/workflows/build-iso.yml 'retention-days: 14'
+assert_contains .github/workflows/build-iso.yml 'sha256sum "$ISO"'
+assert_contains .github/workflows/build-iso.yml 'GITHUB_STEP_SUMMARY'
+assert_not_contains .github/workflows/build-iso.yml '.sha256'
+assert_not_contains .github/workflows/build-iso.yml 'checksum.txt'
+assert_contains .github/workflows/build-iso.yml 'retention-days: 14'
 # Everything travels inside the ISO: the image, the kickstart and the
 # installer script. No separate helper artifact is uploaded.
-assert_contains.github/workflows/build-iso.yml '/work/.github/iso/install-raptor.sh'
-assert_contains.github/workflows/build-iso.yml 'path: output/${{ matrix.iso }}'
-assert_not_contains.github/workflows/build-iso.yml "image-digest"
-assert_not_contains.github/workflows/build-iso.yml "sigstore/cosign-installer"
-assert_not_contains.github/workflows/build-iso.yml 'boot-from-iso.sh'
-assert_not_contains.github/workflows/build-iso.yml "quay.io/centos-bootc/bootc-image-builder"
-assert_not_contains.github/workflows/build-iso.yml 'ostreecontainer --url'
+assert_contains .github/workflows/build-iso.yml '/work/.github/iso/install-raptor.sh'
+assert_contains .github/workflows/build-iso.yml 'path: output/${{ matrix.iso }}'
+assert_not_contains .github/workflows/build-iso.yml "image-digest"
+assert_not_contains .github/workflows/build-iso.yml "sigstore/cosign-installer"
+assert_not_contains .github/workflows/build-iso.yml 'boot-from-iso.sh'
+assert_not_contains .github/workflows/build-iso.yml "quay.io/centos-bootc/bootc-image-builder"
+assert_not_contains .github/workflows/build-iso.yml 'ostreecontainer --url'
 # The boot menu is a Raptor installer, and both firmware boot records are
 # checked before the ISO is uploaded.
-assert_contains.github/workflows/build-iso.yml '--replace "Install Fedora'
-assert_contains.github/workflows/build-iso.yml '--volid "$VOLID"'
-assert_contains.github/workflows/build-iso.yml "report_el_torito"
-assert_contains.github/workflows/build-iso.yml "BIOS +y"
-assert_contains.github/workflows/build-iso.yml "UEFI +y"
+assert_contains .github/workflows/build-iso.yml '--replace "Install Fedora'
+assert_contains .github/workflows/build-iso.yml '--volid "$VOLID"'
+assert_contains .github/workflows/build-iso.yml "report_el_torito"
+assert_contains .github/workflows/build-iso.yml "BIOS +y"
+assert_contains .github/workflows/build-iso.yml "UEFI +y"
 
 iso_kickstart=.github/iso/raptor-ks.cfg
 test -s "$iso_kickstart"
@@ -831,7 +831,7 @@ assert_not_contains "$iso_helper" "LUKS and loop devices are refused"
 assert_not_contains "$iso_helper" "@VARIANT@"
 assert_not_contains "$iso_helper" "second disk"
 # The image build must restore the modes that upload-artifact drops.
-assert_contains.github/workflows/build-images.yml "chmod 0755 files/staging/raptor-music files/staging/raptor-shroudly"
+assert_contains .github/workflows/build-images.yml "chmod 0755 files/staging/raptor-music files/staging/raptor-shroudly"
 assert_contains README.md "raptor-os-xfce-edition.iso"
 assert_contains README.md "built from Fedora 45's netinst"
 assert_contains README.md "image embedded"
@@ -1364,7 +1364,7 @@ rm -f "$wallpaper_tmp"
 echo "All validations passed."
 
 echo "=== Checking v3.0.0 release integration ==="
-assert_contains.github/workflows/build-images.yml 'REF_NAME: ${{ github.ref_name }}'
+assert_contains .github/workflows/build-images.yml 'REF_NAME: ${{ github.ref_name }}'
 assert_contains files/scripts/raptor-cortex/install.sh 'auto|on)'
 assert_contains files/scripts/raptor-cortex/install.sh '/sys/class/nvme/nvme*/power/control'
 assert_not_contains files/scripts/raptor-cortex/install.sh '_apply_nvme_power      min_power'
@@ -1412,16 +1412,16 @@ fi
 echo "OK: raptor-shroudly.patch"
 
 echo "=== Checking original Shroudly desktop integration ==="
-assert_contains.github/workflows/build-images.yml 'submodules: recursive'
-assert_contains.github/workflows/build-images.yml 'Build original Shroudly desktop app'
-assert_contains.github/workflows/build-images.yml 'npm ci'
-assert_contains.github/workflows/build-images.yml 'npm run build:core'
-assert_contains.github/workflows/build-images.yml 'npm run check:translations'
-assert_contains.github/workflows/build-images.yml 'npm run test:net'
-assert_contains.github/workflows/build-images.yml 'npx electron-builder --linux dir --x64 --publish never'
-assert_contains.github/workflows/build-images.yml "grep -qx './resources/app.asar'"
-assert_contains.github/workflows/build-images.yml 'Verify both apps inside the published image'
-assert_contains.github/workflows/build-images.yml '/usr/bin/raptor-shroudly'
+assert_contains .github/workflows/build-images.yml 'submodules: recursive'
+assert_contains .github/workflows/build-images.yml 'Build original Shroudly desktop app'
+assert_contains .github/workflows/build-images.yml 'npm ci'
+assert_contains .github/workflows/build-images.yml 'npm run build:core'
+assert_contains .github/workflows/build-images.yml 'npm run check:translations'
+assert_contains .github/workflows/build-images.yml 'npm run test:net'
+assert_contains .github/workflows/build-images.yml 'npx electron-builder --linux dir --x64 --publish never'
+assert_contains .github/workflows/build-images.yml "grep -qx './resources/app.asar'"
+assert_contains .github/workflows/build-images.yml 'Verify both apps inside the published image'
+assert_contains .github/workflows/build-images.yml '/usr/bin/raptor-shroudly'
 assert_contains files/scripts/shroudly-raptor/upstream/app/page.js 'export default function Home()'
 assert_contains files/scripts/shroudly-raptor/upstream/app/globals.css '--bg:            #0b0f17;'
 assert_contains files/scripts/shroudly-raptor/install.sh '/usr/lib/raptor-shroudly'
@@ -1433,9 +1433,9 @@ assert_contains files/scripts/shroudly-raptor/upstream/package.json '"productNam
 assert_contains files/scripts/shroudly-raptor/upstream/package.json '"appId": "me.codeshare.shroudly"'
 assert_contains files/scripts/shroudly-raptor/install.sh 'me.codeshare.shroudly.policy'
 # Raptor Shroudly port: the patch, the Advanced engine build, and the ported-version README
-assert_contains.github/workflows/build-images.yml 'raptor-shroudly.patch'
-assert_contains.github/workflows/build-images.yml 'npm run build:core:advanced'
-assert_contains.github/workflows/build-images.yml 'shroudly-core-adv'
+assert_contains .github/workflows/build-images.yml 'raptor-shroudly.patch'
+assert_contains .github/workflows/build-images.yml 'npm run build:core:advanced'
+assert_contains .github/workflows/build-images.yml 'shroudly-core-adv'
 assert_contains files/scripts/shroudly-raptor/raptor-shroudly.patch 'Ported and updated for compatibility by Cerberus-9dev'
 assert_contains files/scripts/shroudly-raptor/raptor-shroudly.patch 'Raptor: other UDP on the queued ports'
 assert_contains files/scripts/shroudly-raptor/raptor-shroudly.patch '49152:65535'
@@ -1511,7 +1511,6 @@ assert_contains files/scripts/shroudly-raptor/raptor-shroudly.patch 'a plain DNS
 assert_contains files/scripts/shroudly-raptor/raptor-shroudly.patch 'Check game UDP also says whether this network lets plain UDP out'
 # Raptor Shroudly no-proxy UDP check (2026-12-09): with no proxy set, or one
 # that is not running, the same check still answers the one question left.
-
 # whether this network lets a plain UDP datagram out, so DCPS blocking UDP is
 # visible without a proxy.
 assert_contains files/scripts/shroudly-raptor/raptor-shroudly.patch 'udprelay_probe_network'
@@ -1567,18 +1566,18 @@ for embedded in "$wine_tmp"/*.sh; do
   test -s "$embedded"
   bash -n "$embedded"
 done
-awk "/^python3 -.*<<'PY'$/ { inside=1; next } /^PY$/ && inside { exit } inside { print }" files/scripts/raptor-wine/install.sh > "$wine_tmp/desktop-writer.py"
+awk "/^python3 - .*<<'PY'$/ { inside=1; next } /^PY$/ && inside { exit } inside { print }" files/scripts/raptor-wine/install.sh > "$wine_tmp/desktop-writer.py"
 test -s "$wine_tmp/desktop-writer.py"
 python3 -m py_compile "$wine_tmp/desktop-writer.py"
 rm -rf "$wine_tmp"
 
 assert_contains files/scripts/raptor-music/install.sh 'RAPTOR_MUSIC_PAYLOAD_MISSING'
-assert_contains.github/workflows/build-images.yml 'git add -f -- files/staging'
-assert_contains.github/workflows/build-images.yml 'Verify both apps inside the published image'
-assert_contains.github/workflows/build-images.yml '/usr/bin/raptor-music'
-assert_contains.github/workflows/build-images.yml '/usr/bin/raptor-shroudly'
-assert_contains.github/workflows/build-images.yml 'npm ci'
-assert_not_contains.github/workflows/build-images.yml 'files/staging/shroudly-app'
+assert_contains .github/workflows/build-images.yml 'git add -f -- files/staging'
+assert_contains .github/workflows/build-images.yml 'Verify both apps inside the published image'
+assert_contains .github/workflows/build-images.yml '/usr/bin/raptor-music'
+assert_contains .github/workflows/build-images.yml '/usr/bin/raptor-shroudly'
+assert_contains .github/workflows/build-images.yml 'npm ci'
+assert_not_contains .github/workflows/build-images.yml 'files/staging/shroudly-app'
 assert_contains files/scripts/shroudly-raptor/install.sh 'Name=Raptor Shroudly'
 assert_not_contains files/scripts/shroudly-raptor/install.sh 'systemctl enable'
 echo "All custom Raptor app release contracts passed."
@@ -1717,7 +1716,7 @@ assert_contains files/scripts/raptor-dolphin-stability/install.sh 'kfilemetadata
 assert_contains files/scripts/raptor-dolphin-stability/install.sh 'extractfileitemaction'
 # No Raptor script should pipe an archive into a raw extractor that bypasses
 # Ark's safety checks (the supported path is Ark itself).
-if grep -rlE 'unzip.*-o |tar -xf.*/\.|bsdtar -xf' files/scripts/raptor-dolphin-stability/ 2>/dev/null | grep -q.; then
+if grep -rlE 'unzip .*-o |tar -xf .*/\.|bsdtar -xf' files/scripts/raptor-dolphin-stability/ 2>/dev/null | grep -q .; then
   echo "FAIL: raptor-dolphin-stability bypasses Ark with a raw extractor"
   exit 1
 fi
@@ -2240,11 +2239,11 @@ assert_not_contains files/scripts/raptor-gpu-profile/install.sh '__GL_THREADED_O
 echo "GPU vendor-safe defaults passed."
 
 echo "=== Checking the image tag and generated app payload staging ==="
-assert_contains.github/workflows/build-images.yml 'IMAGE_VERSION_SUFFIX="${IMAGE_VERSION##*-}"'
-assert_contains.github/workflows/build-images.yml 'IMAGE_TAG="pr-$PR_NUMBER-$IMAGE_VERSION_SUFFIX"'
-assert_contains.github/workflows/build-images.yml 'IMAGE_TAG="${GITHUB_SHA:0:7}-$IMAGE_VERSION_SUFFIX"'
-assert_contains.github/workflows/build-images.yml 'BlueBuild publishes the short commit-SHA tag for push,'
-assert_not_contains.github/workflows/build-images.yml 'IMAGE_TAG="${REF_TAG}-$IMAGE_VERSION_SUFFIX"'
+assert_contains .github/workflows/build-images.yml 'IMAGE_VERSION_SUFFIX="${IMAGE_VERSION##*-}"'
+assert_contains .github/workflows/build-images.yml 'IMAGE_TAG="pr-$PR_NUMBER-$IMAGE_VERSION_SUFFIX"'
+assert_contains .github/workflows/build-images.yml 'IMAGE_TAG="${GITHUB_SHA:0:7}-$IMAGE_VERSION_SUFFIX"'
+assert_contains .github/workflows/build-images.yml 'BlueBuild publishes the short commit-SHA tag for push,'
+assert_not_contains .github/workflows/build-images.yml 'IMAGE_TAG="${REF_TAG}-$IMAGE_VERSION_SUFFIX"'
 assert_contains files/scripts/raptor-music/install.sh 'if [[ ! -x "$SRC_BIN" && -x "/tmp/files/staging/raptor-music" ]]; then'
 assert_contains files/scripts/shroudly-raptor/install.sh 'STAGE_DIR="/tmp/files/staging"'
 assert_contains files/scripts/raptor-music/install.sh 'STAGE_DIR="/tmp/files/staging"'
@@ -2572,7 +2571,6 @@ echo "=== Checking Windows-like window behaviour defaults ==="
 # Shipped as default config files (2026-12-01): KWin and KDE defaults staged
 # to /etc/xdg (system defaults) and /etc/skel (new-user skeleton), so the
 # behaviour is in place from the first login. Scope is the windowing only.
-
 # no taskbar or Start-style launcher, and no installer or first-boot script.
 assert_contains recipes/recipe.yml "raptor-windows-kwinrc"
 assert_contains recipes/recipe.yml "/etc/xdg/kwinrc"
@@ -2790,23 +2788,23 @@ assert_contains files/system_files/thunar.xml 'name="misc-single-click" type="bo
 # The image build covers both recipes through a matrix: Plasma builds
 # recipe.yml as raptor-os, Xfce builds recipe-xfce.yml as raptor-os-xfce,
 # each with its own image tag and the same quality gates.
-assert_contains.github/workflows/build-images.yml "name: Build Raptor OS"
-assert_contains.github/workflows/build-images.yml "recipe: recipe.yml"
-assert_contains.github/workflows/build-images.yml "image: raptor-os"
-assert_contains.github/workflows/build-images.yml "recipe: recipe-xfce.yml"
-assert_contains.github/workflows/build-images.yml "image: raptor-os-xfce"
-assert_contains.github/workflows/build-images.yml 'cargo build --release --workspace --manifest-path files/scripts/raptor-music/Cargo.toml'
-assert_contains.github/workflows/build-images.yml 'cargo test --workspace --manifest-path files/scripts/raptor-music/Cargo.toml'
-assert_contains.github/workflows/build-images.yml "Build original Shroudly desktop app"
-assert_contains.github/workflows/build-images.yml "npm run test:net"
-assert_contains.github/workflows/build-images.yml "Verify both apps inside the published image"
-assert_contains.github/workflows/build-images.yml "/usr/bin/raptor-music"
-assert_contains.github/workflows/build-images.yml "/usr/bin/raptor-shroudly"
+assert_contains .github/workflows/build-images.yml "name: Build Raptor OS"
+assert_contains .github/workflows/build-images.yml "recipe: recipe.yml"
+assert_contains .github/workflows/build-images.yml "image: raptor-os"
+assert_contains .github/workflows/build-images.yml "recipe: recipe-xfce.yml"
+assert_contains .github/workflows/build-images.yml "image: raptor-os-xfce"
+assert_contains .github/workflows/build-images.yml 'cargo build --release --workspace --manifest-path files/scripts/raptor-music/Cargo.toml'
+assert_contains .github/workflows/build-images.yml 'cargo test --workspace --manifest-path files/scripts/raptor-music/Cargo.toml'
+assert_contains .github/workflows/build-images.yml "Build original Shroudly desktop app"
+assert_contains .github/workflows/build-images.yml "npm run test:net"
+assert_contains .github/workflows/build-images.yml "Verify both apps inside the published image"
+assert_contains .github/workflows/build-images.yml "/usr/bin/raptor-music"
+assert_contains .github/workflows/build-images.yml "/usr/bin/raptor-shroudly"
 # The split image builds and the one-time cosign bootstrap are gone.
-test ! -e.github/workflows/build.yml
-test ! -e.github/workflows/build-plasma.yml
-test ! -e.github/workflows/build-xfce.yml
-test ! -e.github/workflows/cosign.yml
+test ! -e .github/workflows/build.yml
+test ! -e .github/workflows/build-plasma.yml
+test ! -e .github/workflows/build-xfce.yml
+test ! -e .github/workflows/cosign.yml
 # Changelog and README carry the Xfce image.
 assert_contains changelog.md "### Raptor OS (Xfce), the old-PC image"
 assert_contains README.md "The Xfce image is the 4 GB low-memory option"
@@ -3512,7 +3510,7 @@ bt_setup() {  # bt_setup <dir> [broken]  ("broken" makes bind unusable)
     else
         : > "$dir/sys/bus/usb/drivers/usb/bind"
     fi
-    ln -s../../../../devices/pci0000:00/0000:00:14.0/usb1/1-14/1-14:1.0 \
+    ln -s ../../../../devices/pci0000:00/0000:00:14.0/usb1/1-14/1-14:1.0 \
           "$dir/sys/bus/usb/drivers/btusb/1-14:1.0"
     cat > "$dir/bin/bluetoothctl" <<'BTCTL'
 #!/bin/sh

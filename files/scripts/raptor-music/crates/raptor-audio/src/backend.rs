@@ -151,13 +151,13 @@ impl AudioBackend for CpalBackend {
 
         let session = Uuid::new_v4();
         self.player
-           .play(
+            .play(
                 source.engine_source.clone(),
                 source.track_id,
                 Uuid::new_v4(),
                 session,
             )
-           .map_err(PlaybackError::Backend)?;
+            .map_err(PlaybackError::Backend)?;
         self.session_token = Some(session);
         Ok(())
     }
@@ -180,7 +180,7 @@ impl AudioBackend for CpalBackend {
 
     fn seek(&mut self, position: Duration) -> Result<(), PlaybackError> {
         self.player
-           .seek(position.as_secs_f64(), self.active_session()?);
+            .seek(position.as_secs_f64(), self.active_session()?);
         Ok(())
     }
 
@@ -214,9 +214,9 @@ impl RaptorPlayer {
         }
 
         let source = self.sources
-           .iter()
-           .find(|source| source.source_kind() == track.source)
-           .ok_or(PlaybackError::MissingSourceAdapter(track.source))?;
+            .iter()
+            .find(|source| source.source_kind() == track.source)
+            .ok_or(PlaybackError::MissingSourceAdapter(track.source))?;
 
         let resolved = source.resolve(track)?;
         if resolved.access == PlaybackAccess::Unavailable {

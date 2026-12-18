@@ -13,7 +13,6 @@ set -euo pipefail
 # adds Next/Random without opening the window.
 #
 # Clicking the large preview, or the Desktop / Lock screen card under it.
-
 # opens an in-app crop editor: drag to reposition, scroll or use the slider to
 # zoom, switch to "Whole artwork" when the image should not be cropped, then
 # Apply. The crop is saved per image, so the same framing comes back next time,
@@ -2376,18 +2375,18 @@ class RaptorWallpaperWindow(Adw.ApplicationWindow):
 
         css = Gtk.CssProvider()
         css.load_from_string("""
-           .wallpaper-selected {
+            .wallpaper-selected {
                 outline: 3px solid #33FF33;
                 outline-offset: -3px;
                 border-radius: 8px;
             }
-           .selected-check {
+            .selected-check {
                 color: #33FF33;
                 background-color: rgba(10, 14, 18, 0.75);
                 border-radius: 999px;
                 padding: 2px;
             }
-           .wallpaper-thumb {
+            .wallpaper-thumb {
                 background-color: rgba(10, 14, 18, 0.85);
                 border-radius: 8px;
             }
@@ -3050,12 +3049,11 @@ chmod +x /usr/bin/raptor-wallpaper
 # Keep the old binary name as a symlink in case anything references it
 ln -sf /usr/bin/raptor-wallpaper /usr/bin/raptor-wallpaper-manager
 
-# ──.desktop launcher ─────────────────────────────────────────────────────────
+# ── .desktop launcher ─────────────────────────────────────────────────────────
 cat << 'EOF' > /usr/bin/raptor-wallpaper-launch
 #!/usr/bin/env bash
 set -u
 # Keep GTK off the portal file chooser, like the other Raptor launchers.
-
 # the portal dialog hangs under Plasma for these apps.
 export ADW_DISABLE_PORTAL=1
 state_dir="${XDG_STATE_HOME:-$HOME/.local/state}/raptor"
@@ -3245,7 +3243,7 @@ EOF
 fi
 
 # ── Self-check ────────────────────────────────────────────────────────────────
-# A malformed heredoc here can install a truncated binary or a missing.desktop
+# A malformed heredoc here can install a truncated binary or a missing .desktop
 # entry, and the app then never appears in the launcher with an empty build log.
 # Verify each artifact landed and is non-empty; fail the build if not.
 RAPTOR_EXPECTED_PAYLOAD="

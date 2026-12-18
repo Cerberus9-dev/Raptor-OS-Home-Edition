@@ -692,7 +692,7 @@ for adapter_dir in "$STORE"/*/; do
         # trying to reconnect) and the candidate is genuinely stale.
         [ -n "${connected_paired[$name]:-}" ] || continue
         grep -Fqx "$mac" <<<"$connected" && continue
-        find "$info" -mmin -"$stale_minutes" 2>/dev/null | grep -q. && continue
+        find "$info" -mmin -"$stale_minutes" 2>/dev/null | grep -q . && continue
         if command -v bluetoothctl >/dev/null 2>&1; then
             printf 'select %s\nremove %s\n' "$adapter" "$mac" | timeout 10 bluetoothctl >/dev/null 2>&1 || true
         fi

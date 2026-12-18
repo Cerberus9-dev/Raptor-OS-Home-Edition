@@ -14,14 +14,14 @@ fn refresh_provider_tokens_if_needed(
     bundle: token_store::StoredTokenBundle,
 ) -> Result<(), String> {
     let now = std::time::SystemTime::now()
-       .duration_since(std::time::UNIX_EPOCH)
-       .unwrap_or_default().as_secs();
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default().as_secs();
     let expires_at = bundle.saved_at_unix.saturating_add(bundle.tokens.expires_in);
     if bundle.saved_at_unix > 0 && now.saturating_add(60) < expires_at {
         return Ok(());
     }
     let refresh_token = bundle.tokens.refresh_token.as_deref()
-       .ok_or_else(|| "The saved access token has expired; disconnect and reconnect this account".to_string())?;
+        .ok_or_else(|| "The saved access token has expired; disconnect and reconnect this account".to_string())?;
     let mut refreshed = provider_auth::refresh_access_token(provider, refresh_token)?;
     if refreshed.refresh_token.is_none() {
         refreshed.refresh_token = Some(refresh_token.to_owned());
@@ -90,8 +90,8 @@ fn start_provider_connection(
                     // and use the non-anonymous session that page obtains.
                     let session = web_signin::spotify_web_login()?;
                     let now = std::time::SystemTime::now()
-                       .duration_since(std::time::SystemTime::UNIX_EPOCH)
-                       .unwrap_or_default().as_secs();
+                        .duration_since(std::time::SystemTime::UNIX_EPOCH)
+                        .unwrap_or_default().as_secs();
                     let tokens = provider_auth::OAuthTokenResponse {
                         access_token: session.access_token,
                         token_type: "Bearer".into(),
@@ -154,7 +154,7 @@ fn start_provider_connection(
                 display_name: Some(provider_profile.display_name.clone()),
                 username: Some(provider_profile.id.clone()),
                 avatar_url: provider_profile.avatar_url.clone(),
-               ..profile_import::ImportedProfile::default()
+                ..profile_import::ImportedProfile::default()
             };
             if provider == provider_auth::OAuthProvider::Spotify {
                 let extras = provider_auth::fetch_spotify_profile_extras(&tokens.access_token);
@@ -233,17 +233,17 @@ fn start_provider_connection(
             }
             let playlist_count = imported.playlists.len();
             let payload = serde_json::to_string(&imported)
-               .map_err(|_| "Could not prepare the imported provider profile".to_string())?;
+                .map_err(|_| "Could not prepare the imported provider profile".to_string())?;
             let (imported_id, (playlists_added, tracks_added)) = {
                 let db_lock = db.lock()
-                   .map_err(|_| "The local profile database is unavailable".to_string())?;
+                    .map_err(|_| "The local profile database is unavailable".to_string())?;
                 let imported_id = db_lock.save_imported_profile(
                     provider_key,
                     imported.display_name.as_deref(),
                     imported.username.as_deref(),
                     &payload,
                 )
-               .map_err(|error| format!("Could not save the imported profile: {error}"))?;
+                .map_err(|error| format!("Could not save the imported profile: {error}"))?;
                 let materialized = match materialize_imported_profile(
                     &db_lock, provider_key, &imported,
                 ) {
@@ -368,10 +368,10 @@ fn imported_track_to_unified(
         artists: vec![artist],
         album: track.album.clone().filter(|album| !album.trim().is_empty()),
         artwork_url: track.artwork_url.clone()
-           .filter(|url| url.starts_with("https://"))
-           .or_else(|| {
+            .filter(|url| url.starts_with("https://"))
+            .or_else(|| {
                 matches!(provider_key, "youtube" | "youtube_music")
-                   .then(|| format!("https://i.ytimg.com/vi/{source_id}/hqdefault.jpg"))
+                    .then(|| format!("https://i.ytimg.com/vi/{source_id}/hqdefault.jpg"))
             }),
         duration_secs: track.duration_secs,
         isrc: None,
@@ -405,16 +405,16 @@ fn materialize_imported_playlist(
 ) -> Result<(bool, usize), String> {
     let mut seen = HashSet::new();
     let tracks = imported_tracks
-       .iter()
-       .filter_map(|track| imported_track_to_unified(provider_key, track))
-       .filter(|track| seen.insert(track.id))
-       .collect::<Vec<_>>();
+        .iter()
+        .filter_map(|track| imported_track_to_unified(provider_key, track))
+        .filter(|track| seen.insert(track.id))
+        .collect::<Vec<_>>();
     if tracks.is_empty() {
         return Ok((false, 0));
     }
     let playlist_id = db
-       .create_playlist(name, Some(marker))
-       .map_err(|error| error.to_string())?;
+        .create_playlist(name, Some(marker))
+        .map_err(|error| error.to_string())?;
     let mut added = 0usize;
     for track in tracks {
         if db.upsert_unified_track(&track).is_err() {
@@ -436,23 +436,23 @@ fn materialize_imported_profile(
     profile: &profile_import::ImportedProfile,
 ) -> Result<(usize, usize), String> {
     let mut markers = db
-       .get_playlists()
-       .map_err(|error| error.to_string())?
-       .into_iter()
-       .filter_map(|playlist| playlist.description)
-       .collect::<HashSet<_>>();
+        .get_playlists()
+        .map_err(|error| error.to_string())?
+        .into_iter()
+        .filter_map(|playlist| playlist.description)
+        .collect::<HashSet<_>>();
     let marker_prefix = format!("raptor-import:{provider_key}:");
     let mut created = 0usize;
     let mut added = 0usize;
 
     for (index, playlist) in profile.playlists.iter().enumerate() {
         let source_key = playlist
-           .source_id
-           .as_deref()
-           .map(str::trim)
-           .filter(|value| !value.is_empty())
-           .map(str::to_string)
-           .unwrap_or_else(|| format!("index-{index}"));
+            .source_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .map(str::to_string)
+            .unwrap_or_else(|| format!("index-{index}"));
         let marker = format!("{marker_prefix}playlist:{source_key}");
         if markers.contains(&marker) {
             continue;
@@ -520,17 +520,17 @@ fn start_youtube_music_connection(
             let session = web_signin::youtube_music_web_login()?;
             let library = ytmusic::fetch_library(&session.cookie_file)?;
             let account_name = library.account_name.clone()
-               .or(session.account_name.clone())
-               .filter(|name| !name.trim().is_empty())
-               .unwrap_or_else(|| "YouTube Music account".into());
+                .or(session.account_name.clone())
+                .filter(|name| !name.trim().is_empty())
+                .unwrap_or_else(|| "YouTube Music account".into());
             let playlist_count = library.playlists.len();
             let playlist_track_count: usize = library.playlists.iter()
-               .map(|playlist| playlist.tracks.len()).sum();
+                .map(|playlist| playlist.tracks.len()).sum();
             let liked_count = library.liked_songs.len();
             if playlist_count == 0 && liked_count == 0 {
                 return Err(
                     "YouTube Music returned no playlists or liked songs. Sign in again, or add music to your library first."
-                       .to_string(),
+                        .to_string(),
                 );
             }
 
@@ -545,27 +545,27 @@ fn start_youtube_music_connection(
                         description: None,
                         artwork_url: None,
                         tracks: playlist.tracks.into_iter()
-                           .map(imported_track_from_ytmusic).collect(),
+                            .map(imported_track_from_ytmusic).collect(),
                     }
                 }).collect(),
                 saved_tracks: library.liked_songs.into_iter()
-                   .map(imported_track_from_ytmusic).collect(),
-               ..profile_import::ImportedProfile::default()
+                    .map(imported_track_from_ytmusic).collect(),
+                ..profile_import::ImportedProfile::default()
             };
             let payload = serde_json::to_string(&imported)
-               .map_err(|_| "Could not prepare the imported YouTube Music profile".to_string())?;
+                .map_err(|_| "Could not prepare the imported YouTube Music profile".to_string())?;
             let (playlists_added, tracks_added) = {
                 let db_lock = db.lock()
-                   .map_err(|_| "The local profile database is unavailable".to_string())?;
+                    .map_err(|_| "The local profile database is unavailable".to_string())?;
                 db_lock.save_imported_profile(
                     "youtube_music",
                     Some(&account_name),
                     Some(&account_name),
                     &payload,
                 )
-               .map_err(|error| format!("Could not save the imported YouTube Music profile: {error}"))?;
+                .map_err(|error| format!("Could not save the imported YouTube Music profile: {error}"))?;
                 materialize_imported_profile(&db_lock, "youtube_music", &imported)
-                   .map_err(|error| format!("Could not add the imported playlists: {error}"))?
+                    .map_err(|error| format!("Could not add the imported playlists: {error}"))?
             };
 
             let ui_for_refresh = ui.clone();
@@ -726,25 +726,25 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         ui.set_discord_custom_phrase(db_lock.get_state_value("discord_custom_phrase").ok().flatten().unwrap_or_else(|| "Jamming out to".into()).into());
         ui.set_discord_developer_portal(discord_developer_portal().into());
         let saved_volume = db_lock.get_state_value("player_volume").ok().flatten()
-           .and_then(|value| value.parse::<f32>().ok())
-           .filter(|value| value.is_finite())
-           .unwrap_or(1.0)
-           .clamp(0.0, 1.5);
+            .and_then(|value| value.parse::<f32>().ok())
+            .filter(|value| value.is_finite())
+            .unwrap_or(1.0)
+            .clamp(0.0, 1.5);
         let saved_balance = db_lock.get_state_value("player_balance").ok().flatten()
-           .and_then(|value| value.parse::<f32>().ok())
-           .filter(|value| value.is_finite())
-           .unwrap_or(0.0)
-           .clamp(-1.0, 1.0);
+            .and_then(|value| value.parse::<f32>().ok())
+            .filter(|value| value.is_finite())
+            .unwrap_or(0.0)
+            .clamp(-1.0, 1.0);
         player.set_volume(saved_volume);
         ui.set_volume(saved_volume);
         player.set_balance(saved_balance);
         ui.set_balance(saved_balance);
         for (band, key) in [("bass", "player_tone_bass"), ("mid", "player_tone_mid"), ("treble", "player_tone_treble")] {
             let gain = db_lock.get_state_value(key).ok().flatten()
-               .and_then(|value| value.parse::<f32>().ok())
-               .filter(|value| value.is_finite())
-               .unwrap_or(0.0)
-               .clamp(-12.0, 12.0);
+                .and_then(|value| value.parse::<f32>().ok())
+                .filter(|value| value.is_finite())
+                .unwrap_or(0.0)
+                .clamp(-12.0, 12.0);
             player.set_tone_band(band, gain);
             match band {
                 "bass" => ui.set_tone_bass(gain),
@@ -756,7 +756,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let discord_connection: Arc<Mutex<Option<DiscordConnection>>> = Arc::new(Mutex::new(None));
     let visible_track_ids = Arc::new(Mutex::new(
         db.lock().unwrap().get_all_tracks().unwrap_or_default()
-           .into_iter().filter(is_local_track).map(|track| track.id).collect::<Vec<_>>()
+            .into_iter().filter(is_local_track).map(|track| track.id).collect::<Vec<_>>()
     ));
     let selected_track_id: Arc<Mutex<Option<Uuid>>> = Arc::new(Mutex::new(None));
     refresh_track_list(&ui, &db);
@@ -808,7 +808,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 if let Ok(mut worker_db) = LibraryDatabase::new(db_path_inner) {
                     walk_dir_and_import(&folder, &mut worker_db);
                     let updated_tracks = worker_db.get_all_tracks().unwrap_or_default()
-                       .into_iter().filter(is_local_track).collect::<Vec<_>>();
+                        .into_iter().filter(is_local_track).collect::<Vec<_>>();
                     *visible_ids.lock().unwrap() = updated_tracks.iter().map(|track| track.id).collect();
                     *selected_id.lock().unwrap() = None;
                     let updated_tracks_for_ui = updated_tracks;
@@ -846,8 +846,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 ("discord_state_template", state.as_str()),
                 ("discord_custom_phrase", custom_phrase.as_str()),
             ]
-           .into_iter()
-           .find_map(|(key, value)| {
+            .into_iter()
+            .find_map(|(key, value)| {
                 db_lock.set_state_value(key, value).err().map(|error| error.to_string())
             })
         };
@@ -940,8 +940,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let pending_for_preview = Arc::clone(&pending_import);
     ui.on_import_profile_clicked(move || {
         let selected_files = rfd::FileDialog::new()
-           .add_filter("Profile export files", &["json"])
-           .pick_files();
+            .add_filter("Profile export files", &["json"])
+            .pick_files();
         let files = match selected_files {
             Some(files) if !files.is_empty() => files,
             _ => return,
@@ -974,7 +974,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 format!("No supported profile data imported. {}", errors.join(" · "))
             } else {
                 let identity = combined.display_name.as_deref()
-                   .or(combined.username.as_deref()).unwrap_or("Profile");
+                    .or(combined.username.as_deref()).unwrap_or("Profile");
                 let mut message = format!(
                     "{} · {} file(s) · {} playlist(s) / {} playlist tracks · {} saved tracks · {} followed artists · {} library artists · {} listening events · avatar {}. Preview only; nothing has been added to your library yet.",
                     identity, imported_files, summary.playlists, summary.playlist_tracks,
@@ -1018,8 +1018,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         let (provider, payload) = {
             let db_lock = db_for_profile_materialize.lock().unwrap();
             let record = db_lock.get_imported_profiles().unwrap_or_default()
-               .into_iter()
-               .find(|record| record.id == profile_id);
+                .into_iter()
+                .find(|record| record.id == profile_id);
             let Some(record) = record else {
                 ui.set_imported_profile_detail("That imported profile no longer exists.".into());
                 return;
@@ -1039,7 +1039,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             }
         };
         let provider_key = imported_profile_provider_key(&provider)
-           .or_else(|| imported_profile_provider_key(&profile.source));
+            .or_else(|| imported_profile_provider_key(&profile.source));
         let Some(provider_key) = provider_key else {
             ui.set_imported_profile_detail("Only Spotify, YouTube and YouTube Music imports can be added as playable playlists.".into());
             return;
@@ -1151,7 +1151,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             }
         };
         let result = db_for_profile_confirm.lock().unwrap()
-           .save_imported_profile(provider, display_name, username, &payload);
+            .save_imported_profile(provider, display_name, username, &payload);
         match result {
             Ok(id) => {
                 let mut materialize_warning = String::new();
@@ -1217,7 +1217,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
 
         let all_tracks = db_for_search.lock().unwrap().get_all_tracks().unwrap_or_default()
-           .into_iter().filter(is_local_track).collect::<Vec<_>>();
+            .into_iter().filter(is_local_track).collect::<Vec<_>>();
         // Punctuation should not make a search narrower: "R&B" and "r b"
         // should find the same local rows. If every token is required and the
         // result is empty, fall back to any-token matching so a two-word query
@@ -1324,7 +1324,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             let podcast_worker = std::thread::spawn(move || search_podcast_shows(&podcast_query));
             let track_results = run_track_provider_searches(&query_for_thread, &sort_method);
             let artist_result = artist_worker.join()
-               .unwrap_or_else(|_| Err("Artist search worker stopped unexpectedly".to_string()));
+                .unwrap_or_else(|_| Err("Artist search worker stopped unexpectedly".to_string()));
             let TrackProviderResults { spotify: spotify_result, youtube: youtube_result, bandcamp: bandcamp_result, soundcloud: soundcloud_result, audius: audius_result } = track_results;
             if generation.load(Ordering::Acquire) != request_generation {
                 return;
@@ -1333,8 +1333,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             let (audius_tracks, audius_error) = split_result(audius_result);
             let audius_count = audius_tracks.len();
             let audius_unified: Vec<UnifiedTrack> = audius_tracks.iter()
-               .map(raptor_library::normalize_legacy_track)
-               .collect();
+                .map(raptor_library::normalize_legacy_track)
+                .collect();
             let (spotify_tracks, spotify_error) = split_result(spotify_result);
             let spotify_count = spotify_tracks.len();
             let (youtube_tracks, youtube_error) = split_result(youtube_result);
@@ -1434,7 +1434,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 });
             }
             let collection_result = collection_worker.join()
-               .unwrap_or_else(|_| Err("Collection search worker stopped unexpectedly".to_string()));
+                .unwrap_or_else(|_| Err("Collection search worker stopped unexpectedly".to_string()));
             let podcasts = podcast_worker.join().ok().and_then(|result| result.ok()).unwrap_or_default();
             let podcast_count = podcasts.len();
             let mut collections = collection_result.unwrap_or_default();
@@ -1452,8 +1452,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             // before the final list is published, so those views no longer
             // show blank covers while tracks already have theirs.
             let mut extra_artwork = collections.iter()
-               .filter_map(|item| item.artwork_url.clone())
-               .collect::<Vec<_>>();
+                .filter_map(|item| item.artwork_url.clone())
+                .collect::<Vec<_>>();
             extra_artwork.extend(artists.iter().filter_map(|artist| artist.artwork_url.clone()));
             extra_artwork.extend(podcasts.iter().filter_map(|show| show.artwork_url.clone()));
             // Covers are a nicety, not a reason to hold the result list hostage:
@@ -1583,8 +1583,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                         ui.set_online_search_status(status.into());
                         ui.set_recent_search_list(slint::ModelRc::new(slint::VecModel::from(
                             search_history.into_iter()
-                               .map(Into::into)
-                               .collect::<Vec<slint::SharedString>>())));
+                                .map(Into::into)
+                                .collect::<Vec<slint::SharedString>>())));
                     }
                 }
             });
@@ -1728,16 +1728,16 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             let album = collection.title.trim().to_lowercase();
             let creator = collection.creator.trim().to_lowercase();
             let filtered = tracks_for_collection.lock().unwrap().iter()
-               .filter(|track| {
+                .filter(|track| {
                     track.album.as_deref()
-                       .map(|value| value.trim().to_lowercase() == album)
-                       .unwrap_or(false)
+                        .map(|value| value.trim().to_lowercase() == album)
+                        .unwrap_or(false)
                         && (creator.is_empty() || track.artists.iter().any(|artist| {
                             artist.trim().to_lowercase() == creator
                         }))
                 })
-               .cloned()
-               .collect::<Vec<_>>();
+                .cloned()
+                .collect::<Vec<_>>();
             let count = filtered.len();
             *tracks_for_collection.lock().unwrap() = filtered;
             if let Some(ui) = ui_handle_collection.upgrade() {
@@ -1811,16 +1811,16 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             let album = collection.title.trim().to_lowercase();
             let creator = collection.creator.trim().to_lowercase();
             let tracks = tracks_for_play.lock().unwrap().iter()
-               .filter(|track| {
+                .filter(|track| {
                     track.album.as_deref()
-                       .map(|value| value.trim().to_lowercase() == album)
-                       .unwrap_or(false)
+                        .map(|value| value.trim().to_lowercase() == album)
+                        .unwrap_or(false)
                         && (creator.is_empty() || track.artists.iter().any(|artist| {
                             artist.trim().to_lowercase() == creator
                         }))
                 })
-               .cloned()
-               .collect::<Vec<_>>();
+                .cloned()
+                .collect::<Vec<_>>();
             if !play_queue_from_tracks(
                 &ui,
                 &player_for_collection_play,
@@ -1855,8 +1855,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             match result {
                 Ok(tracks) => {
                     let normalized = tracks.iter()
-                       .map(raptor_library::normalize_legacy_track)
-                       .collect::<Vec<_>>();
+                        .map(raptor_library::normalize_legacy_track)
+                        .collect::<Vec<_>>();
                     let _ = slint::invoke_from_event_loop(move || {
                         if let Some(ui) = ui_weak.upgrade() {
                             if generation_state.load(Ordering::Acquire) == request_generation
@@ -1922,11 +1922,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
         if artist.provider == "search" {
             let filtered = tracks_state.lock().unwrap().iter()
-               .filter(|track| track.artists.iter().any(|name| {
+                .filter(|track| track.artists.iter().any(|name| {
                     name.trim().eq_ignore_ascii_case(&artist.name)
                 }))
-               .cloned()
-               .collect::<Vec<_>>();
+                .cloned()
+                .collect::<Vec<_>>();
             let mut albums = Vec::new();
             add_derived_albums(&mut albums, &filtered);
             *tracks_state.lock().unwrap() = filtered;
@@ -2086,8 +2086,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             return;
         }
         let playlist = db_for_playlist_rename.lock().unwrap()
-           .get_playlists().unwrap_or_default()
-           .get(index as usize).cloned();
+            .get_playlists().unwrap_or_default()
+            .get(index as usize).cloned();
         let Some(playlist) = playlist else { return };
         let result = db_for_playlist_rename.lock().unwrap().rename_playlist(playlist.id, &name);
         match result {
@@ -2115,8 +2115,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             return;
         }
         let playlist = db_for_playlist_delete.lock().unwrap()
-           .get_playlists().unwrap_or_default()
-           .get(index as usize).cloned();
+            .get_playlists().unwrap_or_default()
+            .get(index as usize).cloned();
         let Some(playlist) = playlist else { return };
         match db_for_playlist_delete.lock().unwrap().delete_playlist(playlist.id) {
             Ok(()) => {
@@ -2197,7 +2197,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             let playlists = db_lock.get_playlists().unwrap_or_default();
             let Some(playlist) = playlists.get(playlist_index as usize) else { return; };
             let ids = db_lock.get_playlist_tracks(playlist.id).unwrap_or_default()
-               .into_iter().map(|track| track.id).collect::<Vec<_>>();
+                .into_iter().map(|track| track.id).collect::<Vec<_>>();
             let Some(track_id) = ids.get(index.max(0) as usize).copied() else { return; };
             *selected_id_for_playlist_track.lock().unwrap() = Some(track_id);
             db_lock.get_unified_track(track_id).ok().flatten()
@@ -2257,7 +2257,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 remember_recent_playlist(&db_lock, playlist.id);
             }
             let first_track = db_lock.get_unified_track(queue[0].track_id).ok().flatten()
-               .or_else(|| first_legacy.as_ref().map(raptor_library::normalize_legacy_track));
+                .or_else(|| first_legacy.as_ref().map(raptor_library::normalize_legacy_track));
             (first_track, first_entry, saved)
         };
         if !saved {
@@ -2296,11 +2296,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             None => return,
         };
         let playlist_id = recent_playlists(&db_for_recent_playlist).get(index as usize)
-           .map(|playlist| playlist.id);
+            .map(|playlist| playlist.id);
         let Some(playlist_id) = playlist_id else { return };
         let position = db_for_recent_playlist.lock().unwrap()
-           .get_playlists().unwrap_or_default().iter()
-           .position(|playlist| playlist.id == playlist_id);
+            .get_playlists().unwrap_or_default().iter()
+            .position(|playlist| playlist.id == playlist_id);
         if let Some(position) = position {
             ui.set_selected_playlist_index(position as i32);
             ui.invoke_load_playlist_clicked();
@@ -2493,10 +2493,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         let (track, queue_index) = {
             let db_lock = db_for_track_menu.lock().unwrap();
             let track = db_lock.get_unified_track(track_uuid).ok().flatten()
-               .or_else(|| online_for_track_menu.lock().unwrap().iter()
-                   .find(|track| track.id == track_uuid).cloned())
-               .or_else(|| episodes_for_track_menu.lock().unwrap().iter()
-                   .find(|track| track.id == track_uuid).cloned());
+                .or_else(|| online_for_track_menu.lock().unwrap().iter()
+                    .find(|track| track.id == track_uuid).cloned())
+                .or_else(|| episodes_for_track_menu.lock().unwrap().iter()
+                    .find(|track| track.id == track_uuid).cloned());
             let queue = db_lock.get_queue().unwrap_or_default();
             let queue_index = if action == "play" || action == "remove"
                 || action == "queue-up" || action == "queue-down"
@@ -2572,9 +2572,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 let queue_entry_id = {
                     let db_lock = db_for_track_menu.lock().unwrap();
                     db_lock.get_queue().unwrap_or_default()
-                       .get(queue_index)
-                       .filter(|entry| entry.track_id == track.id)
-                       .map(|entry| entry.queue_entry_id)
+                        .get(queue_index)
+                        .filter(|entry| entry.track_id == track.id)
+                        .map(|entry| entry.queue_entry_id)
                 };
                 if let Some(queue_entry_id) = queue_entry_id {
                     play_track_now(
@@ -2649,9 +2649,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             }
             let active_entry_id = *active_entry_for_track_menu.lock().unwrap();
             let playing_index = active_entry_id
-               .and_then(|id| queue.iter().position(|entry| entry.queue_entry_id == id))
-               .map(|position| position as i32)
-               .unwrap_or(-1);
+                .and_then(|id| queue.iter().position(|entry| entry.queue_entry_id == id))
+                .map(|position| position as i32)
+                .unwrap_or(-1);
             refresh_queue_list(&ui, &db_for_track_menu);
             ui.set_playing_queue_index(playing_index);
             ui.set_selected_queue_index(target);
@@ -2701,7 +2701,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             }
             let db_lock = db_for_track_menu.lock().unwrap();
             let playlist = db_lock.get_playlists().unwrap_or_default()
-               .get(playlist_index as usize).cloned();
+                .get(playlist_index as usize).cloned();
             let Some(playlist) = playlist else { return; };
             // Use the row the ⋮ was clicked on, not the track id. A playlist
             // may legally contain the same track twice, and a track-id lookup
@@ -2713,13 +2713,13 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             }
             let result: Result<bool, String> = if action == "playlist-remove" {
                 db_lock.remove_track_from_playlist(playlist.id, row)
-                   .map(|()| true)
-                   .map_err(|error| error.to_string())
+                    .map(|()| true)
+                    .map_err(|error| error.to_string())
             } else {
                 let offset = if action == "playlist-up" { -1 } else { 1 };
                 db_lock.move_track_in_playlist(playlist.id, row, row + offset)
-                   .map(|()| true)
-                   .map_err(|error| error.to_string())
+                    .map(|()| true)
+                    .map_err(|error| error.to_string())
             };
             drop(db_lock);
             match result {
@@ -2781,7 +2781,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             let playlists = db_lock.get_playlists().unwrap_or_default();
             match playlists.get(target_index.max(0) as usize) {
                 Some(playlist) => db_lock.add_track_to_playlist(playlist.id, track.id)
-                   .map(|()| playlist.name.clone()),
+                    .map(|()| playlist.name.clone()),
                 None => return,
             }
         } else {
@@ -2916,8 +2916,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 // playback must not depend on that write succeeding. Fall back
                 // to the live search results when the database has no row yet.
                 let track = all_tracks.iter().find(|track| Some(track.id) == selected_id).cloned()
-                   .or_else(|| online_tracks_for_play.lock().unwrap().iter()
-                       .find(|track| Some(track.id) == selected_id).cloned());
+                    .or_else(|| online_tracks_for_play.lock().unwrap().iter()
+                        .find(|track| Some(track.id) == selected_id).cloned());
                 let Some(track) = track else {
                     ui.set_player_state_label("Select a track first".into());
                     return;
@@ -2930,8 +2930,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 let active_entry_id = *active_entry_for_play.lock().unwrap();
                 let active_track_id = active_entry_id.and_then(|active_id| {
                     queue.iter()
-                       .find(|entry| entry.queue_entry_id == active_id)
-                       .map(|entry| entry.track_id)
+                        .find(|entry| entry.queue_entry_id == active_id)
+                        .map(|entry| entry.track_id)
                 });
                 if active_track_id == Some(track.id) {
                     if let Some(token) = *session_token_for_play.lock().unwrap() {
@@ -2973,8 +2973,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                     // a track that is already queued plays that row instead
                     // of stacking another copy of the same song.
                     let existing_entry = queue.iter().rev()
-                       .find(|entry| entry.track_id == track.id)
-                       .cloned();
+                        .find(|entry| entry.track_id == track.id)
+                        .cloned();
                     match existing_entry {
                         Some(entry) => {
                             if let Some(position) = queue.iter().position(|row| {
@@ -3057,17 +3057,17 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         let tracks = {
             let db_lock = db_for_recent_album.lock().unwrap();
             db_lock.get_all_unified_tracks().unwrap_or_default()
-               .into_iter()
-               .filter(|track| {
+                .into_iter()
+                .filter(|track| {
                     track.album.as_deref()
-                       .map(|name| name.trim().eq_ignore_ascii_case(&album.title))
-                       .unwrap_or(false)
+                        .map(|name| name.trim().eq_ignore_ascii_case(&album.title))
+                        .unwrap_or(false)
                         && (album.artist.is_empty()
                             || track.artists.iter().any(|name| {
                                 name.eq_ignore_ascii_case(&album.artist)
                             }))
                 })
-               .collect::<Vec<_>>()
+                .collect::<Vec<_>>()
         };
         if tracks.is_empty() {
             ui.set_player_state_label("That album has no playable tracks".into());
@@ -3097,7 +3097,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         };
         let Ok(track_id) = Uuid::parse_str(row.id.as_str()) else { return };
         let track = db_for_library_track.lock().ok()
-           .and_then(|db_lock| db_lock.get_unified_track(track_id).ok().flatten());
+            .and_then(|db_lock| db_lock.get_unified_track(track_id).ok().flatten());
         let Some(track) = track else {
             ui.set_player_state_label("That saved track is no longer available".into());
             return;
@@ -3124,18 +3124,18 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         let playlist = {
             let db_lock = db_for_cover.lock().unwrap();
             db_lock.get_playlists().unwrap_or_default()
-               .get(playlist_index as usize).cloned()
+                .get(playlist_index as usize).cloned()
         };
         let Some(playlist) = playlist else { return };
         let Some(source) = rfd::FileDialog::new()
-           .add_filter("Images", &["png", "jpg", "jpeg", "webp", "gif"])
-           .set_title("Choose a playlist cover")
-           .pick_file()
+            .add_filter("Images", &["png", "jpg", "jpeg", "webp", "gif"])
+            .set_title("Choose a playlist cover")
+            .pick_file()
         else { return };
         match import_playlist_cover(&source, playlist.id) {
             Ok(path) => {
                 let saved = db_for_cover.lock().unwrap()
-                   .set_playlist_artwork(playlist.id, Some(&path.to_string_lossy()));
+                    .set_playlist_artwork(playlist.id, Some(&path.to_string_lossy()));
                 match saved {
                     Ok(()) => {
                         refresh_playlist_list(&ui, &db_for_cover);
@@ -3162,14 +3162,14 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         let playlist = {
             let db_lock = db_for_cover_reset.lock().unwrap();
             db_lock.get_playlists().unwrap_or_default()
-               .get(playlist_index as usize).cloned()
+                .get(playlist_index as usize).cloned()
         };
         let Some(playlist) = playlist else { return };
         if let Some(previous) = playlist.artwork_path.as_deref() {
             remove_generated_playlist_cover(Path::new(previous));
         }
         match db_for_cover_reset.lock().unwrap()
-           .set_playlist_artwork(playlist.id, None)
+            .set_playlist_artwork(playlist.id, None)
         {
             Ok(()) => {
                 refresh_playlist_list(&ui, &db_for_cover_reset);
@@ -3301,7 +3301,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                             let t_artist = track.map(|t| t.artists.join(", ")).unwrap_or_default();
                             let has_cover = track.map(|t| unified_track_artwork_url(t).is_some() || matches!(
                                 t.target,
-                                PlaybackTarget::Native(PlaybackSource::LocalFile {.. })
+                                PlaybackTarget::Native(PlaybackSource::LocalFile { .. })
                             )).unwrap_or(false);
                             let cover_track = track.cloned();
                             let _ = db_l.set_state_value("current_track_id", &track_id.to_string());
@@ -3310,21 +3310,21 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                             remember_recent_track(&db_l, track_id);
 
                             let qpos = queue_entries.iter()
-                               .position(|e| e.queue_entry_id == queue_entry_id)
-                               .map(|p| p as i32)
-                               .unwrap_or(-1);
+                                .position(|e| e.queue_entry_id == queue_entry_id)
+                                .map(|p| p as i32)
+                                .unwrap_or(-1);
                             // Warm the next queue row while this track plays.
                             // Podcasts are excluded: episodes are usually much
                             // larger than songs and should not be fetched ahead.
                             let next_source = (qpos >= 0)
-                               .then(|| queue_entries.get(qpos as usize + 1))
-                               .flatten()
-                               .and_then(|entry| tracks.iter().find(|t| t.id == entry.track_id))
-                               .filter(|track| {
+                                .then(|| queue_entries.get(qpos as usize + 1))
+                                .flatten()
+                                .and_then(|entry| tracks.iter().find(|t| t.id == entry.track_id))
+                                .filter(|track| {
                                     !is_podcast_track(track)
                                         && !is_removed_catalogue(&track.source)
                                 })
-                               .and_then(|track| match &track.target {
+                                .and_then(|track| match &track.target {
                                     PlaybackTarget::Native(source) => Some(source.clone()),
                                     _ => None,
                                 });
@@ -3340,9 +3340,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                                 !is_podcast_track(track) && !is_removed_catalogue(&track.source)
                             }) {
                                 let already_cached = radio_cache_for_poll.lock().unwrap()
-                                   .as_ref()
-                                   .map(|(seed_id, _)| *seed_id == seed.id)
-                                   .unwrap_or(false);
+                                    .as_ref()
+                                    .map(|(seed_id, _)| *seed_id == seed.id)
+                                    .unwrap_or(false);
                                 if !already_cached {
                                     // Fetch radio while the last song is still
                                     // playing, so the next transition does not
@@ -3469,14 +3469,14 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                             drop(db_l2);
 
                             let current_index = q_entries.iter()
-                               .position(|e| e.queue_entry_id == queue_entry_id);
+                                .position(|e| e.queue_entry_id == queue_entry_id);
                             let current_unified = current_index
-                               .and_then(|index| q_entries.get(index))
-                               .and_then(|entry| a_tracks.iter().find(|track| track.id == entry.track_id))
-                               .cloned();
+                                .and_then(|index| q_entries.get(index))
+                                .and_then(|entry| a_tracks.iter().find(|track| track.id == entry.track_id))
+                                .cloned();
                             let is_podcast = current_unified.as_ref()
-                               .map(is_podcast_track)
-                               .unwrap_or(false);
+                                .map(is_podcast_track)
+                                .unwrap_or(false);
                             match decide_queue_advance(
                                 q_entries.len(),
                                 current_index,
@@ -3487,8 +3487,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                                 QueueAdvance::Next(next_index) => {
                                     if let Some(next_entry) = q_entries.get(next_index).cloned() {
                                         if let Some(unified) = a_tracks.iter()
-                                           .find(|track| track.id == next_entry.track_id)
-                                           .cloned()
+                                            .find(|track| track.id == next_entry.track_id)
+                                            .cloned()
                                         {
                                             // Use the same routing as one-tap playback so queue
                                             // advancement preserves provider resolution, history,
@@ -3535,12 +3535,12 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                                         let active_entry = Arc::clone(&active_entry_for_poll);
                                         let seed_id = seed.id;
                                         let cached_radio = radio_cache_for_poll.lock().unwrap().take()
-                                           .filter(|(cached_seed, _)| *cached_seed == seed_id)
-                                           .map(|(_, tracks)| tracks);
+                                            .filter(|(cached_seed, _)| *cached_seed == seed_id)
+                                            .map(|(_, tracks)| tracks);
                                         let autoplay_for_radio = Arc::clone(&autoplay_for_poll);
                                         std::thread::spawn(move || {
                                             let additions = cached_radio
-                                               .unwrap_or_else(|| radio_tracks_for_seed(&seed, &db));
+                                                .unwrap_or_else(|| radio_tracks_for_seed(&seed, &db));
                                             let _ = slint::invoke_from_event_loop(move || {
                                                 if let Some(ui) = ui_weak.upgrade() {
                                                     if current_playback_intent() != intent
@@ -3665,9 +3665,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             let pos = player_for_poll.get_position_secs();
             let duration = player_for_poll.get_duration_secs().unwrap_or(0);
             let seeking = last_seek_at_for_poll.lock().unwrap()
-               .as_ref()
-               .map(|last| last.elapsed() < Duration::from_millis(500))
-               .unwrap_or(false);
+                .as_ref()
+                .map(|last| last.elapsed() < Duration::from_millis(500))
+                .unwrap_or(false);
             if !seeking && pos != last_persisted_position {
                 if let Ok(db_l) = db_for_poll.lock() {
                     let _ = db_l.set_state_value("position_secs", &pos.to_string());
@@ -3703,9 +3703,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
 fn render_presence_template(template: &str, title: &str, artist: &str, playback_state: &str) -> String {
     template
-       .replace("{title}", title)
-       .replace("{artist}", artist)
-       .replace("{status}", playback_state)
+        .replace("{title}", title)
+        .replace("{artist}", artist)
+        .replace("{status}", playback_state)
 }
 
 #[cfg(unix)]
@@ -3730,7 +3730,7 @@ fn write_discord_frame(stream: &mut UnixStream, opcode: u32, payload: &serde_jso
 fn read_discord_frame(stream: &mut UnixStream) -> Result<(u32, serde_json::Value), String> {
     let mut header = [0u8; 8];
     stream.read_exact(&mut header)
-       .map_err(|error| format!("Discord RPC response was not received: {error}"))?;
+        .map_err(|error| format!("Discord RPC response was not received: {error}"))?;
     let opcode = u32::from_le_bytes([header[0], header[1], header[2], header[3]]);
     let length = u32::from_le_bytes([header[4], header[5], header[6], header[7]]) as usize;
     if length == 0 || length > 64 * 1024 {
@@ -3738,9 +3738,9 @@ fn read_discord_frame(stream: &mut UnixStream) -> Result<(u32, serde_json::Value
     }
     let mut bytes = vec![0u8; length];
     stream.read_exact(&mut bytes)
-       .map_err(|error| format!("Discord RPC response was incomplete: {error}"))?;
+        .map_err(|error| format!("Discord RPC response was incomplete: {error}"))?;
     let payload = serde_json::from_slice(&bytes)
-       .map_err(|_| "Discord RPC returned invalid JSON".to_string())?;
+        .map_err(|_| "Discord RPC returned invalid JSON".to_string())?;
     Ok((opcode, payload))
 }
 
@@ -3752,7 +3752,7 @@ fn read_discord_response(stream: &mut UnixStream) -> Result<(u32, serde_json::Va
         // handshake or while an activity update is awaiting acknowledgement.
         if opcode == 3 {
             write_discord_frame(stream, 4, &payload)
-               .map_err(|error| format!("Could not answer Discord RPC ping: {error}"))?;
+                .map_err(|error| format!("Could not answer Discord RPC ping: {error}"))?;
             continue;
         }
         return Ok((opcode, payload));
@@ -3888,16 +3888,16 @@ fn send_discord_presence(
     });
     let current = connection.as_mut().expect("Discord connection was initialized");
     let result = write_discord_frame(&mut current.stream, 1, &payload)
-       .and_then(|()| read_discord_response(&mut current.stream))
-       .and_then(|(opcode, response)| {
+        .and_then(|()| read_discord_response(&mut current.stream))
+        .and_then(|(opcode, response)| {
             if opcode != 1 || response.get("nonce").and_then(serde_json::Value::as_str) != Some(nonce.as_str()) {
                 return Err("Discord RPC acknowledgement did not match the activity update".into());
             }
             if response.get("evt").and_then(serde_json::Value::as_str) == Some("ERROR") {
                 let message = response.get("data")
-                   .and_then(|data| data.get("message"))
-                   .and_then(serde_json::Value::as_str)
-                   .unwrap_or("The client rejected the activity");
+                    .and_then(|data| data.get("message"))
+                    .and_then(serde_json::Value::as_str)
+                    .unwrap_or("The client rejected the activity");
                 return Err(format!("Discord RPC rejected the activity: {message}"));
             }
             Ok(())
@@ -3997,9 +3997,9 @@ fn audius_flag(value: &serde_json::Value, key: &str, default: bool) -> bool {
 
 fn parse_audius_tracks(payload: &serde_json::Value) -> Result<Vec<Track>, String> {
     let rows = payload
-       .get("data")
-       .and_then(serde_json::Value::as_array)
-       .ok_or_else(|| "Audius returned an unexpected search response".to_string())?;
+        .get("data")
+        .and_then(serde_json::Value::as_array)
+        .ok_or_else(|| "Audius returned an unexpected search response".to_string())?;
 
     let mut tracks = Vec::new();
     for row in rows.iter().take(50) {
@@ -4026,19 +4026,19 @@ fn parse_audius_tracks(payload: &serde_json::Value) -> Result<Vec<Track>, String
             continue;
         };
         let artist = row
-           .get("user")
-           .and_then(|user| user.get("name"))
-           .and_then(serde_json::Value::as_str)
-           .unwrap_or("Unknown artist");
+            .get("user")
+            .and_then(|user| user.get("name"))
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or("Unknown artist");
         let album = row
-           .get("album")
-           .and_then(|album| album.get("title"))
-           .and_then(serde_json::Value::as_str)
-           .filter(|value| !value.trim().is_empty())
-           .map(str::to_string);
+            .get("album")
+            .and_then(|album| album.get("title"))
+            .and_then(serde_json::Value::as_str)
+            .filter(|value| !value.trim().is_empty())
+            .map(str::to_string);
         let duration = row
-           .get("duration")
-           .and_then(serde_json::Value::as_u64);
+            .get("duration")
+            .and_then(serde_json::Value::as_u64);
 
         let stable_id = Uuid::new_v5(
             &Uuid::NAMESPACE_URL,
@@ -4070,7 +4070,7 @@ fn normalized_sort_method(value: &str) -> &'static str {
 
 fn parse_audius_collections(payload: &serde_json::Value) -> Result<Vec<AudiusCollection>, String> {
     let data = payload.get("data")
-       .ok_or_else(|| "Audius returned an unexpected collection search response".to_string())?;
+        .ok_or_else(|| "Audius returned an unexpected collection search response".to_string())?;
     let mut collections = Vec::new();
     for (key, kind) in [("albums", "Album"), ("playlists", "Playlist")] {
         let Some(rows) = data.get(key).and_then(serde_json::Value::as_array) else { continue; };
@@ -4080,11 +4080,11 @@ fn parse_audius_collections(payload: &serde_json::Value) -> Result<Vec<AudiusCol
             if row.get("is_private").and_then(serde_json::Value::as_bool) == Some(true)
                 || row.get("is_delete").and_then(serde_json::Value::as_bool) == Some(true) { continue; }
             let title = row.get("playlist_name").and_then(serde_json::Value::as_str)
-               .or_else(|| row.get("title").and_then(serde_json::Value::as_str))
-               .filter(|value| !value.trim().is_empty());
+                .or_else(|| row.get("title").and_then(serde_json::Value::as_str))
+                .filter(|value| !value.trim().is_empty());
             let Some(title) = title else { continue; };
             let creator = row.get("user").and_then(|user| user.get("name"))
-               .and_then(serde_json::Value::as_str).unwrap_or("Unknown artist");
+                .and_then(serde_json::Value::as_str).unwrap_or("Unknown artist");
             collections.push(AudiusCollection {
                 id: id.to_string(), title: title.to_string(), creator: creator.to_string(), kind: kind.to_string(),
                 provider: "audius".into(), external_url: None,
@@ -4099,16 +4099,16 @@ fn search_audius_collections(query: &str) -> Result<Vec<AudiusCollection>, Strin
     let query = query.trim();
     if query.is_empty() { return Ok(Vec::new()); }
     let client = raptor_audio::public_http_client_builder()
-       .user_agent("RaptorMusic/0.2.18")
-       .connect_timeout(Duration::from_secs(8))
-       .timeout(Duration::from_secs(15))
-       .build().map_err(|error| format!("Could not initialize collection search: {error}"))?;
+        .user_agent("RaptorMusic/0.2.18")
+        .connect_timeout(Duration::from_secs(8))
+        .timeout(Duration::from_secs(15))
+        .build().map_err(|error| format!("Could not initialize collection search: {error}"))?;
     let response = client.get("https://api.audius.co/v1/search/autocomplete")
-       .query(&[("query", query), ("app_name", "RaptorMusic")])
-       .send().and_then(|response| response.error_for_status())
-       .map_err(|error| format!("Audius album and playlist search failed: {error}"))?;
+        .query(&[("query", query), ("app_name", "RaptorMusic")])
+        .send().and_then(|response| response.error_for_status())
+        .map_err(|error| format!("Audius album and playlist search failed: {error}"))?;
     let payload: serde_json::Value = response.json()
-       .map_err(|error| format!("Audius returned unreadable collection results: {error}"))?;
+        .map_err(|error| format!("Audius returned unreadable collection results: {error}"))?;
     parse_audius_collections(&payload)
 }
 
@@ -4118,16 +4118,16 @@ fn fetch_audius_collection_tracks(collection: &AudiusCollection) -> Result<Vec<T
         return Err("Invalid album or playlist identifier".to_string());
     }
     let client = raptor_audio::public_http_client_builder()
-       .user_agent("RaptorMusic/0.2.18")
-       .connect_timeout(Duration::from_secs(8))
-       .timeout(Duration::from_secs(15))
-       .build().map_err(|error| format!("Could not initialize collection request: {error}"))?;
+        .user_agent("RaptorMusic/0.2.18")
+        .connect_timeout(Duration::from_secs(8))
+        .timeout(Duration::from_secs(15))
+        .build().map_err(|error| format!("Could not initialize collection request: {error}"))?;
     let response = client.get(format!("https://api.audius.co/v1/playlists/{}/tracks", collection.id))
-       .query(&[("app_name", "RaptorMusic")])
-       .send().and_then(|response| response.error_for_status())
-       .map_err(|error| format!("Could not load {}: {error}", collection.title))?;
+        .query(&[("app_name", "RaptorMusic")])
+        .send().and_then(|response| response.error_for_status())
+        .map_err(|error| format!("Could not load {}: {error}", collection.title))?;
     let payload: serde_json::Value = response.json()
-       .map_err(|error| format!("Audius returned unreadable collection tracks: {error}"))?;
+        .map_err(|error| format!("Audius returned unreadable collection tracks: {error}"))?;
     parse_audius_tracks(&payload)
 }
 
@@ -4136,14 +4136,14 @@ fn parse_audius_artist_search_page(
     seen: &mut HashSet<String>,
 ) -> Result<Vec<AudiusArtist>, String> {
     let data = payload.get("data").and_then(serde_json::Value::as_array)
-       .ok_or_else(|| "Audius returned an unexpected artist search response".to_string())?;
+        .ok_or_else(|| "Audius returned an unexpected artist search response".to_string())?;
     let mut artists = Vec::new();
     for entry in data {
         let Some(id) = entry.get("id").and_then(serde_json::Value::as_str).map(str::to_string) else { continue; };
         let Some(handle) = entry.get("handle").and_then(serde_json::Value::as_str).map(str::to_string) else { continue; };
         let Some(name) = entry.get("name").and_then(serde_json::Value::as_str)
-           .filter(|name| !name.trim().is_empty())
-           .or_else(|| entry.get("handle").and_then(serde_json::Value::as_str)) else { continue; };
+            .filter(|name| !name.trim().is_empty())
+            .or_else(|| entry.get("handle").and_then(serde_json::Value::as_str)) else { continue; };
         if id.is_empty() || !id.chars().all(|ch| ch.is_ascii_alphanumeric() || ch == '-' || ch == '_')
             || handle.is_empty() || handle.contains('/') || !seen.insert(id.clone()) {
             continue;
@@ -4188,10 +4188,10 @@ fn audius_artwork_url(value: &serde_json::Value, field: &str) -> Option<String> 
 /// derived row filters the current in-app results; nothing opens externally.
 fn add_derived_albums(collections: &mut Vec<AudiusCollection>, tracks: &[UnifiedTrack]) {
     let mut seen = collections.iter()
-       .map(|collection| {
+        .map(|collection| {
             (collection.title.trim().to_lowercase(), collection.creator.trim().to_lowercase())
         })
-       .collect::<HashSet<_>>();
+        .collect::<HashSet<_>>();
     let mut added = 0usize;
     for track in tracks {
         if added >= 16 { break; }
@@ -4217,8 +4217,8 @@ fn add_derived_albums(collections: &mut Vec<AudiusCollection>, tracks: &[Unified
 
 fn add_derived_artists(artists: &mut Vec<AudiusArtist>, tracks: &[UnifiedTrack]) {
     let mut seen = artists.iter()
-       .map(|artist| artist.name.trim().to_lowercase())
-       .collect::<HashSet<_>>();
+        .map(|artist| artist.name.trim().to_lowercase())
+        .collect::<HashSet<_>>();
     let mut added = 0usize;
     for track in tracks {
         if added >= 16 { break; }
@@ -4245,22 +4245,22 @@ fn search_audius_artists(query: &str, sort_method: &str) -> Result<Vec<AudiusArt
     let query = query.trim();
     if query.is_empty() { return Ok(Vec::new()); }
     let client = raptor_audio::public_http_client_builder()
-       .user_agent("RaptorMusic/0.2.22")
-       .connect_timeout(Duration::from_secs(8))
-       .timeout(Duration::from_secs(15))
-       .build().map_err(|error| format!("Could not initialize artist search: {error}"))?;
+        .user_agent("RaptorMusic/0.2.22")
+        .connect_timeout(Duration::from_secs(8))
+        .timeout(Duration::from_secs(15))
+        .build().map_err(|error| format!("Could not initialize artist search: {error}"))?;
     let mut artists = Vec::new();
     let mut seen = HashSet::new();
     for offset in [0_u32, 30, 60] {
         let offset_value = offset.to_string();
         let response = client.get("https://api.audius.co/v1/users/search")
-           .query(&[
+            .query(&[
                 ("query", query),
                 ("limit", "30"),
                 ("offset", offset_value.as_str()),
                 ("sort_method", normalized_sort_method(sort_method)),
             ])
-           .send().and_then(|response| response.error_for_status());
+            .send().and_then(|response| response.error_for_status());
         let response = match response {
             Ok(response) => response,
             Err(error) if offset == 0 => return Err(format!("Audius artist search failed: {error}")),
@@ -4285,7 +4285,7 @@ fn search_audius_artists(query: &str, sort_method: &str) -> Result<Vec<AudiusArt
 
 fn parse_audius_artist_albums(payload: &serde_json::Value, artist_name: &str) -> Result<Vec<AudiusCollection>, String> {
     let rows = payload.get("data").and_then(serde_json::Value::as_array)
-       .ok_or_else(|| "Audius artist albums response had an unexpected shape".to_string())?;
+        .ok_or_else(|| "Audius artist albums response had an unexpected shape".to_string())?;
     let mut albums = Vec::new();
     let mut seen = HashSet::new();
     for row in rows {
@@ -4293,13 +4293,13 @@ fn parse_audius_artist_albums(payload: &serde_json::Value, artist_name: &str) ->
         if id.is_empty() || !id.chars().all(|ch| ch.is_ascii_alphanumeric() || ch == '-' || ch == '_') { continue; }
         if !seen.insert(id.to_string()) { continue; }
         let title = row.get("playlist_name").and_then(serde_json::Value::as_str)
-           .or_else(|| row.get("title").and_then(serde_json::Value::as_str))
-           .or_else(|| row.get("name").and_then(serde_json::Value::as_str))
-           .filter(|value| !value.trim().is_empty());
+            .or_else(|| row.get("title").and_then(serde_json::Value::as_str))
+            .or_else(|| row.get("name").and_then(serde_json::Value::as_str))
+            .filter(|value| !value.trim().is_empty());
         let Some(title) = title else { continue; };
         let creator = row.get("user").and_then(|user| user.get("name"))
-           .and_then(serde_json::Value::as_str).filter(|value| !value.trim().is_empty())
-           .unwrap_or(artist_name);
+            .and_then(serde_json::Value::as_str).filter(|value| !value.trim().is_empty())
+            .unwrap_or(artist_name);
         albums.push(AudiusCollection {
             id: id.to_string(), title: title.trim().to_string(), creator: creator.to_string(),
             kind: "Album".into(), provider: "audius".into(), external_url: None,
@@ -4320,50 +4320,50 @@ fn fetch_audius_artist_profile(artist: &AudiusArtist) -> Result<AudiusArtistProf
     }
 
     let client = raptor_audio::public_http_client_builder()
-       .user_agent("RaptorMusic/0.2.18")
-       .connect_timeout(Duration::from_secs(8))
-       .timeout(Duration::from_secs(15))
-       .build()
-       .map_err(|error| format!("Could not initialize artist profile request: {error}"))?;
+        .user_agent("RaptorMusic/0.2.18")
+        .connect_timeout(Duration::from_secs(8))
+        .timeout(Duration::from_secs(15))
+        .build()
+        .map_err(|error| format!("Could not initialize artist profile request: {error}"))?;
 
     let profile_response = client
-       .get(format!("https://api.audius.co/v1/users/{}", artist.id))
-       .send()
-       .and_then(|response| response.error_for_status())
-       .map_err(|error| format!("Artist profile request failed: {error}"))?;
+        .get(format!("https://api.audius.co/v1/users/{}", artist.id))
+        .send()
+        .and_then(|response| response.error_for_status())
+        .map_err(|error| format!("Artist profile request failed: {error}"))?;
     let profile_payload: serde_json::Value = profile_response
-       .json()
-       .map_err(|error| format!("Artist profile response was unreadable: {error}"))?;
+        .json()
+        .map_err(|error| format!("Artist profile response was unreadable: {error}"))?;
     let data = profile_payload
-       .get("data")
-       .filter(|value| value.is_object())
-       .ok_or_else(|| "Artist profile response had an unexpected shape".to_string())?;
+        .get("data")
+        .filter(|value| value.is_object())
+        .ok_or_else(|| "Artist profile response had an unexpected shape".to_string())?;
 
     let name = data
-       .get("name")
-       .and_then(serde_json::Value::as_str)
-       .filter(|value| !value.trim().is_empty())
-       .unwrap_or(&artist.name)
-       .to_string();
+        .get("name")
+        .and_then(serde_json::Value::as_str)
+        .filter(|value| !value.trim().is_empty())
+        .unwrap_or(&artist.name)
+        .to_string();
     let handle = data
-       .get("handle")
-       .and_then(serde_json::Value::as_str)
-       .filter(|value| !value.trim().is_empty())
-       .unwrap_or(&artist.handle)
-       .to_string();
+        .get("handle")
+        .and_then(serde_json::Value::as_str)
+        .filter(|value| !value.trim().is_empty())
+        .unwrap_or(&artist.handle)
+        .to_string();
     let bio = data
-       .get("bio")
-       .and_then(serde_json::Value::as_str)
-       .unwrap_or("")
-       .to_string();
+        .get("bio")
+        .and_then(serde_json::Value::as_str)
+        .unwrap_or("")
+        .to_string();
     let follower_count = data
-       .get("follower_count")
-       .and_then(serde_json::Value::as_u64)
-       .unwrap_or(0);
+        .get("follower_count")
+        .and_then(serde_json::Value::as_u64)
+        .unwrap_or(0);
     let track_count = data
-       .get("track_count")
-       .and_then(serde_json::Value::as_u64)
-       .unwrap_or(0);
+        .get("track_count")
+        .and_then(serde_json::Value::as_u64)
+        .unwrap_or(0);
 
     // Load the artist's album catalog separately from individual tracks.
     let mut albums = Vec::new();
@@ -4371,8 +4371,8 @@ fn fetch_audius_artist_profile(artist: &AudiusArtist) -> Result<AudiusArtistProf
     for page in 0..4 {
         let offset = (page * 50).to_string();
         let response = client.get(format!("https://api.audius.co/v1/users/{}/albums", artist.id))
-           .query(&[("limit", "50"), ("offset", offset.as_str()), ("sort_method", "recent")])
-           .send().and_then(|response| response.error_for_status());
+            .query(&[("limit", "50"), ("offset", offset.as_str()), ("sort_method", "recent")])
+            .send().and_then(|response| response.error_for_status());
         let response = match response {
             Ok(response) => response,
             Err(error) if page == 0 => return Err(format!("Artist albums request failed: {error}")),
@@ -4405,8 +4405,8 @@ fn fetch_audius_artist_profile(artist: &AudiusArtist) -> Result<AudiusArtistProf
     for page in 0..6 {
         let offset = (page * 50).to_string();
         let response = client
-           .get(format!("https://api.audius.co/v1/users/{}/tracks", artist.id))
-           .query(&[
+            .get(format!("https://api.audius.co/v1/users/{}/tracks", artist.id))
+            .query(&[
                 ("limit", "50"),
                 ("offset", offset.as_str()),
                 ("filter_tracks", "public"),
@@ -4414,8 +4414,8 @@ fn fetch_audius_artist_profile(artist: &AudiusArtist) -> Result<AudiusArtistProf
                 ("sort", "date"),
                 ("sort_direction", "desc"),
             ])
-           .send()
-           .and_then(|response| response.error_for_status());
+            .send()
+            .and_then(|response| response.error_for_status());
         let response = match response {
             Ok(response) => response,
             Err(error) if page == 0 => return Err(format!("Artist tracks request failed: {error}")),
@@ -4577,16 +4577,16 @@ fn playback_access_rank(access: PlaybackAccess) -> u8 {
 fn dedup_key(track: &UnifiedTrack) -> String {
     fn normalize(value: &str) -> String {
         value.to_lowercase()
-           .chars()
-           .filter(|ch| ch.is_alphanumeric() || *ch == ' ')
-           .collect::<String>()
-           .split_whitespace()
-           .collect::<Vec<_>>()
-           .join(" ")
+            .chars()
+            .filter(|ch| ch.is_alphanumeric() || *ch == ' ')
+            .collect::<String>()
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ")
     }
     let duration = track.duration_secs
-       .map(|secs| secs.to_string())
-       .unwrap_or_else(|| "?".to_string());
+        .map(|secs| secs.to_string())
+        .unwrap_or_else(|| "?".to_string());
     format!(
         "{}\u{1f}{}\u{1f}{}",
         normalize(&track.title),
@@ -4689,7 +4689,7 @@ fn refine_online_results(
     }
     refined.sort_by(|left, right| {
         search_relevance_score(right, &needle)
-           .cmp(&search_relevance_score(left, &needle))
+            .cmp(&search_relevance_score(left, &needle))
     });
     refined
 }
@@ -4706,12 +4706,12 @@ fn merge_provider_tracks(lists: Vec<Vec<UnifiedTrack>>) -> Vec<UnifiedTrack> {
             indexes[list_index] += 1;
             progressed = true;
             let isrc = track.isrc.as_deref()
-               .map(str::trim)
-               .filter(|isrc| !isrc.is_empty())
-               .map(str::to_ascii_lowercase);
+                .map(str::trim)
+                .filter(|isrc| !isrc.is_empty())
+                .map(str::to_ascii_lowercase);
             let existing = isrc.as_ref()
-               .and_then(|isrc| by_isrc.get(isrc).copied())
-               .or_else(|| by_key.get(&dedup_key(track)).copied());
+                .and_then(|isrc| by_isrc.get(isrc).copied())
+                .or_else(|| by_key.get(&dedup_key(track)).copied());
             match existing {
                 Some(index) => {
                     if playback_access_rank(track.access)
@@ -4765,7 +4765,7 @@ fn run_track_provider_searches(query: &str, sort_method: &str) -> TrackProviderR
             let recent_worker = std::thread::spawn(move || search_audius_tracks(&recent_query, "recent"));
             let relevant = search_audius_tracks(&audius_query, "relevant");
             let recent = recent_worker.join()
-               .unwrap_or_else(|_| Err("Recent discovery worker stopped unexpectedly".to_string()));
+                .unwrap_or_else(|_| Err("Recent discovery worker stopped unexpectedly".to_string()));
             match (relevant, recent) {
                 (Ok(relevant), Ok(recent)) => Ok(merge_independent_discovery(relevant, recent)),
                 (Ok(relevant), Err(_)) => Ok(relevant),
@@ -4815,9 +4815,9 @@ fn fallback_provider_tracks(query: &str, sort_method: &str) -> Vec<UnifiedTrack>
     let bandcamp = results.bandcamp.unwrap_or_default();
     let soundcloud = results.soundcloud.unwrap_or_default();
     let audius = results.audius.unwrap_or_default()
-       .iter()
-       .map(raptor_library::normalize_legacy_track)
-       .collect::<Vec<_>>();
+        .iter()
+        .map(raptor_library::normalize_legacy_track)
+        .collect::<Vec<_>>();
     merge_provider_tracks(vec![spotify, soundcloud, youtube, audius, bandcamp])
 }
 
@@ -4828,11 +4828,11 @@ fn search_audius_tracks(query: &str, sort_method: &str) -> Result<Vec<Track>, St
     }
 
     let client = raptor_audio::public_http_client_builder()
-       .user_agent("RaptorMusic/0.2.17")
-       .connect_timeout(Duration::from_secs(8))
-       .timeout(Duration::from_secs(15))
-       .build()
-       .map_err(|error| format!("Could not initialize online search: {error}"))?;
+        .user_agent("RaptorMusic/0.2.17")
+        .connect_timeout(Duration::from_secs(8))
+        .timeout(Duration::from_secs(15))
+        .build()
+        .map_err(|error| format!("Could not initialize online search: {error}"))?;
 
     // One request returns up to 100 rows. Six sequential pages used to add
     // up to six network timeouts to every single search, which made a broad
@@ -4842,16 +4842,16 @@ fn search_audius_tracks(query: &str, sort_method: &str) -> Result<Vec<Track>, St
     for page in 0..1 {
         let offset = (page * 100).to_string();
         let response = client
-           .get("https://api.audius.co/v1/tracks/search")
-           .query(&[
+            .get("https://api.audius.co/v1/tracks/search")
+            .query(&[
                 ("query", query),
                 ("limit", "100"),
                 ("offset", offset.as_str()),
                 ("sort_method", normalized_sort_method(sort_method)),
                 ("app_name", "RaptorMusic"),
             ])
-           .send()
-           .and_then(|response| response.error_for_status());
+            .send()
+            .and_then(|response| response.error_for_status());
         let response = match response {
             Ok(response) => response,
             Err(error) if page == 0 => return Err(format!("Audius search request failed: {error}")),
@@ -4991,8 +4991,8 @@ mod audius_artist_pagination_tests {
         let second = AudiusArtist { id: "artist-2".into(), name: "Second".into(), handle: "second".into(), provider: "audius".into(), external_url: None, artwork_url: None };
         let mut seen = HashSet::new();
         let merged = [first, duplicate, second].into_iter()
-           .filter(|artist| seen.insert(artist.id.clone()))
-           .collect::<Vec<_>>();
+            .filter(|artist| seen.insert(artist.id.clone()))
+            .collect::<Vec<_>>();
         assert_eq!(merged.len(), 2);
         assert_eq!(merged[0].name, "First");
         assert_eq!(merged[1].name, "Second");
@@ -5186,7 +5186,7 @@ mod playback_watchdog_tests {
             PlayerState::Loading,
             SESSION_FAILSAFE + Duration::from_secs(1)
         )
-       .is_some());
+        .is_some());
         // A worker that never even records Loading is caught sooner, but not
         // while a Spotify match search is still allowed to run.
         assert_eq!(
@@ -5217,7 +5217,7 @@ mod playback_watchdog_tests {
             PlayerState::Loading,
             SESSION_FAILSAFE + Duration::from_secs(1)
         )
-       .is_some());
+        .is_some());
     }
 }
 
@@ -5277,7 +5277,7 @@ mod audius_artist_search_tests {
     #[test]
     fn artist_search_page_rejects_unexpected_response_shape() {
         let error = parse_audius_artist_search_page(&serde_json::json!({"results": []}), &mut HashSet::new())
-           .expect_err("unexpected provider shape must not appear as empty success");
+            .expect_err("unexpected provider shape must not appear as empty success");
         assert!(error.contains("unexpected artist search response"));
     }
 }
@@ -5356,7 +5356,7 @@ mod audius_search_tests {
     #[test]
     fn unexpected_online_search_shape_is_reported() {
         let error = parse_audius_tracks(&serde_json::json!({"results": []}))
-           .expect_err("unexpected API shape must not look like an empty successful search");
+            .expect_err("unexpected API shape must not look like an empty successful search");
         assert!(error.contains("unexpected search response"));
     }
 }
@@ -5398,7 +5398,7 @@ fn play_from_home(
 fn is_podcast_track(track: &UnifiedTrack) -> bool {
     matches!(
         &track.target,
-        PlaybackTarget::Native(PlaybackSource::RemoteStream { provider_id,.. })
+        PlaybackTarget::Native(PlaybackSource::RemoteStream { provider_id, .. })
             if provider_id.as_str() == "podcast"
     )
 }
@@ -5451,8 +5451,8 @@ fn play_queue_from_tracks_at(
         return false;
     }
     let start_index = selected_track_id
-       .and_then(|track_id| tracks.iter().position(|track| track.id == track_id))
-       .unwrap_or_else(|| start_index.min(tracks.len() - 1));
+        .and_then(|track_id| tracks.iter().position(|track| track.id == track_id))
+        .unwrap_or_else(|| start_index.min(tracks.len() - 1));
     // Claim playback before the queue write, so an in-flight radio or album
     // fetch cannot start a different track while this collection is loading.
     bump_playback_intent();
@@ -5463,14 +5463,14 @@ fn play_queue_from_tracks_at(
     };
     let start_index = plan.start_position;
     let first = plan
-       .start_track_id()
-       .and_then(|track_id| tracks.iter().find(|track| track.id == track_id))
-       .cloned()
-       .unwrap_or_else(|| tracks[start_index].clone());
+        .start_track_id()
+        .and_then(|track_id| tracks.iter().find(|track| track.id == track_id))
+        .cloned()
+        .unwrap_or_else(|| tracks[start_index].clone());
     let tracks_by_id = tracks
-       .iter()
-       .map(|track| (track.id, track.clone()))
-       .collect::<HashMap<_, _>>();
+        .iter()
+        .map(|track| (track.id, track.clone()))
+        .collect::<HashMap<_, _>>();
     let (entries, first_entry) = {
         let db_lock = db.lock().unwrap();
         let mut entries = Vec::new();
@@ -5510,8 +5510,8 @@ fn play_queue_from_tracks_at(
     *active_entry.lock().unwrap() = None;
     refresh_queue_list(ui, db);
     let start_position = entries.iter()
-       .position(|entry| entry.queue_entry_id == first_entry.queue_entry_id)
-       .unwrap_or(0) as i32;
+        .position(|entry| entry.queue_entry_id == first_entry.queue_entry_id)
+        .unwrap_or(0) as i32;
     ui.set_selected_queue_index(start_position);
     ui.set_playing_queue_index(-1);
     ui.set_player_state_label("Loading".into());
@@ -5637,7 +5637,7 @@ fn play_track_now(
     // Nothing opens an external music site. A result that has no native or
     // embedded audio says so here, so every tap either plays in Raptor Music
     // or explains why it cannot instead of leaving the app unexpectedly.
-    if let PlaybackSource::Unknown {.. } = &target_source {
+    if let PlaybackSource::Unknown { .. } = &target_source {
         *active_session_token.lock().unwrap() = None;
         *active_entry.lock().unwrap() = None;
         ui.set_playing_queue_index(-1);
@@ -5817,9 +5817,9 @@ fn search_soundcloud_tracks(query: &str) -> Result<Vec<UnifiedTrack>, String> {
 /// the endless radio behaviour of a streaming service.
 fn radio_tracks_for_seed(seed: &UnifiedTrack, db: &Arc<Mutex<LibraryDatabase>>) -> Vec<UnifiedTrack> {
     let existing = db.lock().unwrap().get_all_unified_tracks().unwrap_or_default()
-       .into_iter()
-       .map(|track| track.id)
-       .collect::<HashSet<_>>();
+        .into_iter()
+        .map(|track| track.id)
+        .collect::<HashSet<_>>();
     let artist = seed.artists.first().cloned().unwrap_or_default();
     let mut queries = Vec::new();
     if !artist.is_empty() {
@@ -5833,9 +5833,9 @@ fn radio_tracks_for_seed(seed: &UnifiedTrack, db: &Arc<Mutex<LibraryDatabase>>) 
         let candidates = match search_youtube_tracks(query) {
             Ok(tracks) if !tracks.is_empty() => tracks,
             _ => search_audius_tracks(query, "relevant").unwrap_or_default()
-               .iter()
-               .map(raptor_library::normalize_legacy_track)
-               .collect::<Vec<_>>(),
+                .iter()
+                .map(raptor_library::normalize_legacy_track)
+                .collect::<Vec<_>>(),
         };
         for candidate in candidates {
             if candidate.id == seed.id || !seen.insert(candidate.id) {
@@ -5867,25 +5867,25 @@ fn search_podcast_shows(query: &str) -> Result<Vec<PodcastShow>, String> {
         return Ok(Vec::new());
     }
     let client = raptor_audio::public_http_client_builder()
-       .user_agent("RaptorMusic/0.2.24")
-       .connect_timeout(Duration::from_secs(8))
-       .timeout(Duration::from_secs(20))
-       .build()
-       .map_err(|error| format!("Could not initialize podcast search: {error}"))?;
+        .user_agent("RaptorMusic/0.2.24")
+        .connect_timeout(Duration::from_secs(8))
+        .timeout(Duration::from_secs(20))
+        .build()
+        .map_err(|error| format!("Could not initialize podcast search: {error}"))?;
     let response = client
-       .get("https://itunes.apple.com/search")
-       .query(&[
+        .get("https://itunes.apple.com/search")
+        .query(&[
             ("term", query),
             ("media", "podcast"),
             ("entity", "podcast"),
             ("limit", "12"),
         ])
-       .send()
-       .and_then(|response| response.error_for_status())
-       .map_err(|error| format!("Podcast search is unavailable: {error}"))?;
+        .send()
+        .and_then(|response| response.error_for_status())
+        .map_err(|error| format!("Podcast search is unavailable: {error}"))?;
     let payload: serde_json::Value = response
-       .json()
-       .map_err(|error| format!("Podcast search returned unreadable data: {error}"))?;
+        .json()
+        .map_err(|error| format!("Podcast search returned unreadable data: {error}"))?;
     Ok(parse_itunes_search(&payload))
 }
 
@@ -5901,10 +5901,10 @@ fn charset_from_content_type(value: &str) -> Option<String> {
         let (name, value) = part.split_once('=')?;
         name.trim().eq_ignore_ascii_case("charset").then(|| {
             value
-               .trim()
-               .trim_matches('"')
-               .trim_matches('\'')
-               .to_string()
+                .trim()
+                .trim_matches('"')
+                .trim_matches('\'')
+                .to_string()
         })
     })
 }
@@ -5931,12 +5931,12 @@ fn charset_from_xml_declaration(bytes: &[u8]) -> Option<String> {
 /// it.
 fn decode_feed_body(bytes: &[u8], content_type: Option<&str>) -> String {
     let charset = content_type
-       .and_then(charset_from_content_type)
-       .or_else(|| charset_from_xml_declaration(bytes));
+        .and_then(charset_from_content_type)
+        .or_else(|| charset_from_xml_declaration(bytes));
     let encoding = charset
-       .as_deref()
-       .and_then(|label| encoding_rs::Encoding::for_label(label.as_bytes()))
-       .unwrap_or(encoding_rs::UTF_8);
+        .as_deref()
+        .and_then(|label| encoding_rs::Encoding::for_label(label.as_bytes()))
+        .unwrap_or(encoding_rs::UTF_8);
     let (text, _, _) = encoding.decode(bytes);
     text.into_owned()
 }
@@ -5944,15 +5944,15 @@ fn decode_feed_body(bytes: &[u8], content_type: Option<&str>) -> String {
 fn fetch_podcast_episodes(show: &PodcastShow) -> Result<Vec<UnifiedTrack>, String> {
     const MAX_FEED_BYTES: u64 = 8 * 1024 * 1024;
     let feed_url = reqwest::Url::parse(&show.feed_url)
-       .map_err(|_| "The podcast feed URL is invalid".to_string())?;
+        .map_err(|_| "The podcast feed URL is invalid".to_string())?;
     if !is_public_podcast_feed_url(&feed_url) {
         return Err("The podcast feed must use a public HTTPS URL".into());
     }
     let client = raptor_audio::public_http_client_builder()
-       .user_agent("RaptorMusic/0.2.24")
-       .connect_timeout(Duration::from_secs(10))
-       .timeout(Duration::from_secs(30))
-       .redirect(reqwest::redirect::Policy::custom(|attempt| {
+        .user_agent("RaptorMusic/0.2.24")
+        .connect_timeout(Duration::from_secs(10))
+        .timeout(Duration::from_secs(30))
+        .redirect(reqwest::redirect::Policy::custom(|attempt| {
             if attempt.previous().len() >= 5 {
                 attempt.error("too many podcast feed redirects")
             } else if is_public_podcast_feed_url(attempt.url()) {
@@ -5961,13 +5961,13 @@ fn fetch_podcast_episodes(show: &PodcastShow) -> Result<Vec<UnifiedTrack>, Strin
                 attempt.error("the podcast feed redirected to an unsafe address")
             }
         }))
-       .build()
-       .map_err(|error| format!("Could not initialize podcast feed request: {error}"))?;
+        .build()
+        .map_err(|error| format!("Could not initialize podcast feed request: {error}"))?;
     let mut response = client
-       .get(feed_url)
-       .send()
-       .and_then(|response| response.error_for_status())
-       .map_err(|error| format!("Could not load {}: {error}", show.title))?;
+        .get(feed_url)
+        .send()
+        .and_then(|response| response.error_for_status())
+        .map_err(|error| format!("Could not load {}: {error}", show.title))?;
     let final_url = response.url().clone();
     if !is_public_podcast_feed_url(&final_url) {
         return Err("The podcast feed redirected to an insecure or private address".into());
@@ -5976,16 +5976,16 @@ fn fetch_podcast_episodes(show: &PodcastShow) -> Result<Vec<UnifiedTrack>, Strin
         return Err("This podcast feed is larger than Raptor Music's 8 MiB limit".into());
     }
     let content_type = response
-       .headers()
-       .get(reqwest::header::CONTENT_TYPE)
-       .and_then(|value| value.to_str().ok())
-       .map(str::to_owned);
+        .headers()
+        .get(reqwest::header::CONTENT_TYPE)
+        .and_then(|value| value.to_str().ok())
+        .map(str::to_owned);
     let mut body_bytes = Vec::new();
     response
-       .by_ref()
-       .take(MAX_FEED_BYTES + 1)
-       .read_to_end(&mut body_bytes)
-       .map_err(|error| format!("Could not read the podcast feed: {error}"))?;
+        .by_ref()
+        .take(MAX_FEED_BYTES + 1)
+        .read_to_end(&mut body_bytes)
+        .map_err(|error| format!("Could not read the podcast feed: {error}"))?;
     if body_bytes.len() as u64 > MAX_FEED_BYTES {
         return Err("This podcast feed is larger than Raptor Music's 8 MiB limit".into());
     }
@@ -5995,8 +5995,8 @@ fn fetch_podcast_episodes(show: &PodcastShow) -> Result<Vec<UnifiedTrack>, Strin
         return Err("This podcast feed has no playable episodes".into());
     }
     let tracks = episodes
-       .into_iter()
-       .map(|episode| {
+        .into_iter()
+        .map(|episode| {
             UnifiedTrack::from_provider(
                 ProviderTrackRecord {
                     source: AudioSourceKind::Other,
@@ -6015,7 +6015,7 @@ fn fetch_podcast_episodes(show: &PodcastShow) -> Result<Vec<UnifiedTrack>, Strin
                 }),
             )
         })
-       .collect::<Vec<_>>();
+        .collect::<Vec<_>>();
     Ok(tracks)
 }
 
@@ -6024,9 +6024,9 @@ const RECENT_PLAYLIST_LIMIT: usize = 8;
 
 fn recent_playlist_ids(db: &LibraryDatabase) -> Vec<Uuid> {
     db.get_state_value("recent_playlist_ids").ok().flatten()
-       .and_then(|raw| serde_json::from_str::<Vec<String>>(&raw).ok())
-       .map(|ids| ids.iter().filter_map(|id| Uuid::parse_str(id).ok()).collect())
-       .unwrap_or_default()
+        .and_then(|raw| serde_json::from_str::<Vec<String>>(&raw).ok())
+        .map(|ids| ids.iter().filter_map(|id| Uuid::parse_str(id).ok()).collect())
+        .unwrap_or_default()
 }
 
 fn remember_recent_playlist(db: &LibraryDatabase, playlist_id: Uuid) {
@@ -6045,8 +6045,8 @@ fn recent_playlists(db: &Arc<Mutex<LibraryDatabase>>) -> Vec<Playlist> {
     let db_lock = db.lock().unwrap();
     let playlists = db_lock.get_playlists().unwrap_or_default();
     recent_playlist_ids(&db_lock).into_iter()
-       .filter_map(|id| playlists.iter().find(|playlist| playlist.id == id).cloned())
-       .collect()
+        .filter_map(|id| playlists.iter().find(|playlist| playlist.id == id).cloned())
+        .collect()
 }
 
 const RECENT_SEARCH_LIMIT: usize = 8;
@@ -6055,8 +6055,8 @@ const RECENT_SEARCH_LIMIT: usize = 8;
 /// store so the Search view can offer them again after a restart.
 fn recent_searches(db: &LibraryDatabase) -> Vec<String> {
     db.get_state_value("recent_searches").ok().flatten()
-       .and_then(|raw| serde_json::from_str::<Vec<String>>(&raw).ok())
-       .unwrap_or_default()
+        .and_then(|raw| serde_json::from_str::<Vec<String>>(&raw).ok())
+        .unwrap_or_default()
 }
 
 fn remember_recent_search(db: &LibraryDatabase, query: &str) {
@@ -6075,8 +6075,8 @@ fn remember_recent_search(db: &LibraryDatabase, query: &str) {
 
 fn refresh_recent_search_list(ui: &MainWindow, db: &Arc<Mutex<LibraryDatabase>>) {
     let searches = db.lock()
-       .map(|db_lock| recent_searches(&db_lock))
-       .unwrap_or_default();
+        .map(|db_lock| recent_searches(&db_lock))
+        .unwrap_or_default();
     ui.set_recent_search_list(slint::ModelRc::new(slint::VecModel::from(
         searches.into_iter().map(Into::into).collect::<Vec<slint::SharedString>>(),
     )));
@@ -6084,9 +6084,9 @@ fn refresh_recent_search_list(ui: &MainWindow, db: &Arc<Mutex<LibraryDatabase>>)
 
 fn recent_track_ids(db: &LibraryDatabase) -> Vec<Uuid> {
     db.get_state_value("recent_track_ids").ok().flatten()
-       .and_then(|raw| serde_json::from_str::<Vec<String>>(&raw).ok())
-       .map(|ids| ids.iter().filter_map(|id| Uuid::parse_str(id).ok()).collect())
-       .unwrap_or_default()
+        .and_then(|raw| serde_json::from_str::<Vec<String>>(&raw).ok())
+        .map(|ids| ids.iter().filter_map(|id| Uuid::parse_str(id).ok()).collect())
+        .unwrap_or_default()
 }
 
 /// Keep a small, ordered listening history in the existing key/value store so
@@ -6161,17 +6161,17 @@ fn recent_album_rows(albums: &[HomeAlbum]) -> Vec<TrackData> {
 fn saved_online_tracks(db: &Arc<Mutex<LibraryDatabase>>) -> Vec<UnifiedTrack> {
     let db_lock = db.lock().unwrap();
     db_lock.get_all_unified_tracks().unwrap_or_default()
-       .into_iter()
-       .filter(|track| !is_local_unified(track))
-       .collect()
+        .into_iter()
+        .filter(|track| !is_local_unified(track))
+        .collect()
 }
 
 fn home_recent_tracks(db: &Arc<Mutex<LibraryDatabase>>) -> Vec<UnifiedTrack> {
     let db_lock = db.lock().unwrap();
     let all_tracks = db_lock.get_all_unified_tracks().unwrap_or_default();
     let mut recent = recent_track_ids(&db_lock).into_iter()
-       .filter_map(|id| all_tracks.iter().find(|track| track.id == id).cloned())
-       .collect::<Vec<_>>();
+        .filter_map(|id| all_tracks.iter().find(|track| track.id == id).cloned())
+        .collect::<Vec<_>>();
     // The shelf shows a handful of rows; keep the stored history longer so
     // it can grow a full history view later without loading 30 covers here.
     recent.truncate(8);
@@ -6185,9 +6185,9 @@ fn home_recommended_tracks(db: &Arc<Mutex<LibraryDatabase>>) -> Vec<UnifiedTrack
     let all_tracks = db_lock.get_all_unified_tracks().unwrap_or_default();
     let recent_ids = recent_track_ids(&db_lock);
     let recent_artists = recent_ids.iter()
-       .filter_map(|id| all_tracks.iter().find(|track| track.id == *id))
-       .flat_map(|track| track.artists.iter().map(|artist| artist.to_lowercase()))
-       .collect::<HashSet<_>>();
+        .filter_map(|id| all_tracks.iter().find(|track| track.id == *id))
+        .flat_map(|track| track.artists.iter().map(|artist| artist.to_lowercase()))
+        .collect::<HashSet<_>>();
 
     let mut recommended = Vec::new();
     let mut seen = HashSet::new();
@@ -6227,8 +6227,8 @@ fn refresh_home_sections_inner(ui: &MainWindow, db: &Arc<Mutex<LibraryDatabase>>
     let album_rows = recent_album_rows(&albums);
     let saved_rows = unified_tracks_to_slint(&saved);
     let playlist_counts = db.lock().ok()
-       .and_then(|db_lock| db_lock.get_playlist_track_counts().ok())
-       .unwrap_or_default();
+        .and_then(|db_lock| db_lock.get_playlist_track_counts().ok())
+        .unwrap_or_default();
     let recent_playlist_rows = playlist_rows(recent_playlists(db), &playlist_counts);
     ui.set_recent_track_list(slint::ModelRc::new(slint::VecModel::from(recent_rows)));
     ui.set_recommended_track_list(slint::ModelRc::new(slint::VecModel::from(recommended_rows)));
@@ -6243,13 +6243,13 @@ fn refresh_home_sections_inner(ui: &MainWindow, db: &Arc<Mutex<LibraryDatabase>>
     // from current database rows so imported playlists and recent songs get
     // real thumbnails, not only search results.
     let missing = recent.iter().chain(recommended.iter()).chain(saved.iter())
-       .filter(|track| track_needs_artwork(track))
-       .cloned()
-       .collect::<Vec<_>>();
+        .filter(|track| track_needs_artwork(track))
+        .cloned()
+        .collect::<Vec<_>>();
     let album_urls = albums.iter()
-       .filter_map(|album| album.artwork_url.clone())
-       .filter(|url| cached_track_artwork_path(url).is_none())
-       .collect::<Vec<_>>();
+        .filter_map(|album| album.artwork_url.clone())
+        .filter(|url| cached_track_artwork_path(url).is_none())
+        .collect::<Vec<_>>();
     if missing.is_empty() && album_urls.is_empty() {
         return;
     }
@@ -6315,15 +6315,15 @@ fn tracks_to_slint(tracks: &[Track]) -> Vec<TrackData> {
 /// readable when a provider has no image or the image cannot be fetched.
 fn track_initial(name: &str) -> String {
     name.chars()
-       .find(|value| value.is_alphanumeric())
-       .map(|value| value.to_uppercase().collect::<String>())
-       .unwrap_or_else(|| "♫".to_string())
+        .find(|value| value.is_alphanumeric())
+        .map(|value| value.to_uppercase().collect::<String>())
+        .unwrap_or_else(|| "♫".to_string())
 }
 
 fn is_local_unified(track: &UnifiedTrack) -> bool {
     matches!(
         &track.target,
-        PlaybackTarget::Native(PlaybackSource::LocalFile {.. })
+        PlaybackTarget::Native(PlaybackSource::LocalFile { .. })
     )
 }
 
@@ -6345,8 +6345,8 @@ fn youtube_thumbnail_url(provider_track_id: &str) -> Option<String> {
 /// which is the same image YouTube search exposed.
 fn unified_track_artwork_url(track: &UnifiedTrack) -> Option<String> {
     if let Some(url) = track.artwork_url.as_deref()
-       .map(str::trim)
-       .filter(|url| !url.is_empty())
+        .map(str::trim)
+        .filter(|url| !url.is_empty())
     {
         return Some(url.to_string());
     }
@@ -6429,31 +6429,31 @@ fn podcast_track_rows(podcasts: &[PodcastShow]) -> Vec<TrackData> {
 }
 
 fn is_local_track(track: &Track) -> bool {
-    matches!(&track.source, PlaybackSource::LocalFile {.. })
+    matches!(&track.source, PlaybackSource::LocalFile { .. })
 }
 
 fn refresh_track_list(ui: &MainWindow, db: &Arc<Mutex<LibraryDatabase>>) {
     let db_lock = db.lock().unwrap();
     let initial_tracks = db_lock.get_all_tracks().unwrap_or_default()
-       .into_iter().filter(is_local_track).collect::<Vec<_>>();
+        .into_iter().filter(is_local_track).collect::<Vec<_>>();
     ui.set_track_list(slint::ModelRc::new(slint::VecModel::from(tracks_to_slint(&initial_tracks))));
     // Preserve the local list above and add the tracks the listener saved from
     // a service or imported from a profile. Both kinds of row are playable
     // through the same one-tap path.
     let saved = db_lock.get_all_unified_tracks().unwrap_or_default()
-       .into_iter().filter(|track| !is_local_unified(track)).collect::<Vec<_>>();
+        .into_iter().filter(|track| !is_local_unified(track)).collect::<Vec<_>>();
     ui.set_library_track_list(slint::ModelRc::new(slint::VecModel::from(unified_tracks_to_slint(&saved))));
 }
 
 fn playlist_rows(playlists: Vec<Playlist>, counts: &HashMap<Uuid, usize>) -> Vec<PlaylistData> {
     playlists.into_iter().map(|playlist| {
         let has_cover = playlist.artwork_path.as_deref()
-           .map(|path| Path::new(path).is_file())
-           .unwrap_or(false);
+            .map(|path| Path::new(path).is_file())
+            .unwrap_or(false);
         let cover = if has_cover {
             playlist.artwork_path.as_deref()
-               .and_then(|path| slint::Image::load_from_path(Path::new(path)).ok())
-               .unwrap_or_default()
+                .and_then(|path| slint::Image::load_from_path(Path::new(path)).ok())
+                .unwrap_or_default()
         } else {
             slint::Image::default()
         };
@@ -6496,22 +6496,22 @@ fn refresh_playlist_detail_inner(ui: &MainWindow, db: &Arc<Mutex<LibraryDatabase
             return;
         };
         let ids = db_lock.get_playlist_tracks(playlist.id).unwrap_or_default()
-           .into_iter().map(|track| track.id).collect::<Vec<_>>();
+            .into_iter().map(|track| track.id).collect::<Vec<_>>();
         let artwork_path = playlist.artwork_path.clone();
         let all = db_lock.get_all_unified_tracks().unwrap_or_default();
         // Build the lookup once; a playlist can easily hold thousands of
         // rows, and scanning the whole library per row is quadratic.
         let by_id = all.into_iter()
-           .map(|track| (track.id, track))
-           .collect::<HashMap<_, _>>();
+            .map(|track| (track.id, track))
+            .collect::<HashMap<_, _>>();
         let tracks = ids.iter()
-           .filter_map(|id| by_id.get(id).cloned())
-           .collect::<Vec<_>>();
+            .filter_map(|id| by_id.get(id).cloned())
+            .collect::<Vec<_>>();
         (playlist.name.clone(), tracks, artwork_path)
     };
     let cover = artwork_path.as_deref()
-       .and_then(|path| slint::Image::load_from_path(Path::new(path)).ok())
-       .unwrap_or_default();
+        .and_then(|path| slint::Image::load_from_path(Path::new(path)).ok())
+        .unwrap_or_default();
     ui.set_has_playlist_detail_cover(
         artwork_path.as_deref().map(|path| Path::new(path).is_file()).unwrap_or(false));
     ui.set_playlist_detail_cover(cover);
@@ -6522,9 +6522,9 @@ fn refresh_playlist_detail_inner(ui: &MainWindow, db: &Arc<Mutex<LibraryDatabase
         return;
     }
     let missing = tracks.iter()
-       .filter(|track| track_needs_artwork(track))
-       .cloned()
-       .collect::<Vec<_>>();
+        .filter(|track| track_needs_artwork(track))
+        .cloned()
+        .collect::<Vec<_>>();
     if missing.is_empty() {
         return;
     }
@@ -6542,10 +6542,10 @@ fn refresh_playlist_detail_inner(ui: &MainWindow, db: &Arc<Mutex<LibraryDatabase
 
 fn track_artwork_cache_path(url: &str, extension: &str) -> Result<PathBuf, String> {
     let directory = music_data_dir()
-       .map_err(|_| "Could not open the Raptor Music data directory".to_string())?
-       .join("artwork");
+        .map_err(|_| "Could not open the Raptor Music data directory".to_string())?
+        .join("artwork");
     std::fs::create_dir_all(&directory)
-       .map_err(|_| "Could not create the track-artwork cache".to_string())?;
+        .map_err(|_| "Could not create the track-artwork cache".to_string())?;
     let mut hasher = Sha256::new();
     hasher.update(url.as_bytes());
     let digest = hasher.finalize();
@@ -6597,7 +6597,7 @@ fn cache_track_artwork(url: &str) -> Result<(), String> {
 
 fn cache_track_artwork_with_timeout(url: &str, timeout: Duration) -> Result<(), String> {
     let parsed = url::Url::parse(url)
-       .map_err(|_| "Track artwork URL is invalid".to_string())?;
+        .map_err(|_| "Track artwork URL is invalid".to_string())?;
     if parsed.scheme() != "https" || parsed.port_or_known_default() != Some(443)
         || !parsed.username().is_empty() || parsed.password().is_some() {
         return Err("Track artwork must use a public HTTPS URL".into());
@@ -6609,14 +6609,14 @@ fn cache_track_artwork_with_timeout(url: &str, timeout: Duration) -> Result<(), 
         return Ok(());
     }
     let client = raptor_audio::public_http_client_builder()
-       .timeout(timeout)
+        .timeout(timeout)
         // Provider CDNs redirect between their own image hosts. Follow a
         // small number and validate the final URL below.
-       .redirect(reqwest::redirect::Policy::limited(3))
-       .build()
-       .map_err(|_| "Could not create the track-artwork connection".to_string())?;
+        .redirect(reqwest::redirect::Policy::limited(3))
+        .build()
+        .map_err(|_| "Could not create the track-artwork connection".to_string())?;
     let response = client.get(parsed).send()
-       .map_err(|_| "Could not retrieve track artwork".to_string())?;
+        .map_err(|_| "Could not retrieve track artwork".to_string())?;
     if !response.status().is_success() {
         return Err("The provider did not return track artwork".into());
     }
@@ -6632,7 +6632,7 @@ fn cache_track_artwork_with_timeout(url: &str, timeout: Duration) -> Result<(), 
     let mut limited_response = std::io::Read::take(response, (3 * 1024 * 1024 + 1) as u64);
     let mut bytes = Vec::new();
     std::io::Read::read_to_end(&mut limited_response, &mut bytes)
-       .map_err(|_| "Could not read track artwork".to_string())?;
+        .map_err(|_| "Could not read track artwork".to_string())?;
     if bytes.len() > 3 * 1024 * 1024 {
         return Err("Track artwork exceeds the 3 MiB cache limit".into());
     }
@@ -6650,16 +6650,16 @@ fn cache_track_artwork_with_timeout(url: &str, timeout: Duration) -> Result<(), 
     let destination = track_artwork_cache_path(url, extension)?;
     let temporary = destination.with_extension(format!("{extension}.{}.tmp", Uuid::new_v4()));
     std::fs::write(&temporary, &bytes)
-       .map_err(|_| "Could not cache track artwork".to_string())?;
+        .map_err(|_| "Could not cache track artwork".to_string())?;
     std::fs::rename(&temporary, &destination)
-       .map_err(|_| "Could not finalize the track-artwork cache".to_string())?;
+        .map_err(|_| "Could not finalize the track-artwork cache".to_string())?;
     Ok(())
 }
 
 fn local_cover_image(path: &Path) -> slint::Image {
     local_artwork::cover_path_for_audio_file(path)
-       .and_then(|cover| slint::Image::load_from_path(&cover).ok())
-       .unwrap_or_default()
+        .and_then(|cover| slint::Image::load_from_path(&cover).ok())
+        .unwrap_or_default()
 }
 
 /// A unified row's cover comes from its provider URL, or from the local file
@@ -6688,15 +6688,15 @@ fn load_track_artwork(url: Option<&str>) -> slint::Image {
 
 fn track_needs_artwork(track: &UnifiedTrack) -> bool {
     unified_track_artwork_url(track)
-       .is_some_and(|url| cached_track_artwork_path(&url).is_none())
+        .is_some_and(|url| cached_track_artwork_path(&url).is_none())
 }
 
 /// Download missing covers in parallel. Search runs on a worker thread, so
 /// this never blocks the UI. Already-cached images are skipped.
 fn prefetch_track_artwork(tracks: &[UnifiedTrack]) {
     let urls = tracks.iter()
-       .filter_map(unified_track_artwork_url)
-       .collect();
+        .filter_map(unified_track_artwork_url)
+        .collect();
     prefetch_artwork_urls(urls);
 }
 
@@ -6735,15 +6735,15 @@ fn prefetch_artwork_urls_until(urls: Vec<String>, deadline: Option<Instant>) -> 
         let _ = handle.join();
     }
     Arc::try_unwrap(queue)
-       .map(|queue| queue.into_inner().unwrap())
-       .unwrap_or_default()
+        .map(|queue| queue.into_inner().unwrap())
+        .unwrap_or_default()
 }
 
 fn profile_avatar_cache_path(profile_id: Uuid, extension: &str) -> Result<PathBuf, String> {
     let directory = music_data_dir().map_err(|_| "Could not open the Raptor Music data directory".to_string())?
-       .join("avatars");
+        .join("avatars");
     std::fs::create_dir_all(&directory)
-       .map_err(|_| "Could not create the profile-avatar cache".to_string())?;
+        .map_err(|_| "Could not create the profile-avatar cache".to_string())?;
     Ok(directory.join(format!("{profile_id}.{extension}")))
 }
 
@@ -6764,7 +6764,7 @@ fn is_approved_profile_artwork_host(host: &str) -> bool {
 
 fn cache_profile_avatar(url: &str, profile_id: Uuid) -> Result<(), String> {
     let parsed = url::Url::parse(url)
-       .map_err(|_| "Profile artwork URL is invalid".to_string())?;
+        .map_err(|_| "Profile artwork URL is invalid".to_string())?;
     if parsed.scheme() != "https" || parsed.port_or_known_default() != Some(443) || !parsed.username().is_empty() || parsed.password().is_some() {
         return Err("Profile artwork must use a public HTTPS URL".into());
     }
@@ -6773,12 +6773,12 @@ fn cache_profile_avatar(url: &str, profile_id: Uuid) -> Result<(), String> {
         return Err("Profile artwork host is not an approved provider CDN".into());
     }
     let client = raptor_audio::public_http_client_builder()
-       .timeout(Duration::from_secs(8))
-       .redirect(reqwest::redirect::Policy::none())
-       .build()
-       .map_err(|_| "Could not create the profile-artwork connection".to_string())?;
+        .timeout(Duration::from_secs(8))
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+        .map_err(|_| "Could not create the profile-artwork connection".to_string())?;
     let response = client.get(parsed).send()
-       .map_err(|_| "Could not retrieve profile artwork".to_string())?;
+        .map_err(|_| "Could not retrieve profile artwork".to_string())?;
     if !response.status().is_success() {
         return Err("The provider did not return profile artwork".into());
     }
@@ -6786,8 +6786,8 @@ fn cache_profile_avatar(url: &str, profile_id: Uuid) -> Result<(), String> {
         return Err("Profile artwork exceeds the 2 MiB cache limit".into());
     }
     let content_type = response.headers().get(reqwest::header::CONTENT_TYPE)
-       .and_then(|value| value.to_str().ok()).unwrap_or("")
-       .split(';').next().unwrap_or("").trim().to_ascii_lowercase();
+        .and_then(|value| value.to_str().ok()).unwrap_or("")
+        .split(';').next().unwrap_or("").trim().to_ascii_lowercase();
     let extension = match content_type.as_str() {
         "image/jpeg" => "jpg",
         "image/png" => "png",
@@ -6796,7 +6796,7 @@ fn cache_profile_avatar(url: &str, profile_id: Uuid) -> Result<(), String> {
     let mut limited_response = std::io::Read::take(response, (2 * 1024 * 1024 + 1) as u64);
     let mut bytes = Vec::new();
     std::io::Read::read_to_end(&mut limited_response, &mut bytes)
-       .map_err(|_| "Could not read profile artwork".to_string())?;
+        .map_err(|_| "Could not read profile artwork".to_string())?;
     if bytes.len() > 2 * 1024 * 1024 {
         return Err("Profile artwork exceeds the 2 MiB cache limit".into());
     }
@@ -6811,9 +6811,9 @@ fn cache_profile_avatar(url: &str, profile_id: Uuid) -> Result<(), String> {
     let destination = profile_avatar_cache_path(profile_id, extension)?;
     let temporary = destination.with_extension(format!("{extension}.{}.tmp", Uuid::new_v4()));
     std::fs::write(&temporary, &bytes)
-       .map_err(|_| "Could not cache profile artwork".to_string())?;
+        .map_err(|_| "Could not cache profile artwork".to_string())?;
     std::fs::rename(&temporary, &destination)
-       .map_err(|_| "Could not finalize the profile-artwork cache".to_string())?;
+        .map_err(|_| "Could not finalize the profile-artwork cache".to_string())?;
     Ok(())
 }
 
@@ -6858,8 +6858,8 @@ fn refresh_queue_list_inner(ui: &MainWindow, db: &Arc<Mutex<LibraryDatabase>>, p
             let _ = db_lock.save_queue(&queue_entries);
         }
         queue_entries.into_iter()
-           .filter_map(|entry| all_tracks.iter().find(|track| track.id == entry.track_id).cloned())
-           .collect::<Vec<_>>()
+            .filter_map(|entry| all_tracks.iter().find(|track| track.id == entry.track_id).cloned())
+            .collect::<Vec<_>>()
     };
     let slint_queue = unified_tracks_to_slint(&queue_tracks);
     ui.set_queue_list(slint::ModelRc::new(slint::VecModel::from(slint_queue)));
@@ -6867,9 +6867,9 @@ fn refresh_queue_list_inner(ui: &MainWindow, db: &Arc<Mutex<LibraryDatabase>>, p
         return;
     }
     let missing = queue_tracks.iter()
-       .filter(|track| track_needs_artwork(track))
-       .cloned()
-       .collect::<Vec<_>>();
+        .filter(|track| track_needs_artwork(track))
+        .cloned()
+        .collect::<Vec<_>>();
     if missing.is_empty() {
         return;
     }
@@ -6890,23 +6890,23 @@ fn refresh_queue_list_inner(ui: &MainWindow, db: &Arc<Mutex<LibraryDatabase>>, p
 /// deleting the source file later cannot break the playlist.
 fn playlist_cover_dir() -> Result<PathBuf, String> {
     let directory = music_data_dir()
-       .map_err(|_| "Could not open the Raptor Music data directory".to_string())?
-       .join("playlist-covers");
+        .map_err(|_| "Could not open the Raptor Music data directory".to_string())?
+        .join("playlist-covers");
     std::fs::create_dir_all(&directory)
-       .map_err(|_| "Could not create the playlist-cover folder".to_string())?;
+        .map_err(|_| "Could not create the playlist-cover folder".to_string())?;
     Ok(directory)
 }
 
 fn import_playlist_cover(source: &Path, playlist_id: Uuid) -> Result<PathBuf, String> {
     let extension = source.extension()
-       .and_then(|value| value.to_str())
-       .map(|value| value.to_ascii_lowercase())
-       .unwrap_or_default();
+        .and_then(|value| value.to_str())
+        .map(|value| value.to_ascii_lowercase())
+        .unwrap_or_default();
     if !matches!(extension.as_str(), "png" | "jpg" | "jpeg" | "webp" | "gif") {
         return Err("Choose a PNG, JPEG, WebP or GIF image for the playlist cover".into());
     }
     let metadata = std::fs::metadata(source)
-       .map_err(|_| "That image could not be read".to_string())?;
+        .map_err(|_| "That image could not be read".to_string())?;
     if !metadata.is_file() {
         return Err("Choose an image file, not a folder".into());
     }
@@ -6917,9 +6917,9 @@ fn import_playlist_cover(source: &Path, playlist_id: Uuid) -> Result<PathBuf, St
     let destination = directory.join(format!("{playlist_id}.{extension}"));
     let temporary = directory.join(format!(".{playlist_id}.{}.tmp", Uuid::new_v4()));
     std::fs::copy(source, &temporary)
-       .map_err(|error| format!("Could not copy that image: {error}"))?;
+        .map_err(|error| format!("Could not copy that image: {error}"))?;
     std::fs::rename(&temporary, &destination)
-       .map_err(|error| format!("Could not save that playlist cover: {error}"))?;
+        .map_err(|error| format!("Could not save that playlist cover: {error}"))?;
     // A new cover in a different format must not leave the old one behind.
     for old_extension in ["png", "jpg", "jpeg", "webp", "gif"] {
         let old = directory.join(format!("{playlist_id}.{old_extension}"));
@@ -7259,10 +7259,10 @@ mod imported_profile_tests {
                 source_id: Some("playlist-1".into()),
                 name: "Night drive".into(),
                 tracks: vec![lead],
-               ..profile_import::ImportedPlaylist::default()
+                ..profile_import::ImportedPlaylist::default()
             }],
             saved_tracks: vec![imported_track("spotify:track:07Lnncx7fTArEe4BHLnLWJ", "ALL THE TIME", "femtanyl")],
-           ..profile_import::ImportedProfile::default()
+            ..profile_import::ImportedProfile::default()
         };
 
         assert_eq!(materialize_imported_profile(&db, "spotify", &profile).unwrap(), (2, 2));
@@ -7271,7 +7271,7 @@ mod imported_profile_tests {
         let night = playlists.iter().find(|playlist| playlist.name == "Night drive").unwrap();
         let tracks = db.get_playlist_tracks(night.id).unwrap();
         assert_eq!(tracks.len(), 1);
-        assert!(matches!(tracks[0].source, PlaybackSource::Unknown {.. }));
+        assert!(matches!(tracks[0].source, PlaybackSource::Unknown { .. }));
         let unified = db.get_unified_track(tracks[0].id).unwrap().unwrap();
         assert_eq!(unified.artwork_url.as_deref(), Some("https://i.scdn.co/image/example"));
         assert_eq!(unified.duration_secs, Some(121));
@@ -7289,9 +7289,9 @@ mod imported_profile_tests {
                 source_id: Some("PL-test".into()),
                 name: "Liked mix".into(),
                 tracks: vec![imported_track("dQw4w9WgXcQ", "Night Drive", "Independent Artist")],
-               ..profile_import::ImportedPlaylist::default()
+                ..profile_import::ImportedPlaylist::default()
             }],
-           ..profile_import::ImportedProfile::default()
+            ..profile_import::ImportedProfile::default()
         };
         assert_eq!(materialize_imported_profile(&db, "youtube_music", &profile).unwrap(), (1, 1));
         let playlist = db.get_playlists().unwrap().remove(0);
@@ -7299,7 +7299,7 @@ mod imported_profile_tests {
         let unified = db.get_unified_track(track.id).unwrap().unwrap();
         assert!(matches!(
             unified.target,
-            PlaybackTarget::Native(PlaybackSource::RemoteStream { ref provider_id,.. })
+            PlaybackTarget::Native(PlaybackSource::RemoteStream { ref provider_id, .. })
                 if provider_id == "youtube"
         ));
     }
@@ -7323,9 +7323,9 @@ mod imported_profile_tests {
                 source_id: Some("PL-youtube".into()),
                 name: "Watch later mix".into(),
                 tracks: vec![imported_track("dQw4w9WgXcQ", "Video Song", "Independent Channel")],
-               ..profile_import::ImportedPlaylist::default()
+                ..profile_import::ImportedPlaylist::default()
             }],
-           ..profile_import::ImportedProfile::default()
+            ..profile_import::ImportedProfile::default()
         };
         assert_eq!(materialize_imported_profile(&db, "youtube", &profile).unwrap(), (1, 1));
         let playlist = db.get_playlists().unwrap().remove(0);
@@ -7334,7 +7334,7 @@ mod imported_profile_tests {
         assert_eq!(unified.source, AudioSourceKind::YouTube);
         assert!(matches!(
             unified.target,
-            PlaybackTarget::Native(PlaybackSource::RemoteStream { ref provider_id,.. })
+            PlaybackTarget::Native(PlaybackSource::RemoteStream { ref provider_id, .. })
                 if provider_id == "youtube"
         ));
     }

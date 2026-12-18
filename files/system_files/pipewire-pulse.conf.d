@@ -53,7 +53,6 @@ pulse.properties = {
     # How long an idle stream stays allocated before pipewire-pulse tears it
     # down. Too short causes an audible re-negotiation glitch every time
     # Spotify pauses between tracks or Discord goes quiet during a call.
-
     # each of those can sound exactly like a brief crackle or static burst
     # as the stream restarts. 5s covers normal pauses without holding
     # resources open indefinitely.

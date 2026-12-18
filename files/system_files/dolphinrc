@@ -2,7 +2,7 @@
 #
 # Selecting or hovering a file updates the Information Panel (F4). Dolphin
 # runs KFileMetaData extractors in its MAIN process to fill that panel, and
-# for archives (.zip,.tar.gz,.7z, ) the extractor peeks inside the file by
+# for archives (.zip, .tar.gz, .7z, ) the extractor peeks inside the file by
 # reading its central directory. On a big, remote or corrupt archive that
 # blocks the UI for seconds (the "freeze when selecting a zip" complaint) and
 # can hard-crash Dolphin when the parser hits a broken entry (KDE bugs 495145,

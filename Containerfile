@@ -3,7 +3,7 @@
 # All customisation is declared in recipe.yml.
 #
 # To build locally for testing:
-#   podman build -t raptor-os:local.
+#   podman build -t raptor-os:local .
 #
 # For production, the blue-build/github-action handles everything.
 

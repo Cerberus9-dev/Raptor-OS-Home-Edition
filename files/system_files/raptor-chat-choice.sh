@@ -4,7 +4,6 @@
 #
 # Vesktop was previously a mandatory default install. Moved to a firstboot
 # choice alongside official Discord for a truly bare-basics default image.
-
 # and because the two have a genuine, real tradeoff worth disclosing rather
 # than silently picking one on the user's behalf:
 #   - Discord (official): better Rich Presence support, some game/app

@@ -81,7 +81,7 @@ elif [ "$GPU_VENDOR" = "amd" ] && ! printf '%s\n' "$DISPLAY_LINES" | grep -qi "i
         IS_IGPU=true
     fi
 fi
-DISPLAY_DEVS="$(printf '%s\n' "$DISPLAY_LINES" | grep -c. || true)"
+DISPLAY_DEVS="$(printf '%s\n' "$DISPLAY_LINES" | grep -c . || true)"
 if [[ "$DISPLAY_DEVS" =~ ^[0-9]+$ ]] && [ "$DISPLAY_DEVS" -ge 2 ]; then
     IS_HYBRID=true
 fi
@@ -94,7 +94,6 @@ fi
 #   SI  (GCN 1.0): Tahiti 13, Pitcairn 12, Verde 24, Oland 17, Hainan 6
 #   CIK (GCN 1.1): Bonaire 12, Hawaii 12, Kaveri 22, Kabini 16, Mullins 16
 # Deliberately NOT listed: 0x684c (Pitcairn), amdgpu refuses it outright.
-
 # and Tonga/Topaz (R9 380/380X, R7 350; GCN 3), which are not SI/CIK.
 # CIK APUs are included because the kernel gates them on cik_support exactly
 # like the discrete cards (docs.kernel.org/gpu/amdgpu/module-parameters.html:

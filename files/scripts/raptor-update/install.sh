@@ -192,9 +192,9 @@ raptor_write_whats_new() {
 
     status="$(timeout 20 rpm-ostree status --json 2>/dev/null || true)"
     [ -n "$status" ] || status='{}'
-    booted_commit="$(printf '%s' "$status" | jq -r 'first(.deployments[]? | select(.booted == true) |.checksum) // empty' 2>/dev/null || true)"
-    staged_commit="$(printf '%s' "$status" | jq -r 'first(.deployments[]? | select(.staged == true) |.checksum) // first(([.deployments[]? | select(.booted != true)] | sort_by(.timestamp) | reverse)[]? |.checksum) // empty' 2>/dev/null || true)"
-    version="$(printf '%s' "$status" | jq -r --arg commit "$staged_commit" 'first(.deployments[]? | select(.checksum == $commit) |.version) // empty' 2>/dev/null || true)"
+    booted_commit="$(printf '%s' "$status" | jq -r 'first(.deployments[]? | select(.booted == true) | .checksum) // empty' 2>/dev/null || true)"
+    staged_commit="$(printf '%s' "$status" | jq -r 'first(.deployments[]? | select(.staged == true) | .checksum) // first(([.deployments[]? | select(.booted != true)] | sort_by(.timestamp) | reverse)[]? | .checksum) // empty' 2>/dev/null || true)"
+    version="$(printf '%s' "$status" | jq -r --arg commit "$staged_commit" 'first(.deployments[]? | select(.checksum == $commit) | .version) // empty' 2>/dev/null || true)"
 
     diff_json=""
     diff_text=""
@@ -204,7 +204,7 @@ raptor_write_whats_new() {
         diff_text="No package changes were reported for the staged deployment."
     else
         diff_json="$(timeout 90 rpm-ostree db diff --format=json "$booted_commit" "$staged_commit" 2>/dev/null || true)"
-        if [ -n "$diff_json" ] && ! printf '%s' "$diff_json" | jq -e. >/dev/null 2>&1; then
+        if [ -n "$diff_json" ] && ! printf '%s' "$diff_json" | jq -e . >/dev/null 2>&1; then
             diff_json=""
         fi
         if [ -z "$diff_json" ]; then
@@ -221,10 +221,10 @@ raptor_write_whats_new() {
         # where type 0 is added, 1 removed, 2 upgraded and 3 downgraded, and
         # the options carry PreviousPackage/NewPackage as [name, evr, arch].
         summary="$(printf '%s' "$diff_json" | jq -r '
-          [.pkgdiff[]?
-            |.[0] as $name
-            |.[1] as $type
-            |.[2] as $options
+          [ .pkgdiff[]?
+            | .[0] as $name
+            | .[1] as $type
+            | .[2] as $options
             | if ($name | type) != "string" then empty
               elif $type == 0 then
                 ($options.NewPackage[1] // "?") as $version
@@ -243,7 +243,7 @@ raptor_write_whats_new() {
               end
           ] | join("\n")' 2>/dev/null | head -c 65536 || true)"
         packages="$(printf '%s' "$diff_json" | jq -c '
-          [.pkgdiff[]? |.[0] | strings ] | unique |.[:2000]' 2>/dev/null || true)"
+          [ .pkgdiff[]? | .[0] | strings ] | unique | .[:2000]' 2>/dev/null || true)"
         # An unexpected shape must fall back to the plain diff rather than
         # leaving the popup with no package names at all. An empty pkgdiff is
         # a real "no package changes" answer, not a parse failure.
@@ -268,7 +268,7 @@ raptor_write_whats_new() {
           | map(gsub("^\\s+|\\s+$"; ""))
           | map(select(length > 0))
           | map(select((startswith("ostree diff commit") or endswith(":")) | not))
-          |.[:2000]' 2>/dev/null || true)"
+          | .[:2000]' 2>/dev/null || true)"
     fi
     if [ "$packages" = "null" ] || [ -z "$packages" ]; then
         packages='[]'
@@ -806,7 +806,7 @@ CHANGELOG_MAX_BYTES   = 256 * 1024  # never dump an unbounded file into the chan
 
 # Remove ANSI/VT100 escape sequences from command output:
 #   CSI  ESC [ <params> <letter>
-#   OSC  ESC ] BEL  or  ESC ] ESC \
+#   OSC  ESC ]  BEL  or  ESC ] ESC \
 #   ESC + single printable char (ESC M, ESC c, )
 #   bare carriage returns
 ANSI_ESCAPE = re.compile(
@@ -3446,7 +3446,7 @@ SVGEOF
 
 gtk-update-icon-cache -f /usr/share/icons/hicolor/ 2>/dev/null || true
 
-# ──.desktop entry ────────────────────────────────────────────────────────────
+# ── .desktop entry ────────────────────────────────────────────────────────────
 # The filename matches the application ID so the desktop, the window and the
 # app are all the same identity (StartupWMClass included, so the dock groups
 # the running window under this launcher instead of a generic icon).
