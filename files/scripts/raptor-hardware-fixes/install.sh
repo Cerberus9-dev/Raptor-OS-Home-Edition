@@ -1614,10 +1614,36 @@ exit 0
 EOF
 chmod +x /usr/lib/systemd/system-sleep/raptor-resume
 
-# ── Timer: Wi-Fi watchdog + LED binding after boot ───────────────────────────
+# ── Timer: Wi-Fi/Bluetooth watchdog + LED binding after boot ────────────────
+# Recover a powered-but-unresponsive Bluetooth controller. The hardware timer
+# runs this every minute; it skips an intentional disable and backs off for
+# five minutes after a failed attempt so a wedged adapter is not reset often.
+cat << 'BTWATCH' > /usr/lib/raptor/bt-watchdog
+#!/bin/bash
+set -u
+command -v bluetoothctl >/dev/null 2>&1 || exit 0
+
+mkdir -p /run/raptor
+STAMP="${RAPTOR_BT_WATCHDOG_STAMP:-/run/raptor/bt-watchdog-last}"
+now=$(date +%s)
+last=$(cat "$STAMP" 2>/dev/null || echo 0)
+info="$(timeout 5 bluetoothctl show 2>/dev/null)" || exit 0
+
+grep -Eq '^[[:space:]]*Powered: no[[:space:]]*$' <<<"$info" && exit 0
+if grep -Eq '^[[:space:]]*Powered: yes[[:space:]]*$' <<<"$info" \
+   && grep -Eq '^Controller [[:xdigit:]:]{17}([[:space:]]|$)' <<<"$info"; then
+    exit 0
+fi
+(( now - last < 300 )) && exit 0
+date +%s > "$STAMP" 2>/dev/null || true
+logger -t raptor-bt "watchdog: controller unhealthy, running recovery"
+exec /usr/lib/raptor/bt-recover force
+BTWATCH
+chmod +x /usr/lib/raptor/bt-watchdog
+
 cat << 'EOF' > /usr/lib/systemd/system/raptor-hardware.service
 [Unit]
-Description=Raptor OS -- Wi-Fi watchdog and mute-LED binding
+Description=Raptor OS -- Wi-Fi/Bluetooth watchdog and mute-LED binding
 After=NetworkManager.service sound.target
 
 [Service]
@@ -1628,6 +1654,7 @@ ExecStart=-/usr/lib/raptor/wifi-recover watch
 # alias). Prune duplicate/stale Bluetooth records on a separate hourly timer,
 # not every minute, so a device that is reconnecting is never churned.
 ExecStart=-/usr/lib/raptor/bt-name
+ExecStart=-/usr/lib/raptor/bt-watchdog
 EOF
 cat << 'EOF' > /usr/lib/systemd/system/raptor-hardware.timer
 [Unit]
