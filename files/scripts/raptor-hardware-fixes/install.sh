@@ -941,6 +941,24 @@ def reconnect(mac, reason):
     return True
 
 
+def audio_device_macs(objects):
+    """MACs of every Bluetooth audio card PipeWire knows about."""
+    macs = set()
+    for obj in objects:
+        if obj.get("type") != "PipeWire:Interface:Device":
+            continue
+        values = props(obj)
+        if values.get("media.class") != "Audio/Device":
+            continue
+        if (values.get("device.api") != "bluez5"
+                and not str(values.get("device.name") or "").startswith("bluez_card.")):
+            continue
+        mac = mac_of(values.get("api.bluez5.address")) or mac_of(values.get("device.name"))
+        if mac:
+            macs.add(mac)
+    return macs
+
+
 def main():
     if not shutil.which(PW_DUMP) or not shutil.which(WPCTL):
         return 0
@@ -1007,6 +1025,14 @@ def main():
         tries = read_int(state_path("bt-audio-tries-" + mac)) + 1
         write_int(state_path("bt-audio-tries-" + mac), tries)
         if tries >= 2:
+            if len(audio_device_macs(objects)) > 1:
+                skip_stamp = state_path("bt-audio-skip-" + mac)
+                last_skip = read_int(skip_stamp)
+                if int(time.time()) - last_skip > 600:
+                    print(f"Bluetooth device {mac}: skipping reconnect; "
+                          "another audio device is connected", flush=True)
+                    write_int(skip_stamp, int(time.time()))
+                continue
             write_int(state_path("bt-audio-tries-" + mac), 0)
             reconnect(mac, reason)
     return 0
