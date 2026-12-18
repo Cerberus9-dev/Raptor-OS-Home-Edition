@@ -959,6 +959,29 @@ def audio_device_macs(objects):
     return macs
 
 
+def bluez_profiles_by_mac(objects):
+    """Profiles advertised by the card's live audio nodes.
+
+    The card device node can carry bluez5.profile="off" while a healthy sink is
+    already on A2DP, so reading only that property makes the timer "repair" a
+    working headset and reconnect it. The sink/source nodes carry the profile
+    PipeWire is actually using; error-state nodes are left to the transport
+    repair below.
+    """
+    profiles = {}
+    for obj in objects:
+        if obj.get("type") != "PipeWire:Interface:Node":
+            continue
+        if obj.get("info", {}).get("state") == "error":
+            continue
+        values = props(obj)
+        mac = mac_of(values.get("api.bluez5.address") or values.get("node.name"))
+        profile = values.get("api.bluez5.profile")
+        if mac and profile:
+            profiles.setdefault(mac, set()).add(str(profile))
+    return profiles
+
+
 def main():
     if not shutil.which(PW_DUMP) or not shutil.which(WPCTL):
         return 0
@@ -967,6 +990,7 @@ def main():
         return 0
     if any(is_capture(obj) for obj in objects):
         return 0                      # something owns the microphone
+    profiles_by_mac = bluez_profiles_by_mac(objects)
     playing = any(is_stream(obj, "Stream/Output/Audio", ("running", "error"))
                   for obj in objects)
     # No early return when nothing plays: earbuds that connect on the phone
@@ -988,6 +1012,15 @@ def main():
         mac = (mac_of(values.get("api.bluez5.address"))
                or mac_of(values.get("device.name")))
         active = str(values.get("device.profile.name") or "")
+        node_profiles = profiles_by_mac.get(mac)
+        if node_profiles:
+            active = ("a2dp-sink"
+                      if any(p.startswith("a2dp") and p != "off"
+                             for p in node_profiles)
+                      else next(iter(node_profiles), active))
+        else:
+            active = str(values.get("device.profile.name")
+                         or values.get("bluez5.profile") or "")
         if not (active.startswith("headset-head-unit") or active in ("off", "")):
             if mac:
                 healthy.add(mac)
@@ -1004,7 +1037,7 @@ def main():
         if switched is not None and switched.returncode == 0:
             print(f"Bluetooth card {card}: {active or 'off'} -> a2dp-sink",
                   flush=True)
-            reason = "the phone profile kept coming back"
+            reason = "the card was off or on the headset profile"
         else:
             print(f"Bluetooth card {card}: could not switch {active} to "
                   "a2dp-sink", flush=True)
@@ -1196,6 +1229,27 @@ def mac_of(values, name):
     return None
 
 
+def bluez_profiles_by_mac(document):
+    """Profiles advertised by the card's live audio nodes.
+
+    The device node can report bluez5.profile="off" while a healthy sink is
+    already on A2DP; the sink/source nodes carry the profile PipeWire uses.
+    """
+    profiles = {}
+    for obj in document:
+        if obj.get("type") != "PipeWire:Interface:Node":
+            continue
+        if obj.get("info", {}).get("state") == "error":
+            continue
+        values = obj.get("info", {}).get("props") or {}
+        mac = mac_of({"api.bluez5.address": values.get("api.bluez5.address")},
+                     values.get("node.name") or "")
+        profile = values.get("api.bluez5.profile")
+        if mac and profile:
+            profiles.setdefault(mac, set()).add(str(profile))
+    return profiles
+
+
 def bluez_cards():
     """Bluetooth audio cards, or None when the PipeWire session is unreadable."""
     result = run([PW_DUMP], timeout=20)
@@ -1207,6 +1261,7 @@ def bluez_cards():
         return None
     if not isinstance(document, list):
         return None
+    profiles_by_mac = bluez_profiles_by_mac(document)
     cards = []
     for obj in document:
         if obj.get("type") != "PipeWire:Interface:Device":
@@ -1230,14 +1285,25 @@ def bluez_cards():
                 "available": profile.get("available", True)
                 not in (False, "no", 0),
             })
+        mac = mac_of(values, name)
+        active = str(values.get("device.profile.name") or "")
+        node_profiles = profiles_by_mac.get(mac)
+        if node_profiles:
+            active = ("a2dp-sink"
+                      if any(p.startswith("a2dp") and p != "off"
+                             for p in node_profiles)
+                      else next(iter(node_profiles), active))
+        else:
+            active = str(values.get("device.profile.name")
+                         or values.get("bluez5.profile") or "")
         cards.append({
             "id": obj.get("id"),
             "name": name,
-            "mac": mac_of(values, name),
+            "mac": mac,
             "description": str(values.get("device.description")
                                or values.get("api.bluez5.alias")
                                or name),
-            "active": str(values.get("device.profile.name") or ""),
+            "active": active,
             "profiles": profiles,
         })
     return cards
