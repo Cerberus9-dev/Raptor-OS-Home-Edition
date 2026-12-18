@@ -276,6 +276,29 @@ FILL_MODE_VERSION = 2
 _LEGACY_FILL_MODES = {0: 2, 1: 0, 2: 1, 3: 6, 4: 3}
 
 
+def effective_fill_mode(convert_mode: str, fill_mode: int) -> int:
+    """The Plasma/Xfce fill mode that matches a conversion mode.
+
+    "smart", "fill" and "crop" all produce an image exactly the size of the
+    screen, so the fill mode is irrelevant to them (any non-tile mode is
+    identity). "original" returns the source untouched at its natural size,
+    which is NOT screen-sized: a Fill or Stretch fill mode would then crop or
+    distort it, contradicting what "original" promises. In that case force
+    Fit, which keeps the whole artwork visible with its aspect ratio intact.
+    """
+    try:
+        fill = int(fill_mode)
+    except (TypeError, ValueError):
+        fill = 2
+    if convert_mode == "original":
+        # 1 = Fit (PreserveAspectFit): never crop, never distort.
+        return 1
+    if fill == 3:
+        # Tiling a screen-sized converted image would repeat it for no reason.
+        return 6
+    return fill
+
+
 def _sanitize_crop(value):
     """Validate one saved crop. Returns None for anything unusable."""
     if not isinstance(value, dict):
@@ -730,6 +753,23 @@ def _crop_frame(pixbuf, width, height, crop):
     )
     view = pixbuf.new_subpixbuf(x, y, rect_width, rect_height)
     return _scale_pixbuf_high_quality(view, width, height)
+
+
+def _fill_mode_self_test():
+    """The applied fill must never crop or distort an 'original' image, and
+    must not tile an already screen-sized converted image."""
+    # original + Fill/Stretch/Tile -> Fit (whole artwork visible, aspect kept)
+    assert effective_fill_mode("original", 2) == 1   # Fill -> Fit
+    assert effective_fill_mode("original", 0) == 1   # Stretch -> Fit
+    assert effective_fill_mode("original", 3) == 1   # Tile -> Fit
+    assert effective_fill_mode("original", 1) == 1   # already Fit
+    # screen-sized modes keep the user's fill, except Tile -> Center
+    assert effective_fill_mode("smart", 2) == 2
+    assert effective_fill_mode("fill", 0) == 0
+    assert effective_fill_mode("crop", 1) == 1
+    assert effective_fill_mode("smart", 3) == 6      # Tile -> Center
+    # invalid fill falls back to Fit for original
+    assert effective_fill_mode("original", 999) == 1
 
 
 def _crop_math_self_test():
@@ -1485,6 +1525,10 @@ def apply_wallpaper(image_path, fill_mode, convert_mode=DEFAULT_CONVERT_MODE,
         fill = int(fill_mode)
     except (TypeError, ValueError):
         fill = 2
+    # Keep the applied fill consistent with the conversion: "original" returns
+    # the source at natural size, so a Fill/Stretch fill would crop or distort
+    # it; force Fit there so the whole artwork stays visible and undistorted.
+    fill = effective_fill_mode(convert_mode, fill)
     # Xfce path: update every live backdrop property, one per monitor and
     # workspace, so an external screen does not keep the old image. xfconf
     # image-style values are 0 Auto, 1 Centered, 2 Tiled, 3 Stretched,
@@ -2941,6 +2985,7 @@ def main():
     if len(sys.argv) >= 2 and sys.argv[1] == "--self-test":
         _crop_math_self_test()
         _scale_self_test()
+        _fill_mode_self_test()
         print("raptor-wallpaper self-test passed")
         return
 
