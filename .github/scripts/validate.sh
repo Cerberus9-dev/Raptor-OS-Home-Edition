@@ -3189,6 +3189,39 @@ def card(profile="headset-head-unit", api="bluez5",
     }
 
 
+def real_card(profile="headset-head-unit",
+              name="bluez_card.09_3B_66_44_C5_23"):
+    """Live-shaped card: the device node says off, the sink node is truth."""
+    mac = "09:3B:66:44:C5:23"
+    return [
+        {"id": 52, "type": "PipeWire:Interface:Device",
+         "info": {
+             "props": {
+                 "media.class": "Audio/Device",
+                 "device.api": "bluez5",
+                 "device.name": name,
+                 "api.bluez5.address": mac,
+                 "bluez5.profile": "off",
+             },
+             "params": {"EnumProfile": [
+                 {"index": 0, "name": "off"},
+                 {"index": 1, "name": "a2dp-sink"},
+                 {"index": 2, "name": "headset-head-unit"},
+             ]},
+         }},
+        {"id": 53, "type": "PipeWire:Interface:Node",
+         "info": {
+             "state": "running",
+             "props": {
+                 "media.class": "Audio/Sink",
+                 "node.name": f"bluez_output.{mac.replace(':','_')}.1",
+                 "api.bluez5.address": mac,
+                 "api.bluez5.profile": profile,
+             },
+         }},
+    ]
+
+
 playback = {"id": 40, "type": "PipeWire:Interface:Node",
             "info": {"state": "running",
                      "props": {"media.class": "Stream/Output/Audio"}}}
@@ -3239,6 +3272,11 @@ assert run([playback, card(api="alsa",
                           name="alsa_card.pci-0000_00_1f.3")]) == ""
 # A bluez card that reports no device.api at all is still handled by name.
 assert run([playback, card(api="")]) == "set-profile 52 1\n"
+# The live card's device node can say bluez5.profile="off" while a healthy
+# sink is already on A2DP; the timer must not switch or reconnect it.
+assert run([playback, *real_card(profile="a2dp-sink")]) == ""
+# When the sink really is on the headset profile, the timer still moves it.
+assert run([playback, *real_card(profile="headset-head-unit")]) == "set-profile 52 1\n"
 
 # Escalation: when the move back to A2DP does not stick, the headset is
 # disconnected and connected once — the workaround a person does by hand — and
