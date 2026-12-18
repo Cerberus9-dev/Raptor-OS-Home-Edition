@@ -1,14 +1,14 @@
 #!/bin/bash
 set -euo pipefail
 
-# ═════════════════════════════════════════════════════════════════[...]
-# Raptor OS — Gaming & System Optimization  v2.6
+# ═════════════════════════════════════════════════════════════════[~~~]
+# Raptor OS, Gaming & System Optimization  v2.6
 # Covers: app launcher configs (Lutris, Steam), browser hardening (Firefox,
 #         Brave), background process trimmer, I/O scheduler tuning, MangoHud
 #         theme, gamemode.ini, input udev rules, fastfetch config, network
 #         sysctl, DNS, journald caps, and systemd
 #         cgroup memory caps for background services.
-# ════════════════════════════════════════════════════════════════��[...]
+# ════════════════════════════════════════════════════════════════��[~~~]
 
 # ── Ensure required directories exist ─────────────────────────────────────────
 mkdir -p /usr/local/bin \
@@ -16,7 +16,7 @@ mkdir -p /usr/local/bin \
          /usr/lib/raptor \
          /usr/lib/systemd/system
 
-# ── Lutris ────────────────────────────────────────────────────────────[...]
+# ── Lutris ────────────────────────────────────────────────────────────[~~~]
 mkdir -p /etc/skel/.config/lutris
 cat << 'EOF' > /etc/skel/.config/lutris/lutris.conf
 [lutris]
@@ -31,13 +31,13 @@ EOF
 # Steam retains its own defaults. Avoid globally forcing undocumented
 # download, HTTP/2, or shader-cache settings across different networks.
 
-# ── ulimits ───────────────────────────────────────────────────────────��[...]
+# ── ulimits ───────────────────────────────────────────────────────────��[~~~]
 cat << 'EOF' > /etc/security/limits.d/raptor-gaming.conf
 # Raptor OS gaming ulimits
 # Large open-file limit (Unity asset streaming, shader caches)
 *    soft    nofile    1048576
 *    hard    nofile    1048576
-# memlock: high but bounded — unlimited breaks Flatpak sandboxing
+# memlock: high but bounded, unlimited breaks Flatpak sandboxing
 *    soft    memlock   16777216
 *    hard    memlock   16777216
 # Real-time scheduling for audio (pipewire/pulse latency)
@@ -45,7 +45,7 @@ cat << 'EOF' > /etc/security/limits.d/raptor-gaming.conf
 @audio hard rtprio 95
 *     soft rtprio 5
 *     hard rtprio 5
-# Stack size — some large Unity games overflow the default 8MB
+# Stack size, some large Unity games overflow the default 8MB
 *    soft    stack     65536
 *    hard    stack     65536
 EOF
@@ -65,10 +65,10 @@ ACTION=="add|change", KERNEL=="sd[a-z]", ATTR{queue/rotational}=="0", ATTR{queue
 EOF
 udevadm control --reload-rules 2>/dev/null || true
 
-# ── ZRAM swap ───────────────────────────────────────────────────────────[...]
+# ── ZRAM swap ───────────────────────────────────────────────────────────[~~~]
 # ZRAM is configured via /etc/systemd/zram-generator.conf (installed by the
 # files module in recipe.yml). systemd-zram-generator handles device creation
-# automatically at boot — no separate service or script is needed here.
+# automatically at boot, no separate service or script is needed here.
 # A manual teardown helper is kept for Cortex / emergency use.
 cat << 'TEARDOWN' > /usr/bin/raptor-zram-teardown.sh
 #!/bin/bash
@@ -80,7 +80,7 @@ TEARDOWN
 chmod +x /usr/bin/raptor-zram-teardown.sh
 
 # ── Firefox system-wide defaults (policies.json) ──────────────────────────────
-# policies.json is read before any user profile — the cleanest way to set
+# policies.json is read before any user profile, the cleanest way to set
 # memory-management defaults without overwriting user settings permanently.
 mkdir -p /etc/firefox/policies
 cat << 'POLICIES' > /etc/firefox/policies/policies.json
@@ -146,7 +146,7 @@ setup_firefox_optimizations() {
 // cannot read the host's /etc/firefox/policies.json through its sandbox.
 // Users can override these defaults in about:config or their user.js.
 
-// ── GPU / WebRender ────────────────────────────────────────────────────────�[...]
+// ── GPU / WebRender ────────────────────────────────────────────────────────�[~~~]
 user_pref("layers.acceleration.enabled", true);
 user_pref("gfx.webrender.all", true);
 user_pref("gfx.webrender.compositor", true);
@@ -157,7 +157,7 @@ user_pref("media.hardware-video-decoding.force-enabled", true);
 user_pref("media.ffmpeg.vaapi.enabled", true);
 user_pref("layers.offmainthreadcomposition.enabled", true);
 user_pref("dom.webgpu.enabled", true);
-// Canvas2D GPU acceleration — Firefox's own GPU auto-detection occasionally
+// Canvas2D GPU acceleration, Firefox's own GPU auto-detection occasionally
 // blacklists working GPUs unnecessarily; force it on explicitly rather than
 // relying on that detection. Matters for web games and canvas-heavy sites.
 user_pref("gfx.canvas.accelerated", true);
@@ -180,14 +180,14 @@ user_pref("browser.cache.disk.enable", true);
 user_pref("browser.cache.disk.capacity", 524288);
 user_pref("browser.cache.memory.enable", true);
 
-// ── Network ───────────────────────────────────────────────────────────[...]
-// HTTP/2 + QUIC (HTTP/3) — pipelining was removed in Firefox 83, do not set it
+// ── Network ───────────────────────────────────────────────────────────[~~~]
+// HTTP/2 + QUIC (HTTP/3), pipelining was removed in Firefox 83, do not set it
 user_pref("network.http.max-connections", 900);
 user_pref("network.http.max-connections-per-server", 32);
 user_pref("network.http.max-persistent-connections-per-server", 10);
 user_pref("network.http.http2.enabled", true);
 user_pref("network.http.http3.enable", true);
-// Speculative prefetching disabled — Firefox pre-resolves DNS and preloads
+// Speculative prefetching disabled, Firefox pre-resolves DNS and preloads
 // links you might click, using background bandwidth and CPU. On a gaming
 // OS this competes with game traffic for the same network path; every other
 // network optimisation in Raptor OS (BBR, CAKE, socket busy-polling) is
@@ -218,7 +218,7 @@ user_pref("browser.newtabpage.activity-stream.showSponsoredTopSites", false);
 user_pref("breakpad.reportURL", "");
 user_pref("browser.tabs.crashReporting.sendReport", false);
 
-// ── Scroll smoothness ───────────────────────────────────────────────────────��[...]
+// ── Scroll smoothness ───────────────────────────────────────────────────────��[~~~]
 user_pref("apz.allow_zooming", true);
 user_pref("general.smoothScroll", true);
 user_pref("general.smoothScroll.mouseWheel.durationMinMS", 80);
@@ -243,16 +243,16 @@ setup_firefox_optimizations "/etc/skel/.mozilla/firefox/raptor-default"
 mkdir -p /etc/skel/.var/app/org.mozilla.firefox/.mozilla/firefox/raptor-default
 setup_firefox_optimizations "/etc/skel/.var/app/org.mozilla.firefox/.mozilla/firefox/raptor-default"
 
-# ── Brave optimization ───────────────────────────────────────────────────────��[...]
+# ── Brave optimization ───────────────────────────────────────────────────────��[~~~]
 setup_brave_optimizations() {
     local BRAVE_CONFIG_DIR="$1"
     mkdir -p "$BRAVE_CONFIG_DIR"
 
     cat << 'BRAVEFLAGS' > "$BRAVE_CONFIG_DIR/raptor-brave-flags.conf"
 # Raptor OS: Brave / Chromium performance flags
-# Note: --use-gl=desktop is intentionally absent — it conflicts with
+# Note: --use-gl=desktop is intentionally absent, it conflicts with
 # --enable-features=UseOzonePlatform on Wayland and causes rendering issues.
-# Flags updated 2026 — removed deprecated entries:
+# Flags updated 2026, removed deprecated entries:
 #   CanvasOopRasterization (removed Chromium ~v112)
 #   OverlayScrollbar       (removed Chromium ~v108)
 #   LightweightNoStatePrefetch (deprecated ~v116)
@@ -310,7 +310,7 @@ setup_brave_optimizations "/etc/skel/.config/BraveSoftware/Brave-Browser/Default
 mkdir -p /etc/skel/.var/app/com.brave.Browser/config/BraveSoftware/Brave-Browser/Default
 setup_brave_optimizations "/etc/skel/.var/app/com.brave.Browser/config/BraveSoftware/Brave-Browser/Default"
 
-# Brave launcher wrapper — must live in /usr/bin, not /usr/local/bin
+# Brave launcher wrapper, must live in /usr/bin, not /usr/local/bin
 # (/usr/local is reset on OSTree layer deployments)
 cat << 'BRAVELAUNCHER' > /usr/bin/brave-optimized
 #!/bin/bash
@@ -416,7 +416,7 @@ chmod +x /usr/bin/raptor-restore-background.sh
 # sudoers: allow passwordless background trim/restore
 # NOTE: this file is also written (truncated) by raptor-gpu-profile.sh earlier in
 # the build. Because we append rather than replace, the result must be validated
-# AFTER the append — a malformed line here corrupts the GPU profile rules too.
+# AFTER the append, a malformed line here corrupts the GPU profile rules too.
 cat << 'SUDOERS' >> /etc/sudoers.d/raptor-gpu
 ALL ALL=(root) NOPASSWD: /usr/bin/raptor-trim-background.sh
 ALL ALL=(root) NOPASSWD: /usr/bin/raptor-restore-background.sh
@@ -432,7 +432,7 @@ if command -v visudo >/dev/null 2>&1; then
         exit 1
     fi
 else
-    echo "WARNING: visudo unavailable — /etc/sudoers.d/raptor-gpu NOT validated" >&2
+    echo "WARNING: visudo unavailable, /etc/sudoers.d/raptor-gpu NOT validated" >&2
 fi
 
 # ── Vesktop: system-level Flatpak overrides ────────────────────────────────────
@@ -442,12 +442,12 @@ fi
 # renderer and memory behavior.
 # Xfce image check: this runs after the Xfce packages are installed, so
 # /usr/share/xsessions/xfce.desktop exists on the Xfce image and nowhere
-# else. The Xfce image is X11-only — forcing the Wayland Ozone backend
-# there would leave Vesktop with no display to connect to — so skip the
+# else. The Xfce image is X11-only, forcing the Wayland Ozone backend
+# there would leave Vesktop with no display to connect to, so skip the
 # override there and let Electron auto-select X11.
 if command -v flatpak &>/dev/null; then
     if [[ -f /usr/share/xsessions/xfce.desktop ]]; then
-        echo "Vesktop: Xfce image — skipping Wayland override (X11 session, Electron auto-selects)"
+        echo "Vesktop: Xfce image, skipping Wayland override (X11 session, Electron auto-selects)"
     else
         flatpak override --system dev.vencord.Vesktop \
             --env=OZONE_PLATFORM=wayland \
@@ -476,7 +476,7 @@ vm.panic_on_oom = 0
 vm.max_map_count = 2147483642
 # 32 MiB reserve is more proportionate for 4 GB-class systems than 128 MiB.
 vm.min_free_kbytes = 32768
-# Read one compressed page at a time from ZRAM to avoid wasted decompression.
+# Read one compressed ZRAM page at a time to avoid wasted decompression.
 vm.page-cluster = 0
 kernel.sched_autogroup_enabled = 1
 SYSCTL
@@ -561,7 +561,7 @@ echo "PowerDevil battery profiles written to /etc/skel."
 
 # ── journald: cap in-memory/disk usage ────────────────────────────────────────
 # journald keeps a chunk of recent logs in a tmpfs-backed runtime journal
-# (/run/log/journal) — this is RAM. Default limits scale with disk/RAM size
+# (/run/log/journal), this is RAM. Default limits scale with disk/RAM size
 # and can reach several hundred MB. Capping both runtime (RAM) and persistent
 # (disk) journals keeps logging from quietly eating into available memory.
 mkdir -p /etc/systemd/journald.conf.d
@@ -569,7 +569,7 @@ cat << 'JOURNALD' > /etc/systemd/journald.conf.d/raptor-memory.conf
 [Journal]
 # Runtime journal lives in /run (tmpfs = RAM). Cap it small.
 RuntimeMaxUse=64M
-# Persistent journal on disk — generous enough for troubleshooting,
+# Persistent journal on disk, generous enough for troubleshooting,
 # small enough not to matter on any modern SSD.
 SystemMaxUse=200M
 JOURNALD
@@ -612,13 +612,13 @@ Recommended Steam launch options for Project Zomboid:
 Notes:
   -Xmx4096m     Cap Java heap at 4 GB (adjust to your RAM)
   -Xms512m      Start JVM heap small
-  -XX:+UseG1GC  G1 GC — fewer long pauses vs default collector
+  -XX:+UseG1GC  G1 GC, fewer long pauses vs default collector
 EOF
 
 # ── MangoHud: Raptor OS themed HUD config ─────────────────────────────────────
 mkdir -p /etc/mangohud
 cat << 'MANGOCFG' > /etc/mangohud/MangoHud.conf
-# ── Raptor OS MangoHud — F-22 HUD palette ─────────────────────────────────────
+# ── Raptor OS MangoHud, F-22 HUD palette ─────────────────────────────────────
 # Toggle overlay:  Shift_R + F12
 # Toggle FPS cap:  Shift_R + F1
 # Log metrics:     Shift_R + F2
@@ -628,7 +628,7 @@ toggle_fps_limit=Shift_R+F1
 toggle_logging=Shift_R+F2
 reload_cfg=Shift_R+F4
 
-# ── Layout ───────────────────────────���───────────────────────────────��[...]
+# ── Layout ───────────────────────────���───────────────────────────────��[~~~]
 position=top-left
 legacy_layout=false
 hud_compact=false
@@ -640,7 +640,7 @@ font_file=/usr/share/fonts/jetbrains-mono/JetBrainsMono-Regular.ttf
 text_outline=true
 text_outline_thickness=1
 
-# ── GPU metrics ──────────────────────────────────────────────────────────[...]
+# ── GPU metrics ──────────────────────────────────────────────────────────[~~~]
 gpu_stats
 gpu_temp
 gpu_junction_temp
@@ -652,13 +652,13 @@ gpu_load_change
 throttling_status
 vram
 
-# ── CPU metrics ──────────────────────────────────────────────────────────[...]
+# ── CPU metrics ──────────────────────────────────────────────────────────[~~~]
 cpu_stats
 cpu_temp
 cpu_mhz
 cpu_power
 
-# ── System ───────────────────────────────────────────────────────────��[...]
+# ── System ───────────────────────────────────────────────────────────��[~~~]
 ram
 swap
 io_read
@@ -671,7 +671,7 @@ arch
 os
 kernel
 
-# ── FPS / Frametimes ────────────────────────────────────────────────────────�[...]
+# ── FPS / Frametimes ────────────────────────────────────────────────────────�[~~~]
 fps
 fps_color_change=1
 fps_value=30,60
@@ -764,7 +764,7 @@ GameMode wrapper in that client's launch-command / launch-options field:
 
 For a standalone executable:
 
-    gamemoderun ./game
+    gamemoderun./game
 
 This wrapper works with any game executable that can be launched through it;
 it is not limited to a fixed list of game titles. A launcher that does not
@@ -790,7 +790,7 @@ KERNEL=="uinput", SUBSYSTEM=="misc", \
 SUBSYSTEM=="input", ATTRS{name}=="Xbox*", TAG+="uaccess"
 SUBSYSTEM=="input", ATTRS{name}=="Microsoft X-Box*", TAG+="uaccess"
 
-# Sony DualSense / DualShock — hidraw access for Chiaki / PS Remote Play
+# Sony DualSense / DualShock, hidraw access for Chiaki / PS Remote Play
 SUBSYSTEM=="hidraw", ATTRS{idVendor}=="054c", TAG+="uaccess"
 KERNEL=="hidraw*", ATTRS{idVendor}=="054c", MODE="0660", GROUP="input"
 
@@ -874,11 +874,11 @@ tcp_bbr
 sch_fq_codel
 MODULES
 
-# ── DNS-over-TLS ─────────────────────────────────────────────────────────��[...]
+# ── DNS-over-TLS ─────────────────────────────────────────────────────────��[~~~]
 mkdir -p /etc/systemd/resolved.conf.d
 cat << 'RESOLVED' > /etc/systemd/resolved.conf.d/raptor-dns.conf
 # Raptor OS: fast public DoT resolvers as a FALLBACK.
-# The per-link (DHCP) resolver — e.g. a school/corporate DNS — always wins;
+# The per-link (DHCP) resolver, e.g. a school/corporate DNS, always wins;
 # Cloudflare/Quad9 DoT are only used when a network provides no DNS server.
 # Pinning Cloudflare DoT as the SOLE resolver broke school/corporate DPI
 # networks that raw-block 1.1.1.1: every uncached lookup stalled, including
@@ -909,7 +909,7 @@ if [ -n "$raptor_missing" ]; then
     exit 1
 fi
 
-# Syntax-check every generated shell helper, including the adaptive Brave
+# Syntax-check every generated shell helper, including the Brave helper that configures itself
 # launcher. A broken heredoc must fail the image build instead of shipping.
 for raptor_shell in \
     /usr/bin/brave-optimized \

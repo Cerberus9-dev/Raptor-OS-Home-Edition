@@ -1,8 +1,8 @@
 //! Pure queue decisions shared by the desktop player.
 //!
 //! These functions deliberately contain no database, network or UI types.
-//! That keeps the two playback paths that were easiest to break — replacing a
-//! queue for an album/podcast and advancing at natural end of track — covered
+//! That keeps the two playback paths that were easiest to break, replacing a
+//! queue for an album/podcast and advancing at natural end of track, covered
 //! by fast headless tests.
 
 use uuid::Uuid;
@@ -202,8 +202,8 @@ mod navigation_tests {
 pub fn radio_append_positions(last_position: Option<i32>, new_tracks: usize) -> Vec<i32> {
     let start = last_position.map_or(0, |position| position.saturating_add(1));
     (0..new_tracks)
-        .map(|offset| start.saturating_add(offset as i32))
-        .collect()
+       .map(|offset| start.saturating_add(offset as i32))
+       .collect()
 }
 
 #[cfg(test)]

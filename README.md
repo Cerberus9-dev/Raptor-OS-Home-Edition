@@ -138,10 +138,10 @@ Raptor Wallpaper can set the desktop and lock-screen image separately.
 
 Write the ISO to a USB drive with one of these:
 
-- **[Rufus](https://rufus.ie/en/)** — select **DD image mode** + **GPT** partition scheme
-- **[Ventoy](https://www.ventoy.net)** — copy the ISO to the Ventoy drive, boot it and select the ISO
-- **[Fedora Media Writer](https://github.com/FedoraQt/MediaWriter)** — write the ISO to a USB drive
-- **`dd`** on Linux — replace `/dev/sdX` with the USB drive; this erases the drive:
+- **[Rufus](https://rufus.ie/en/)**: select **DD image mode** + **GPT** partition scheme
+- **[Ventoy](https://www.ventoy.net)**: copy the ISO to the Ventoy drive, boot it and select the ISO
+- **[Fedora Media Writer](https://github.com/FedoraQt/MediaWriter)**: write the ISO to a USB drive
+- **`dd`** on Linux: replace `/dev/sdX` with the USB drive; this erases the drive:
   ```bash
   sudo dd if=raptor-os-home-edition.iso of=/dev/sdX bs=4M status=progress oflag=sync
   ```
@@ -171,11 +171,11 @@ GRUB must be able to read the ISO. If the ISO sits on an LVM, RAID or LUKS parti
 ### Rebase from Bazzite (no reinstall)
 
 ```bash
-# Step 1 — unverified image to start the transition
+# Step 1, unverified image to start the transition
 rpm-ostree rebase ostree-unverified-registry:ghcr.io/cerberus9-dev/raptor-os:latest
 systemctl reboot
 
-# Step 2 — switch to the signed image
+# Step 2, switch to the signed image
 rpm-ostree rebase ostree-image-signed:docker://ghcr.io/cerberus9-dev/raptor-os:latest
 systemctl reboot
 ```
@@ -188,9 +188,9 @@ systemctl reboot
 
 A one-time **Welcome to Raptor OS Home** dialog comes before the browser, chat-client and optional-app choices:
 
-1. **Browser choice** — no browser ships in the image; Raptor keeps the default *minimal*. Choose Firefox, Brave, Zen Browser, Floorp, Waterfox, Chromium, Chrome, or Edge (each a one-time Flathub download, Firefox pre-selected). There's a network check, a progress bar, and a retry prompt if it fails. "Skip — No Browser" installs nothing and forces no default.
-2. **Chat client choice** — official Discord, Vesktop (Vencord), Equibop (Equicord), or GoofCord. None is pre-installed. "Skip — Install Neither" is always there.
-3. **App picker** — around 140 optional entries across 17 categories: communication, productivity, privacy, creative work, media, gaming, emulation, education, development, accessibility and system utilities. Nothing is pre-selected. Reopen **Raptor App Picker** from the menu to install more later. "Skip — Install Nothing" is always there.
+1. **Browser choice**: no browser ships in the image; Raptor keeps the default *minimal*. Choose Firefox, Brave, Zen Browser, Floorp, Waterfox, Chromium, Chrome, or Edge (each a one-time Flathub download, Firefox pre-selected). There's a network check, a progress bar, and a retry prompt if it fails. "Skip, No Browser" installs nothing and forces no default.
+2. **Chat client choice**: official Discord, Vesktop (Vencord), Equibop (Equicord), or GoofCord. None is pre-installed. "Skip, Install Neither" is always there.
+3. **App picker**: around 140 optional entries across 17 categories: communication, productivity, privacy, creative work, media, gaming, emulation, education, development, accessibility and system utilities. Nothing is pre-selected. Reopen **Raptor App Picker** via the menu to install more later. "Skip, Install Nothing" is always there.
 
 ---
 
@@ -203,7 +203,7 @@ A one-time **Welcome to Raptor OS Home** dialog comes before the browser, chat-c
 | **Gaming** | ProtonUp-Qt, Steam (from the Bazzite base) |
 | **Media** | mpv (lightweight playback) |
 | **System** | htop, KDE Partition Manager, Plasma System Monitor, Gwenview, KCalc, Fastfetch, p7zip |
-| **Raptor Apps** | Raptor Cortex, Raptor Wallpaper, Raptor Update Manager, Raptor Tasks, Raptor Music, **Raptor Shroudly**, **Raptor Wine** and **Raptor Proton** — grouped under their own **Raptor OS** category in the app menu on both Plasma and Xfce |
+| **Raptor Apps** | Raptor Cortex, Raptor Wallpaper, Raptor Update Manager, Raptor Tasks, Raptor Music, **Raptor Shroudly**, **Raptor Wine** and **Raptor Proton**: grouped under their own **Raptor OS** category in the app menu on both Plasma and Xfce |
 
 | **Overlays** | MangoHud (green palette, Shift+F12), Gamemode |
 
@@ -239,7 +239,7 @@ Cortex has five tabs: Overview, Graphics, Games, Optimize and Settings. Graphics
 
 **Power and memory**
 
-It's a GTK4/Adwaita app with Power Saving, Balanced and Performance modes. **power-profiles-daemon owns the CPU side** — governor, boost, EPP, frequency and firmware power policy — which is what keeps KDE's battery slider working. Cortex only does device-level tuning of its own, like PCIe or NVMe where the hardware supports it, and says so when something fails instead of pretending it worked.
+It's a GTK4/Adwaita app with Power Saving, Balanced and Performance modes. **power-profiles-daemon owns the CPU side**: governor, boost, EPP, frequency and firmware power policy, which is what keeps KDE's battery slider working. Cortex only does device-level tuning of its own, like PCIe or NVMe where the hardware supports it, and says so when something fails instead of pretending it worked.
 
 - **Live stats.** RAM, swap, ZRAM, CPU boost, temperature (colour-coded), frequency, memory and swap state, and how long since the last optimisation.
 - **Optimize Memory Now.** Bounded reclaim that reacts to pressure. It doesn't throw away useful file or game cache.
@@ -254,7 +254,7 @@ GPU profile selection lives in **Raptor Cortex → Graphics**. The choices are A
 
 ## Raptor Tasks
 
-A GTK4/Libadwaita task list with category filters, keyboard shortcuts, an empty state and per-user JSON storage. Newest tasks come first, deleting one offers an Undo, and a damaged entry is skipped with a note instead of wiping the list. Saves are atomic, so an interrupted write can't truncate the previous list, and damaged data is kept for recovery rather than thrown away.
+A GTK4/Libadwaita task list with category filters, keyboard shortcuts, an empty state and per-user JSON storage. Newest tasks come first, deleting one provides an Undo, and a damaged entry is skipped with a note instead of wiping the list. Saves are atomic, so an interrupted write can't truncate the previous list, and damaged data is kept for recovery rather than thrown away.
 
 ## Raptor Wallpaper
 
@@ -266,7 +266,7 @@ Raptor Music uses a provider-neutral `UnifiedTrack` model for online discovery s
 
 Raptor Music searches Spotify, YouTube, SoundCloud, Audius, and Bandcamp all at once and mixes the results together, so tiny artists, mid-size indie acts, and the big names show up side by side. The same song from two places collapses into one row. No ads, no tracking. Searches, artwork and stream metadata go to the providers you search; Raptor does not send listening history to a server of its own.
 
-Spotify works without a developer app: search uses the same public session the web player hands out to logged-out visitors, and signing in uses the web player's own public client, so your library and playlists sync without registering anything. Tokens stay in the operating-system credential store. Imported Spotify playlists become local playlists whose entries keep their provider IDs and play through the same YouTube audio match as a search result. YouTube is keyless too, through yt-dlp — no API key to set up — and audio comes straight from the video. YouTube Music signs in inside Raptor Music, imports playlists and liked songs as an Imported profile, creates playable local playlists from them, and hands the same private session to yt-dlp for search and playback. Connecting YouTube imports your YouTube playlists as playable video tracks; it opens your browser for the Google sign-in and needs a Google OAuth desktop client in `RAPTOR_GOOGLE_CLIENT_ID` and, for installed-app clients, `RAPTOR_GOOGLE_CLIENT_SECRET`. Set both in the environment that launches Raptor Music. Enable the YouTube Data API for that project and add your account as a test user while its consent screen is in Testing. Local files show their embedded ID3, FLAC or MP4 cover art, or a `cover.jpg` / `folder.png` beside the track. SoundCloud uses its public API. Bandcamp search uses the public autocomplete endpoint served by Bandcamp's website. That endpoint is undocumented and can change; playback resolves the public track page and plays it through the local audio engine, without extracting protected media URLs or bypassing provider restrictions.
+Spotify works without a developer app: search uses the same public session the web player hands out to logged-out visitors, and signing in uses the web player's own public client, so your library and playlists sync without registering anything. Tokens stay in the operating-system credential store. Imported Spotify playlists become local playlists whose entries keep their provider IDs and play through the same YouTube audio match as a search result. YouTube is keyless too, through yt-dlp, no API key to set up, and audio comes straight from the video. YouTube Music signs in inside Raptor Music, imports playlists and liked songs as an Imported profile, creates playable local playlists from them, and hands the same private session to yt-dlp for search and playback. Connecting YouTube imports your YouTube playlists as playable video tracks; it opens your browser for the Google sign-in and needs a Google OAuth desktop client in `RAPTOR_GOOGLE_CLIENT_ID` and, for installed-app clients, `RAPTOR_GOOGLE_CLIENT_SECRET`. Set both in the environment that launches Raptor Music. Enable the YouTube Data API for that project and add your account as a test user while its consent screen is in Testing. Local files show their embedded ID3, FLAC or MP4 cover art, or a `cover.jpg` / `folder.png` beside the track. SoundCloud uses its public API. Bandcamp search uses the public autocomplete endpoint served by Bandcamp's website. That endpoint is undocumented and can change; playback resolves the public track page and plays it through the local audio engine, without extracting protected media URLs or bypassing provider restrictions.
 
 A first track starts from an HTTP range stream so playback can begin after a small probe; when the host cannot provide a trustworthy range stream, Raptor Music falls back to copying the authorized HTTPS response to an unnamed temporary file in 64 KiB chunks and decoding from that file. Both paths bound application RAM use rather than allocating a full-track byte vector. The existing CPAL streaming paths also use temporary disk files. Audius remains available as an independent catalogue source. MusicBrainz, Apple Music and Jamendo are not playable catalogues: their provider code has been removed, MusicBrainz was metadata-only, and the other two required developer credentials the app cannot ship. TIDAL is gone for the same reason. Raptor Music does not bypass subscriptions, ads, DRM or playback restrictions. The database is stored under `$XDG_DATA_HOME/raptor-music/` or `~/.local/share/raptor-music/`.
 
@@ -304,7 +304,7 @@ It routes the traffic of the apps it supports through the Shroudly engine. Games
 Wine is not in the base image. Install **Wine** from Raptor App Picker and reboot once; that entry brings Wine Mono, Gecko, Winetricks, Protontricks and UMU. Everything below applies after it is installed.
 
 - **Normal Wine is the default.** `wine program.exe`, `winecfg`, `wineboot`, `wineserver` and `winetricks` behave as you'd expect, and `~/.wine` is still the prefix. There's no mandatory profile manager, wizard, storefront setup or custom prefix.
-- **Simple desktop integration.** Opening a Windows executable can launch it with Wine, MSI installers go to `wine msiexec /i`, and the file manager's context menu has **Run with Raptor Wine** and **Run with Raptor Proton** — Dolphin on Plasma, Thunar on Xfce. Both menu entries are in the **Raptor OS** category.
+- **Simple desktop integration.** Opening a Windows executable can launch it with Wine, MSI installers go to `wine msiexec /i`, and the file manager's context menu has **Run with Raptor Wine** and **Run with Raptor Proton**: Dolphin on Plasma, Thunar on Xfce. Both menu entries are in the **Raptor OS** category.
 - **Optional Proton for games.** **Run with Raptor Proton** uses UMU to launch a Windows executable with Proton, its game patches and DXVK/VKD3D in the Steam Linux Runtime. You don't need the Steam client. UMU may download its runtime and Proton pieces on first use. MSI installers stay on the Wine path; the Proton helper is for game executables.
 - **Keep the layers apart.** Desktop applications stay on Wine unless you pick Proton for something that benefits from it. Existing Wine commands and your own `WINEPREFIX` values keep working.
 - **What's included.** Wine Mono, Gecko and Winetricks cover the common dependencies. No global DLL overrides, no forced esync or fsync.
@@ -312,22 +312,22 @@ Wine is not in the base image. Install **Wine** from Raptor App Picker and reboo
 
 ### File Manager (Dolphin)
 - **Dolphin is the default**, not Nautilus (which is removed). Folders and image types are bound through `/etc/xdg/mimeapps.list`, with a skel copy and a login migration for existing accounts.
-- **Archive safeguards.** Dolphin's information-panel extraction and Baloo's content reads are disabled for archives, and Ark's expensive Compress/Extract plugins are removed because they caused selection and context-menu stalls. Raptor replaces them with small KIO service menus for **Extract Here**, **Extract To…** and **Create Archive…** that call Ark's documented batch interface. Double-clicking an archive opens Ark; the image ships Ark, 7-Zip and Info-ZIP `unzip`, and common ZIP MIME aliases point at Ark so it doesn't loop through an external handler. Drag-and-drop extraction stays off. None of this claims to fix every upstream Ark or Dolphin freeze.
+- **Archive safeguards.** Dolphin's information-panel extraction and Baloo's content reads are disabled for archives, and Ark's expensive Compress/Extract plugins are removed because they caused selection and context-menu stalls. Raptor replaces them with small KIO service menus for **Extract Here**, **Extract To** and **Create Archive** that call Ark's documented batch interface. Double-clicking an archive opens Ark; the image ships Ark, 7-Zip and Info-ZIP `unzip`, and common ZIP MIME aliases point at Ark so it doesn't loop through an external handler. Drag-and-drop extraction stays off. None of this claims to fix every upstream Ark or Dolphin freeze.
 - **Thumbnails for images and folders only.** Video, audio and document thumbnails could stall selection on big media folders, so they're off.
 - **Archive MIME defaults point at Ark.** Common ZIP, TAR, 7z and RAR files open in Ark on a double-click, and ZIP aliases are set explicitly to avoid Dolphin's open-as-folder bug.
 
 ### CPU & Power
 - **power-profiles-daemon** owns the governor, boost, EPP, frequency limits and supported firmware profiles. KDE Powerdevil and Cortex both use that interface, so the battery slider stays authoritative.
 - **Cortex device tuning** stays on independent controls such as PCIe and NVMe power settings. Unsupported hardware isn't touched.
-- **Game Mode** doesn't rewrite CPU policy over and over or run disruptive memory operations at launch.
+- **Game Mode** doesn't rewrite CPU policy over and over or run heavy memory operations at launch.
 
 ### Memory & Low-RAM Tuning
-- **ZRAM** — enabled for compressed swap in memory, sized to physical RAM up to 8 GiB, and using LZ4. Capacity and compression behavior are controlled by the image's zram-generator configuration; actual results depend on available RAM, workload, and CPU speed.
-- **Kernel reclaim tuned for compressed swap** — boots with `vm.swappiness=180`, `vm.page-cluster=0`, `vm.watermark_boost_factor=0`, `vm.watermark_scale_factor=125`, and smaller dirty-page ratios; Cortex lowers swappiness when it applies a power mode. This keeps anonymous pages in zram instead of dropping file cache, wakes reclaim earlier, and stops one large write from flooding a slow disk or eMMC. A 32 MiB free-page reserve keeps a little headroom on 4 GB machines. Both images share these settings.
-- **Bounded journal** — journald is capped at 200 MB system and 64 MB runtime, so log growth cannot crowd a small SSD or eMMC; old boots are vacuumed automatically.
-- **Slow-disk service timeouts** — services get 120 s to start and 30 s to stop. That is enough for a cold start on a spinning disk or a worn eMMC, where systemd's 90 s default could mark a healthy unit failed and tear it down.
-- **Baloo** — indexing is off by default, so the file indexer does not compete for RAM or disk on low-memory machines; tags and ratings still work. If you turn indexing on, it is filename-only, skips archives, caps the indexer service at 192 MB of soft memory, and runs at a lower CPU and I/O priority.
-- **Cortex One-Click Boost** — applies the Performance power profile, pauses configured optional indexers, and requests bounded memory reclaim only under pressure
+- **ZRAM**: enabled for compressed swap in memory, sized to physical RAM up to 8 GiB, and using LZ4. Capacity and compression behavior are controlled by the image's zram-generator configuration; actual results depend on available RAM, workload, and CPU speed.
+- **Kernel reclaim tuned for compressed swap**: boots with `vm.swappiness=180`, `vm.page-cluster=0`, `vm.watermark_boost_factor=0`, `vm.watermark_scale_factor=125`, and smaller dirty-page ratios; Cortex lowers swappiness when it applies a power mode. This keeps anonymous pages in zram instead of dropping file cache, wakes reclaim earlier, and stops one large write from flooding a slow disk or eMMC. A 32 MiB free-page reserve keeps a little headroom on 4 GB machines. Both images share these settings.
+- **Bounded journal**: journald is capped at 200 MB system and 64 MB runtime, so log growth cannot crowd a small SSD or eMMC; old boots are vacuumed automatically.
+- **Slow-disk service timeouts**: services get 120 s to start and 30 s to stop. That is enough for a cold start on a spinning disk or a worn eMMC, where systemd's 90 s default could mark a healthy unit failed and tear it down.
+- **Baloo**: indexing is off by default, so the file indexer does not compete for RAM or disk on low-memory machines; tags and ratings still work. If you turn indexing on, it is filename-only, skips archives, caps the indexer service at 192 MB of soft memory, and runs at a lower CPU and I/O priority.
+- **Cortex One-Click Boost**: applies the Performance power profile, pauses configured optional indexers, and requests bounded memory reclaim only under pressure
 - Cortex does not flush all caches, change process OOM scores, or force memory compaction as routine optimization.
 
 ### Audio
@@ -362,8 +362,8 @@ Raptor OS runs KDE Plasma on Wayland with KWin. Older X11 apps go through XWayla
 ---
 
 ## Built With
-- [BlueBuild](https://blue-build.org) — custom OCI image build system
-- [Bazzite](https://bazzite.gg) — base image pinned to `stable-45` (Fedora 45, kernel 7.3), with KDE Plasma 6 on Wayland. The major version is pinned instead of the moving `stable` tag so a future Fedora 46 move is a deliberate change. Package steps use BlueBuild's `dnf` module because Fedora 45 images are bootc images, where `rpm-ostree` cannot modify the build container.
+- [BlueBuild](https://blue-build.org), custom OCI image build system
+- [Bazzite](https://bazzite.gg), base image pinned to `stable-45` (Fedora 45, kernel 7.3), with KDE Plasma 6 on Wayland. The major version is pinned instead of the moving `stable` tag so a future Fedora 46 move is a deliberate change. Package steps use BlueBuild's `dnf` module because Fedora 45 images are bootc images, where `rpm-ostree` cannot modify the build container.
 
 ## Changelog
 See [changelog.md](changelog.md) for the full history.

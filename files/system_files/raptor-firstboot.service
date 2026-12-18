@@ -30,30 +30,30 @@ StandardError=journal
 
 # ── Hardening: deliberately NOT applied here ────────────────────────────────
 # Unlike the other Raptor services, this one is not a good hardening
-# candidate — the scripts it runs need broad access that most sandboxing
+# candidate, the scripts it runs need broad access that most sandboxing
 # directives would break outright. All three ExecStart lines run under the
 # same service unit, so hardening has to accommodate the most permissive of
 # them (raptor-app-choice.sh's sudo requirement) even though the welcome and
 # browser/chat scripts alone wouldn't need it:
 #
-#   NoNewPrivileges  — NOT SET: raptor-app-choice.sh calls `sudo -A
+#   NoNewPrivileges , NOT SET: raptor-app-choice.sh calls `sudo -A
 #     rpm-ostree install` for the optional system packages (Wine, GParted,
 #     VSCodium Native, GitHub CLI, Neovim, the C/C++ toolchain, btop). sudo
 #     is a setuid binary; NoNewPrivileges blocks the exact privilege
 #     transition sudo depends on.
 #
-#   PrivateTmp        — NOT SET: all three scripts write install logs to
+#   PrivateTmp       , NOT SET: all three scripts write install logs to
 #     /tmp/raptor-*-install.log specifically so the user can check them
 #     after a failed install. PrivateTmp would give the service its own
 #     isolated /tmp, making those logs invisible from a normal terminal.
 #
-#   ProtectHome        — NOT SET: needs full read/write access to the
+#   ProtectHome       , NOT SET: needs full read/write access to the
 #     user's own home directory (dotfiles, Flatpak user data, GTK/Qt
 #     config) as part of normal first-run setup.
 #
 # This service also needs network access (Flatpak installs) and a full
 # desktop session (Wayland/X11 display, D-Bus session bus) to show its
-# zenity dialogs — neither of which any standard hardening directive here
+# zenity dialogs, neither of which any standard hardening directive here
 # would preserve.
 
 [Install]

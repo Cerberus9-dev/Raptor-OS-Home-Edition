@@ -8,13 +8,14 @@
 # The Xfce equivalent is a system-wide custom-actions file: Thunar reads
 # /etc/xdg/Thunar/uca.xml when no per-user ~/.config/Thunar/uca.xml
 # exists, which is the case on a fresh image. A per-user file, if the user
-# ever creates one, wins — that is Thunar's own precedence, and it is the
+# ever creates one, wins, that is Thunar's own precedence, and it is the
 # user's file then.
 #
 # The actions mirror the Dolphin entries exactly: same names, same icons,
 # same commands (raptor-wine-open / raptor-proton-open), same *.exe/*.msi
-# patterns. The Wine installer still writes the servicemenu files too —
-# they are harmless on Xfce — but only the uca.xml actions are reachable
+# patterns. The Wine installer still writes the servicemenu files too.
+
+# they are harmless on Xfce, but only the uca.xml actions are reachable
 # from Thunar's right-click menu.
 set -euo pipefail
 

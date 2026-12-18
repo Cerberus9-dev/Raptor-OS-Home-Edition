@@ -1,4 +1,4 @@
-# Raptor OS — Windows-like window behaviour defaults.
+# Raptor OS, Windows-like window behaviour defaults.
 #
 # Staged to /etc/xdg/kwinrc (system defaults) and /etc/skel/.config/kwinrc
 # (new-user skeleton), so these are active from the first login with no
@@ -6,7 +6,7 @@
 # their own ~/.config/kwinrc always wins over this file.
 #
 # Scope is the windowing only: title-bar buttons, snapping, and window
-# behaviour. The panel and the app launcher are untouched — still Plasma's
+# behaviour. The panel and the app launcher are untouched, still Plasma's
 # own defaults.
 #
 # Every key below is a real KWin key, taken from KWin's own kwinrc format
@@ -17,7 +17,7 @@
 [org.kde.kdecoration2]
 # Windows-style title-bar buttons: the app menu on the left, minimize,
 # maximize, and close on the right. (Breeze's default is MS on the left
-# and HIAX on the right — the help and on-all-desktops buttons go.)
+# and HIAX on the right, the help and on-all-desktops buttons go.)
 ButtonsOnLeft=M
 ButtonsOnRight=IAX
 

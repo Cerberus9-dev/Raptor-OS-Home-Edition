@@ -34,15 +34,15 @@ impl AudioDecoder {
         }
 
         let probed = symphonia::default::get_probe()
-            .format(&hint, mss, &FormatOptions::default(), &MetadataOptions::default())
-            .map_err(|e| format!("Failed to probe format: {}", e))?;
+           .format(&hint, mss, &FormatOptions::default(), &MetadataOptions::default())
+           .map_err(|e| format!("Failed to probe format: {}", e))?;
 
         let mut format_reader = probed.format;
         let track = format_reader
-            .tracks()
-            .iter()
-            .find(|t| t.codec_params.codec != syms_codecs_null())
-            .ok_or_else(|| "No supported audio tracks found".to_string())?;
+           .tracks()
+           .iter()
+           .find(|t| t.codec_params.codec != syms_codecs_null())
+           .ok_or_else(|| "No supported audio tracks found".to_string())?;
 
         let duration_secs = track.codec_params.n_frames.and_then(|frames| {
             track.codec_params.sample_rate.map(|sr| frames / sr as u64)
@@ -101,9 +101,9 @@ impl AudioDecoder {
         )?;
         let mss = MediaSourceStream::new(Box::new(source), Default::default());
         let extension = extension
-            .bytes()
-            .all(|byte| byte.is_ascii_alphanumeric())
-            .then_some(extension);
+           .bytes()
+           .all(|byte| byte.is_ascii_alphanumeric())
+           .then_some(extension);
         Self::from_stream(mss, extension)
     }
 
@@ -114,15 +114,15 @@ impl AudioDecoder {
         }
 
         let probed = symphonia::default::get_probe()
-            .format(&hint, mss, &FormatOptions::default(), &MetadataOptions::default())
-            .map_err(|e| format!("Unsupported format or decode error: {}", e))?;
+           .format(&hint, mss, &FormatOptions::default(), &MetadataOptions::default())
+           .map_err(|e| format!("Unsupported format or decode error: {}", e))?;
 
         let format_reader = probed.format;
         let track = format_reader
-            .tracks()
-            .iter()
-            .find(|t| t.codec_params.codec != syms_codecs_null())
-            .ok_or_else(|| "No supported audio tracks found".to_string())?;
+           .tracks()
+           .iter()
+           .find(|t| t.codec_params.codec != syms_codecs_null())
+           .ok_or_else(|| "No supported audio tracks found".to_string())?;
 
         let track_id = track.id;
         let sample_rate = track.codec_params.sample_rate.unwrap_or(44100);
@@ -132,8 +132,8 @@ impl AudioDecoder {
         });
 
         let decoder = symphonia::default::get_codecs()
-            .make(&track.codec_params, &DecoderOptions::default())
-            .map_err(|e| format!("Failed to create decoder: {}", e))?;
+           .make(&track.codec_params, &DecoderOptions::default())
+           .map_err(|e| format!("Failed to create decoder: {}", e))?;
 
         Ok(Self {
             format_reader,
@@ -146,7 +146,7 @@ impl AudioDecoder {
     }
 
     /// Seek the demuxer to the nearest packet before `seconds`. Used for a
-    /// progressive stream, where decoding from byte zero to a deep podcast
+    /// progressive stream, where decoding the beginning of a stream through a deep podcast
     /// offset would otherwise re-download most of the episode. Returns the
     /// actual position so the caller can skip the small residual accurately.
     pub fn seek_to_secs(&mut self, seconds: f64) -> Result<f64, String> {
@@ -154,23 +154,23 @@ impl AudioDecoder {
             return Err("The seek position is invalid".into());
         }
         let time_base = self
-            .format_reader
-            .tracks()
-            .iter()
-            .find(|track| track.id == self.track_id)
-            .and_then(|track| track.codec_params.time_base)
-            .ok_or_else(|| "This audio has no seek index".to_string())?;
+           .format_reader
+           .tracks()
+           .iter()
+           .find(|track| track.id == self.track_id)
+           .and_then(|track| track.codec_params.time_base)
+           .ok_or_else(|| "This audio has no seek index".to_string())?;
         let whole = seconds.floor() as u64;
         let seeked = self
-            .format_reader
-            .seek(
+           .format_reader
+           .seek(
                 SeekMode::Accurate,
                 SeekTo::Time {
                     time: Time::new(whole, seconds - whole as f64),
                     track_id: Some(self.track_id),
                 },
             )
-            .map_err(|error| format!("Could not seek this audio stream: {error}"))?;
+           .map_err(|error| format!("Could not seek this audio stream: {error}"))?;
         self.decoder.reset();
         let actual = time_base.calc_time(seeked.actual_ts);
         Ok(actual.seconds as f64 + actual.frac)

@@ -44,20 +44,20 @@ struct ArtworkCacheKey {
 
 fn modified_nanos(metadata: &fs::Metadata) -> u128 {
     metadata
-        .modified()
-        .ok()
-        .and_then(|time| time.duration_since(UNIX_EPOCH).ok())
-        .map(|duration| duration.as_nanos())
-        .unwrap_or(0)
+       .modified()
+       .ok()
+       .and_then(|time| time.duration_since(UNIX_EPOCH).ok())
+       .map(|duration| duration.as_nanos())
+       .unwrap_or(0)
 }
 
 fn artwork_cache_key(audio_path: &Path) -> Option<ArtworkCacheKey> {
     let metadata = fs::metadata(audio_path).ok()?;
     let folder_modified_nanos = audio_path
-        .parent()
-        .and_then(|folder| fs::metadata(folder).ok())
-        .map(|folder| modified_nanos(&folder))
-        .unwrap_or(0);
+       .parent()
+       .and_then(|folder| fs::metadata(folder).ok())
+       .map(|folder| modified_nanos(&folder))
+       .unwrap_or(0);
     Some(ArtworkCacheKey {
         path: audio_path.to_path_buf(),
         len: metadata.len(),
@@ -75,7 +75,7 @@ fn artwork_cache() -> &'static Mutex<HashMap<ArtworkCacheKey, Option<PathBuf>>> 
 ///
 /// Embedded artwork is extracted and cached under the user's cache directory;
 /// when the file has none, artwork next to the track (`cover.jpg`, `folder.png`,
-/// `front.jpg`, …) is returned directly. Only the track's own directory is
+/// `front.jpg`, ) is returned directly. Only the track's own directory is
 /// searched; parent folders are never used. The resolved answer is memoized
 /// per file identity so refreshing a large library does not decode tags again.
 pub fn cover_path_for_audio_file(audio_path: &Path) -> Option<PathBuf> {
@@ -114,10 +114,10 @@ pub fn cover_path_for_audio_file(audio_path: &Path) -> Option<PathBuf> {
 
 fn extract_embedded_artwork(audio_path: &Path) -> Option<(Vec<u8>, &'static str)> {
     let extension = audio_path
-        .extension()
-        .and_then(|value| value.to_str())
-        .unwrap_or_default()
-        .to_ascii_lowercase();
+       .extension()
+       .and_then(|value| value.to_str())
+       .unwrap_or_default()
+       .to_ascii_lowercase();
     let from_extension = match extension.as_str() {
         "mp3" => extract_id3_artwork(audio_path),
         "flac" => extract_flac_artwork(audio_path),
@@ -244,9 +244,9 @@ fn skip_encoded_string(data: &[u8], start: usize, encoding: u8) -> Option<usize>
         None
     } else {
         data[start..]
-            .iter()
-            .position(|byte| *byte == 0)
-            .map(|position| start + position + 1)
+           .iter()
+           .position(|byte| *byte == 0)
+           .map(|position| start + position + 1)
     }
 }
 
@@ -353,8 +353,8 @@ fn extract_id3_artwork(path: &Path) -> Option<(Vec<u8>, &'static str)> {
             }
             let id = &body[cursor..cursor + 3];
             if !id
-                .iter()
-                .all(|byte| byte.is_ascii_uppercase() || byte.is_ascii_digit())
+               .iter()
+               .all(|byte| byte.is_ascii_uppercase() || byte.is_ascii_digit())
             {
                 return None;
             }
@@ -380,8 +380,8 @@ fn extract_id3_artwork(path: &Path) -> Option<(Vec<u8>, &'static str)> {
         }
         let id = &body[cursor..cursor + 4];
         if !id
-            .iter()
-            .all(|byte| byte.is_ascii_uppercase() || byte.is_ascii_digit())
+           .iter()
+           .all(|byte| byte.is_ascii_uppercase() || byte.is_ascii_digit())
         {
             return None;
         }
@@ -589,7 +589,7 @@ fn extract_mp4_artwork(path: &Path) -> Option<(Vec<u8>, &'static str)> {
     // `covr` normally lives at moov/udta/meta/ilst/covr. Older writers put
     // `meta` directly under `moov`, so try that layout too.
     let cover_item = find_mp4_atom(&moov, &[b"udta", b"meta", b"ilst", b"covr"], 0)
-        .or_else(|| find_mp4_atom(&moov, &[b"meta", b"ilst", b"covr"], 0))?;
+       .or_else(|| find_mp4_atom(&moov, &[b"meta", b"ilst", b"covr"], 0))?;
     // A `data` atom carries an 8-byte type/locale prefix. Be tolerant of
     // writers that omit it, and of a `covr` that contains the image directly.
     let data_atom = find_mp4_atom(cover_item, &[b"data"], 0).unwrap_or(cover_item);
@@ -627,8 +627,8 @@ fn folder_artwork(audio_path: &Path) -> Option<PathBuf> {
             continue;
         };
         let Some(extension_rank) = FOLDER_COVER_EXTENSIONS
-            .iter()
-            .position(|known| *known == extension)
+           .iter()
+           .position(|known| *known == extension)
         else {
             continue;
         };
@@ -644,8 +644,8 @@ fn folder_artwork(audio_path: &Path) -> Option<PathBuf> {
 
 fn cache_directory() -> Option<PathBuf> {
     let root = std::env::var_os("XDG_CACHE_HOME")
-        .map(PathBuf::from)
-        .or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".cache")))?;
+       .map(PathBuf::from)
+       .or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".cache")))?;
     Some(root.join("raptor-music").join("covers"))
 }
 
@@ -654,12 +654,12 @@ fn stable_cover_hash(audio_path: &Path, metadata: &fs::Metadata) -> u64 {
     audio_path.to_string_lossy().hash(&mut hasher);
     metadata.len().hash(&mut hasher);
     metadata
-        .modified()
-        .ok()
-        .and_then(|modified| modified.duration_since(UNIX_EPOCH).ok())
-        .map(|duration| duration.as_nanos())
-        .unwrap_or(0)
-        .hash(&mut hasher);
+       .modified()
+       .ok()
+       .and_then(|modified| modified.duration_since(UNIX_EPOCH).ok())
+       .map(|duration| duration.as_nanos())
+       .unwrap_or(0)
+       .hash(&mut hasher);
     hasher.finish()
 }
 
@@ -863,8 +863,8 @@ mod tests {
         let bytes = fs::read(&cached).expect("cached bytes");
         assert_eq!(bytes, expected);
         let modified = fs::metadata(path)
-            .and_then(|meta| meta.modified())
-            .unwrap_or(SystemTime::UNIX_EPOCH);
+           .and_then(|meta| meta.modified())
+           .unwrap_or(SystemTime::UNIX_EPOCH);
         assert!(modified <= SystemTime::now());
         let again = cover_path_for_audio_file(path).expect("second lookup");
         assert_eq!(cached, again, "cache path is stable");
@@ -952,14 +952,14 @@ mod tests {
         let mut state = 0x9E37_79B9_7F4A_7C15u64;
         for index in 0..300usize {
             state = state
-                .wrapping_mul(6364136223846793005)
-                .wrapping_add(1442695040888963407);
+               .wrapping_mul(6364136223846793005)
+               .wrapping_add(1442695040888963407);
             let length = (state as usize) % 512;
             let mut bytes = Vec::with_capacity(length);
             for _ in 0..length {
                 state = state
-                    .wrapping_mul(6364136223846793005)
-                    .wrapping_add(1442695040888963407);
+                   .wrapping_mul(6364136223846793005)
+                   .wrapping_add(1442695040888963407);
                 bytes.push((state >> 33) as u8);
             }
             let extension = ["mp3", "flac", "m4a"][index % 3];
