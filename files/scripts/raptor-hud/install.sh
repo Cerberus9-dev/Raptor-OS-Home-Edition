@@ -2,7 +2,7 @@
 set -e
 
 # =============================================================================
-# Raptor HUD — Aviation-inspired KDE Plasma Shell
+# Raptor HUD, Aviation-inspired KDE Plasma Shell
 # • RaptorOS color scheme (flight-deck navy + instrument cyan + caution amber)
 # • Cockpit radar bottom taskbar
 # • Working "Raptor OS" app-launcher category
@@ -274,7 +274,7 @@ Comment=Raptor OS tools and utilities
 Icon=computer
 EOF
 
-# Drop a single merge file into applications-merged/ — this is the correct way
+# Drop a single merge file into applications-merged/, this is the correct way
 # to ADD a category without touching or replacing the system menu file.
 # The system's plasma-applications.menu includes <DefaultMergeDirs/> which
 # reads every .menu file from applications-merged/ automatically.
@@ -319,7 +319,7 @@ MENUEOF
 #
 # There is deliberately no `chmod +x /usr/lib/raptor/gpu-detect.sh` here. The
 # copy is gone, but the chmod outlived it, and because this installer runs
-# before raptor-gpu-profile.sh in recipe.yml the file does not exist yet — so
+# before raptor-gpu-profile.sh in recipe.yml the file does not exist yet, so
 # chmod failed and took the whole image build down with it. raptor-gpu-profile.sh
 # writes the file and chmods it itself.
 
@@ -328,7 +328,7 @@ MENUEOF
 # only a SuccessExitStatus difference, so this copy was always discarded.
 
 # ══════════════════════════════════════════════════════════════════════════════
-# KDE CRASH HANDLER (drkonqi) — no suppression here anymore
+# KDE CRASH HANDLER (drkonqi), no suppression here anymore
 # The old approach wrote a kcrash config file that KCrash never reads and
 # masked a user unit that does not exist on Plasma 6, so it never actually
 # stopped the crash popup. The real fix is a mask of
@@ -336,7 +336,7 @@ MENUEOF
 # path actually runs.
 # ══════════════════════════════════════════════════════════════════════════════
 
-# ── No custom Plasma panel theme or radar plasmoid — KDE default taskbar ───────
+# ── No custom Plasma panel theme or radar plasmoid, KDE default taskbar ───────
 
 # ══════════════════════════════════════════════════════════════════════════════
 # PLASMA PANEL APPLY SCRIPT  (runs as user on first login)
@@ -366,7 +366,7 @@ GTKEOF
 # ── Rebuild sycoca so the Raptor OS category is visible immediately ────────────
 # Must run as the user at login time (not at build time) so the cache is
 # written to the correct user/session paths and Plasma picks it up.
-# Delete the stale cache first — kbuildsycoca6 --noincremental alone is not
+# Delete the stale cache first, kbuildsycoca6 --noincremental alone is not
 # enough on Bazzite because the ostree image cache may shadow it.
 rm -f "${HOME}/.cache/ksycoca6" \
       "${HOME}/.cache/kbuildsycoca6" \
@@ -635,7 +635,7 @@ EOF
 # ══════════════════════════════════════════════════════════════════════════════
 cat << 'EOF' > /usr/lib/systemd/user/raptor-hud-apply.service
 [Unit]
-Description=Raptor OS — Apply aviation-inspired desktop theme on first login
+Description=Raptor OS, Apply aviation-inspired desktop theme on first login
 # Run after plasmashell is up so kwriteconfig5 and plasmashell --replace work
 After=plasma-plasmashell.service
 # Guard file lives in the user's home so it works on immutable/ostree systems.
@@ -663,13 +663,13 @@ fi
 
 cat << 'EOF'
 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
-  RAPTOR HUD — INSTALL COMPLETE
+  RAPTOR HUD, INSTALL COMPLETE
 
   Installs:
   • KDE color scheme, Aurorae decoration, Kvantum + GTK themes
   • Konsole RaptorOS profile + color scheme
   • "Raptor OS" app launcher category (applications.menu + kde-)
-  • KDE default taskbar and icons kept — launcher swapped to Kicker
+  • KDE default taskbar and icons kept, launcher swapped to Kicker
     so "Raptor OS" appears as a top-level category in the menu
   • GPU profile detection service + TUI profiler (launcher .desktop)
 
@@ -706,23 +706,23 @@ echo "RAPTOR_HUD_READY payload=$(echo $RAPTOR_EXPECTED_PAYLOAD | wc -w | tr -d '
 # ── One-time migration: fix stale mimeapps + Dolphin defaults ───────────────
 # Dolphin is the default file browser again. Users may carry stale personal
 # configs (from the short Nautilus era, or plain KDE defaults): "inode/
-# directory=…" in their own ~/.config/mimeapps.list outranks /etc/xdg, so it
+# directory=" in their own ~/.config/mimeapps.list outranks /etc/xdg, so it
 # must be corrected per-user. Same for dolphinrc: without a personal file the
 # /etc/xdg/dolphinrc stability keys apply, but an existing ~/.config/dolphinrc
 # would override them silently. This script runs once at login per stamp file,
 # corrects only the targeted keys, and leaves every other user preference alone.
 #
 # v2: Dolphin's "Hide the F4 preview panel" key is [InformationPanel] with
-# previewsShown/previewsAutoPlay/showHovered — the old "[General] ShowPreview"
+# previewsShown/previewsAutoPlay/showHovered, the old "[General] ShowPreview"
 # key does not exist and was silently ignored, so the archive-selection freeze
-# persisted. Stamp renamed (…-v2) so anyone who already ran the v1 migration
+# persisted. Stamp renamed (-v2) so anyone who already ran the v1 migration
 # gets the corrected keys applied once.
 #
 # v3: Baloo reads ~/.config/baloofilerc, but v1/v2 shipped the wrong filename
 # ("baloorc") and non-existent keys (IndexFileContent / IndexFileSizeLimit),
 # so the content-indexing switch never landed and Baloo kept indexing contents.
 # The migration now writes the REAL keys to baloofilerc and disables the
-# running indexer immediately with `balooctl disable`. Stamp renamed (…-v3).
+# running indexer immediately with `balooctl disable`. Stamp renamed (-v3).
 mkdir -p /usr/lib/raptor /etc/xdg/autostart
 
 cat << 'MIGRATIONEOF' > /usr/lib/raptor/cleanup-legacy-mimeapps.sh
@@ -772,7 +772,7 @@ DESIRED_DOLPHIN = {
 }
 
 DESIRED_BALOO = {
-    # Real Baloo keys (Plasma 6 reads ~/.config/baloofilerc, NOT "baloorc" —
+    # Real Baloo keys (Plasma 6 reads ~/.config/baloofilerc, NOT "baloorc".
     # v1/v2 wrote the wrong file + non-existent keys, so content indexing
     # stayed fully on and archives were read again on selection).
     ("Basic Settings", "Indexing-Enabled"):  "false",

@@ -2,7 +2,7 @@
 set -e
 
 # =============================================================================
-# Raptor Cortex v4.3 — system performance and hardware controls
+# Raptor Cortex v4.3, system performance and hardware controls
 # • CPU/GPU telemetry and power-profile controls
 # • Pressure-aware memory reclaim
 # • Optional Game Mode suspend/resume
@@ -115,11 +115,11 @@ _apply_usb_autosuspend() {
     # 1 = enable (power save), 0 = disable (performance)
     #
     # Skips any device (or interface) bound to btusb (Bluetooth adapters),
-    # usbhid (USB keyboards/mice/HID), or snd-usb-audio (USB audio devices —
+    # usbhid (USB keyboards/mice/HID), or snd-usb-audio (USB audio devices.
     # this covers wireless headset/gaming dongles, which almost always
     # enumerate as a USB audio device regardless of the RF protocol they use
     # internally). The previous version only excluded btusb/usbhid, missing
-    # this class entirely — applying autosuspend to a USB audio device mid-
+    # this class entirely, applying autosuspend to a USB audio device mid-
     # stream is a well-known cause of exactly the kind of crackling/dropout
     # this was producing.
     local mode="$1"
@@ -182,7 +182,7 @@ _apply_sata_link_power() {
 
 _apply_net_runtime_pm() {
     # Enable runtime power management for network devices.
-    # This powers down the NIC hardware when idle — does NOT disconnect WiFi.
+    # This powers down the NIC hardware when idle, does NOT disconnect WiFi.
     # The driver keeps the association; the radio powers down between packets.
     local MODE="$1"   # auto | on
     for dev in /sys/class/net/*/device/power/control; do
@@ -360,7 +360,7 @@ case "$ACTION" in
                 echo N > /sys/module/snd_hda_intel/parameters/power_save_controller 2>/dev/null || true
 
                 # Network device runtime PM: powers down NIC hardware between packets.
-                # Does NOT disconnect WiFi — the driver keeps the association alive;
+                # Does NOT disconnect WiFi, the driver keeps the association alive;
                 # only the radio hardware powers down during idle periods.
                 _apply_net_runtime_pm auto
 
@@ -565,13 +565,13 @@ EOF
 chmod 440 /etc/sudoers.d/raptor-cortex || true
 if command -v visudo >/dev/null 2>&1; then
     if ! visudo -cf /etc/sudoers.d/raptor-cortex; then
-        echo "FATAL: /etc/sudoers.d/raptor-cortex is invalid — refusing to ship a" >&2
+        echo "FATAL: /etc/sudoers.d/raptor-cortex is invalid, refusing to ship a" >&2
         echo "       broken rule set. sudo ignores a malformed drop-in entirely," >&2
         echo "       which would make every cortex-helper call fail for all users." >&2
         exit 1
     fi
 else
-    echo "WARNING: visudo unavailable — /etc/sudoers.d/raptor-cortex NOT validated" >&2
+    echo "WARNING: visudo unavailable, /etc/sudoers.d/raptor-cortex NOT validated" >&2
 fi
 
 # ── Apply the persisted mode at boot ──────────────────────────────────────────
@@ -608,7 +608,7 @@ chmod +x /usr/lib/raptor/cortex-apply-boot-mode
 
 cat << 'EOF' > /usr/lib/systemd/user/raptor-cortex-mode.service
 [Unit]
-Description=Raptor Cortex — apply persisted power profile
+Description=Raptor Cortex, apply persisted power profile
 # power-profiles-daemon is the sole CPU-policy owner; this user unit only
 # applies the user's selected PPD profile after the desktop session starts.
 After=graphical-session.target
@@ -626,7 +626,7 @@ EOF
 # ── Cortex suspend config ─────────────────────────────────────────────────────
 mkdir -p /etc/raptor
 cat << 'EOF' > /etc/raptor/cortex-suspend.conf
-# Raptor Cortex — optional background work to pause during gaming.
+# Raptor Cortex, optional background work to pause during gaming.
 # This includes indexers, thumbnail generation and KDE crash reporting.
 # Audio, networking, Bluetooth, package management, storage maintenance,
 # communications, and user applications remain available.
@@ -653,11 +653,11 @@ EOF
 mkdir -p /usr/lib/raptor
 cat << 'EOF' > /usr/lib/raptor/safe-signal
 #!/bin/bash
-# usage: safe-signal STOP|CONT name [name...]
+# usage: safe-signal STOP|CONT name [name]
 # Matches the process *name* (comm) by prefix, never by substring or full
 # command line. STOP is refused for session-critical processes.
 SIG="${1:-}"; shift || true
-case "$SIG" in STOP|CONT) ;; *) echo "usage: $0 STOP|CONT name..." >&2; exit 2 ;; esac
+case "$SIG" in STOP|CONT) ;; *) echo "usage: $0 STOP|CONT name" >&2; exit 2 ;; esac
 PROTECTED=(kded kwalletd kactivitymanagerd kglobalaccel kwin plasma ksmserver
            krunner kscreen kio_ gvfs dbus systemd xdg- pipewire wireplumber
            pulseaudio polkit Xwayland sddm gamemode sudo pkexec bwrap flatpak
@@ -892,7 +892,7 @@ systemctl --global enable raptor-cortex-mode.service 2>/dev/null || true
 # ── Python GUI ────────────────────────────────────────────────────────────────
 cat << 'PYEOF' > /usr/bin/raptor-cortex
 #!/usr/bin/env python3
-"""Raptor Cortex v4.3 — Unified memory & performance management for Raptor OS"""
+"""Raptor Cortex v4.3, Unified memory & performance management for Raptor OS"""
 
 import gi
 gi.require_version("Gtk", "4.0")
@@ -918,7 +918,7 @@ MODE_STATE_FILE = os.path.expanduser("~/.config/raptor-cortex-mode")
 # to understand kernel knobs to get a working boost.
 #   cache  compact zram oom deep swap thp cpu
 # caches: pressure-aware reclaim of the user's own apps only
-# compact: skipped — it can stall the desktop with a CPU spike
+# compact: skipped, it can stall the desktop with a CPU spike
 # zram: bounded recompress of idle pages, no disk writeback
 # oom: keep the desktop alive first, browsers last, on low-memory machines
 # deep/swap: covered by the bounded pressure-aware reclaim above
@@ -1162,7 +1162,7 @@ def get_cpu_temp():
 # The active profile is expressed as a marker file, not as configuration: an
 # exact match on /etc/raptor-force-<name> tells gpu-detect.sh which of the
 # profile tables to apply, and it rewrites /etc/environment.d/raptor-gpu.conf
-# from it on every boot. That indirection is deliberate — it means the profile
+# from it on every boot. That indirection is deliberate, it means the profile
 # survives a reboot and cannot drift out of sync with the table it came from.
 GPU_PROFILE_MARKERS = {
     "extreme":     "/etc/raptor-force-extreme",
@@ -1172,10 +1172,10 @@ GPU_PROFILE_MARKERS = {
 }
 GPU_PROFILES = (
     ("auto", "Auto Detect", "Picks settings based on your GPU at every boot"),
-    ("balanced", "Balanced", "Normal performance, sensible power use — the daily driver"),
+    ("balanced", "Balanced", "Normal performance, sensible power use, the daily driver"),
     ("performance", "Max Performance", "High power level, larger shader cache, threaded GL"),
     ("extreme", "Extreme", "Maximum power level, DXR raytracing hints, largest shader cache"),
-    ("powersave", "Power Saving", "Low power level — for battery or heat"),
+    ("powersave", "Power Saving", "Low power level, for battery or heat"),
 )
 
 
@@ -1314,7 +1314,7 @@ def get_gpu_name():
                 continue
             desc = line.split(": ", 1)[-1]
             desc = re.sub(r"\s*\(rev [0-9a-f]+\)\s*$", "", desc)
-            m = re.search(r"\[([^\]]+)\]\s*$", desc)       # 'NVIDIA ... [GeForce RTX 4060]'
+            m = re.search(r"\[([^\]]+)\]\s*$", desc)       # 'NVIDIA [GeForce RTX 4060]'
             if m:
                 desc = m.group(1)
             else:                                           # 'Advanced Micro Devices, Inc. [AMD/ATI] Phoenix1'
@@ -1502,7 +1502,7 @@ def format_boost_summary(gpu_profile, paused, freed, before, after, shader_freed
     """Build the one-line boost summary: mode, GPU, paused, freed, temps.
 
     Returns (title, subtitle). `paused` is the number of services actually
-    suspended, or None when it could not be counted — the summary says so
+    suspended, or None when it could not be counted, the summary says so
     rather than guessing. `before`/`after` are _snapshot_telemetry() dicts.
     """
     mode_label = PERFORMANCE_MODES["performance"][0]
@@ -1530,7 +1530,7 @@ def format_boost_summary(gpu_profile, paused, freed, before, after, shader_freed
             sign = "+" if delta >= 0 else "−"
             subtitle_parts.append(f"CPU clock {before_freq} → {after_freq} MHz "
                                   f"({sign}{abs(delta)} MHz)")
-    subtitle_parts.append("Restores when the game exits — Restore Desktop any time")
+    subtitle_parts.append("Restores when the game exits, Restore Desktop any time")
     return title, " · ".join(subtitle_parts)
 
 
@@ -1680,7 +1680,7 @@ def get_cpu_freq_mhz():
 
 def format_relative_time(timestamp):
     """Convert a unix epoch timestamp into a short human-readable relative
-    string — "Just now", "5 minutes ago", "2 hours ago", etc. Falls back to
+    string, "Just now", "5 minutes ago", "2 hours ago", etc. Falls back to
     an absolute date once it's more than a week old, since "9 days ago" is
     less useful at that point than the actual date."""
     if timestamp is None:
@@ -1795,7 +1795,7 @@ def _read_proc_stat(pid):
     try:
         # comm field (index 1) is in parens and may itself contain spaces,
         # so locate the closing ')' and split only what comes after it to
-        # stay correctly aligned regardless of the process name's contents.
+        # stay correctly positioned regardless of the process name's contents.
         with open(f"/proc/{pid}/stat") as f:
             raw = f.read()
         after = raw[raw.rfind(")") + 2:].split()
@@ -1823,7 +1823,7 @@ def is_pid_alive(pid):
 
 
 def find_child_pids(parent_pid):
-    """Direct children only — good enough for a resource-usage estimate
+    """Direct children only, good enough for a resource-usage estimate
     without walking the full process tree."""
     children = []
     try:
@@ -1846,7 +1846,7 @@ def find_child_pids(parent_pid):
 
 class ProcessMonitor:
     """Tracks CPU% and RAM for a PID (plus its direct children) across ticks.
-    CPU% requires two time-separated samples — this holds the previous
+    CPU% requires two time-separated samples, this holds the previous
     sample so each tick only needs one /proc read per process."""
 
     def __init__(self, pid):
@@ -1892,7 +1892,7 @@ def find_new_process_after_launch(exclude_pids: set, hint_exclude_names=("steam"
     """Best-effort detection of a newly-launched game process, for launchers
     (Steam) that don't hand back a direct PID. Polls /proc for new PIDs that
     weren't running before launch and don't look like launcher infrastructure,
-    picking the one using the most RAM as the likely game process — actual
+    picking the one using the most RAM as the likely game process, actual
     games are almost always the largest new process, launcher helpers are not.
     This is inherently heuristic; it can fail to find the right process,
     especially for games that spawn many worker processes."""
@@ -1920,7 +1920,7 @@ def find_new_process_after_launch(exclude_pids: set, hint_exclude_names=("steam"
                 best_rss = rss
                 best_pid = pid
 
-        # Require a minimum RSS before trusting the guess — avoids locking
+        # Require a minimum RSS before trusting the guess, avoids locking
         # onto a tiny short-lived helper process that happens to appear first.
         if best_pid is not None and best_rss > 150:
             return best_pid
@@ -1996,7 +1996,7 @@ def load_cortex_config():
 def save_cortex_config(patterns):
     try:
         lines = [
-            "# Raptor Cortex — services to suspend during gaming\n",
+            "# Raptor Cortex, services to suspend during gaming\n",
             "# This file is managed by the Raptor Cortex GUI.\n",
         ]
         for _, pattern in ALL_SERVICES:
@@ -2162,7 +2162,7 @@ class RaptorCortexWindow(Adw.ApplicationWindow):
             ("procs", "Top Processes"),
         ):
             row = Adw.ActionRow(title=title)
-            label = Gtk.Label(label="…")
+            label = Gtk.Label(label="")
             label.add_css_class("dim-label")
             label.set_xalign(1.0)
             label.set_wrap(True)
@@ -2186,46 +2186,46 @@ class RaptorCortexWindow(Adw.ApplicationWindow):
         self.ram_bar.set_max_value(1)
         self.ram_bar.set_size_request(200, -1)
         self.ram_bar.set_valign(Gtk.Align.CENTER)
-        self.ram_label = Gtk.Label(label="…")
+        self.ram_label = Gtk.Label(label="")
         self.ram_label.add_css_class("dim-label")
         ram_row.add_suffix(self.ram_label)
         ram_row.add_suffix(self.ram_bar)
         stats_group.add(ram_row)
 
         self.swap_row = Adw.ActionRow(title="Swap / zram")
-        self.swap_label = Gtk.Label(label="…")
+        self.swap_label = Gtk.Label(label="")
         self.swap_label.add_css_class("dim-label")
         self.swap_row.add_suffix(self.swap_label)
         stats_group.add(self.swap_row)
 
         self.zram_row = Adw.ActionRow(title="zram compression")
-        self.zram_label = Gtk.Label(label="…")
+        self.zram_label = Gtk.Label(label="")
         self.zram_label.add_css_class("dim-label")
         self.zram_row.add_suffix(self.zram_label)
         stats_group.add(self.zram_row)
 
         self.boost_row = Adw.ActionRow(title="CPU Boost")
-        self.boost_label = Gtk.Label(label="…")
+        self.boost_label = Gtk.Label(label="")
         self.boost_label.add_css_class("dim-label")
         self.boost_row.add_suffix(self.boost_label)
         stats_group.add(self.boost_row)
 
         self.cpu_temp_row = Adw.ActionRow(title="CPU Temperature")
-        self.cpu_temp_label = Gtk.Label(label="…")
+        self.cpu_temp_label = Gtk.Label(label="")
         self.cpu_temp_label.add_css_class("dim-label")
         self.cpu_temp_row.add_suffix(self.cpu_temp_label)
         stats_group.add(self.cpu_temp_row)
 
 
         self.gpu_temp_row = Adw.ActionRow(title="GPU Temperature")
-        self.gpu_temp_label = Gtk.Label(label="…")
+        self.gpu_temp_label = Gtk.Label(label="")
         self.gpu_temp_label.add_css_class("dim-label")
         self.gpu_temp_row.add_suffix(self.gpu_temp_label)
         gpu_telemetry_group.add(self.gpu_temp_row)
 
         self.gpu_info_row = Adw.ActionRow(title="Graphics Processor")
         self.gpu_info_row.set_subtitle("Model, utilization, clock and dedicated memory when exposed by the driver")
-        self.gpu_info_label = Gtk.Label(label="…")
+        self.gpu_info_label = Gtk.Label(label="")
         self.gpu_info_label.add_css_class("dim-label")
         self.gpu_info_label.set_wrap(True)
         self.gpu_info_label.set_justify(Gtk.Justification.RIGHT)
@@ -2233,13 +2233,13 @@ class RaptorCortexWindow(Adw.ApplicationWindow):
         gpu_telemetry_group.add(self.gpu_info_row)
 
         self.cpu_freq_row = Adw.ActionRow(title="CPU Frequency")
-        self.cpu_freq_label = Gtk.Label(label="…")
+        self.cpu_freq_label = Gtk.Label(label="")
         self.cpu_freq_label.add_css_class("dim-label")
         self.cpu_freq_row.add_suffix(self.cpu_freq_label)
         stats_group.add(self.cpu_freq_row)
 
         self.last_optimize_row = Adw.ActionRow(title="Last Optimization")
-        self.last_optimize_label = Gtk.Label(label="…")
+        self.last_optimize_label = Gtk.Label(label="")
         self.last_optimize_label.add_css_class("dim-label")
         self.last_optimize_row.add_suffix(self.last_optimize_label)
         stats_group.add(self.last_optimize_row)
@@ -2322,11 +2322,11 @@ class RaptorCortexWindow(Adw.ApplicationWindow):
         # ── Game Library ─────────────────────────────────────────────────────────
         # The primary, front-and-centre feature: add a game once, then launch
         # it directly from Cortex. Launching automatically applies the game's
-        # boost mode and tracks its CPU/RAM live while it runs — no manual
+        # boost mode and tracks its CPU/RAM live while it runs, no manual
         # mode-switching or optimize-clicking needed for games in the library.
         game_group = Adw.PreferencesGroup(title="Game Library")
         game_group.set_description(
-            "Launch a game from here to boost automatically and monitor it live.")
+            "Launch a game here to boost automatically and monitor it live.")
         games_content.append(game_group)
         self._game_group = game_group
         self._game_rows = {}       # game id -> (Adw.ActionRow, monitor_labels dict)
@@ -2360,21 +2360,21 @@ class RaptorCortexWindow(Adw.ApplicationWindow):
         # ── Simplified optimization ─────────────────────────────────────────────
         # One preset button for the common case, with the previous 6 raw
         # toggles moved into a collapsed "Advanced" row for anyone who wants
-        # fine control — most people just want "make it faster" without
+        # fine control, most people just want "make it faster" without
         # reading through 6 technical checkboxes first.
         opts_group = Adw.PreferencesGroup(title="Optimize Memory")
         opts_group.set_description(
-            "One tap covers the common case — Performance mode, the matching GPU profile, "
+            "One tap covers the common case, Performance mode, the matching GPU profile, "
             "pausing the services you picked, and reclaiming memory only under real pressure. "
             "The details live under \"What 1-tap does\" below; the switches under Advanced "
             "options change the manual run, not the one-tap boost.")
         memory_content.append(opts_group)
 
-        # Quick Optimize — pressure-aware and deliberately non-disruptive
+        # Quick Optimize, pressure-aware and deliberately non-disruptive
         quick_row = Adw.ActionRow(title="One-Click Boost")
         quick_row.set_subtitle(
             "Apply Performance mode, tune the GPU when supported, pause the services you picked, "
-            "and reclaim memory only under real pressure. Restores when the game exits — "
+            "and reclaim memory only under real pressure. Restores when the game exits, "
             "use Restore Desktop any time.")
         quick_row.set_activatable(True)
         quick_icon = Gtk.Image.new_from_icon_name("system-run-symbolic")
@@ -2387,14 +2387,14 @@ class RaptorCortexWindow(Adw.ApplicationWindow):
         # one-tap boost. Reuses the same cleanup as the Quick Actions row.
         self.clear_shaders_row = self._switch_row(
             "Clear shader cache with 1-tap",
-            "Also delete Mesa, DXVK and Steam shader caches during the boost — "
+            "Also delete Mesa, DXVK and Steam shader caches during the boost, "
             "off by default, shaders rebuild on the next launch",
             self._settings.get("clear_shaders_with_boost", False))
         self.clear_shaders_row.connect(
             "notify::active", self._on_setting_toggle, "clear_shaders_with_boost")
         opts_group.add(self.clear_shaders_row)
 
-        # What the one tap actually does, using the saved defaults — the
+        # What the one tap actually does, using the saved defaults, the
         # service list from /etc/raptor/cortex-suspend.conf and the
         # "Match GPU to performance mode" setting. Nothing here is a
         # prerequisite to pick again before boosting.
@@ -2410,18 +2410,18 @@ class RaptorCortexWindow(Adw.ApplicationWindow):
              "performance mode\" is on in Graphics"),
             (f"Pause {_paused_count} optional service{'s' if _paused_count != 1 else ''}",
              "Suspends the indexers, thumbnailers and crash reporter picked on "
-             "the Games page — paused, never killed, and resumed on exit"),
+             "the Games page, paused, never killed, and resumed on exit"),
             ("Memory reclaim, only under pressure",
              "Reclaims up to 256 MiB from your own apps when RAM is actually "
              "low; useful file and game caches stay put"),
             ("zram recompress",
-             "Recompresses a bounded number of idle zram pages when supported — "
+             "Recompresses a bounded number of idle zram pages when supported, "
              "no disk writeback and no cache flush"),
             ("Protect the desktop from OOM",
              "Keeps the desktop and window manager alive first and lets "
              "browsers give up memory before they do on low-RAM machines"),
             ("Restores itself",
-             "Services resume when the game exits — or use Restore Desktop any time"),
+             "Services resume when the game exits, or use Restore Desktop any time"),
         ):
             _what_row = Adw.ActionRow(title=_title)
             _what_row.set_subtitle(_sub)
@@ -2433,10 +2433,10 @@ class RaptorCortexWindow(Adw.ApplicationWindow):
         # different ways. Cortex now picks the safe policy itself (see
         # AUTO_MEMORY_ARGS) and every control on this page is one tap.
 
-        cortex_group = Adw.PreferencesGroup(title="Raptor Cortex — Game Mode")
+        cortex_group = Adw.PreferencesGroup(title="Raptor Cortex, Game Mode")
         cortex_group.set_description(
             "Selected services are suspended when any game launches and resumed when it exits. "
-            "These are the saved defaults 1-tap uses — no need to pick them again before boosting.")
+            "These are the saved defaults 1-tap uses, no need to pick them again before boosting.")
         games_content.append(cortex_group)
 
         self._service_switches = {}
@@ -2476,7 +2476,7 @@ class RaptorCortexWindow(Adw.ApplicationWindow):
         boost_row = Adw.ActionRow(title="Pre-Game Boost")
         boost_row.set_subtitle(
             "Switch to Performance mode and pause the services you picked; reclaim memory only if RAM pressure is high. "
-            "Restores when the game exits — use Restore Desktop any time")
+            "Restores when the game exits, use Restore Desktop any time")
         boost_row.set_activatable(True)
         boost_row.connect("activated", self._on_pregame_boost)
         boost_icon = Gtk.Image.new_from_icon_name("media-playback-start-symbolic")
@@ -2496,7 +2496,7 @@ class RaptorCortexWindow(Adw.ApplicationWindow):
 
         shader_row = Adw.ActionRow(title="Clear Shader Cache")
         shader_row.set_subtitle(
-            "Delete Mesa, DXVK, and Steam shader caches — fixes visual glitches, "
+            "Delete Mesa, DXVK, and Steam shader caches, fixes visual glitches, "
             "frees disk space (shaders rebuild on next game launch)")
         shader_row.set_activatable(True)
         shader_row.connect("activated", self._on_clear_shaders)
@@ -2522,7 +2522,7 @@ class RaptorCortexWindow(Adw.ApplicationWindow):
         self.auto_restore_row = Adw.SwitchRow()
         self.auto_restore_row.set_title("Auto-restore mode when a game closes")
         self.auto_restore_row.set_subtitle(
-            "Applies to games launched from your Game Library — switches back to your previous mode when the game exits")
+            "Applies to games launched from your Game Library, switches back to your previous mode when the game exits")
         self.auto_restore_row.set_active(self._settings.get("auto_restore_after_game", True))
         self.auto_restore_row.connect("notify::active", self._on_setting_toggle, "auto_restore_after_game")
         persist_group.add(self.auto_restore_row)
@@ -2598,7 +2598,7 @@ class RaptorCortexWindow(Adw.ApplicationWindow):
     def _on_pregame_boost(self, row):
         """One-button boost: apply the profile, then safe memory/process tuning.
 
-        The single entry point for every 1-tap control — the One-Click Boost
+        The single entry point for every 1-tap control, the One-Click Boost
         row, the Pre-Game Boost row and the Quick Optimize button all land
         here. Telemetry is snapshotted in the worker thread, not here, so
         a slow sensor read can never stall the UI.
@@ -2681,7 +2681,7 @@ class RaptorCortexWindow(Adw.ApplicationWindow):
                          f"'{actual_mode}' instead of 'performance'.")
         # Shader cleanup is disk space, not RAM, so it is counted separately
         # and never folded into the freed-memory figure. A failure here does
-        # not fail the boost — the mode, GPU and Game Mode work already done
+        # not fail the boost, the mode, GPU and Game Mode work already done
         # still stands.
         shader_freed = 0
         if clear_shaders:
@@ -2726,7 +2726,7 @@ class RaptorCortexWindow(Adw.ApplicationWindow):
                 before_telemetry, after_telemetry, shader_freed)
             self.result_row.set_title(title)
             self.result_row.set_subtitle(
-                f"{subtitle} — Before: {fmt_mb(before)} / {fmt_mb(total)}; "
+                f"{subtitle}, Before: {fmt_mb(before)} / {fmt_mb(total)}; "
                 f"after: {fmt_mb(mem_used_mb()[0])} / {fmt_mb(total)}")
             self._toast_ok(message)
             self.resume_btn.set_sensitive(True)
@@ -2756,7 +2756,7 @@ class RaptorCortexWindow(Adw.ApplicationWindow):
         if proc.returncode != 0:
             err = (proc.stderr or b"").decode(errors="replace").strip()
             GLib.idle_add(self._toast_error,
-                          "Restore failed — services may stay suspended")
+                          "Restore failed, services may stay suspended")
             sys.stderr.write(f"cortex: restore-background failed "
                              f"(rc={proc.returncode}): {err}\n")
         else:
@@ -2813,7 +2813,7 @@ class RaptorCortexWindow(Adw.ApplicationWindow):
     def _on_clear_shaders(self, row):
         """Clear Mesa, DXVK, and Steam shader caches."""
         freed_mb, removed = self._clear_shader_caches()
-        msg = f"Shader cache cleared — {freed_mb} MB freed ({removed} directories removed)"
+        msg = f"Shader cache cleared, {freed_mb} MB freed ({removed} directories removed)"
         GLib.idle_add(self._show_toast, msg)
 
     def _show_toast(self, msg):
@@ -2892,7 +2892,7 @@ class RaptorCortexWindow(Adw.ApplicationWindow):
         self._sched_cleanup_id = GLib.timeout_add(interval_ms, self._run_sched_cleanup)
         GLib.idle_add(
             self.sched_status_label.set_text,
-            f"Every {interval_min} min — next in {interval_min} min"
+            f"Every {interval_min} min, next in {interval_min} min"
         )
 
     def _stop_sched_cleanup(self):
@@ -2901,7 +2901,7 @@ class RaptorCortexWindow(Adw.ApplicationWindow):
             self._sched_cleanup_id = None
 
     def _run_sched_cleanup(self):
-        """Called by GLib timer — apply the same automatic memory policy as 1-tap."""
+        """Called by GLib timer, apply the same automatic memory policy as 1-tap."""
         before, total = mem_used_mb()
         threading.Thread(
             target=self._do_optimize, args=(before, total), daemon=True
@@ -2909,7 +2909,7 @@ class RaptorCortexWindow(Adw.ApplicationWindow):
         interval_min = self._settings.get("sched_cleanup_interval_min", 30)
         GLib.idle_add(
             self.sched_status_label.set_text,
-            f"Every {interval_min} min — running now…"
+            f"Every {interval_min} min, running now"
         )
         # Re-schedule (return True keeps the timer alive)
         return True
@@ -2925,7 +2925,7 @@ class RaptorCortexWindow(Adw.ApplicationWindow):
 
         for game in self._games:
             row = self._build_game_row(game)
-            # Insert before the "Add a Game" row, which is always last —
+            # Insert before the "Add a Game" row, which is always last.
             # PreferencesGroup doesn't expose insert-at-index, so remove and
             # re-add "Add a Game" isn't needed since new rows always append
             # above it as long as we build games first at startup. For rows
@@ -3006,7 +3006,7 @@ class RaptorCortexWindow(Adw.ApplicationWindow):
 
     def _on_scan_steam_games(self, _row):
         """Scan for installed Steam games and add them to the library."""
-        self._toast_ok("Scanning Steam library folders…")
+        self._toast_ok("Scanning Steam library folders")
         threading.Thread(target=self._scan_steam_worker, daemon=True).start()
 
     def _scan_steam_worker(self):
@@ -3041,7 +3041,7 @@ class RaptorCortexWindow(Adw.ApplicationWindow):
 
     def _on_launch_game(self, game: dict):
         if self._active_monitor is not None:
-            toast = Adw.Toast.new("A game is already being monitored — stop it first")
+            toast = Adw.Toast.new("A game is already being monitored, stop it first")
             toast.set_timeout(3)
             self._toast_overlay.add_toast(toast)
             return
@@ -3055,7 +3055,7 @@ class RaptorCortexWindow(Adw.ApplicationWindow):
 
         row, _ = self._game_rows.get(game["id"], (None, None))
         if row is not None:
-            row.set_subtitle("Starting…")
+            row.set_subtitle("Starting")
 
         threading.Thread(target=self._launch_and_track, args=(game,), daemon=True).start()
 
@@ -3071,7 +3071,7 @@ class RaptorCortexWindow(Adw.ApplicationWindow):
                     ["steam", "-applaunch", appid],
                     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                 )
-                GLib.idle_add(self._set_game_subtitle, game["id"], "Detecting game process…")
+                GLib.idle_add(self._set_game_subtitle, game["id"], "Detecting game process")
                 pid = find_new_process_after_launch(before_pids)
             else:
                 exec_path = game.get("target", "")
@@ -3086,7 +3086,7 @@ class RaptorCortexWindow(Adw.ApplicationWindow):
 
         if pid is None:
             GLib.idle_add(self._on_launch_failed, game,
-                           "Couldn't detect the game process — boost is still active, but live monitoring isn't available for this session.")
+                           "Couldn't detect the game process, boost is still active, but live monitoring isn't available for this session.")
             return
 
         GLib.idle_add(self._start_monitoring, game, pid)
@@ -3105,14 +3105,14 @@ class RaptorCortexWindow(Adw.ApplicationWindow):
 
         row, _ = self._game_rows.get(game["id"], (None, None))
         if row is not None:
-            row.set_subtitle("Running — 0:00, 0% CPU, 0 MB")
+            row.set_subtitle("Running, 0:00, 0% CPU, 0 MB")
             row._raptor_play_btn.set_child(Gtk.Image.new_from_icon_name("media-playback-stop-symbolic"))
             row._raptor_play_btn.set_tooltip_text(f"Stop monitoring {game['name']}")
 
         self._monitor_start_time = time.time()
         self._monitor_timer_id = GLib.timeout_add_seconds(2, self._game_monitor_tick, game)
 
-        toast = Adw.Toast.new(f"{game['name']} launched — boost active, now monitoring")
+        toast = Adw.Toast.new(f"{game['name']} launched, boost active, now monitoring")
         toast.set_timeout(3)
         self._toast_overlay.add_toast(toast)
 
@@ -3135,7 +3135,7 @@ class RaptorCortexWindow(Adw.ApplicationWindow):
 
         row, _ = self._game_rows.get(game["id"], (None, None))
         if row is not None:
-            row.set_subtitle(f"Running — {mins}:{secs:02d}, {cpu:.0f}% CPU, {rss:.0f} MB")
+            row.set_subtitle(f"Running, {mins}:{secs:02d}, {cpu:.0f}% CPU, {rss:.0f} MB")
 
         return True  # keep the timer running
 
@@ -3151,7 +3151,7 @@ class RaptorCortexWindow(Adw.ApplicationWindow):
 
         if self._settings.get("auto_restore_after_game", True) and self._pre_launch_mode:
             self._on_mode_switch(None, self._pre_launch_mode)
-            toast_msg = f"{game['name']} closed — restored {self._pre_launch_mode.title()} mode"
+            toast_msg = f"{game['name']} closed, restored {self._pre_launch_mode.title()} mode"
         else:
             toast_msg = f"{game['name']} closed"
 
@@ -3161,7 +3161,7 @@ class RaptorCortexWindow(Adw.ApplicationWindow):
         self._pre_launch_mode = None
 
     def _on_stop_monitoring_only(self, game):
-        """Stop watching a game without killing it — used when the user
+        """Stop watching a game without killing it, used when the user
         clicks the stop icon rather than actually closing the game."""
         if self._monitor_timer_id is not None:
             GLib.source_remove(self._monitor_timer_id)
@@ -3170,7 +3170,7 @@ class RaptorCortexWindow(Adw.ApplicationWindow):
 
     def _update_mode_banner(self):
         label, desc, _, _ = PERFORMANCE_MODES[self._current_mode]
-        self.mode_banner.set_title(f"Active mode: {label} — {desc}")
+        self.mode_banner.set_title(f"Active mode: {label}, {desc}")
 
     def _refresh_mode_buttons(self):
         for key, (row, icon, check) in self._mode_btns.items():
@@ -3315,21 +3315,21 @@ class RaptorCortexWindow(Adw.ApplicationWindow):
             cpu_parts.append("Boost on")
         elif self._glance_boost is False:
             cpu_parts.append("Boost off")
-        self.glance_rows["cpu"].set_text(" · ".join(cpu_parts) or "Reading…")
+        self.glance_rows["cpu"].set_text(" · ".join(cpu_parts) or "Reading")
 
         gpu_parts = []
         if self._glance_gpu_temp is not None:
             gpu_parts.append(f"{self._glance_gpu_temp} °C")
         if self._glance_gpu_info:
             gpu_parts.append(self._glance_gpu_info)
-        self.glance_rows["gpu"].set_text(" · ".join(gpu_parts) or "Reading…")
+        self.glance_rows["gpu"].set_text(" · ".join(gpu_parts) or "Reading")
 
         if self._glance_mem is not None:
             used, total = self._glance_mem
             self.glance_rows["memory"].set_text(
-                f"{fmt_mb(used)} / {fmt_mb(total)}" if total > 0 else "Reading…")
+                f"{fmt_mb(used)} / {fmt_mb(total)}" if total > 0 else "Reading")
         else:
-            self.glance_rows["memory"].set_text("Reading…")
+            self.glance_rows["memory"].set_text("Reading")
 
         if hasattr(self, "hero_status"):
             live = []
@@ -3369,7 +3369,7 @@ class RaptorCortexWindow(Adw.ApplicationWindow):
             "cpu_t": (get_cpu_temp, None),
             "freq": (get_cpu_freq_mhz, None),
             "gpu_t": (get_gpu_temp, None),
-            "gpu_info": (get_gpu_summary, "Telemetry unavailable — check the graphics driver"),
+            "gpu_info": (get_gpu_summary, "Telemetry unavailable, check the graphics driver"),
             "cpu_load": (get_cpu_load_percent, None),
             "procs": (get_top_processes, []),
         }
@@ -3550,7 +3550,7 @@ class RaptorCortexWindow(Adw.ApplicationWindow):
             self.result_row.set_title(title)
             self.result_row.set_subtitle(
                 f"Before: {fmt_mb(before)} / {fmt_mb(total)}   After: {fmt_mb(after)} / {fmt_mb(total)}"
-                "   Manual optimize — mode and GPU profile unchanged.")
+                "   Manual optimize, mode and GPU profile unchanged.")
         else:
             self.result_row.set_title("Optimization failed")
             self.result_row.set_subtitle(
@@ -3699,7 +3699,7 @@ class GameEditDialog(Adw.Window):
         if not name or not target:
             toast = Adw.Toast.new("Name and target are both required")
             toast.set_timeout(3)
-            # Best effort — this dialog has no toast overlay of its own,
+            # Best effort, this dialog has no toast overlay of its own,
             # so surface it as a simple inline title change instead.
             self.set_title("Name and target are required")
             return
@@ -3752,7 +3752,7 @@ Version=1.1
 Type=Application
 Name=Raptor Cortex
 GenericName=Memory & Performance Manager
-Comment=Unified RAM optimization, performance mode switching, and game mode — no password required
+Comment=Unified RAM optimization, performance mode switching, and game mode, no password required
 Exec=/usr/bin/raptor-cortex-launcher
 Icon=raptor-cortex
 Terminal=false
@@ -3764,7 +3764,7 @@ EOF
 
 # ── Self-check ────────────────────────────────────────────────────────────────
 # This installer writes its real payload through heredocs, so a malformed
-# heredoc can silently install a truncated or missing file — and the app then
+# heredoc can silently install a truncated or missing file, and the app then
 # simply does not open on the user's machine, with an empty build log to
 # explain it. Verify each artifact actually landed and is non-empty, and fail
 # the build if not.

@@ -7,8 +7,7 @@ imports sign into your real services.
 
 Playback was still stuck because YouTube changed its media URLs: the address
 yt-dlp extracts now returns 403 to every other program, and nearly every saved
-song is matched to YouTube audio. The player no longer fetches that address —
-yt-dlp downloads the audio itself — and the fallback download no longer writes
+song is matched to YouTube audio. The player no longer fetches that address, yt-dlp downloads the audio itself, and the fallback download no longer writes
 an empty file (yt-dlp skips a destination that already exists). The next queue
 row is prefetched, so a song after the first one starts straight from disk. A
 claimed session also fails into a visible message after a bounded wait even if
@@ -32,12 +31,12 @@ while logged out, and its audio comes from YouTube through yt-dlp. YouTube
 search and playback run through yt-dlp as well. SoundCloud uses its public
 search and plays through yt-dlp, and Audius and Bandcamp work as before.
 Nothing needs an API key for search, and MusicBrainz, Apple Music and
-Jamendo are no longer offered as playable catalogues — MusicBrainz was
+Jamendo are no longer offered as playable catalogues, MusicBrainz was
 metadata-only and always sent you to its website, and the other two needed
 developer credentials the app cannot ship. Nothing hands playback off to a
-browser or another player. The last code paths that could — the old YouTube
+browser or another player. The last code paths that could, the old YouTube
 and Discord service links, Apple Music's web link and the browser OAuth
-fallback — are no longer exposed in the app. Spotify and YouTube Music sign
+fallback, are no longer exposed in the app. Spotify and YouTube Music sign
 in inside Raptor Music;
 YouTube, Spotify, SoundCloud and Audius audio decodes in the local player;
 Bandcamp now plays through the local player from its public track page, so

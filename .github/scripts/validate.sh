@@ -129,7 +129,7 @@ done
 echo "=== Checking Wine moved to the App Picker (low-end round, 2026-12-01) ==="
 # The Wine stack is no longer in the base image: it lives in the first-run
 # App Picker instead, so machines that never run Windows software don't carry
-# it. Steam and Proton are unaffected — they ship their own runtime.
+# it. Steam and Proton are unaffected, they ship their own runtime.
 assert_not_contains recipes/recipe.yml "- wine"
 assert_not_contains recipes/recipe.yml "- wine-mono"
 assert_not_contains recipes/recipe.yml "- mingw32-wine-gecko"
@@ -272,7 +272,7 @@ assert_not_contains files/scripts/raptor-music/crates/raptor-audio/src/player.rs
 assert_contains files/scripts/raptor-music/crates/raptor-audio/src/player.rs 'fn apply_player_command'
 assert_contains files/scripts/raptor-music/crates/raptor-audio/src/player.rs 'mod command_tests'
 assert_contains files/scripts/raptor-music/crates/raptor-desktop/ui/main.slint 'if root.active_view == "home" : VerticalLayout {'
-assert_contains files/scripts/raptor-music/crates/raptor-desktop/ui/main.slint 'placeholder-text: "Search songs, artists, albums…";'
+assert_contains files/scripts/raptor-music/crates/raptor-desktop/ui/main.slint 'placeholder-text: "Search songs, artists, albums";'
 assert_not_contains files/scripts/raptor-music/crates/raptor-desktop/ui/main.slint "visible: root.active_view == \"settings\""
 assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs "search_spotify_tracks"
 assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs "search_youtube_tracks"
@@ -342,7 +342,7 @@ assert_contains files/scripts/raptor-update/install.sh "ThreadPoolExecutor(max_w
 assert_contains files/scripts/raptor-update/install.sh "timeout=8"
 # The update flow is manual: staging an update shows a separate Reboot Now
 # button and never starts an automatic reboot countdown.
-assert_contains files/scripts/raptor-update/install.sh "Update installed — press Reboot when you're ready."
+assert_contains files/scripts/raptor-update/install.sh "Update installed, press Reboot when you're ready."
 assert_contains files/scripts/raptor-update/install.sh 'Gtk.Button(label="Reboot Now")'
 assert_contains files/scripts/raptor-update/install.sh 'def _show_reboot_button(self):'
 assert_not_contains files/scripts/raptor-update/install.sh 'self._countdown('
@@ -623,7 +623,7 @@ assert_contains files/scripts/raptor-music/crates/raptor-desktop/ui/main.slint '
 assert_contains files/scripts/raptor-music/crates/raptor-desktop/ui/main.slint 'component Button inherits Rectangle {'
 assert_contains files/scripts/raptor-music/crates/raptor-desktop/ui/main.slint 'in property <string> text'
 assert_contains files/scripts/raptor-music/crates/raptor-desktop/ui/main.slint 'LineEdit {'
-assert_contains files/scripts/raptor-music/crates/raptor-desktop/ui/main.slint 'placeholder-text: "Search songs, artists, albums…";'
+assert_contains files/scripts/raptor-music/crates/raptor-desktop/ui/main.slint 'placeholder-text: "Search songs, artists, albums";'
 assert_contains files/scripts/raptor-music/crates/raptor-desktop/ui/main.slint 'min-width: 940px;'
 assert_contains files/scripts/raptor-music/crates/raptor-desktop/ui/main.slint 'text: "Home";'
 assert_contains files/scripts/raptor-music/crates/raptor-desktop/ui/main.slint 'in-out property <string> active_view: "home";'
@@ -697,7 +697,7 @@ assert_contains .github/workflows/build-iso.yml 'index.json'
 assert_contains .github/workflows/build-iso.yml 'oci-layout'
 assert_not_contains .github/workflows/build-iso.yml "oci-archive"
 assert_not_contains .github/workflows/build-iso.yml "OCI_ARCHIVE"
-# The container build script is wrapped in bash -lc '...'. A single quote
+# The container build script is wrapped in bash -lc with a quoted string. A single quote
 # inside it closes the wrapper early and breaks the build after the long
 # ISO step, so check that the script has no single quote and is valid bash.
 iso_build_body="$(python3 - .github/workflows/build-iso.yml <<'PY'
@@ -1326,7 +1326,7 @@ grep -Fq '_plasma_points_at(image_path, source_image)' "$wallpaper_tmp"
 grep -Fq 'if not style_ok:' "$wallpaper_tmp"
 grep -Fq 'plugin=org.kde.desktopcontainment' "$wallpaper_tmp"
 grep -Fq 'DEFAULT_CONVERT_MODE = "smart"' "$wallpaper_tmp"
-grep -Fq 'Whole artwork — scale to fit' "$wallpaper_tmp"
+grep -Fq 'Whole artwork, scale to fit' "$wallpaper_tmp"
 grep -Fq 'def _soft_backdrop' "$wallpaper_tmp"
 grep -Fq 'def _smart_frame' "$wallpaper_tmp"
 grep -Fq 'def _crop_key' "$wallpaper_tmp"
@@ -1388,7 +1388,7 @@ assert_contains files/scripts/raptor-hardware-fixes/install.sh 'alias+=" (${mac}
 assert_not_contains files/scripts/raptor-hardware-fixes/install.sh 'select hci0'
 assert_contains files/scripts/raptor-hardware-fixes/install.sh "Description=Set a friendly Raptor OS Bluetooth adapter name"
 # Resume hook must re-bind keyboards/mice after wake (2026-11-18): screen wakes
-# fine but input dies and Caps Lock sticks flashing — same class as the touchpad
+# fine but input dies and Caps Lock sticks flashing, same class as the touchpad
 # rebind, extended to serio/i2c/hid/usb keyboards and mice.
 assert_contains files/scripts/raptor-hardware-fixes/install.sh "rebind_keyboards_mice"
 # Bluetooth resume (2026-12-01): the adapter alias must be re-applied on resume,
@@ -1427,7 +1427,7 @@ assert_contains files/scripts/shroudly-raptor/upstream/app/globals.css '--bg:   
 assert_contains files/scripts/shroudly-raptor/install.sh '/usr/lib/raptor-shroudly'
 assert_contains files/scripts/shroudly-raptor/install.sh 'Name=Raptor Shroudly'
 # Display-only rename (2026-12-01): the visible name is Raptor Shroudly, but
-# the internal Electron identity must not move — renaming productName/appId
+# the internal Electron identity must not move, renaming productName/appId
 # would orphan existing users' settings in ~/.config/Shroudly.
 assert_contains files/scripts/shroudly-raptor/upstream/package.json '"productName": "Shroudly"'
 assert_contains files/scripts/shroudly-raptor/upstream/package.json '"appId": "me.codeshare.shroudly"'
@@ -1510,8 +1510,8 @@ assert_contains files/scripts/shroudly-raptor/raptor-shroudly.patch 'directUdpNo
 assert_contains files/scripts/shroudly-raptor/raptor-shroudly.patch 'a plain DNS query to a public resolver got an answer'
 assert_contains files/scripts/shroudly-raptor/raptor-shroudly.patch 'Check game UDP also says whether this network lets plain UDP out'
 # Raptor Shroudly no-proxy UDP check (2026-12-09): with no proxy set, or one
-# that is not running, the same check still answers the one question left —
-# whether this network lets a plain UDP datagram out — so DCPS blocking UDP is
+# that is not running, the same check still answers the one question left.
+# whether this network lets a plain UDP datagram out, so DCPS blocking UDP is
 # visible without a proxy.
 assert_contains files/scripts/shroudly-raptor/raptor-shroudly.patch 'udprelay_probe_network'
 assert_contains files/scripts/shroudly-raptor/raptor-shroudly.patch 'UDP_PROBE_NETWORK'
@@ -1603,7 +1603,7 @@ assert_contains files/system_files/raptor-firstboot.service 'welcome-done'
 assert_contains files/system_files/raptor-firstboot.service 'ExecStart=/usr/bin/raptor-welcome.sh'
 assert_contains files/scripts/raptor-cortex/install.sh 'title="Graphics Processor"'
 assert_contains files/scripts/raptor-cortex/install.sh 'def get_gpu_memory():'
-assert_contains files/scripts/raptor-cortex/install.sh 'Telemetry unavailable — check the graphics driver'
+assert_contains files/scripts/raptor-cortex/install.sh 'Telemetry unavailable, check the graphics driver'
 # The fan feature was removed; keep it out so the monitor stays honest.
 assert_not_contains files/scripts/raptor-cortex/install.sh 'def get_fan_info'
 assert_contains files/scripts/raptor-cortex/install.sh 'vendor == "0x1002"'
@@ -1759,7 +1759,7 @@ assert_contains files/scripts/raptor-update/install.sh 'NOPASSWD: /usr/lib/rapto
 assert_contains files/scripts/raptor-update/install.sh 'def _read_ostree_status'
 assert_contains files/scripts/raptor-update/install.sh 'The rpm-ostreed automatic check timer refreshes remote metadata'
 assert_contains files/scripts/raptor-update/install.sh 'ThreadPoolExecutor(max_workers=2)'
-assert_contains files/scripts/raptor-update/install.sh "Update installed — press Reboot when you're ready."
+assert_contains files/scripts/raptor-update/install.sh "Update installed, press Reboot when you're ready."
 assert_contains files/scripts/raptor-update/install.sh 'self._show_reboot_button()'
 assert_not_contains files/scripts/raptor-update/install.sh 'self._countdown('
 # A quiet check-only answer on a container image is confirmed against the
@@ -1959,7 +1959,7 @@ assert newer({"deployments": [
 verdict = namespace["_quiet_update_verdict"]
 namespace["_registry_tag_digests"] = lambda *args: ({"sha256:" + "c" * 64}, "")
 assert verdict(status) == (True, (
-    "A system update is available — the published image is newer than this one.")), verdict(status)
+    "A system update is available, the published image is newer than this one.")), verdict(status)
 namespace["_registry_tag_digests"] = lambda *args: ({"sha256:" + "a" * 64}, "")
 assert verdict(status, None)[0] is False, verdict(status, None)
 namespace["_registry_tag_digests"] = lambda *args: (set(), "offline")
@@ -2017,12 +2017,12 @@ namespace["_ensure_rpm_ostree_daemon"] = lambda *_args, **_kwargs: None
 
 def fallback(_emit=None):
     calls.append(True)
-    return True, "A system update is available — authoritative fallback."
+    return True, "A system update is available, authoritative fallback."
 
 namespace["_live_ostree_check"] = lambda _status=None, _emit=None: (
     False, "Could not verify whether a system update is available: registry offline.")
 namespace["_privileged_update_check"] = fallback
-assert check() == (True, "A system update is available — authoritative fallback.")
+assert check() == (True, "A system update is available, authoritative fallback.")
 assert calls == [True], calls
 
 calls.clear()
@@ -2037,8 +2037,8 @@ calls.clear()
 namespace["_live_ostree_check"] = lambda _status=None, _emit=None: (
     None, "Live update check failed: rpm-ostree transaction in progress")
 namespace["_privileged_update_check"] = lambda _emit=None: (
-    False, "No system update is available — checked just now.")
-assert check() == (False, "No system update is available — checked just now.")
+    False, "No system update is available, checked just now.")
+assert check() == (False, "No system update is available, checked just now.")
 
 # The reported screenshot: an OCI image answers "No system update" while a
 # real rpm-ostree transaction still has layers to fetch. A plain quiet answer
@@ -2051,10 +2051,10 @@ oci_status = {"deployments": [{
 }]}
 namespace["_read_ostree_status"] = lambda: (oci_status, "")
 namespace["_live_ostree_check"] = lambda _status=None, _emit=None: (
-    False, "No system update is available — checked just now.")
+    False, "No system update is available, checked just now.")
 namespace["_privileged_update_check"] = fallback
 assert namespace["_needs_authoritative_check"](oci_status)
-assert check() == (True, "A system update is available — authoritative fallback.")
+assert check() == (True, "A system update is available, authoritative fallback.")
 assert calls == [True], calls
 
 # A classic, untouched OSTree ref can still trust the cheap check; do not
@@ -2066,7 +2066,7 @@ classic_status = {"deployments": [{
 }]}
 namespace["_read_ostree_status"] = lambda: (classic_status, "")
 assert not namespace["_needs_authoritative_check"](classic_status)
-assert check() == (False, "No system update is available — checked just now.")
+assert check() == (False, "No system update is available, checked just now.")
 assert calls == [], calls
 
 # Layered RPMs are also a case where check-only is not authoritative.
@@ -2081,9 +2081,9 @@ assert namespace["_needs_authoritative_check"](layered_status)
 calls.clear()
 namespace["_read_ostree_status"] = lambda: (None, "the daemon is busy")
 namespace["_live_ostree_check"] = lambda _status=None, _emit=None: (
-    False, "No system update is available — checked just now.")
+    False, "No system update is available, checked just now.")
 namespace["_privileged_update_check"] = fallback
-assert check() == (True, "A system update is available — authoritative fallback.")
+assert check() == (True, "A system update is available, authoritative fallback.")
 assert calls == [True], calls
 print("Update-check fallback, OCI, unknown-state and offline tests passed.")
 PY
@@ -2570,7 +2570,7 @@ echo "Raptor Music provider authorization foundation contracts passed."
 echo "=== Checking Windows-like window behaviour defaults ==="
 # Shipped as default config files (2026-12-01): KWin and KDE defaults staged
 # to /etc/xdg (system defaults) and /etc/skel (new-user skeleton), so the
-# behaviour is in place from the first login. Scope is the windowing only —
+# behaviour is in place from the first login. Scope is the windowing only.
 # no taskbar or Start-style launcher, and no installer or first-boot script.
 assert_contains recipes/recipe.yml "raptor-windows-kwinrc"
 assert_contains recipes/recipe.yml "/etc/xdg/kwinrc"
@@ -2607,7 +2607,7 @@ assert_contains files/system_files/raptor-windows-kdeglobals "DefaultProfile=Vap
 assert_contains changelog.md "### Windows-like window behaviour"
 echo "Windows-like window behaviour defaults checks passed."
 
-echo "=== Checking Raptor OS (Xfce) — the old-PC image ==="
+echo "=== Checking Raptor OS (Xfce), the old-PC image ==="
 # The Xfce image is a separate recipe on the same Bazzite base, with the
 # Xfce desktop on X11 and the NVIDIA 470 driver for Kepler cards. Plasma
 # is stripped out, and only desktop-agnostic Raptor scripts run on it.
@@ -2770,7 +2770,7 @@ assert_contains files/scripts/raptor-cortex/install.sh "use_compositing"
 # Windows-like windowing, ported to xfwm4 (2026-12-01, third follow-up):
 # the title-bar buttons, snapping, drag-to-tile, click to focus,
 # double-click to maximize, and maximized windows keeping their title
-# bar — plus double-click to open in Thunar.
+# bar, plus double-click to open in Thunar.
 assert_contains recipes/recipe-xfce.yml "xfwm4.xml"
 assert_contains recipes/recipe-xfce.yml "thunar.xml"
 test -f files/system_files/xfwm4.xml
@@ -2806,7 +2806,7 @@ test ! -e .github/workflows/build-plasma.yml
 test ! -e .github/workflows/build-xfce.yml
 test ! -e .github/workflows/cosign.yml
 # Changelog and README carry the Xfce image.
-assert_contains changelog.md "### Raptor OS (Xfce) — the old-PC image"
+assert_contains changelog.md "### Raptor OS (Xfce), the old-PC image"
 assert_contains README.md "The Xfce image is the 4 GB low-memory option"
 assert_contains README.md "Build Raptor OS"
 assert_contains README.md "raptor-os-xfce"
@@ -2864,7 +2864,7 @@ assert_contains files/scripts/raptor-update/install.sh 'os.replace(temporary, UP
 assert_contains files/scripts/raptor-update/install.sh 'Update History'
 assert_contains files/scripts/raptor-update/install.sh 'def on_update_history_clicked(self, _btn):'
 assert_contains files/scripts/raptor-update/install.sh 'def _record_update_history(self, outcome, extra_text=""):'
-assert_contains files/scripts/raptor-update/install.sh 'System update staged — reboot required'
+assert_contains files/scripts/raptor-update/install.sh 'System update staged, reboot required'
 assert_contains files/scripts/raptor-update/install.sh 'self.on_update_history_clicked(None)'
 assert_contains files/scripts/raptor-update/install.sh 'Flatpak update completed'
 
@@ -2985,7 +2985,7 @@ assert_contains "$hardware_sh" 'recovered at L4'
 assert_contains "$hardware_sh" '^[[:space:]]*Powered: yes$'
 assert_contains "$hardware_sh" 'RAPTOR_BT_SLEEP'
 # Headset audio: a move that does not stick, or a failed A2DP transport, ends in
-# one rate-limited reconnect — the manual workaround.
+# one rate-limited reconnect, the manual workaround.
 assert_contains "$hardware_sh" 'reconnected after'
 assert_contains "$hardware_sh" 'could not be reconnected'
 assert_contains "$hardware_sh" 'def is_capture'
@@ -3131,8 +3131,8 @@ printf 'Name=Headset\n' > "$bt_store/AA:BB:CC:DD:EE:FF/11:22:33:44:55:77/info"
 printf '\\nName=Keyboard\n' > "$bt_store/AA:BB:CC:DD:EE:FF/11:22:33:44:55:88/info"
 touch -d '2 hours ago' "$bt_store/AA:BB:CC:DD:EE:FF/11:22:33:44:55:77/info" \
       "$bt_store/AA:BB:CC:DD:EE:FF/11:22:33:44:55:88/info"
-# ...66 is the connected paired device; ...77 is a stale duplicate of it and
-# is pruned; ...88 has its own name and is kept.
+# Device 66 is the connected paired device; device 77 is a stale duplicate
+# and is pruned; device 88 has its own name and is kept.
 cat > "$bt_store/bin/bluetoothctl" <<'BTCTL'
 #!/bin/sh
 if [ "$1" = "devices" ] && [ "$2" = "Connected" ]; then
@@ -3279,7 +3279,7 @@ assert run([playback, *real_card(profile="a2dp-sink")]) == ""
 assert run([playback, *real_card(profile="headset-head-unit")]) == "set-profile 52 1\n"
 
 # Escalation: when the move back to A2DP does not stick, the headset is
-# disconnected and connected once — the workaround a person does by hand — and
+# disconnected and connected once, the workaround a person does by hand, and
 # not again for ten minutes.
 mac = "09:3B:66:44:C5:23"
 broken = card(name="bluez_card.09_3B_66_44_C5_23")
@@ -3535,7 +3535,7 @@ PY
 
 # Bluetooth resume: the controller is given time to come back, a controller that
 # answers is never reset, and one that does not is recovered by re-enumerating
-# the USB device it sits on — or reported honestly when that cannot work.
+# the USB device it sits on, or reported honestly when that cannot work.
 bt_setup() {  # bt_setup <dir> [broken]  ("broken" makes bind unusable)
     local dir="$1"
     mkdir -p "$dir/bin" "$dir/run" \

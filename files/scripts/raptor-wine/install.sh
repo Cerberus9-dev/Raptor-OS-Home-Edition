@@ -6,7 +6,7 @@ set -euo pipefail
 # remain the primary interface. Raptor adds simple desktop integration and an
 # optional Proton path for games that benefit from Proton's runtime/patches.
 
-# Wine may not be in the base image any more — it can come from the firstboot
+# Wine may not be in the base image any more, it can come from the firstboot
 # App Picker instead. The wrappers below check for Wine when they run and
 # tell the user how to install it, so only warn here and keep building.
 if ! command -v wine >/dev/null 2>&1; then
@@ -40,7 +40,7 @@ fi
 
 # A Wine prefix is the folder that holds the fake C: drive and the Windows
 # registry (drive_c, system.reg). If it is missing, Wine builds a fresh one
-# on its own — that is normal the first time. If it is there but broken
+# on its own, that is normal the first time. If it is there but broken
 # (the C: drive or registry is gone), Wine just crashes, so spot that here
 # and offer to start over instead of crashing.
 raptor_check_wine_prefix() {
@@ -67,7 +67,7 @@ raptor_check_wine_prefix() {
           ;;
       esac
     fi
-    # Note: the message is printed after the loop, not inside it — anything
+    # Note: the message is printed after the loop, not inside it, anything
     # the loop body writes to stderr is swallowed by the 2>/dev/null below,
     # so the match is remembered in a flag instead.
     local in_use=0
@@ -84,14 +84,14 @@ raptor_check_wine_prefix() {
   done
   local backup="$prefix.broken-$(date +%Y%m%d-%H%M%S)"
   if [[ -t 0 ]]; then
-    printf 'Raptor Wine: your Wine prefix (%s) looks broken — its Windows drive or registry is missing.\n' "$prefix" >&2
+    printf 'Raptor Wine: your Wine prefix (%s) looks broken, its Windows drive or registry is missing.\n' "$prefix" >&2
     printf 'Recreate it from scratch? The old prefix will be moved aside to %s, not deleted. [y/N] ' "$backup" >&2
     local answer=""
     IFS= read -r answer || true
     case "${answer,,}" in
       y|yes) ;;
       *)
-        echo "Raptor Wine: leaving the prefix as it is. To fix it yourself, move $prefix out of the way and run Wine again — it will build a fresh prefix." >&2
+        echo "Raptor Wine: leaving the prefix as it is. To fix it yourself, move $prefix out of the way and run Wine again, it will build a fresh prefix." >&2
         return 1
         ;;
     esac
@@ -142,7 +142,7 @@ set -euo pipefail
 
 if [[ $# -eq 0 || "${1:-}" == "-h" || "${1:-}" == "--help" ]]; then
   cat <<'HELP'
-Raptor Proton — Proton-powered Windows games and applications.
+Raptor Proton, Proton-powered Windows games and applications.
 
 Usage:
   raptor-wine-proton program.exe [arguments...]
@@ -214,7 +214,7 @@ target="${1:-}"
 shift || true
 [[ -n "$target" && -f "$target" ]] || {
   if [[ -n "$target" ]]; then
-    echo "Raptor Proton: could not find the Windows program '$target' — check the file name and try again." >&2
+    echo "Raptor Proton: could not find the Windows program '$target', check the file name and try again." >&2
   else
     echo "Raptor Proton: no Windows program was given. Run it as: raptor-wine-proton program.exe" >&2
   fi
@@ -247,7 +247,7 @@ if [[ -z "$game_id" ]]; then
   fi
 fi
 if [[ ! "$game_id" =~ ^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$ ]]; then
-  echo "Raptor Proton: GAMEID must be 1-64 letters, numbers, dots, dashes or underscores; using umu-default." >&2
+  echo "Raptor Proton: GAMEID must be 1-64 safe characters; using umu-default." >&2
   game_id="umu-default"
 fi
 export GAMEID="$game_id"
@@ -268,20 +268,20 @@ fi
 # Pick the graphics path for this machine's GPU.
 #
 # The Proton builds UMU downloads ship DXVK 2.x and VKD3D-Proton, which need
-# Vulkan 1.3. Older graphics cards top out at Vulkan 1.2 — Kepler (GTX 780)
-# and old AMD and Intel parts — and DXVK 2.x just fails there. On those cards
+# Vulkan 1.3. Older graphics cards top out at Vulkan 1.2, Kepler (GTX 780)
+# and old AMD and Intel parts, and DXVK 2.x just fails there. On those cards
 # Wine's own OpenGL renderer (wined3d) still works, so use that instead.
 # On Vulkan 1.3+ cards nothing changes: the normal Proton path runs as before.
 #
 # How the version is found, in order:
-#   1. vulkaninfo, when it is installed — it asks the driver for each GPU's
+#   1. vulkaninfo, when it is installed, it asks the driver for each GPU's
 #      real Vulkan version, which is the reliable answer.
 #   2. The Vulkan version each installed driver reports in its ICD file
 #      (/usr/share/vulkan/icd.d/*.json). That is the version the driver
 #      claims; on some cards the hardware caps it lower than the driver
 #      claims, so it is only a fallback when vulkaninfo is missing.
 # If neither is available the version is unknown, which means no Vulkan
-# driver was found at all — DXVK cannot work then, so wined3d is used.
+# driver was found at all, DXVK cannot work then, so wined3d is used.
 # RAPTOR_WINE_RENDERER overrides the automatic choice: auto (the default),
 # wined3d (always use Wine's OpenGL renderer) or dxvk (always use the
 # normal Proton/DXVK path).
@@ -310,7 +310,7 @@ renderer="${RAPTOR_WINE_RENDERER:-auto}"
 case "$renderer" in
   auto|wined3d|dxvk) ;;
   *)
-    echo "Raptor Proton: RAPTOR_WINE_RENDERER is set to '$renderer', which is not one of auto, wined3d or dxvk — using auto." >&2
+    echo "Raptor Proton: RAPTOR_WINE_RENDERER is set to '$renderer', which is not one of auto, wined3d or dxvk, using auto." >&2
     renderer="auto"
     ;;
 esac
@@ -320,7 +320,7 @@ if [[ "$renderer" == "auto" ]]; then
   if [[ -z "$vulkan_version" ]]; then
     echo "Raptor Proton: no Vulkan driver was found on this system, so the game will run with Wine's OpenGL renderer instead of DXVK. If your card does support Vulkan, run with RAPTOR_WINE_RENDERER=dxvk to use the normal Proton path."
   elif [[ "$renderer" == "wined3d" ]]; then
-    echo "Raptor Proton: this graphics card only supports Vulkan $vulkan_version, so the game will run with Wine's OpenGL renderer instead of DXVK. Some newer games may run slower or not at all — that is a limit of the graphics card, not the game."
+    echo "Raptor Proton: this graphics card only supports Vulkan $vulkan_version, so the game will run with Wine's OpenGL renderer instead of DXVK. Some newer games may run slower or not at all, that is a limit of the graphics card, not the game."
   fi
 fi
 if [[ "$renderer" == "wined3d" ]]; then
@@ -392,9 +392,9 @@ else
   # launching an app. Do this once per day, before any game/installer, so a
   # game that exits with a non-zero code does not force a slow runtime check
   # again on its next launch.
-  echo "Raptor Proton: preparing its compatibility runtime (first launch or daily check)…"
+  echo "Raptor Proton: preparing its compatibility runtime (first launch or daily check)"
   if ! umu-run ""; then
-    echo "Raptor Proton: the compatibility runtime could not be prepared — the download may have failed or the network may be down." >&2
+    echo "Raptor Proton: the compatibility runtime could not be prepared, the download may have failed or the network may be down." >&2
     echo "Check your network connection and try again. Details are in the UMU log (run with RAPTOR_WINE_DEBUG=1 for more)." >&2
     exit 1
   fi
@@ -413,7 +413,7 @@ fi
 # still repair the prefix on launch, the game goes ahead.
 if [[ -d "$WINEPREFIX" && ! -d "$WINEPREFIX/drive_c" ]]; then
   echo "Raptor Proton: the Proton prefix ($WINEPREFIX) exists but its Windows drive is missing, so the game may not start." >&2
-  echo "Move that folder out of the way and try again — UMU will build a fresh prefix." >&2
+  echo "Move that folder out of the way and try again, UMU will build a fresh prefix." >&2
 fi
 
 # Direct CLI launches of an installer should offer to add the installed app
@@ -509,7 +509,7 @@ else
   done < <(comm -z -13 "$mode" <(find "$prefix/drive_c" -type f -iname '*.exe' -size +128k \
       ! -path "$prefix/drive_c/windows/*" -print0 2>/dev/null | sort -z))
   (("${#rows[@]}" > 0)) || exit 0
-  exe="$(zenity --list --title="Raptor Proton — Add to launcher" \
+  exe="$(zenity --list --title="Raptor Proton, Add to launcher" \
     --text="Choose the application installed by the program you just ran." \
     --column="Application" --column="Executable" --hide-column=2 --print-column=2 \
     "${rows[@]}" 2>/dev/null)" || exit 0
@@ -518,11 +518,11 @@ fi
 
 default_name="$(basename "$exe")"
 default_name="${default_name%.[eE][xX][eE]}"
-app_name="$(zenity --entry --title="Raptor Proton — Application name" \
+app_name="$(zenity --entry --title="Raptor Proton, Application name" \
   --text="Name to show in the application menu:" --entry-text="$default_name" 2>/dev/null)" || exit 0
 [[ -n "$app_name" ]] || exit 0
 
-category="$(zenity --list --radiolist --title="Raptor Proton — Application category" \
+category="$(zenity --list --radiolist --title="Raptor Proton, Application category" \
   --text="Choose where this application belongs in the menu." \
   --column="" --column="Menu section" TRUE "Game" FALSE "Utility" 2>/dev/null)" || exit 0
 [[ "$category" == "Game" || "$category" == "Utility" ]] || exit 0
@@ -950,7 +950,7 @@ if command -v kdialog >/dev/null 2>&1; then
   file="$(kdialog --title="Raptor Wine" --getopenfilename "$HOME" \
     "Windows programs (*.exe *.msi *.com *.bat *.lnk)")" || exit 0
 elif command -v zenity >/dev/null 2>&1; then
-  file="$(zenity --file-selection --title="Raptor Wine — Choose a Windows program" \
+  file="$(zenity --file-selection --title="Raptor Wine, Choose a Windows program" \
     --file-filter="Windows programs | *.exe *.msi *.com *.bat *.lnk")" || exit 0
 else
   command -v notify-send >/dev/null 2>&1 && notify-send --app-name="Raptor OS" \
@@ -1012,7 +1012,7 @@ if command -v kdialog >/dev/null 2>&1; then
   file="$(kdialog --title="Raptor Proton" --getopenfilename "$HOME" \
     "Windows programs (*.exe *.msi *.com *.bat)")" || exit 0
 else
-  file="$(zenity --file-selection --title="Raptor Proton — Choose a Windows program" \
+  file="$(zenity --file-selection --title="Raptor Proton, Choose a Windows program" \
     --file-filter="Windows programs | *.exe *.msi *.com *.bat")" || exit 0
 fi
 [[ -n "$file" && -f "$file" ]] || exit 0
@@ -1049,11 +1049,11 @@ dlg_msg() {
 dlg_pick() {
   local prompt="$1"; shift
   if [[ "$DIALOG" == kdialog ]]; then
-    kdialog --combobox "$prompt" "$@" --title 'Raptor Proton — choose prefix'
+    kdialog --combobox "$prompt" "$@" --title 'Raptor Proton, choose prefix'
   else
     local args=()
     for item in "$@"; do args+=(FALSE "$item"); done
-    zenity --list --radiolist --title="Raptor Proton — choose prefix" \
+    zenity --list --radiolist --title="Raptor Proton, choose prefix" \
       --text="$prompt" --column="" --column="Prefix" "${args[@]}" 2>/dev/null
   fi
 }
@@ -1061,7 +1061,7 @@ dlg_file() {
   if [[ "$DIALOG" == kdialog ]]; then
     kdialog --getopenfilename "$1" 'Windows programs (*.exe)' --title 'Choose installed program'
   else
-    zenity --file-selection --title="Raptor Proton — Choose installed program" \
+    zenity --file-selection --title="Raptor Proton, Choose installed program" \
       --filename="$1/" --file-filter="Windows programs | *.exe" 2>/dev/null
   fi
 }
@@ -1276,7 +1276,7 @@ PREFIX_TOOL_TEST_ROOT=""
 run_self_test() {
   local fails=0
   PREFIX_TOOL_TEST_ROOT="$(mktemp -d)"
-  t() { # desc condition-command...
+  t() { # desc condition-command
     local desc="$1"; shift
     if "$@" >/dev/null 2>&1; then printf '  ok: %s\n' "$desc"
     else printf '  FAIL: %s\n' "$desc"; fails=$((fails+1)); fi

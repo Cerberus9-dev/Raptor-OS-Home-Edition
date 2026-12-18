@@ -15,7 +15,7 @@ const BROWSER_USER_AGENT: &str =
 
 /// SoundCloud's own web player signs its public API calls with a client id
 /// baked into its JavaScript bundle. Raptor Music reads that same public
-/// id out of the bundle at runtime — no account, no developer app, no key
+/// id out of the bundle at runtime, no account, no developer app, no key
 /// the user has to supply. If the bundle moves or the id stops working the
 /// adapter falls back to the last known public web client id, and if that
 /// fails too the search reports the failure instead of an empty list.

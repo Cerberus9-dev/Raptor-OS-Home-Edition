@@ -1,9 +1,9 @@
 name: Prune old container package versions
 
 # GHCR keeps every image version the image build has ever pushed. The two
-# package names themselves are required — Raptor Update Manager, the README
+# package names themselves are required, Raptor Update Manager, the README
 # rebase instructions and the ISO build all pull `raptor-os` / `raptor-os-xfce`
-# — so only old versions are removed here. `latest` and `44` are always kept,
+#, so only old versions are removed here. `latest` and `44` are always kept,
 # and the run defaults to a dry run that lists what it would delete.
 on:
   workflow_dispatch:

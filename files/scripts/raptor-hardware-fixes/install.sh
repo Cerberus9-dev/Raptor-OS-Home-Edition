@@ -2,7 +2,7 @@
 set -euo pipefail
 
 # =============================================================================
-# Raptor OS — laptop hardware recovery (touchpad, Wi-Fi, Bluetooth, mute LEDs)
+# Raptor OS, laptop hardware recovery (touchpad, Wi-Fi, Bluetooth, mute LEDs)
 #
 # Installs the resume hook, Wi-Fi watchdog, and helpers under
 # /usr/lib/raptor/. It adds no desktop applications or menu entries.
@@ -45,26 +45,26 @@ trap 'rm -f "$WELCOME_FILE"' EXIT
 cat > "$WELCOME_FILE" <<'WELCOME_TEXT'
 WELCOME TO RAPTOR OS HOME
 
-A more welcoming, capable desktop — built to make your computer feel like yours again.
+A more welcoming, capable desktop, built to make your computer feel like yours again.
 
 THE RAPTOR OS APP SUITE
 
-• Raptor Cortex — understand your hardware, monitor system health, and choose
+• Raptor Cortex, understand your hardware, monitor system health, and choose
   power/performance behavior without digging through terminal commands.
 
-• Raptor Update Manager — check for system and application updates in one place.
+• Raptor Update Manager, check for system and application updates in one place.
 
-• Raptor Wallpaper — browse and apply wallpapers from a simple gallery.
+• Raptor Wallpaper, browse and apply wallpapers from a simple gallery.
 
-• Raptor Music — manage and play your local music library and playlists.
+• Raptor Music, manage and play your local music library and playlists.
 
-• Shroudly — the upstream network-privacy app, packaged for Raptor OS.
+• Shroudly, the upstream network-privacy app, packaged for Raptor OS.
   It can help work around deep-packet-inspection (DPI) blocking. Some features
   change proxy or network settings; review its prompts before enabling them.
 
-• Raptor Wine — run Windows applications with the familiar Wine setup.
+• Raptor Wine, run Windows applications with the familiar Wine setup.
 
-• Raptor Proton — optional Proton-powered compatibility for Windows games.
+• Raptor Proton, optional Proton-powered compatibility for Windows games.
   It uses UMU/Proton outside the Steam client; normal Windows applications
   should continue to use standard Wine. Some games and protected software may not run.
 
@@ -122,7 +122,7 @@ scan_empty() { [[ -z "$(timeout 12 nmcli -t -f SSID device wifi list 2>/dev/null
 # asks NetworkManager to pick a network; this asks for a specific known profile,
 # which is what a user does by hand when Wi-Fi does not come back on its own.
 # Read-only with respect to the profiles: nothing is edited, nothing is turned
-# off, and a profile the user disabled is never selected — `nmcli connection up`
+# off, and a profile the user disabled is never selected, `nmcli connection up`
 # only activates a profile that is allowed to autoconnect or was picked here.
 connect_known() {  # connect_known
     local name profile_ssid ssid d
@@ -302,7 +302,7 @@ for dev in $(wifi_devs); do
                     log "resume: Wi-Fi was not connected before suspend, not touching it"; continue
                 fi
                 # No record at all: the pre hook did not run (or /run was cleared).
-                # Nothing is guessed from that — only a saved network that is in
+                # Nothing is guessed from that, only a saved network that is in
                 # range is activated, and a user with the radio off was caught above.
                 sleep "$SETTLE"
                 connected "$dev" && continue
@@ -371,7 +371,7 @@ for dev in $(wifi_devs); do
             ;;
         live)
             # Event-driven (NetworkManager dispatcher): react promptly when a
-            # known network appears or the link changes. Fast path only — no
+            # known network appears or the link changes. Fast path only, no
             # long escalation, no driver reload; the periodic watchdog still
             # handles stubborn cases. Never touches a manual/off profile.
             have_profiles || continue
@@ -399,7 +399,7 @@ chmod +x /usr/lib/raptor/wifi-recover
 
 # Live Wi-Fi refresh: react to NetworkManager events (link up, connectivity
 # change, DHCP change, scan results) and promptly re-activate the best known
-# profile — without toggling Wi-Fi off/on. The periodic watchdog still exists
+# profile, without toggling Wi-Fi off/on. The periodic watchdog still exists
 # as a backstop; this makes the refresh immediate when a network appears.
 cat << 'LIVEDISP' > /etc/NetworkManager/dispatcher.d/99-raptor-wifi-live
 #!/bin/bash
@@ -859,7 +859,7 @@ def a2dp_index(obj):
 
 
 def mac_of(value):
-    """bluez_card.09_3B_... or bluez_output.09_3B_....1 -> 09:3B:..."""
+    """bluez_card.09_3B_* or bluez_output.09_3B_.*1 -> 09:3B:*"""
     text = str(value or "")
     if text.startswith(("bluez_card.", "bluez_output.")):
         text = text.split(".", 1)[1]
@@ -1570,7 +1570,7 @@ chmod 0755 /usr/bin/raptor-bt-fix
 # whatever libinput classes as a touchpad and re-binds just that I2C/serio device;
 # USB and Bluetooth touchpads are left alone.
 # Keyboard/mouse: the same half-initialised resume failure hits built-in PS/2
-# keyboards (atkbd) and USB HID keyboards/mice — the screen wakes fine but input
+# keyboards (atkbd) and USB HID keyboards/mice, the screen wakes fine but input
 # is dead and Caps Lock can stick flashing. Same fix, same shape: find whatever
 # libinput classes as a keyboard or mouse (touchpads excluded) and re-bind just
 # that serio/i2c/hid/usb device; Bluetooth input is left to bt-recover.

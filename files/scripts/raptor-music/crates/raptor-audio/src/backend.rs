@@ -19,7 +19,7 @@ pub struct ResolvedPlayback {
     pub engine_source: EnginePlaybackSource,
 }
 
-/// The provider-neutral playback request passed from RaptorPlayer to a backend.
+/// The provider-neutral playback request that RaptorPlayer hands to a backend.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PlaybackSource {
     pub track_id: Uuid,

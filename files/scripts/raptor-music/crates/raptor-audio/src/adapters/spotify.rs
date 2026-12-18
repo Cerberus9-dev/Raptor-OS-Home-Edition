@@ -27,8 +27,8 @@ const SEARCH_HASHES: [&str; 2] = [
 ];
 
 /// TOTP secrets the web player uses to mint anonymous tokens, newest first.
-/// Each is stored the same way it appears in the player's public script —
-/// obfuscated with a per-character xor — and decoded at runtime. If Spotify
+/// Each is stored the same way it appears in the player's public script.
+/// obfuscated with a per-character xor, and decoded at runtime. If Spotify
 /// rotates the secret, the mint fails loudly and search reports it instead
 /// of silently returning nothing.
 const TOTP_SECRETS: [(u32, &str); 3] = [
@@ -38,7 +38,7 @@ const TOTP_SECRETS: [(u32, &str); 3] = [
 ];
 
 /// A minted anonymous session: the client token plus the short-lived
-/// access token it unlocks. Cached in memory only, never written to disk.
+/// access token it grants. Cached in memory only, never written to disk.
 #[derive(Clone)]
 struct AnonymousSession {
     access_token: String,
@@ -51,7 +51,7 @@ struct AnonymousSession {
 /// Metadata comes from Spotify's own web-player search (Pathfinder), using
 /// an anonymous access token minted the same way the official web player
 /// mints one for a logged-out visitor: a client token, then a TOTP-signed
-/// token request. Audio never comes from Spotify — a Spotify result is
+/// token request. Audio never comes from Spotify, a Spotify result is
 /// metadata only, and the desktop plays it through YouTube first, the way
 /// Spotube does.
 pub struct SpotifyAdapter {
@@ -347,7 +347,7 @@ impl AudioSource for SpotifyAdapter {
                 continue;
             }
             return Err(PlaybackError::SourceResolution(
-                "Spotify search is unavailable right now — its search format may have changed".into()
+                "Spotify search is unavailable right now, its search format may have changed".into()
             ));
         }
         Err(PlaybackError::SourceResolution(

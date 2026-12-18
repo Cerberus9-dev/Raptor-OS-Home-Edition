@@ -1,8 +1,8 @@
 //! Pure queue decisions shared by the desktop player.
 //!
 //! These functions deliberately contain no database, network or UI types.
-//! That keeps the two playback paths that were easiest to break — replacing a
-//! queue for an album/podcast and advancing at natural end of track — covered
+//! That keeps the two playback paths that were easiest to break, replacing a
+//! queue for an album/podcast and advancing at natural end of track, covered
 //! by fast headless tests.
 
 use uuid::Uuid;

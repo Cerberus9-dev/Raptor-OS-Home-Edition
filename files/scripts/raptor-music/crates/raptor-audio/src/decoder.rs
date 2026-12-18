@@ -146,7 +146,7 @@ impl AudioDecoder {
     }
 
     /// Seek the demuxer to the nearest packet before `seconds`. Used for a
-    /// progressive stream, where decoding from byte zero to a deep podcast
+    /// progressive stream, where decoding the beginning of a stream through a deep podcast
     /// offset would otherwise re-download most of the episode. Returns the
     /// actual position so the caller can skip the small residual accurately.
     pub fn seek_to_secs(&mut self, seconds: f64) -> Result<f64, String> {

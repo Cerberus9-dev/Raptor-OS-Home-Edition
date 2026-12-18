@@ -2,10 +2,10 @@
 <!-- Raptor OS panel layout for Xfce.
      Ported from the Raptor HUD bottom taskbar (files/scripts/raptor-hud/
      install.sh): a bottom bar with a menu, window buttons, a spacer, the
-     system tray, and a clock — the same pieces the HUD puts along the
+     system tray, and a clock, the same pieces the HUD puts along the
      bottom of the screen. The Whisker Menu is the launcher (it ships in
      the Xfce image), the tasklist groups windows by app, and the tray and
-     clock sit at the right end. This is a system-wide xfconf default — a
+     clock sit at the right end. This is a system-wide xfconf default, a
      user's own panel config always wins over it, and the panel falls back
      to its stock layout if the file ever fails to load. -->
 <channel name="xfce4-panel" version="1.0">

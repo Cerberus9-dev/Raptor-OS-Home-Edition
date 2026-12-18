@@ -493,7 +493,7 @@ export component MainWindow inherits Window {
                         search-field := LineEdit {
                             horizontal-stretch: 1;
                             height: 30px;
-                            placeholder-text: "Search songs, artists, albums…";
+                            placeholder-text: "Search songs, artists, albums";
                             text <=> root.search_query;
                             font-size: 13px;
                             edited(text) => {
@@ -693,7 +693,7 @@ export component MainWindow inherits Window {
                                 font-weight: 800;
                             }
                             Text {
-                                text: "Your music, your queue, your playlists — one place.";
+                                text: "Your music, your queue, your playlists, one place.";
                                 color: #9daa9c;
                                 font-size: 13px;
                             }
@@ -904,7 +904,7 @@ export component MainWindow inherits Window {
                             border-width: 1px;
                             border-color: #283228;
                             Text {
-                                text: "Create your first playlist — name it above, then add songs from any song menu.";
+                                text: "Create your first playlist, name it above, then add songs from any song menu.";
                                 color: #9daa9c;
                                 font-size: 12px;
                                 horizontal-alignment: center;
@@ -1046,7 +1046,7 @@ export component MainWindow inherits Window {
                                 font-weight: 700;
                             }
                             if root.search_query != "" && (root.active_search_filter == "all" || root.active_search_filter == "artists") && root.online_artist_list.length == 0 : Text {
-                                text: root.online_search_status == "Searching…" ? "Looking for artists…" : "No artists matched this search. Try a broader name or the All tab.";
+                                text: root.online_search_status == "Searching" ? "Looking for artists" : "No artists matched this search. Try a broader name or the All tab.";
                                 color: #8f9c8e;
                                 font-size: 11px;
                             }
@@ -1084,7 +1084,7 @@ export component MainWindow inherits Window {
                                 font-weight: 700;
                             }
                             if root.search_query != "" && (root.active_search_filter == "all" || root.active_search_filter == "collections") && root.online_collection_list.length == 0 : Text {
-                                text: root.online_search_status == "Searching…" ? "Looking for albums and playlists…" : "No albums or playlists matched this search.";
+                                text: root.online_search_status == "Searching" ? "Looking for albums and playlists" : "No albums or playlists matched this search.";
                                 color: #8f9c8e;
                                 font-size: 11px;
                             }
@@ -1179,7 +1179,7 @@ export component MainWindow inherits Window {
                                 visible: root.online_track_list.length > 0;
                             }
                             if root.search_query != "" && (root.active_search_filter == "all" || root.active_search_filter == "songs") && root.online_track_list.length == 0 && root.track_list.length == 0 : Text {
-                                text: root.online_search_status == "Searching…" ? "Searching songs…" : "No songs matched this search. Try fewer words or an artist name.";
+                                text: root.online_search_status == "Searching" ? "Searching songs" : "No songs matched this search. Try fewer words or an artist name.";
                                 color: #8f9c8e;
                                 font-size: 11px;
                             }

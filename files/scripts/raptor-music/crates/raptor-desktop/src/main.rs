@@ -1077,10 +1077,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 Ok(profile) => {
                     let summary = profile.summary();
                     let playlists = profile.playlists.iter().take(12).map(|p| format!("• {} ({} tracks)", p.name, p.tracks.len())).collect::<Vec<_>>().join("\\n");
-                    let saved = profile.saved_tracks.iter().take(8).map(|t| format!("• {} — {}", t.title, t.artist)).collect::<Vec<_>>().join("\\n");
+                    let saved = profile.saved_tracks.iter().take(8).map(|t| format!("• {}, {}", t.title, t.artist)).collect::<Vec<_>>().join("\\n");
                     let artists = profile.followed_artists.iter().take(8).map(|a| a.name.clone()).collect::<Vec<_>>().join(", ");
                     let library_artists = profile.library_artists.iter().take(8).map(|a| a.name.clone()).collect::<Vec<_>>().join(", ");
-                    let history = profile.listening_history.iter().take(5).map(|h| format!("• {} — {}", h.track.title, h.track.artist)).collect::<Vec<_>>().join("\\n");
+                    let history = profile.listening_history.iter().take(5).map(|h| format!("• {}, {}", h.track.title, h.track.artist)).collect::<Vec<_>>().join("\\n");
                     format!("{} · {}\\n{} playlists · {} saved tracks · {} followed artists · {} library artists · {} listening events\\n\\nPLAYLISTS\\n{}\\n\\nSAVED TRACKS\\n{}\\n\\nFOLLOWED ARTISTS\\n{}\\n\\nLIBRARY ARTISTS\\n{}\\n\\nRECENT LISTENING HISTORY\\n{}\\n\\nImported {}", record.display_name.as_deref().or(record.username.as_deref()).unwrap_or("Imported profile"), record.provider, summary.playlists, summary.saved_tracks, summary.followed_artists, summary.library_artists, summary.listening_events, if playlists.is_empty() { "No playlists in this export" } else { &playlists }, if saved.is_empty() { "No saved tracks in this export" } else { &saved }, if artists.is_empty() { "No followed artists in this export" } else { &artists }, if library_artists.is_empty() { "No library artists in this export" } else { &library_artists }, if history.is_empty() { "No listening history in this export" } else { &history }, record.imported_at)
                 }
                 Err(error) => format!("This saved profile could not be read: {error}")
@@ -1292,7 +1292,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             return;
         }
 
-        ui.set_online_search_status("Searching…".into());
+        ui.set_online_search_status("Searching".into());
         ui.set_podcast_episode_list(slint::ModelRc::new(slint::VecModel::from(Vec::<TrackData>::new())));
         *online_podcast_episodes_for_search.lock().unwrap() = Vec::new();
         ui.set_podcast_show_title("".into());
@@ -1399,7 +1399,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                             let early_rows = unified_tracks_to_slint(&early_tracks);
                             ui.set_online_track_list(slint::ModelRc::new(slint::VecModel::from(early_rows)));
                             ui.set_online_search_status(format!(
-                                "{count} songs · finding artists, albums and podcasts…"
+                                "{count} songs · finding artists, albums and podcasts"
                             ).into());
                         }
                     }
@@ -1637,8 +1637,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         let Some(show) = show else { return; };
         let request_generation = generation_for_podcast.fetch_add(1, Ordering::AcqRel) + 1;
         let Some(ui) = ui_handle_podcast.upgrade() else { return; };
-        ui.set_online_search_status(format!("Loading {}…", show.title).into());
-        ui.set_player_state_label("Loading episodes…".into());
+        ui.set_online_search_status(format!("Loading {}", show.title).into());
+        ui.set_player_state_label("Loading episodes".into());
         ui.set_podcast_show_title(show.title.clone().into());
         ui.set_podcast_episode_list(slint::ModelRc::new(slint::VecModel::from(Vec::<TrackData>::new())));
         let ui_weak = ui_handle_podcast.clone();
@@ -1701,7 +1701,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         let episodes = episodes_for_episode_select.lock().unwrap().clone();
         let Some(_) = episodes.get(idx as usize) else { return; };
         let Some(ui) = ui_handle_episode_select.upgrade() else { return; };
-        ui.set_player_state_label("Loading episode…".into());
+        ui.set_player_state_label("Loading episode".into());
         play_queue_from_tracks_at(
             &ui,
             &player_for_episode_select,
@@ -1754,7 +1754,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
         let request_generation = generation_for_collection.fetch_add(1, Ordering::AcqRel) + 1;
         if let Some(ui) = ui_handle_collection.upgrade() {
-            ui.set_online_search_status(format!("Loading {}…", collection.title).into());
+            ui.set_online_search_status(format!("Loading {}", collection.title).into());
         }
         let ui_weak = ui_handle_collection.clone();
         let tracks_state = Arc::clone(&tracks_for_collection);
@@ -1841,8 +1841,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
         let request_generation = generation_for_collection_play.fetch_add(1, Ordering::AcqRel) + 1;
         let request_intent = bump_playback_intent();
-        ui.set_online_search_status(format!("Loading {}…", collection.title).into());
-        ui.set_player_state_label("Loading album…".into());
+        ui.set_online_search_status(format!("Loading {}", collection.title).into());
+        ui.set_player_state_label("Loading album".into());
         let ui_weak = ui_handle_collection_play.clone();
         let generation_state = Arc::clone(&generation_for_collection_play);
         let db = Arc::clone(&db_for_collection_play);
@@ -1912,9 +1912,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             ui.set_active_view("artist".into());
             ui.set_artist_profile_name(artist.name.clone().into());
             ui.set_artist_profile_handle(format!("@{}", artist.handle).into());
-            ui.set_artist_profile_bio("Loading artist catalog…".into());
-            ui.set_artist_profile_stats("Loading profile…".into());
-            ui.set_artist_profile_status("Loading releases and tracks…".into());
+            ui.set_artist_profile_bio("Loading artist catalog".into());
+            ui.set_artist_profile_stats("Loading profile".into());
+            ui.set_artist_profile_status("Loading releases and tracks".into());
             ui.set_online_track_list(slint::ModelRc::new(slint::VecModel::from(Vec::<TrackData>::new())));
             ui.set_online_collection_list(slint::ModelRc::new(slint::VecModel::from(Vec::<TrackData>::new())));
             ui.set_selected_online_track_index(-1);
@@ -2528,7 +2528,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             // "Start song radio" replaces the queue with the seed plus similar
             // tracks and starts the seed immediately. It is a playback action,
             // not another search, so no external page or player is involved.
-            ui.set_player_state_label("Starting radio…".into());
+            ui.set_player_state_label("Starting radio".into());
             let request_intent = bump_playback_intent();
             let seed = track;
             let db = Arc::clone(&db_for_track_menu);
@@ -4515,7 +4515,7 @@ fn short_error(error: &str) -> String {
     if trimmed.chars().count() <= 200 {
         trimmed.to_owned()
     } else {
-        format!("{}…", trimmed.chars().take(197).collect::<String>())
+        format!("{}...", trimmed.chars().take(195).collect::<String>())
     }
 }
 
@@ -4600,7 +4600,7 @@ fn dedup_key(track: &UnifiedTrack) -> String {
 /// mainstream hit, a SoundCloud upload, a Bandcamp release and an Audius
 /// track sit side by side in the order the providers were given.
 ///
-/// The same track on several providers collapses into one row — matched by
+/// The same track on several providers collapses into one row, matched by
 /// ISRC when both rows carry one, otherwise by title, artist and duration.
 /// The surviving row is the one that plays best, and a track that only
 /// exists on one provider is never dropped.
@@ -4888,8 +4888,8 @@ mod discord_rpc_tests {
     #[test]
     fn discord_presence_templates_replace_track_fields() {
         assert_eq!(
-            render_presence_template("Now playing {title} — {artist}", "Nightcall", "Kavinsky", "Playing"),
-            "Now playing Nightcall — Kavinsky"
+            render_presence_template("Now playing {title}, {artist}", "Nightcall", "Kavinsky", "Playing"),
+            "Now playing Nightcall, Kavinsky"
         );
     }
 
@@ -5161,7 +5161,7 @@ mod merged_provider_search_tests {
         assert_eq!(short_error(&long).chars().count(), 200);
         let longer = "x".repeat(300);
         assert_eq!(short_error(&longer).chars().count(), 198);
-        assert!(short_error(&longer).ends_with('…'));
+        assert!(short_error(&longer).ends_with("..."));
     }
 }
 
@@ -5514,7 +5514,7 @@ fn play_queue_from_tracks_at(
         .unwrap_or(0) as i32;
     ui.set_selected_queue_index(start_position);
     ui.set_playing_queue_index(-1);
-    ui.set_player_state_label("Loading…".into());
+    ui.set_player_state_label("Loading".into());
     play_track_now(
         ui,
         player,
@@ -5571,9 +5571,9 @@ fn play_track_now(
             // second time. With no selected queue row, `selection_changed`
             // stays false and the Paused branch in on_play_clicked runs.
             ui.set_selected_queue_index(-1);
-            ui.set_player_state_label("Paused while loading — press Play to resume".into());
+            ui.set_player_state_label("Paused while loading, press Play to resume".into());
         } else {
-            ui.set_player_state_label("Still loading this track…".into());
+            ui.set_player_state_label("Still loading this track".into());
         }
         return;
     }
@@ -5685,7 +5685,7 @@ fn play_spotify_track_with_youtube_audio(
     let ui_for_status = ui_weak.clone();
     let _ = slint::invoke_from_event_loop(move || {
         if let Some(ui) = ui_for_status.upgrade() {
-            ui.set_player_state_label("Finding audio on YouTube…".into());
+            ui.set_player_state_label("Finding audio on YouTube".into());
         }
     });
     std::thread::spawn(move || {
@@ -5735,7 +5735,7 @@ fn play_spotify_track_with_youtube_audio(
             *active_entry.lock().unwrap() = None;
             let label = match failure {
                 Some(error) if error.contains("yt-dlp is not installed") => {
-                    "Could not resolve audio: yt-dlp is not installed (it ships with Raptor OS — update the image).".to_string()
+                    "Could not resolve audio: yt-dlp is not installed (it ships with Raptor OS, update the image).".to_string()
                 }
                 Some(error) if error.contains("ffmpeg") => {
                     "Could not resolve audio: ffmpeg is missing or yt-dlp needs it to remux this stream.".to_string()
@@ -6279,7 +6279,7 @@ fn unified_tracks_to_slint(tracks: &[UnifiedTrack]) -> Vec<TrackData> {
             duration: if track.duration_secs.is_some() {
                 format!("{}:{:02}", duration / 60, duration % 60).into()
             } else {
-                "—".into()
+                ", ".into()
             },
             has_cover: unified_track_has_cover(track),
             initial: track_initial(&track.title).into(),
@@ -6364,7 +6364,7 @@ fn unified_track_artwork_url(track: &UnifiedTrack) -> Option<String> {
 
 /// Whether the cover for this row can be drawn right now. It is cheap (a cache
 /// lookup, not a decode) and is recomputed whenever a list is rebuilt after
-/// artwork prefetching, so a row switches from its fallback tile to the real
+/// artwork prefetching, so a row swaps its fallback tile for the real
 /// image instead of staying blank.
 fn unified_track_has_cover(track: &UnifiedTrack) -> bool {
     if let Some(url) = unified_track_artwork_url(track) {

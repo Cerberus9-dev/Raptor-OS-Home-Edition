@@ -1,11 +1,11 @@
 [Unit]
-Description=Raptor OS — GPU Profile Detection & Configuration
+Description=Raptor OS, GPU Profile Detection & Configuration
 After=sysinit.target
 Before=display-manager.service
 
 [Service]
 Type=oneshot
-# Script is at /usr/lib/raptor/gpu-detect.sh — written by raptor-gpu-profile.sh
+# Script is at /usr/lib/raptor/gpu-detect.sh, written by raptor-gpu-profile.sh
 # at build time. /usr/bin/raptor-gpu-profile.sh is the old path (no longer used).
 ExecStart=/usr/lib/raptor/gpu-detect.sh
 RemainAfterExit=yes
@@ -17,17 +17,17 @@ StandardError=journal
 # directives are deliberately OMITTED here rather than applied and silently
 # breaking things:
 #
-#   ProtectSystem=strict / ProtectHome  — NOT SET: gpu-detect.sh writes
+#   ProtectSystem=strict / ProtectHome , NOT SET: gpu-detect.sh writes
 #     /etc/environment.d/raptor-gpu.conf and, via `sudo -u "#$uid"`, writes
-#     to each logged-in user's own ~/.config/environment.d — arbitrary
+#     to each logged-in user's own ~/.config/environment.d, arbitrary
 #     /home/* paths that ProtectHome would block.
 #
-#   NoNewPrivileges                     — NOT SET: gpu-detect.sh calls
+#   NoNewPrivileges                    , NOT SET: gpu-detect.sh calls
 #     `sudo -u` to propagate GPU env vars into each user's session. sudo is
 #     a setuid binary; NoNewPrivileges blocks exactly the privilege
 #     transition sudo depends on, which would break this outright.
 #
-#   ProtectKernelTunables                — NOT SET: writes GPU power state
+#   ProtectKernelTunables               , NOT SET: writes GPU power state
 #     directly to /sys/class/drm/*/device/* (DPM level, power profile mode)
 #     
 #

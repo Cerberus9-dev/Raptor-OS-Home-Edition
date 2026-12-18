@@ -62,7 +62,7 @@ fn duration_score(target: Option<u64>, candidate: Option<u64>) -> f32 {
     }
 }
 
-/// Score how well a search hit represents a specific track. Used instead of
+/// Score how well a search hit matches a specific track. Used instead of
 /// taking the first YouTube result, which may be a cover, a live version, or
 /// another artist's upload. YouTube titles often include "(Official Video)",
 /// "Lyrics", "Topic", etc., so matching is tolerant but requires a recognizable

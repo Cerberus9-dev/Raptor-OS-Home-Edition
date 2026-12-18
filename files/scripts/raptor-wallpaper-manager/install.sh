@@ -9,10 +9,10 @@ set -euo pipefail
 # right-click action for applying an image without opening the app, and a
 # small desktop widget (org.raptor.wallpaper) whose own right-click menu
 # offers Open / Next / Random. Plasma's own "Desktop and Wallpaper" action
-# and Xfce's "Desktop Settings..." action both open this app; the widget
+# and Xfce's "Desktop Settings" action both open this app; the widget
 # adds Next/Random without opening the window.
 #
-# Clicking the large preview — or the Desktop / Lock screen card under it —
+# Clicking the large preview, or the Desktop / Lock screen card under it.
 # opens an in-app crop editor: drag to reposition, scroll or use the slider to
 # zoom, switch to "Whole artwork" when the image should not be cropped, then
 # Apply. The crop is saved per image, so the same framing comes back next time,
@@ -117,7 +117,7 @@ cat << 'EOF' > /usr/share/plasma/plasmoids/org.raptor.wallpaper/metadata.json
                 "Name": "Raptor OS"
             }
         ],
-        "Description": "Raptor Wallpaper actions for the desktop — open the picker, or switch to the next or a random wallpaper.",
+        "Description": "Raptor Wallpaper actions for the desktop, open the picker, or switch to the next or a random wallpaper.",
         "Icon": "raptor-wallpaper",
         "Id": "org.raptor.wallpaper",
         "License": "GPL-2.0+",
@@ -132,7 +132,7 @@ cat << 'EOF' > /usr/share/plasma/plasmoids/org.raptor.wallpaper/metadata.json
 EOF
 
 cat << 'EOF' > /usr/share/plasma/plasmoids/org.raptor.wallpaper/contents/ui/main.qml
-// Raptor Wallpaper — desktop widget.
+// Raptor Wallpaper, desktop widget.
 // Right-click the widget for Open / Next wallpaper / Random wallpaper.
 // The desktop's own Desktop and Wallpaper action opens the picker too;
 // this widget is for Next/Random without opening the window.
@@ -201,7 +201,7 @@ EOF
 # ── raptor-wallpaper Python app ────────────────────────────────────────────────
 cat << 'PYEOF' > /usr/bin/raptor-wallpaper
 #!/usr/bin/env python3
-"""Raptor Wallpaper — gallery-style wallpaper picker with KDE Plasma integration."""
+"""Raptor Wallpaper, gallery-style wallpaper picker with KDE Plasma integration."""
 
 import gi
 
@@ -243,10 +243,10 @@ APPLIED_DIR = Path(GLib.get_user_data_dir()) / "raptor-wallpaper"
 # full sharpness, and the editor lets the user decide exactly what stays
 # visible. "fill" is a plain centred crop. "original" leaves the file alone.
 CONVERT_MODES = [
-    ("Crop & position — fill the screen", "crop"),
-    ("Whole artwork — scale to fit", "smart"),
-    ("Fill screen — centre crop", "fill"),
-    ("Original — no conversion", "original"),
+    ("Crop & position, fill the screen", "crop"),
+    ("Whole artwork, scale to fit", "smart"),
+    ("Fill screen, centre crop", "fill"),
+    ("Original, no conversion", "original"),
 ]
 CONVERT_MODE_VERSION = 6
 # The mode a fresh install and a new image start on: the whole artwork, no crop.
@@ -262,11 +262,11 @@ DEFAULT_CROP = {"zoom": 1.0, "cx": 0.5, "cy": 0.5}
 # PreserveAspectCrop=2, Tile=3, TileVertically=4, TileHorizontally=5, Pad=6):
 # Plasma stores the same numbers in its FillMode config key.
 FILL_MODES = [
-    ("Fill",    2),   # PreserveAspectCrop — fills the screen, may crop
-    ("Fit",     1),   # PreserveAspectFit — fits within screen, may letterbox
-    ("Stretch", 0),   # Stretch — stretches to exactly fill, may distort
-    ("Center",  6),   # Pad — no scaling, centred
-    ("Tile",    3),   # Tile — repeats at original size
+    ("Fill",    2),   # PreserveAspectCrop, fills the screen, may crop
+    ("Fit",     1),   # PreserveAspectFit, fits within screen, may letterbox
+    ("Stretch", 0),   # Stretch, stretches to exactly fill, may distort
+    ("Center",  6),   # Pad, no scaling, centred
+    ("Tile",    3),   # Tile, repeats at original size
 ]
 FILL_MODE_VERSION = 2
 
@@ -383,7 +383,7 @@ def load_config() -> dict:
         crops = _sanitize_crops(stored.get("crops"))
         if stored.get("fill_mode_version") != FILL_MODE_VERSION:
             # Settings written by v2.0 or earlier used the wrong FillMode
-            # numbers — translate them once instead of applying the wrong fit.
+            # numbers, translate them once instead of applying the wrong fit.
             if "fill_mode" in stored and isinstance(mode, int) and mode in _LEGACY_FILL_MODES:
                 mode = _LEGACY_FILL_MODES[mode]
             migrated = True
@@ -641,7 +641,7 @@ def _load_source_pixbuf(path, target_width, target_height):
 
 
 def _cover_pixbuf(pixbuf, width, height):
-    """Scale proportionally and crop the centre — never stretch pixels."""
+    """Scale proportionally and crop the centre, never stretch pixels."""
     source_width = max(1, pixbuf.get_width())
     source_height = max(1, pixbuf.get_height())
     scale = max(width / source_width, height / source_height)
@@ -1045,7 +1045,7 @@ def _desktop_points_at_raptor(source):
 
     That is either the prepared file (the normal case) or the untouched
     source that Raptor saved before this build converted it. A mix of the two
-    is still Raptor's own — it is what a partial apply leaves behind — so the
+    is still Raptor's own, it is what a partial apply leaves behind, so the
     migration repairs it. Any other live image means the user set that
     wallpaper somewhere else, and it is left alone.
     """
@@ -1324,7 +1324,7 @@ def _xfce_last_image_properties(xfconf):
     """The backdrop properties Xfce is actually using.
 
     Xfce names each monitor's backdrop after the connector (monitor0,
-    monitorHDMI-1, monitorDP-1, …). The old fixed monitor0 path only worked
+    monitorHDMI-1, monitorDP-1, ). The old fixed monitor0 path only worked
     on the simplest single-monitor setup; on a laptop with an external screen
     the visible desktop could keep its old wallpaper while the command still
     returned success. Enumerate the live properties and update every one.
@@ -1448,7 +1448,7 @@ def apply_lockscreen_wallpaper(image_path, fill_mode=2, convert_mode="crop",
             return False, "Xfce's xfconf-query is unavailable, so the wallpaper could not be set"
         ok, _msg = apply_wallpaper(path, fill_mode, "original", target_size)
         if ok:
-            return True, "On Xfce the lock screen shows the desktop wallpaper, so the wallpaper was set — lock the screen to see it."
+            return True, "On Xfce the lock screen shows the desktop wallpaper, so the wallpaper was set, lock the screen to see it."
         return False, "Could not set the wallpaper on Xfce"
 
     if is_kde:
@@ -1595,20 +1595,20 @@ allDesktops.length;
                 if _plasma_points_at(image_path, source_image):
                     if "--fill-mode" in fallback_cmd:
                         return True, "Wallpaper applied"
-                    return True, "Wallpaper applied (fit mode not changed — set manually if needed)"
+                    return True, "Wallpaper applied (fit mode not changed, set manually if needed)"
                 if not _plasma_live_images():
                     # No Plasma config to read (a very different layout); the
                     # command succeeded, so keep the old success path.
                     if "--fill-mode" in fallback_cmd:
                         return True, "Wallpaper applied"
-                    return True, "Wallpaper applied (fit mode not changed — set manually if needed)"
+                    return True, "Wallpaper applied (fit mode not changed, set manually if needed)"
         except (OSError, subprocess.SubprocessError) as exc:
             print(f"[raptor-wallpaper] {fallback_cmd[0]} failed: {exc}", file=sys.stderr)
             continue
 
     if _plasma_live_images():
-        return False, "Plasma did not switch to the prepared wallpaper — try Desktop and Wallpaper again"
-    return False, "Plasma is not responding — is a session running?"
+        return False, "Plasma did not switch to the prepared wallpaper, try Desktop and Wallpaper again"
+    return False, "Plasma is not responding, is a session running?"
 
 
 def load_picture_async(picture, image_path, width, height):
@@ -1785,7 +1785,7 @@ class WallpaperCropWindow(Adw.Window):
         self.picture.add_controller(scroll)
         body.append(self.picture)
 
-        self.status = Gtk.Label(label="Loading the image…", xalign=0, wrap=True)
+        self.status = Gtk.Label(label="Loading the image", xalign=0, wrap=True)
         self.status.add_css_class("dim-label")
         body.append(self.status)
 
@@ -2158,7 +2158,7 @@ class RaptorWallpaperWindow(Adw.ApplicationWindow):
 
         browse_btn = Gtk.Button()
         browse_btn.set_child(Gtk.Image.new_from_icon_name("folder-open-symbolic"))
-        browse_btn.set_tooltip_text("Browse for an image…")
+        browse_btn.set_tooltip_text("Browse for an image")
         browse_btn.connect("clicked", self._on_browse_clicked)
         hb.pack_start(browse_btn)
 
@@ -2287,7 +2287,7 @@ class RaptorWallpaperWindow(Adw.ApplicationWindow):
         self.flow_box.set_column_spacing(12)
         content.append(self.flow_box)
 
-        # Gtk.FlowBox has no set_placeholder (only Gtk.ListBox does) — the old
+        # Gtk.FlowBox has no set_placeholder (only Gtk.ListBox does), the old
         # call raised AttributeError and the window never opened. The empty
         # state is a plain StatusPage below the grid, shown only when the
         # search filters everything out.
@@ -2299,7 +2299,7 @@ class RaptorWallpaperWindow(Adw.ApplicationWindow):
         content.append(self.empty_state)
 
         self.gallery_search = Gtk.SearchEntry()
-        self.gallery_search.set_placeholder_text("Search wallpapers…")
+        self.gallery_search.set_placeholder_text("Search wallpapers")
         self.gallery_search.connect("search-changed", self._on_gallery_search_changed)
         content.insert_child_after(self.gallery_search, subtitle)
 
@@ -2712,7 +2712,7 @@ class RaptorWallpaperWindow(Adw.ApplicationWindow):
         self.fill_row.set_subtitle(
             "How Plasma places the untouched original on your screen"
             if original else
-            "Only used with Original — the conversion above already fills "
+            "Only used with Original, the conversion above already fills "
             "your screen exactly"
         )
 
@@ -2991,7 +2991,7 @@ def main():
 
     # --apply <path> [--fill-mode N] : headless mode for the Dolphin
     # right-click context menu. Applies the given image immediately with the
-    # last-used fit mode (or the one passed) and exits — no window opens.
+    # last-used fit mode (or the one passed) and exits, no window opens.
     # This is what makes "right-click an image → set as wallpaper" work the
     # way it does in Windows Explorer.
     if len(sys.argv) >= 3 and sys.argv[1] == "--apply":
@@ -3053,7 +3053,7 @@ ln -sf /usr/bin/raptor-wallpaper /usr/bin/raptor-wallpaper-manager
 cat << 'EOF' > /usr/bin/raptor-wallpaper-launch
 #!/usr/bin/env bash
 set -u
-# Keep GTK off the portal file chooser, like the other Raptor launchers —
+# Keep GTK off the portal file chooser, like the other Raptor launchers.
 # the portal dialog hangs under Plasma for these apps.
 export ADW_DISABLE_PORTAL=1
 state_dir="${XDG_STATE_HOME:-$HOME/.local/state}/raptor"
@@ -3080,7 +3080,7 @@ Version=1.1
 Type=Application
 Name=Raptor Wallpaper
 GenericName=Wallpaper Picker
-Comment=Browse and apply wallpapers — Raptor OS originals or your own images, converted for your screen
+Comment=Browse and apply wallpapers, Raptor OS originals or your own images, converted for your screen
 Exec=/usr/bin/raptor-wallpaper-launch
 TryExec=/usr/bin/raptor-wallpaper-launch
 Icon=raptor-wallpaper
@@ -3093,8 +3093,8 @@ X-KDE-SubstituteUID=false
 EOF
 
 # ── Application icon ───────────────────────────────────────────────────────────
-# Same visual language as raptor-cortex.svg — purple radial badge, dashed ring,
-# cardinal ticks — with a mountains-and-sun picture glyph in the centre so the
+# Same visual language as raptor-cortex.svg, purple radial badge, dashed ring,
+# cardinal ticks, with a mountains-and-sun picture glyph in the centre so the
 # apps read as a matched family in the menu.
 cat << 'SVGEOF' > /usr/share/icons/hicolor/scalable/apps/raptor-wallpaper.svg
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
@@ -3213,7 +3213,7 @@ fi
 
 # Xfce's desktop menu runs xfdesktop-settings, found through PATH (with a
 # compiled-in fallback). Keep the real binary and put a wrapper in its place,
-# so the desktop's "Desktop Settings..." action opens Raptor Wallpaper. The
+# so the desktop's "Desktop Settings" action opens Raptor Wallpaper. The
 # Settings Manager's Desktop page passes --socket-id, and any other launcher
 # keeps the stock dialog, so its Background/Menus/Icons tabs are not lost.
 if [ -x /usr/bin/xfdesktop-settings ] && [ ! -e /usr/bin/xfdesktop-settings.raptor-real ]; then
@@ -3222,7 +3222,7 @@ fi
 if [ -x /usr/bin/xfdesktop-settings.raptor-real ]; then
     cat <<'EOF' > /usr/bin/xfdesktop-settings
 #!/bin/sh
-# Raptor: the desktop's "Desktop Settings..." action opens the Raptor picker.
+# Raptor: the desktop's "Desktop Settings" action opens the Raptor picker.
 # Settings Manager (with --socket-id, or launched from xfce4-settings-manager)
 # keeps the stock Desktop dialog so its Background/Menus/Icons tabs still work.
 case " $* " in
