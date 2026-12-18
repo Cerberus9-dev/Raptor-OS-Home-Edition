@@ -1,7 +1,7 @@
 #!/bin/bash
 set -euo pipefail
 
-# Raptor Gaming Devices — udev rules, systemd units, and Flatpak overrides for
+# Raptor Gaming Devices, udev rules, systemd units, and Flatpak overrides for
 # popular gaming peripherals: Logitech (G Hub), Razer, SteelSeries, Turtle Beach,
 # Corsair, HyperX, Glorious, etc.
 

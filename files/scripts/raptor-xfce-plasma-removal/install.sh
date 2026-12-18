@@ -2,10 +2,10 @@
 set -uo pipefail
 
 # =============================================================================
-# Raptor OS (Xfce) — remove the Plasma desktop from the Bazzite base image
+# Raptor OS (Xfce), remove the Plasma desktop from the Bazzite base image
 #
 # The Xfce image starts from the same Bazzite base as the Plasma image, so
-# the Plasma desktop and its KDE apps are installed and have to go — the
+# the Plasma desktop and its KDE apps are installed and have to go, the
 # Xfce image ships Xfce instead, and carrying both desktops would bloat an
 # image meant for old PCs. This runs BEFORE the dnf install modules, so
 # Plasma is gone before Xfce and the 470 driver are installed.
@@ -21,7 +21,7 @@ set -uo pipefail
 # fails (for example a dependency conflict) is a warning, not a failed build.
 #
 # Only the Plasma desktop and the KDE apps Xfce replaces are listed here.
-# KDE/Qt libraries are NOT touched — removing them would break any Qt app
+# KDE/Qt libraries are NOT touched, removing them would break any Qt app
 # on the image.
 # =============================================================================
 
@@ -105,12 +105,12 @@ echo "Removing Plasma: ${present[*]}"
 if "${DNF_REMOVE[@]}" "${present[@]}"; then
     echo "OK: removed ${#present[@]} Plasma package(s)"
 else
-    # Batch failed (e.g. one package is required by another) — go one by one
+    # Batch failed (e.g. one package is required by another), go one by one
     # so a single conflict does not leave the whole Plasma desktop installed.
     echo "WARNING: batch removal failed, retrying one package at a time"
     for pkg in "${present[@]}"; do
         rpm -q "$pkg" >/dev/null 2>&1 || continue
-        "${DNF_REMOVE[@]}" "$pkg" || echo "WARNING: could not remove $pkg — leaving it installed"
+        "${DNF_REMOVE[@]}" "$pkg" || echo "WARNING: could not remove $pkg, leaving it installed"
     done
 fi
 

@@ -47,7 +47,7 @@ pub enum AuthorizationError {
 impl std::fmt::Display for AuthorizationError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::MissingClientId(name) => write!(f, "This provider needs a developer app client ID first — set {name} in the app environment"),
+            Self::MissingClientId(name) => write!(f, "This provider needs a developer app client ID first, set {name} in the app environment"),
             Self::MissingClientSecret(name) => write!(f, "Google sign-in also needs its OAuth client secret. Set {name} in the app environment"),
             Self::MissingRedirectUri(name) => write!(f, "Set {name} to the redirect URI registered with the provider"),
             Self::InvalidRedirectUri => write!(f, "The configured redirect URI is invalid"),

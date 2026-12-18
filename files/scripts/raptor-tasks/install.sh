@@ -1,7 +1,7 @@
 #!/bin/bash
 set -euo pipefail
 
-# Raptor Tasks — simple task/todo manager with categories, persistence, and
+# Raptor Tasks, simple task/todo manager with categories, persistence, and
 # keyboard shortcuts. Minimal and GTK4/Adwaita native.
 
 mkdir -p /usr/bin /usr/share/applications /usr/share/icons/hicolor/scalable/apps
@@ -9,7 +9,7 @@ mkdir -p /usr/bin /usr/share/applications /usr/share/icons/hicolor/scalable/apps
 # ── Python GUI ────────────────────────────────────────────────────────────────
 cat << 'PYEOF' > /usr/bin/raptor-tasks
 #!/usr/bin/env python3
-"""Raptor Tasks — simple task manager with categories and persistence."""
+"""Raptor Tasks, simple task manager with categories and persistence."""
 
 import gi
 gi.require_version("Gtk", "4.0")
@@ -57,7 +57,7 @@ def _preserve_corrupt(exc):
         suffix += 1
     try:
         CONFIG_FILE.replace(backup)
-        message = f"Task file was unreadable — kept a backup at {backup}"
+        message = f"Task file was unreadable, kept a backup at {backup}"
         print(f"[raptor-tasks] {message}: {exc}", file=sys.stderr)
     except OSError as backup_error:
         message = "Task file was unreadable and could not be backed up"
@@ -158,9 +158,9 @@ class TaskRow(Adw.ActionRow):
         super().__init__()
         self.task = task
         self.set_activatable(True)
-        # Clicking the row itself toggles the task — that is what people
+        # Clicking the row itself toggles the task, that is what people
         # expect from a todo list. Edit and Delete live in the row menu.
-        self.set_tooltip_text("Click to toggle done — use the menu to edit or delete")
+        self.set_tooltip_text("Click to toggle done, use the menu to edit or delete")
 
         self.check = Gtk.CheckButton(active=task.done, valign=Gtk.Align.CENTER)
         self.check.connect("toggled", lambda *_: on_toggle(self))
@@ -307,7 +307,7 @@ class RaptorTasksWindow(Adw.ApplicationWindow):
         body.append(self.summary_label)
 
         self.search_entry = Gtk.SearchEntry()
-        self.search_entry.set_placeholder_text("Search tasks…")
+        self.search_entry.set_placeholder_text("Search tasks")
         self.search_entry.set_margin_start(12)
         self.search_entry.set_margin_end(12)
         self.search_entry.connect("search-changed", self._on_search_changed)
@@ -411,7 +411,7 @@ class RaptorTasksWindow(Adw.ApplicationWindow):
             row.task.done = not row.task.done
             # Rebuild the rows so the checkbox matches the data again.
             self._refresh_list()
-            self._toast("Couldn't save changes — check file permissions")
+            self._toast("Couldn't save changes, check file permissions")
             return
         self._refresh_list()
         self._toast("Task " + ("completed" if row.task.done else "reopened"))
@@ -423,7 +423,7 @@ class RaptorTasksWindow(Adw.ApplicationWindow):
         self.tasks = [t for t in self.tasks if t.id != deleted.id]
         if not save_state(self.tasks, self.settings):
             self.tasks = previous
-            self._toast("Couldn't save changes — task was not deleted")
+            self._toast("Couldn't save changes, task was not deleted")
             return
         self._refresh_list()
 
@@ -431,7 +431,7 @@ class RaptorTasksWindow(Adw.ApplicationWindow):
             self.tasks.insert(min(index, len(self.tasks)), deleted)
             if not save_state(self.tasks, self.settings):
                 self.tasks = [t for t in self.tasks if t.id != deleted.id]
-                self._toast("Couldn't restore the task — check file permissions")
+                self._toast("Couldn't restore the task, check file permissions")
                 return
             self._refresh_list()
             self._toast("Task restored")
@@ -448,7 +448,7 @@ class RaptorTasksWindow(Adw.ApplicationWindow):
         else:
             updated.append(task)
         if not save_state(updated, self.settings):
-            self._toast("Couldn't save task — check file permissions")
+            self._toast("Couldn't save task, check file permissions")
             return False
         self.tasks = updated
         self._refresh_list()
@@ -499,7 +499,7 @@ class TaskEditDialog(Adw.Window):   # not Adw.Dialog: that has no transient_for/
         self.text_row.connect("changed", self._on_text_changed)
         group.add(self.text_row)
 
-        self.error_label = Gtk.Label(label="Write something first — a task needs text.", xalign=0)
+        self.error_label = Gtk.Label(label="Write something first, a task needs text.", xalign=0)
         self.error_label.add_css_class("error")
         self.error_label.set_visible(False)
         content.append(self.error_label)
@@ -651,7 +651,7 @@ if [ -n "$raptor_missing" ]; then
     exit 1
 fi
 # Syntax-check the generated GUI, and make sure the GTK/Adwaita bindings it
-# needs are actually installed — a missing python3-gi used to crash at launch
+# needs are actually installed, a missing python3-gi used to crash at launch
 # with a bare traceback instead of failing the install with a clear message.
 python3 - <<'PY'
 import ast
@@ -659,7 +659,7 @@ with open("/usr/bin/raptor-tasks", encoding="utf-8") as source:
     ast.parse(source.read(), filename="/usr/bin/raptor-tasks")
 PY
 if ! python3 -c "import gi; gi.require_version('Gtk', '4.0'); gi.require_version('Adw', '1'); from gi.repository import Gtk, Adw" 2>/dev/null; then
-    echo "RAPTOR_TASKS_MISSING_DEPS: python3-gi / libadwaita bindings not found — install python3-gi and gir1.2-adw-1" >&2
+    echo "RAPTOR_TASKS_MISSING_DEPS: python3-gi / libadwaita bindings not found, install python3-gi and gir1.2-adw-1" >&2
     exit 1
 fi
 echo "RAPTOR_TASKS_READY payload=$(echo $RAPTOR_EXPECTED_PAYLOAD | wc -w | tr -d ' ') files verified"

@@ -2,7 +2,7 @@
 set -euo pipefail
 
 # =============================================================================
-# Raptor OS (Xfce) — Raptor GTK theme + app launcher category
+# Raptor OS (Xfce), Raptor GTK theme + app launcher category
 #
 # The full Raptor HUD is Plasma-only, but two of its pieces are plain
 # freedesktop files that work on any desktop, so they live here instead:

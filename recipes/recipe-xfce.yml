@@ -1,6 +1,6 @@
 # yaml-language-server: $schema=https://schema.blue-build.org/recipe-v1.json
 name: raptor-os-xfce
-description: Raptor OS (Xfce) — the old-PC image. Xfce on X11 for 4 GB machines, dated CPUs/GPUs, and Kepler cards that need the NVIDIA 470 driver. Same Raptor apps and gaming setup as the Plasma image, without the Plasma desktop.
+description: Raptor OS (Xfce), the old-PC image. Xfce on X11 for 4 GB machines, dated CPUs/GPUs, and Kepler cards that need the NVIDIA 470 driver. Same Raptor apps and gaming setup as the Plasma image, without the Plasma desktop.
 base-image: ghcr.io/ublue-os/bazzite
 # Pinned to Fedora 45. Bazzite 45 moved to a Fedora 45 base built as a plain bootc image
 # (no /sysroot/ostree), so `rpm-ostree install` and `rpm-ostree override remove` abort in
@@ -14,7 +14,7 @@ modules:
   # ── Static files ─────────────────────────────────────────────────────────
   # Only the desktop-agnostic files, plus the Xfce-specific ones. The
   # Plasma-only files from the main recipe (Flight Deck panel layout/theme,
-  # plasmarc, dolphinrc) are NOT staged here — Xfce does not use them. The
+  # plasmarc, dolphinrc) are NOT staged here, Xfce does not use them. The
   # Xfce equivalents ship instead: an xfconf panel layout mirroring the
   # HUD bottom taskbar, xfce4-power-manager defaults ported from the
   # PowerDevil profiles, the RaptorOS terminal profile ported from the
@@ -23,13 +23,13 @@ modules:
   # Thunar xfconf defaults.
   - type: files
     files:
-      # User service — must live in the user unit dir so it runs inside the
+      # User service, must live in the user unit dir so it runs inside the
       # login session (needed for GUI dialogs and correct env on X11).
       - source: ../files/system_files/raptor-firstboot.service
         destination: /usr/lib/systemd/user/raptor-firstboot.service
       # Xfce autostart entry for the first-boot service. xfce4-session does
       # not raise graphical-session.target, so the service's WantedBy on
-      # that target never fires on Xfce — without this entry none of the
+      # that target never fires on Xfce, without this entry none of the
       # first-boot dialogs (welcome, browser, chat, app picker) would ever
       # appear. The service's own completion stamps still gate it, so it
       # runs once and then stays quiet.
@@ -177,7 +177,7 @@ modules:
         # notifications, and the Whisker Menu (the Windows-style start menu).
         # Listed explicitly (not the @xfce-desktop group) so the set is exact
         # and a missing package fails loudly instead of silently changing
-        # the desktop. SDDM stays as the display manager — it works with any
+        # the desktop. SDDM stays as the display manager, it works with any
         # desktop, and the Plasma session files are removed so Xfce is the
         # only login option (see raptor-xfce-setup).
         - xfce4-session
@@ -206,7 +206,7 @@ modules:
         # Xfce's own lightweight helpers: the panel's application finder and
         # the Thunar archive plugin (so right-click Extract works in Thunar).
         - thunar-archive-plugin
-        # file-roller is the archive manager the Thunar plugin drives — the
+        # file-roller is the archive manager the Thunar plugin drives, the
         # plugin has no backend without it, so Extract would silently do
         # nothing. Small GTK app, consistent with the image's GTK replacements.
         - file-roller
@@ -229,10 +229,10 @@ modules:
         # ── NVIDIA 470 legacy driver (Kepler / GTX 780) ────────────────────────
         # The 470 driver is the only path to full 3D on Kepler: it can reclock
         # the GPU, while Nouveau/NVK is stuck at boot clocks. It needs a native
-        # X11 session (no Wayland support) — Xfce provides that. Vendor EOL:
+        # X11 session (no Wayland support), Xfce provides that. Vendor EOL:
         # no new features, security fixes only, and the akmod rebuilds on every
         # kernel update (slow updates). Secure Boot needs the akmods key
-        # enrolled. Vulkan 1.2 only, so modern Proton/DXVK still won't run —
+        # enrolled. Vulkan 1.2 only, so modern Proton/DXVK still won't run.
         # Raptor Proton falls back to OpenGL-based Wine on these cards.
         # The NVIDIA 470 packages are installed in their own dnf module
         # after raptor-build-akmods patches the akmodsbuild root guard.
@@ -282,9 +282,9 @@ modules:
         # the Wine stack (wine, wine-mono, the Gecko runtimes, winetricks,
         # protontricks, umu-launcher) is offered in the first-run App Picker
         # instead, so machines that never run Windows software don't carry it.
-        # Steam and Proton still work without it — they ship their own runtime.
+        # Steam and Proton still work without it, they ship their own runtime.
 
-        # Python + GObject — required by Raptor GTK4/Adwaita apps
+        # Python + GObject, required by Raptor GTK4/Adwaita apps
         - python3
         - python3-gobject
         - gtk4
@@ -293,7 +293,7 @@ modules:
         # for its thumbnails (bundled wallpapers are SVG, 2026-12-01).
         - librsvg2
 
-        # Theming — Qt6 support for any Qt app on the image. No Raptor app
+        # Theming, Qt6 support for any Qt app on the image. No Raptor app
         # here uses Kvantum (Cortex is GTK4, Music is Slint); the package is
         # kept because the base image's Qt apps expect a style plugin.
         # kde-partitionmanager is a KDE app and is NOT installed on the Xfce
@@ -336,10 +336,10 @@ modules:
     configurations:
       - notify: true
         scope: system
-        # Core system tools only — everything else moved to firstboot app picker
+        # Core system tools only, everything else moved to firstboot app picker
         install:
           - net.davidotek.pupgui2
-        # No browser ships in the image on purpose — the default image stays as
+        # No browser ships in the image on purpose, the default image stays as
         # minimal as possible. All popular browsers (Firefox, Brave, Chromium,
         # Chrome, Edge) are offered as downloads in the firstboot browser-choice
         # dialog instead, keeping sizing/policy fully in the user's hands.
@@ -360,8 +360,8 @@ modules:
   # is the file manager on Xfce). Two desktop-agnostic pieces of the HUD do
   # ship, via raptor-xfce-theme/install.sh: the RaptorOS-GTK theme and the
   # "Raptor OS" launcher category. The Raptor Wallpaper plasmoid files still
-  # land on the image — the wallpaper installer writes them unconditionally
-  # and its own self-check requires them — but with no Plasma to load them
+  # land on the image, the wallpaper installer writes them unconditionally
+  # and its own self-check requires them, but with no Plasma to load them
   # they sit inert. The wallpaper app itself sets the backdrop on Xfce
   # through xfconf-query, and the lock-screen button sets the backdrop too
   # (Xfce's lock screen shows the desktop wallpaper, so that is what it
@@ -396,7 +396,7 @@ modules:
         # disabled per user request (2026-11-18): the kernel OOM killer
         # remains as the last resort, and ZRAM plus the Raptor memory
         # tuning in raptor-gaming handle pressure instead. OOM stays off
-        # for gaming — it must never kill a game.
+        # for gaming, it must never kill a game.
         - systemd-oomd.service
         # No DrKonqi mask here: DrKonqi is the KDE crash handler, and there
         # is no Plasma/KDE crash popup on the Xfce image to suppress.

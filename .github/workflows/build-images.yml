@@ -305,7 +305,7 @@ jobs:
           } > "$STAGE/raptor-shroudly-notice"
 
           # Polkit policy for the Raptor Shroudly action. Upstream Shroudly
-          # elevates its advanced engine through plain pkexec
+          # enhances its advanced engine through plain pkexec
           # (org.freedesktop.policykit.exec), so this file is staged because
           # the Raptor installer requires it; it does not change the prompt
           # upstream shows.
@@ -495,11 +495,11 @@ jobs:
         # Image-size reporting (2026-12-01, low-end round): Raptor OS is
         # aiming for a smaller install than stock Bazzite, so every build
         # reports the published image's compressed size in the log. Budget
-        # is 6 GB compressed — the Bazzite base is ~4.8 GB compressed,
+        # is 6 GB compressed, the Bazzite base is ~4.8 GB compressed,
         # leaving about 1.2 GB of headroom for Raptor's own apps and
         # changes. This step only warns; it never fails the build, so a
         # size regression is visible, not blocking. It uses only curl and
-        # python3 against the GHCR registry API — no extra tools to
+        # python3 against the GHCR registry API, no extra tools to
         # install (skopeo and crane are not preinstalled on ubuntu-latest).
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -687,7 +687,7 @@ jobs:
               print(
                   f"::warning::Published image is {gb(total):.2f} GB compressed, "
                   f"over the {budget_gb:.0f} GB budget. The low-end goal is a smaller "
-                  "install — look at what grew before the next release."
+                  "install, look at what grew before the next release."
               )
           else:
               print(f"Image size is within the {budget_gb:.0f} GB budget.")

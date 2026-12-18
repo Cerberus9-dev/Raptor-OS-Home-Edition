@@ -3,7 +3,7 @@
 # First-boot browser selection dialog for Raptor OS.
 #
 # Features:
-#  - No browser ships in the image — the default stays minimal. Eight popular
+#  - No browser ships in the image, the default stays minimal. Eight popular
 #    browsers (Firefox, Brave, Zen, Floorp, Waterfox, Chromium, Chrome, Edge) are all offered here
 #    as on-demand Flathub downloads.
 #  - Network connectivity check before even showing the dialog, and an offline
@@ -11,11 +11,11 @@
 #    again next login (first boot is often before WiFi is joined)
 #  - Zenity progress dialog during download (~100-150 MB)
 #  - Retry prompt on failure rather than silently falling back
-#  - Idempotent — stamp prevents re-running after a successful choice
-#  - "Skip — No Browser" cancel = valid choice, stamp written, dialog never
+#  - Idempotent, stamp prevents re-running after a successful choice
+#  - "Skip, No Browser" cancel = valid choice, stamp written, dialog never
 #    repeats (nothing is installed and no default is forced)
 #  - If the chosen browser is already installed (e.g. user picked Chrome in
-#    the app picker), it is simply set as the default — no re-download.
+#    the app picker), it is simply set as the default, no re-download.
 #  - The desktop id is read back from the installed Flatpak rather than
 #    hardcoded, so a Flathub rename cannot leave a browser installed but
 #    never made the default.
@@ -35,13 +35,13 @@ info() { logger -t "${LOG_TAG}" -p user.info -- "$*"; }
 
 # ── Guard: already chosen ─────────────────────────────────────────────────────
 if [[ -f "${STAMP_FILE}" ]]; then
-    log "Browser choice already made — skipping."
+    log "Browser choice already made, skipping."
     exit 0
 fi
 
 # ── Prerequisite: zenity must be available ────────────────────────────────────
 if ! command -v zenity &>/dev/null; then
-    err "zenity not found — browser choice deferred; it will retry on the next login."
+    err "zenity not found, browser choice deferred; it will retry on the next login."
     exit 0
 fi
 
@@ -57,7 +57,7 @@ check_network() {
     if ! curl --silent --max-time 5 --head https://flathub.org >/dev/null 2>&1; then
         zenity --error \
             --title="No Internet Connection" \
-            --text="Raptor OS needs an internet connection to download a browser.\n\nNo browser was installed, and this will be offered again next time you log in — nothing was recorded, so nothing is missed.\n\nYou can also install a browser any time from Flatpak or the Raptor welcome app." \
+            --text="Raptor OS needs an internet connection to download a browser.\n\nNo browser was installed, and this will be offered again next time you log in, nothing was recorded, so nothing is missed.\n\nYou can also install a browser any time from Flatpak or the Raptor welcome app." \
             --width=420 2>/dev/null || true
         return 1
     fi
@@ -101,7 +101,7 @@ install_with_progress() {
         echo "100"
     ) | zenity --progress \
             --title="Installing ${display_name}" \
-            --text="Downloading ${display_name} from Flathub (${size_hint})…\n\nThis may take a few minutes depending on your internet speed." \
+            --text="Downloading ${display_name} from Flathub (${size_hint})\n\nThis may take a few minutes depending on your internet speed." \
             --pulsate \
             --auto-close \
             --no-cancel \
@@ -112,7 +112,7 @@ install_with_progress() {
         info "${flatpak_id} installed successfully"
         return 0
     else
-        err "${flatpak_id} install failed — see ${INSTALL_LOG}"
+        err "${flatpak_id} install failed, see ${INSTALL_LOG}"
         return 1
     fi
 }
@@ -124,7 +124,7 @@ set_default_browser() {
     local desktop_id="$1" xdg_ok=0 kde_ok=0
 
     if [ -z "${desktop_id}" ]; then
-        err "No desktop id resolved — cannot set a default browser."
+        err "No desktop id resolved, cannot set a default browser."
         return 1
     fi
 
@@ -147,7 +147,7 @@ set_default_browser() {
             err "Could not set kdeglobals BrowserApplication"
         fi
     else
-        # No kwriteconfig6 (non-KDE session) — not a failure on its own.
+        # No kwriteconfig6 (non-KDE session), not a failure on its own.
         kde_ok=1
     fi
 
@@ -191,11 +191,11 @@ done
 # waits through a dialog, and is then told it cannot be downloaded. Worse, the
 # old code wrote the stamp even on this failure path, so because
 # raptor-firstboot.service re-runs until all three stamps exist, that user was
-# never asked again and silently ended up with no browser at all — and first
+# never asked again and silently ended up with no browser at all, and first
 # boot is exactly when WiFi is often not joined yet. Leave the stamp unwritten
 # so the choice is offered again on the next login.
 if ! check_network; then
-    log "No network at first boot — browser choice deferred to next login."
+    log "No network at first boot, browser choice deferred to next login."
     exit 0
 fi
 
@@ -204,7 +204,7 @@ CHOICE=$(
     zenity \
         --list \
         --title="Welcome to Raptor OS" \
-        --text="<b>Choose your web browser</b>\n\nNo browser is pre-installed — the image stays minimal.\nFirefox is pre-selected; any choice is a one-time download from Flathub.\n" \
+        --text="<b>Choose your web browser</b>\n\nNo browser is pre-installed, the image stays minimal.\nFirefox is pre-selected; any choice is a one-time download from Flathub.\n" \
         --radiolist \
         --column="" \
         --column="Browser" \
@@ -212,13 +212,13 @@ CHOICE=$(
         "${ZENITY_ARGS[@]}" \
         --width=620 --height=440 \
         --ok-label="Install & Use" \
-        --cancel-label="Skip — No Browser" \
+        --cancel-label="Skip, No Browser" \
         2>/dev/null
 ) || true
 
 # ── Skip ──────────────────────────────────────────────────────────────────────
 if [[ -z "${CHOICE:-}" ]]; then
-    log "User skipped browser choice — no browser installed, no default forced."
+    log "User skipped browser choice, no browser installed, no default forced."
     finish
     exit 0
 fi
@@ -234,7 +234,7 @@ for entry in "${BROWSERS[@]}"; do
 done
 
 if [[ -z "${SELECTED}" ]]; then
-    err "Unexpected choice value: '${CHOICE}' — aborting browser install."
+    err "Unexpected choice value: '${CHOICE}', aborting browser install."
     finish
     exit 0
 fi
@@ -244,7 +244,7 @@ log "User selected browser: ${NAME}"
 
 # ── Already installed? ────────────────────────────────────────────────────────
 if flatpak info "${FID}" &>/dev/null; then
-    info "${FID} already installed — setting as default only."
+    info "${FID} already installed, setting as default only."
     real_desktop=$(resolve_desktop_id "${FID}" "${DESKTOP}" || echo "")
     if set_default_browser "${real_desktop}"; then
         finish
@@ -277,9 +277,9 @@ else
             --title="Installation Failed" \
             --text="${NAME} could not be installed.\n\nWould you like to try again?\n\nIf you choose No, nothing is installed and no default is set." \
             --ok-label="Try Again" \
-            --cancel-label="Skip — No Browser" \
+            --cancel-label="Skip, No Browser" \
             --width=400 2>/dev/null; then
-        # Second attempt — no progress dialog, just wait
+        # Second attempt, no progress dialog, just wait
         if flatpak install -y --noninteractive flathub "${FID}" \
                 >> "${INSTALL_LOG}" 2>&1 \
                 && flatpak info "${FID}" &>/dev/null; then

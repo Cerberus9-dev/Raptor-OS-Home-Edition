@@ -85,7 +85,7 @@ fn cookie_file_has_auth(path: &Path) -> bool {
 
 fn ytdlp_missing(error: &std::io::Error) -> String {
     if error.kind() == std::io::ErrorKind::NotFound {
-        "yt-dlp is not installed. It ships with the Raptor OS image — update the image and try again. A newer binary can also be placed at ~/.local/bin/yt-dlp, /usr/local/bin/yt-dlp or /opt/yt-dlp/yt-dlp.".to_string()
+        "yt-dlp is not installed. It ships with the Raptor OS image, update the image and try again. A newer binary can also be placed at ~/.local/bin/yt-dlp, /usr/local/bin/yt-dlp or /opt/yt-dlp/yt-dlp.".to_string()
     } else {
         format!("Could not run yt-dlp: {error}")
     }
@@ -443,7 +443,7 @@ pub fn download_to_file(page_url: &str, output_template: &std::path::Path) -> Re
             return Err("yt-dlp failed without an error message".into());
         }
         if detail.contains("ffmpeg") {
-            return Err("yt-dlp needs ffmpeg to save this track. It ships with the Raptor OS image — update the image and try again.".into());
+            return Err("yt-dlp needs ffmpeg to save this track. It ships with the Raptor OS image, update the image and try again.".into());
         }
         if detail.contains("Requested format is not available") {
             return Err("This track's audio is in a format Raptor Music cannot play (Opus/WebM). Try another version of the track.".into());
@@ -513,7 +513,7 @@ pub fn search_video_ids(query: &str, limit: usize) -> Result<Vec<YtSearchHit>, S
         ],
         // Search is interactive: 20 seconds is already a long time to wait.
         // The old 60-second cap could leave the whole Search view stuck on
-        // "Searching…" when YouTube was slow or unreachable.
+        // "Searching" when YouTube was slow or unreachable.
         Duration::from_secs(20),
     )?;
     let mut hits = Vec::new();
