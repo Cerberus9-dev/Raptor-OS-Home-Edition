@@ -1,4 +1,4 @@
-# Raptor OS — Windows-like window behaviour defaults.
+# Raptor OS, Windows-like window behaviour defaults.
 #
 # Staged to /etc/xdg/kdeglobals (system defaults) and
 # /etc/skel/.config/kdeglobals (new-user skeleton), so this is active from

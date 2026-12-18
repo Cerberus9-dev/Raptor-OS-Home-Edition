@@ -2,7 +2,7 @@
 set -euo pipefail
 
 # =============================================================================
-# Raptor OS (Xfce) — Raptor GTK theme + app launcher category
+# Raptor OS (Xfce), Raptor GTK theme + app launcher category
 #
 # The full Raptor HUD is Plasma-only, but two of its pieces are plain
 # freedesktop files that work on any desktop, so they live here instead:
@@ -35,9 +35,9 @@ cat << 'EOF' > /usr/share/themes/RaptorOS-GTK/gtk-3.0/gtk.css
 @define-color borders #2b3d4e;
 @define-color accent #58b8e8;
 * { -gtk-icon-style: symbolic; }
-window, .background { background-color: @bg_color; color: @fg_color; }
+window,.background { background-color: @bg_color; color: @fg_color; }
 headerbar { background: linear-gradient(to bottom, #182635, #111c27); border-bottom: 1px solid #58b8e8; padding: 4px 8px; min-height: 36px; }
-headerbar .title { font-weight: 700; color: @fg_color; letter-spacing: 0.055em; }
+headerbar.title { font-weight: 700; color: @fg_color; letter-spacing: 0.055em; }
 button { background: #182635; border: 1px solid @borders; color: @fg_color; border-radius: 2px; padding: 4px 12px; transition: all 120ms ease; }
 button:hover { background: #244b63; border-color: @accent; color: white; }
 button.suggested-action  { background: @accent; border-color: @accent; color: white; }
@@ -48,19 +48,19 @@ treeview.view:selected, row:selected { background-color: @selected_bg_color; col
 scrollbar slider { background-color: #2b3d4e; border-radius: 2px; min-width: 6px; min-height: 6px; }
 scrollbar slider:hover { background-color: @accent; }
 tooltip { background-color: @tooltip_bg_color; border: 1px solid @borders; color: @tooltip_fg_color; border-radius: 2px; }
-menubar, .menubar { background-color: #182635; border-bottom: 1px solid @borders; }
-menu, .menu { background-color: #111c27; border: 1px solid @borders; }
+menubar,.menubar { background-color: #182635; border-bottom: 1px solid @borders; }
+menu,.menu { background-color: #111c27; border: 1px solid @borders; }
 menu menuitem:hover { background-color: @accent; color: white; }
 notebook header { background-color: #182635; border-bottom: 1px solid @borders; }
 notebook header tab:checked { background-color: @base_color; border-bottom: 2px solid @accent; }
 progressbar progress { background-color: @accent; border-radius: 2px; }
 /* Adwaita surfaces: restrained instrument-panel hierarchy, not a novelty cockpit. */
-.card, .boxed-list { background-color: #182635; border: 1px solid #2b3d4e; border-radius: 6px; }
-.navigation-sidebar, .sidebar { background-color: #0e1721; border-right: 1px solid #2b3d4e; }
-.navigation-sidebar row:selected, .sidebar row:selected { background-color: #203d52; color: #ffffff; border-left: 2px solid @accent; }
-.toolbar, .toolbarview > .toolbar { background-color: #182635; border-bottom: 1px solid #2b3d4e; }
-.status-page .icon { color: #58b8e8; }
-.dim-label, .caption { color: #9aabba; }
+.card,.boxed-list { background-color: #182635; border: 1px solid #2b3d4e; border-radius: 6px; }
+.navigation-sidebar,.sidebar { background-color: #0e1721; border-right: 1px solid #2b3d4e; }
+.navigation-sidebar row:selected,.sidebar row:selected { background-color: #203d52; color: #ffffff; border-left: 2px solid @accent; }
+.toolbar,.toolbarview >.toolbar { background-color: #182635; border-bottom: 1px solid #2b3d4e; }
+.status-page.icon { color: #58b8e8; }
+.dim-label,.caption { color: #9aabba; }
 switch:checked, checkbutton check:checked, radiobutton radio:checked { background-color: #287c68; border-color: #65c98f; }
 .warning { color: #f5b85c; }
 .success { color: #65c98f; }

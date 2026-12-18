@@ -39,18 +39,18 @@ command -v kbuildsycoca6 >/dev/null 2>&1 && kbuildsycoca6 --noincremental >/dev/
 
 # ── Guard ─────────────────────────────────────────────────────────────────────
 if [[ -f "${STAMP_FILE}" && "${REOPEN}" -ne 1 ]]; then
-    log "First-boot app selection already done — skipping."
+    log "First-boot app selection already done, skipping."
     exit 0
 fi
 
 # ── Prerequisite check ────────────────────────────────────────────────────────
 if ! command -v zenity &>/dev/null; then
-    err "zenity not found — app selection deferred; it will retry on the next login."
+    err "zenity not found, app selection deferred; it will retry on the next login."
     exit 0
 fi
 
 if ! command -v flatpak &>/dev/null; then
-    err "Flatpak is unavailable — app selection deferred; it will retry on the next login."
+    err "Flatpak is unavailable, app selection deferred; it will retry on the next login."
     exit 0
 fi
 
@@ -61,14 +61,14 @@ fi
 SUDO_ASKPASS_SCRIPT="$(mktemp "${XDG_RUNTIME_DIR:-/tmp}/raptor-sudo-askpass.XXXXXX")"
 cat > "${SUDO_ASKPASS_SCRIPT}" <<'ASKPASS'
 #!/bin/bash
-exec zenity --password --title="Raptor OS — Administrator password"
+exec zenity --password --title="Raptor OS, Administrator password"
 ASKPASS
 chmod 0700 "${SUDO_ASKPASS_SCRIPT}"
 trap 'rm -f "${SUDO_ASKPASS_SCRIPT}"' EXIT
 sudo_run() { SUDO_ASKPASS="${SUDO_ASKPASS_SCRIPT}" sudo -A "$@"; }
 
 # ── Per-user app configuration ─────────────────────────────────────────────────
-# Runs unconditionally — even if the user clicks Skip on the app selection
+# Runs unconditionally, even if the user clicks Skip on the app selection
 # dialog below. Handles anything that must live in per-user directories and
 # therefore can't be set at image build time (Flatpak user data, ~/.mozilla).
 # Previously lived in raptor-appconfig.sh + raptor-appconfig.service; merged
@@ -113,7 +113,7 @@ if flatpak info dev.vencord.Vesktop &>/dev/null 2>&1; then
         flatpak override --user dev.vencord.Vesktop \
             --unset-env=OZONE_PLATFORM \
             2>/dev/null || true
-        log "Vesktop: X11 session — Wayland forcing removed, Electron auto-selects."
+        log "Vesktop: X11 session, Wayland forcing removed, Electron auto-selects."
     fi
     if [[ "$CHAT_LOW_MEMORY" == "1" ]] && ! grep -q '^--renderer-process-limit=' "$VESKTOP_FLAGS"; then
         printf '\n%s\n' '# Raptor OS low-memory renderer default' '--renderer-process-limit=4' >> "$VESKTOP_FLAGS"
@@ -188,7 +188,7 @@ for profile_root in "${FF_PROFILE_ROOTS[@]}"; do
     mkdir -p "$profile_root"
 
     # A new Firefox install has no profiles.ini yet. Create a normal default
-    # profile so its first launch receives the optimized, editable user.js.
+    # profile so its first launch receives the tuned, editable user.js.
     if [[ ! -s "$profile_root/profiles.ini" ]]; then
         mkdir -p "$profile_root/raptor-default"
         if [[ -f "$ff_skel" && ! -f "$profile_root/raptor-default/user.js" ]]; then
@@ -240,14 +240,14 @@ fi
 # ── App catalogue ─────────────────────────────────────────────────────────────
 # Format: "CATEGORY|NAME|ID|DESCRIPTION"      (nothing is pre-selected)
 #   ID is either a Flathub app ID, or "rpm:<pkg> [pkg...]" for native packages
-#   layered with rpm-ostree. ID is the unique key — no duplicates allowed.
+#   layered with rpm-ostree. ID is the unique key, no duplicates allowed.
 # Every Flatpak ID is re-checked against Flathub at install time
 # (flatpak remote-info), so a wrong or delisted ID is reported by name instead
 # of silently breaking the batch.
 # Not listed here because the base image already ships them: mpv,
 # ProtonUp-Qt, Steam. (The Plasma image also ships Ark and KCalc.)
 # Browsers live in raptor-browser-choice.sh; Vesktop in raptor-chat-choice.sh.
-# Wine is listed below as an installable option — it is no longer in the base
+# Wine is listed below as an installable option, it is no longer in the base
 # image (2026-12-01, low-end round).
 APP_CATALOGUE=(
     # Communication
@@ -286,7 +286,7 @@ APP_CATALOGUE=(
     "Passwords & 2FA|Proton Pass|me.proton.Pass|Proton's password manager"
     "Passwords & 2FA|Authenticator|com.belmoussaoui.Authenticator|Two-factor (TOTP) code generator"
     # Privacy & Security
-    "Privacy & Security|Tor Browser|org.torproject.torbrowser-launcher|Anonymity network browser, reaches .onion sites"
+    "Privacy & Security|Tor Browser|org.torproject.torbrowser-launcher|Anonymity network browser, reaches.onion sites"
     "Privacy & Security|Mullvad Browser|net.mullvad.MullvadBrowser|Tor-Browser-based browser without Tor, anti-fingerprinting"
     "Privacy & Security|OnionShare|org.onionshare.OnionShare|Anonymous file sharing over Tor"
     "Privacy & Security|Proton VPN|com.protonvpn.www|Privacy-first VPN"
@@ -341,7 +341,7 @@ APP_CATALOGUE=(
     "Music Production|Zrythm|org.zrythm.Zrythm|Digital audio workstation"
     "Music Production|Bitwig Studio|com.bitwig.BitwigStudio|Modern DAW with a 30-day trial"
     # Game Launchers & Compatibility
-    "Gaming|Wine|rpm:wine wine-mono mingw32-wine-gecko mingw64-wine-gecko winetricks protontricks umu-launcher|Run Windows apps and games — Steam and Proton still work without it, they ship their own runtime; includes Protontricks and umu-launcher — reboot required"
+    "Gaming|Wine|rpm:wine wine-mono mingw32-wine-gecko mingw64-wine-gecko winetricks protontricks umu-launcher|Run Windows apps and games, Steam and Proton still work without it, they ship their own runtime; includes Protontricks and umu-launcher, reboot required"
     "Gaming|Heroic Games Launcher|com.heroicgameslauncher.hgl|Epic, GOG and Amazon games"
     "Gaming|Lutris|net.lutris.Lutris|Launcher for Wine games and emulators"
     "Gaming|Bottles|com.usebottles.bottles|Windows apps and games in isolated Wine bottles"
@@ -430,7 +430,7 @@ APP_CATALOGUE=(
     "System & Utilities|GNOME Disks|org.gnome.DiskUtility|Disk health, partitions and disk images"
     "System & Utilities|Disk Usage Analyzer|org.gnome.baobab|Find what is using disk space"
     "System & Utilities|PeaZip|io.github.peazip.PeaZip|Archive manager with broad format support"
-    "System & Utilities|GParted|rpm:gparted|Partition editor — reboot required"
+    "System & Utilities|GParted|rpm:gparted|Partition editor, reboot required"
     "System & Utilities|File Roller|org.gnome.FileRoller|Alternative archive manager"
     "System & Utilities|Impression|io.gitlab.adhami3310.Impression|Write OS images to USB drives"
     "System & Utilities|Deja Dup|org.gnome.DejaDup|Scheduled encrypted backups"
@@ -494,7 +494,7 @@ done < <(
 SELECTED=$(
     zenity \
         --list \
-        --title="Raptor OS — Optional Apps" \
+        --title="Raptor OS, Optional Apps" \
         --text="<b>Pick the apps you want.</b> Nothing is selected until you tick it.\nSearch by name, or click the <b>Category</b> header to group by type. Everything here can be installed later from <b>Raptor App Picker</b> in the app menu." \
         --checklist \
         --column="Install" \
@@ -508,7 +508,7 @@ SELECTED=$(
         "${ZENITY_ARGS[@]}" \
         --search-column=3 --width=1040 --height=720 \
         --ok-label="Install Selected" \
-        --cancel-label="Skip — Install Nothing" \
+        --cancel-label="Skip, Install Nothing" \
         2>/dev/null
 ) || true
 
@@ -537,7 +537,7 @@ for sel_id in "${TO_INSTALL[@]}"; do
     sel_id="${sel_id//\"/}"
     [[ -z "${sel_id}" ]] && continue
     app_name="${ID_TO_NAME[${sel_id}]:-${sel_id}}"
-    log "Installing ${app_name} (${sel_id})…"
+    log "Installing ${app_name} (${sel_id})"
 
     if [[ "${sel_id}" == rpm:* ]]; then
         RPM_PKG="${sel_id#rpm:}"
@@ -546,7 +546,7 @@ for sel_id in "${TO_INSTALL[@]}"; do
                 RPM_NAME="codium"; [ "${RPM_PKG}" = "vscodium-insiders" ] && RPM_NAME="codium-insiders"
 
                 if ! command -v dnf &>/dev/null; then
-                    err "dnf not available — cannot register the VSCodium repository."
+                    err "dnf not available, cannot register the VSCodium repository."
                     FAILED+=("${app_name}")
                     continue
                 fi
@@ -574,7 +574,7 @@ for sel_id in "${TO_INSTALL[@]}"; do
                 # Skipping it is why this step used to fail with "no package
                 # matched" while /etc/yum.repos.d/VSCodium.repo was present.
                 if ! sudo_run rpm-ostree cleanup -m >> /tmp/raptor-app-install.log 2>&1; then
-                    err "rpm-ostree metadata refresh failed — see /tmp/raptor-app-install.log"
+                    err "rpm-ostree metadata refresh failed, see /tmp/raptor-app-install.log"
                     FAILED+=("${app_name}")
                     continue
                 fi
@@ -601,7 +601,7 @@ for sel_id in "${TO_INSTALL[@]}"; do
                 ;;
         esac
     else
-        # Verify the ID exists on Flathub first — a bad ID is reported by name.
+        # Verify the ID exists on Flathub first, a bad ID is reported by name.
         if ! flatpak remote-info --user flathub "${sel_id}" >> "${INSTALL_LOG}" 2>&1; then
             err "NOT ON FLATHUB: ${app_name} (${sel_id})"
             FAILED+=("${app_name} (not found on Flathub)")
@@ -622,7 +622,7 @@ REBOOT_NOTE=""
 [[ "${NEEDS_REBOOT}" -eq 1 ]] && REBOOT_NOTE="\n\nSystem packages were staged and appear after a reboot."
 
 if [[ ${#FAILED[@]} -eq 0 ]]; then
-    zenity --info --title="Raptor OS — Setup Complete" \
+    zenity --info --title="Raptor OS, Setup Complete" \
         --text="All selected applications were installed.${REBOOT_NOTE}" \
         --width=380 2>/dev/null || true
 else

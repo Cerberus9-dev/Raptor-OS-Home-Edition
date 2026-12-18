@@ -27,8 +27,9 @@ const SEARCH_HASHES: [&str; 2] = [
 ];
 
 /// TOTP secrets the web player uses to mint anonymous tokens, newest first.
-/// Each is stored the same way it appears in the player's public script —
-/// obfuscated with a per-character xor — and decoded at runtime. If Spotify
+/// Each is stored the same way it appears in the player's public script.
+
+/// obfuscated with a per-character xor, and decoded at runtime. If Spotify
 /// rotates the secret, the mint fails loudly and search reports it instead
 /// of silently returning nothing.
 const TOTP_SECRETS: [(u32, &str); 3] = [
@@ -38,7 +39,7 @@ const TOTP_SECRETS: [(u32, &str); 3] = [
 ];
 
 /// A minted anonymous session: the client token plus the short-lived
-/// access token it unlocks. Cached in memory only, never written to disk.
+/// access token it grants. Cached in memory only, never written to disk.
 #[derive(Clone)]
 struct AnonymousSession {
     access_token: String,
@@ -51,7 +52,7 @@ struct AnonymousSession {
 /// Metadata comes from Spotify's own web-player search (Pathfinder), using
 /// an anonymous access token minted the same way the official web player
 /// mints one for a logged-out visitor: a client token, then a TOTP-signed
-/// token request. Audio never comes from Spotify — a Spotify result is
+/// token request. Audio never comes from Spotify, a Spotify result is
 /// metadata only, and the desktop plays it through YouTube first, the way
 /// Spotube does.
 pub struct SpotifyAdapter {
@@ -63,10 +64,10 @@ pub struct SpotifyAdapter {
 impl SpotifyAdapter {
     pub fn new() -> Result<Self, PlaybackError> {
         let client = crate::public_http_client_builder()
-            .timeout(Duration::from_secs(15))
-            .user_agent(concat!("RaptorMusic/", env!("CARGO_PKG_VERSION")))
-            .build()
-            .map_err(|error| PlaybackError::SourceResolution(error.to_string()))?;
+           .timeout(Duration::from_secs(15))
+           .user_agent(concat!("RaptorMusic/", env!("CARGO_PKG_VERSION")))
+           .build()
+           .map_err(|error| PlaybackError::SourceResolution(error.to_string()))?;
         Ok(Self {
             client,
             device_id: Uuid::new_v4().simple().to_string(),
@@ -94,18 +95,18 @@ impl SpotifyAdapter {
             }
         });
         let response = self.client.post("https://clienttoken.spotify.com/v1/clienttoken")
-            .header(reqwest::header::ACCEPT, "application/json")
-            .json(&body)
-            .send()
-            .map_err(|error| PlaybackError::SourceResolution(format!("Spotify client-token request failed: {error}")))?
-            .error_for_status()
-            .map_err(|error| PlaybackError::SourceResolution(format!("Spotify client-token request returned an error: {error}")))?;
+           .header(reqwest::header::ACCEPT, "application/json")
+           .json(&body)
+           .send()
+           .map_err(|error| PlaybackError::SourceResolution(format!("Spotify client-token request failed: {error}")))?
+           .error_for_status()
+           .map_err(|error| PlaybackError::SourceResolution(format!("Spotify client-token request returned an error: {error}")))?;
         let payload: Value = response.json()
-            .map_err(|error| PlaybackError::SourceResolution(format!("Spotify client-token response was unreadable: {error}")))?;
+           .map_err(|error| PlaybackError::SourceResolution(format!("Spotify client-token response was unreadable: {error}")))?;
         payload.pointer("/granted_token/token").and_then(Value::as_str)
-            .filter(|token| !token.is_empty())
-            .map(str::to_owned)
-            .ok_or_else(|| PlaybackError::SourceResolution(
+           .filter(|token| !token.is_empty())
+           .map(str::to_owned)
+           .ok_or_else(|| PlaybackError::SourceResolution(
                 "Spotify did not issue a client token".into()
             ))
     }
@@ -114,22 +115,22 @@ impl SpotifyAdapter {
     /// version in turn. A rotated secret shows up as `totpVerExpired`.
     fn mint_access_token(&self, client_token: &str) -> Result<(String, u64), PlaybackError> {
         let now_ms = SystemTime::now().duration_since(UNIX_EPOCH)
-            .unwrap_or_default().as_millis() as u64;
+           .unwrap_or_default().as_millis() as u64;
         let mut last_error = "Spotify would not issue an anonymous access token".to_string();
         for (version, obfuscated) in TOTP_SECRETS {
             let secret = decode_totp_secret(obfuscated);
             let code = totp_code(&secret, now_ms);
             let response = self.client.get("https://open.spotify.com/api/token")
-                .header(reqwest::header::USER_AGENT, BROWSER_USER_AGENT)
-                .header("client-token", client_token)
-                .query(&[
+               .header(reqwest::header::USER_AGENT, BROWSER_USER_AGENT)
+               .header("client-token", client_token)
+               .query(&[
                     ("reason", "transport"),
                     ("productType", "web-player"),
                     ("totp", code.as_str()),
                     ("totpServer", code.as_str()),
                     ("totpVer", &version.to_string()),
                 ])
-                .send();
+               .send();
             let response = match response {
                 Ok(response) => response,
                 Err(error) => {
@@ -147,18 +148,18 @@ impl SpotifyAdapter {
             };
             if status.is_success() {
                 if let Some(token) = payload.get("accessToken").and_then(Value::as_str)
-                    .filter(|token| !token.is_empty())
+                   .filter(|token| !token.is_empty())
                 {
                     let expires_ms = payload.get("accessTokenExpirationTimestampMs")
-                        .and_then(Value::as_u64)
-                        .unwrap_or(now_ms + 3_600_000);
+                       .and_then(Value::as_u64)
+                       .unwrap_or(now_ms + 3_600_000);
                     return Ok((token.to_owned(), expires_ms / 1_000));
                 }
             }
             let detail = payload.get("error")
-                .and_then(|error| error.as_str().map(str::to_owned)
-                    .or_else(|| error.get("message").and_then(Value::as_str).map(str::to_owned)))
-                .unwrap_or_else(|| "unknown error".to_string());
+               .and_then(|error| error.as_str().map(str::to_owned)
+                   .or_else(|| error.get("message").and_then(Value::as_str).map(str::to_owned)))
+               .unwrap_or_else(|| "unknown error".to_string());
             last_error = format!("Spotify token request failed: {detail}");
             if !detail.contains("totpVerExpired") {
                 break;
@@ -206,34 +207,34 @@ impl SpotifyAdapter {
             "persistedQuery": {"version": 1, "sha256Hash": hash}
         });
         let response = self.client.get("https://api-partner.spotify.com/pathfinder/v1/query")
-            .header(reqwest::header::USER_AGENT, BROWSER_USER_AGENT)
-            .header(reqwest::header::ACCEPT, "application/json")
-            .header("app-platform", "WebPlayer")
-            .header("spotify-app-version", WEB_CLIENT_VERSION)
-            .header("Authorization", format!("Bearer {}", session.access_token))
-            .header("client-token", session.client_token.as_str())
-            .header("Referer", "https://open.spotify.com/")
-            .header("Origin", "https://open.spotify.com")
-            .query(&[
+           .header(reqwest::header::USER_AGENT, BROWSER_USER_AGENT)
+           .header(reqwest::header::ACCEPT, "application/json")
+           .header("app-platform", "WebPlayer")
+           .header("spotify-app-version", WEB_CLIENT_VERSION)
+           .header("Authorization", format!("Bearer {}", session.access_token))
+           .header("client-token", session.client_token.as_str())
+           .header("Referer", "https://open.spotify.com/")
+           .header("Origin", "https://open.spotify.com")
+           .query(&[
                 ("operationName", "searchDesktop"),
                 ("variables", &variables.to_string()),
                 ("extensions", &extensions.to_string()),
             ])
-            .send()
-            .map_err(|error| PlaybackError::SourceResolution(format!("Spotify search request failed: {error}")))?;
+           .send()
+           .map_err(|error| PlaybackError::SourceResolution(format!("Spotify search request failed: {error}")))?;
         if response.status() == reqwest::StatusCode::UNAUTHORIZED {
             return Err(PlaybackError::SourceResolution(
                 "Spotify anonymous session expired".into()
             ));
         }
         let response = response.error_for_status()
-            .map_err(|error| PlaybackError::SourceResolution(format!("Spotify search returned an error: {error}")))?;
+           .map_err(|error| PlaybackError::SourceResolution(format!("Spotify search returned an error: {error}")))?;
         let payload: Value = response.json()
-            .map_err(|error| PlaybackError::SourceResolution(format!("Spotify search response was unreadable: {error}")))?;
+           .map_err(|error| PlaybackError::SourceResolution(format!("Spotify search response was unreadable: {error}")))?;
         if payload.get("errors").and_then(Value::as_array).is_some_and(|errors| {
             errors.iter().any(|error| {
                 error.get("message").and_then(Value::as_str)
-                    .is_some_and(|message| message.contains("PersistedQueryNotFound"))
+                   .is_some_and(|message| message.contains("PersistedQueryNotFound"))
             })
         }) {
             return Ok(None);
@@ -260,32 +261,32 @@ impl SpotifyAdapter {
             return None;
         }
         let artists = data.pointer("/artists/items").and_then(Value::as_array)
-            .map(|items| {
+           .map(|items| {
                 items.iter()
-                    .filter_map(|artist| artist.pointer("/profile/name").and_then(Value::as_str))
-                    .map(str::to_owned)
-                    .collect::<Vec<_>>()
+                   .filter_map(|artist| artist.pointer("/profile/name").and_then(Value::as_str))
+                   .map(str::to_owned)
+                   .collect::<Vec<_>>()
             })
-            .filter(|artists| !artists.is_empty())
-            .unwrap_or_else(|| vec!["Unknown artist".to_string()]);
+           .filter(|artists| !artists.is_empty())
+           .unwrap_or_else(|| vec!["Unknown artist".to_string()]);
         let album = data.pointer("/albumOfTrack/name").and_then(Value::as_str)
-            .filter(|name| !name.trim().is_empty())
-            .map(str::to_owned);
+           .filter(|name| !name.trim().is_empty())
+           .map(str::to_owned);
         let artwork_url = data.pointer("/albumOfTrack/coverArt/sources")
-            .and_then(Value::as_array)
-            .and_then(|sources| {
+           .and_then(Value::as_array)
+           .and_then(|sources| {
                 sources.iter()
-                    .filter_map(|source| {
+                   .filter_map(|source| {
                         let url = source.get("url")?.as_str()?;
                         let width = source.get("width").and_then(Value::as_u64).unwrap_or(0);
                         Some((width, url))
                     })
-                    .max_by_key(|(width, _)| *width)
-                    .map(|(_, url)| url.to_owned())
+                   .max_by_key(|(width, _)| *width)
+                   .map(|(_, url)| url.to_owned())
             });
         let duration_secs = data.pointer("/duration/totalMilliseconds")
-            .and_then(Value::as_u64)
-            .map(|ms| ms / 1_000);
+           .and_then(Value::as_u64)
+           .map(|ms| ms / 1_000);
 
         let record = ProviderTrackRecord {
             source: AudioSourceKind::Spotify,
@@ -307,14 +308,14 @@ impl SpotifyAdapter {
 
     fn parse_search_payload(payload: &Value) -> Result<Vec<UnifiedTrack>, PlaybackError> {
         let items = payload.pointer("/data/searchV2/tracksV2/items")
-            .and_then(Value::as_array)
-            .ok_or_else(|| PlaybackError::SourceResolution(
+           .and_then(Value::as_array)
+           .ok_or_else(|| PlaybackError::SourceResolution(
                 "Spotify search response did not contain tracks".into()
             ))?;
         Ok(items.iter()
-            .filter_map(|item| item.get("item").and_then(|item| item.get("data")))
-            .filter_map(Self::parse_track)
-            .collect())
+           .filter_map(|item| item.get("item").and_then(|item| item.get("data")))
+           .filter_map(Self::parse_track)
+           .collect())
     }
 }
 
@@ -347,7 +348,7 @@ impl AudioSource for SpotifyAdapter {
                 continue;
             }
             return Err(PlaybackError::SourceResolution(
-                "Spotify search is unavailable right now — its search format may have changed".into()
+                "Spotify search is unavailable right now, its search format may have changed".into()
             ));
         }
         Err(PlaybackError::SourceResolution(
@@ -378,8 +379,8 @@ impl AudioSource for SpotifyAdapter {
 /// string: `keyStr += (charCode ^ (i % 33 + 9)).toString()`.
 fn decode_totp_secret(obfuscated: &str) -> String {
     obfuscated.chars().enumerate()
-        .map(|(index, ch)| ((ch as u32) ^ ((index % 33 + 9) as u32)).to_string())
-        .collect()
+       .map(|(index, ch)| ((ch as u32) ^ ((index % 33 + 9) as u32)).to_string())
+       .collect()
 }
 
 /// Time-based one-time code for the token mint, 30-second steps, six digits.
@@ -441,10 +442,10 @@ fn sha1(data: &[u8]) -> [u8; 20] {
                 _ => (b ^ c ^ d, 0xCA62C1D6),
             };
             let tmp = a.rotate_left(5)
-                .wrapping_add(f)
-                .wrapping_add(e)
-                .wrapping_add(k)
-                .wrapping_add(word);
+               .wrapping_add(f)
+               .wrapping_add(e)
+               .wrapping_add(k)
+               .wrapping_add(word);
             e = d;
             d = c;
             c = b.rotate_left(30);
@@ -529,7 +530,7 @@ mod tests {
         assert_eq!(track.duration_secs, Some(121));
         assert_eq!(track.artwork_url.as_deref(), Some("https://i.scdn.co/image/large"));
         assert_eq!(track.access, PlaybackAccess::ExternalHandoff);
-        assert!(matches!(track.target, PlaybackTarget::ExternalHandoff { .. }));
+        assert!(matches!(track.target, PlaybackTarget::ExternalHandoff {.. }));
     }
 
     #[test]
@@ -557,7 +558,7 @@ mod tests {
         assert!(payload.get("errors").and_then(Value::as_array).is_some_and(|errors| {
             errors.iter().any(|error| {
                 error.get("message").and_then(Value::as_str)
-                    .is_some_and(|message| message.contains("PersistedQueryNotFound"))
+                   .is_some_and(|message| message.contains("PersistedQueryNotFound"))
             })
         }));
     }

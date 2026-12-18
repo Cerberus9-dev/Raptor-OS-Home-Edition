@@ -18,9 +18,9 @@ pub struct YouTubeAdapter;
 /// Normalizes text for loose comparison: case-insensitive, alphanumerics only.
 fn normalize_text(value: &str) -> String {
     value.chars()
-        .filter(|c| c.is_alphanumeric())
-        .flat_map(|c| c.to_lowercase())
-        .collect()
+       .filter(|c| c.is_alphanumeric())
+       .flat_map(|c| c.to_lowercase())
+       .collect()
 }
 
 /// Token overlap in [0, 1] using multiset intersection over lowercased,
@@ -29,10 +29,10 @@ fn normalize_text(value: &str) -> String {
 fn token_overlap(a: &str, b: &str) -> f32 {
     let tokenize = |value: &str| -> Vec<String> {
         value
-            .split(|c: char| !c.is_alphanumeric())
-            .map(|word| word.to_lowercase())
-            .filter(|word| word.len() > 1)
-            .collect()
+           .split(|c: char| !c.is_alphanumeric())
+           .map(|word| word.to_lowercase())
+           .filter(|word| word.len() > 1)
+           .collect()
     };
     let a_words = tokenize(a);
     let b_words = tokenize(b);
@@ -62,7 +62,7 @@ fn duration_score(target: Option<u64>, candidate: Option<u64>) -> f32 {
     }
 }
 
-/// Score how well a search hit represents a specific track. Used instead of
+/// Score how well a search hit matches a specific track. Used instead of
 /// taking the first YouTube result, which may be a cover, a live version, or
 /// another artist's upload. YouTube titles often include "(Official Video)",
 /// "Lyrics", "Topic", etc., so matching is tolerant but requires a recognizable
@@ -104,10 +104,10 @@ pub fn pick_best_matching_hit<'a>(
     artists: &[&str],
 ) -> Option<&'a YtSearchHit> {
     hits.iter()
-        .map(|hit| (score_hit_for_track(hit, title, artists), hit))
-        .filter(|(score, _)| *score > 0.0)
-        .max_by(|a, b| a.0.total_cmp(&b.0))
-        .map(|(_, hit)| hit)
+       .map(|hit| (score_hit_for_track(hit, title, artists), hit))
+       .filter(|(score, _)| *score > 0.0)
+       .max_by(|a, b| a.0.total_cmp(&b.0))
+       .map(|(_, hit)| hit)
 }
 
 /// Finds a verified YouTube video for a Spotify metadata result. Unlike a
@@ -123,10 +123,10 @@ pub fn search_best_matching_video(
         format!("{} {}", artists.join(" "), title)
     };
     let hits = ytdlp::search_video_ids(&query, 8)
-        .map_err(PlaybackError::SourceResolution)?;
+       .map_err(PlaybackError::SourceResolution)?;
     let artist_refs: Vec<&str> = artists.iter().map(String::as_str).collect();
     Ok(pick_best_matching_hit(&hits, title, &artist_refs)
-        .map(|hit| hit.id.clone()))
+       .map(|hit| hit.id.clone()))
 }
 
 impl YouTubeAdapter {
@@ -176,9 +176,9 @@ impl YouTubeAdapter {
         }
         let page_url = format!("https://www.youtube.com/watch?v={video_id}");
         let url = ytdlp::best_audio_url(&page_url)
-            .map_err(PlaybackError::SourceResolution)?;
+           .map_err(PlaybackError::SourceResolution)?;
         ytdlp::check_direct_audio_host(&url, &["googlevideo.com"])
-            .map_err(PlaybackError::SourceResolution)?;
+           .map_err(PlaybackError::SourceResolution)?;
         Ok(url)
     }
 
@@ -188,7 +188,7 @@ impl YouTubeAdapter {
     /// played.
     pub fn search_best_match(query: &str) -> Result<Option<String>, PlaybackError> {
         let hits = ytdlp::search_video_ids(query, 5)
-            .map_err(PlaybackError::SourceResolution)?;
+           .map_err(PlaybackError::SourceResolution)?;
         Ok(hits.into_iter().next().map(|hit| hit.id))
     }
 }
@@ -199,7 +199,7 @@ impl AudioSource for YouTubeAdapter {
     fn search(&self, query: &str) -> Result<Vec<UnifiedTrack>, PlaybackError> {
         if query.trim().is_empty() { return Ok(Vec::new()); }
         let hits = ytdlp::search_video_ids(query, 20)
-            .map_err(PlaybackError::SourceResolution)?;
+           .map_err(PlaybackError::SourceResolution)?;
         Ok(hits.iter().map(Self::parse_hit).collect())
     }
 
@@ -241,7 +241,7 @@ mod tests {
         assert_eq!(track.access, PlaybackAccess::DirectStream);
         assert_eq!(track.duration_secs, Some(213));
         assert!(matches!(track.target, PlaybackTarget::Native(PlaybackSource::RemoteStream {
-            provider_id, ..
+            provider_id,..
         }) if provider_id == "youtube"));
         assert_eq!(track.artwork_url.as_deref(), Some("https://i.ytimg.com/vi/dQw4w9WgXcQ/hqdefault.jpg"));
     }

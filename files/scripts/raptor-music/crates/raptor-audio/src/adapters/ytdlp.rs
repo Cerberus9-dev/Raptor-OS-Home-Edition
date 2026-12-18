@@ -30,16 +30,16 @@ pub struct YtSearchHit {
 /// empty file changes nothing and keeps the old signed-out behavior.
 fn saved_youtube_cookie_file() -> Option<PathBuf> {
     let base = std::env::var_os("XDG_DATA_HOME")
-        .map(PathBuf::from)
-        .filter(|path| path.is_absolute())
-        .or_else(|| {
+       .map(PathBuf::from)
+       .filter(|path| path.is_absolute())
+       .or_else(|| {
             std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".local").join("share"))
         })?;
     let path = base.join("raptor-music").join("youtube-cookies.txt");
     let usable = path.is_file()
         && std::fs::metadata(&path)
-            .map(|metadata| metadata.len() > 0)
-            .unwrap_or(false);
+           .map(|metadata| metadata.len() > 0)
+           .unwrap_or(false);
     // An earlier sign-in could detect the generic signed-out avatar and save
     // a cookie file with no account session. Passing that file to yt-dlp makes
     // every search and download fail, so ignore it until a real auth cookie
@@ -85,7 +85,7 @@ fn cookie_file_has_auth(path: &Path) -> bool {
 
 fn ytdlp_missing(error: &std::io::Error) -> String {
     if error.kind() == std::io::ErrorKind::NotFound {
-        "yt-dlp is not installed. It ships with the Raptor OS image — update the image and try again. A newer binary can also be placed at ~/.local/bin/yt-dlp, /usr/local/bin/yt-dlp or /opt/yt-dlp/yt-dlp.".to_string()
+        "yt-dlp is not installed. It ships with the Raptor OS image, update the image and try again. A newer binary can also be placed at ~/.local/bin/yt-dlp, /usr/local/bin/yt-dlp or /opt/yt-dlp/yt-dlp.".to_string()
     } else {
         format!("Could not run yt-dlp: {error}")
     }
@@ -101,8 +101,8 @@ const MIN_YTDLP_VERSION: &str = "2026.11.23";
 /// to "yt-dlp" on PATH.
 fn resolve_ytdlp_binary() -> String {
     if let Some(override_path) = std::env::var("RAPTOR_YTDLP").ok()
-        .map(|value| value.trim().to_string())
-        .filter(|value| !value.is_empty())
+       .map(|value| value.trim().to_string())
+       .filter(|value| !value.is_empty())
     {
         return override_path;
     }
@@ -137,9 +137,9 @@ fn parse_ytdlp_version(version: &str) -> Option<(u32, u32, u32)> {
 /// is new enough or its version cannot be read.
 fn ytdlp_version_warning(binary: &str) -> Option<String> {
     let output = Command::new(binary)
-        .arg("--version")
-        .output()
-        .ok()?;
+       .arg("--version")
+       .output()
+       .ok()?;
     if !output.status.success() {
         return None;
     }
@@ -220,7 +220,7 @@ impl MediaDependencies {
 /// cannot block the caller.
 fn probe_command(binary: &str, args: &[&str], timeout: Duration) -> Option<String> {
     let mut child = Command::new(binary).args(args).stdin(Stdio::null())
-        .stdout(Stdio::piped()).stderr(Stdio::null()).spawn().ok()?;
+       .stdout(Stdio::piped()).stderr(Stdio::null()).spawn().ok()?;
     let start = std::time::Instant::now();
     let status = loop {
         match child.try_wait().ok()? {
@@ -250,13 +250,13 @@ pub fn check_media_dependencies() -> MediaDependencies {
     let ytdlp_version = probe_command(&ytdlp, &["--version"], Duration::from_secs(10));
     let ytdlp_present = ytdlp_version.is_some();
     let ytdlp_sufficient = ytdlp_version
-        .as_deref()
-        .and_then(parse_ytdlp_version)
-        .map(|(y, m, d)| {
+       .as_deref()
+       .and_then(parse_ytdlp_version)
+       .map(|(y, m, d)| {
             let (min_y, min_m, min_d) = parse_ytdlp_version(MIN_YTDLP_VERSION).unwrap_or((2026, 11, 23));
             (y, m, d) >= (min_y, min_m, min_d)
         })
-        .unwrap_or(false);
+       .unwrap_or(false);
     let node_present = probe_command("node", &["--version"], Duration::from_secs(10)).is_some();
     let ffmpeg_present = probe_command("ffmpeg", &["-version"], Duration::from_secs(10)).is_some();
 
@@ -307,19 +307,19 @@ fn run_ytdlp_once(
     let mut command = Command::new(binary);
     if modern_flags {
         command
-            .args(["--js-runtimes", "node"])
-            .args(["--remote-components", "ejs:github"]);
+           .args(["--js-runtimes", "node"])
+           .args(["--remote-components", "ejs:github"]);
     }
     if let Some(cookie_file) = saved_youtube_cookie_file() {
         command.arg("--cookies").arg(cookie_file);
     }
     let child = command
-        .args(args)
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .map_err(|error| ytdlp_missing(&error))?;
+       .args(args)
+       .stdin(Stdio::null())
+       .stdout(Stdio::piped())
+       .stderr(Stdio::piped())
+       .spawn()
+       .map_err(|error| ytdlp_missing(&error))?;
     collect_process_output(child, timeout)
 }
 
@@ -365,11 +365,11 @@ fn collect_process_output(mut child: Child, timeout: Duration) -> Result<(bool, 
     };
 
     let stdout = stdout_reader
-        .and_then(|reader| reader.join().ok())
-        .unwrap_or_default();
+       .and_then(|reader| reader.join().ok())
+       .unwrap_or_default();
     let stderr = stderr_reader
-        .and_then(|reader| reader.join().ok())
-        .unwrap_or_default();
+       .and_then(|reader| reader.join().ok())
+       .unwrap_or_default();
     Ok((status.success(), stdout, stderr))
 }
 
@@ -378,13 +378,13 @@ fn run_ytdlp(args: &[&str], timeout: Duration) -> Result<String, String> {
     let (success, stdout, stderr) = run_ytdlp_raw(args, timeout)?;
     if !success {
         let detail = stderr.lines().map(str::trim)
-            .filter(|line| !line.is_empty())
-            .take(5)
-            .collect::<Vec<_>>()
-            .join(" | ")
-            .chars()
-            .take(500)
-            .collect::<String>();
+           .filter(|line| !line.is_empty())
+           .take(5)
+           .collect::<Vec<_>>()
+           .join(" | ")
+           .chars()
+           .take(500)
+           .collect::<String>();
         if detail.is_empty() {
             return Err("yt-dlp failed without an error message".into());
         }
@@ -432,18 +432,18 @@ pub fn download_to_file(page_url: &str, output_template: &std::path::Path) -> Re
     )?;
     if !success {
         let detail = stderr.lines().map(str::trim)
-            .filter(|line| !line.is_empty())
-            .take(5)
-            .collect::<Vec<_>>()
-            .join(" | ")
-            .chars()
-            .take(500)
-            .collect::<String>();
+           .filter(|line| !line.is_empty())
+           .take(5)
+           .collect::<Vec<_>>()
+           .join(" | ")
+           .chars()
+           .take(500)
+           .collect::<String>();
         if detail.is_empty() {
             return Err("yt-dlp failed without an error message".into());
         }
         if detail.contains("ffmpeg") {
-            return Err("yt-dlp needs ffmpeg to save this track. It ships with the Raptor OS image — update the image and try again.".into());
+            return Err("yt-dlp needs ffmpeg to save this track. It ships with the Raptor OS image, update the image and try again.".into());
         }
         if detail.contains("Requested format is not available") {
             return Err("This track's audio is in a format Raptor Music cannot play (Opus/WebM). Try another version of the track.".into());
@@ -452,7 +452,7 @@ pub fn download_to_file(page_url: &str, output_template: &std::path::Path) -> Re
     }
     let directory = output_template.parent().unwrap_or_else(|| Path::new("."));
     locate_downloaded_file(&stdout, directory)
-        .ok_or_else(|| "yt-dlp finished without saving an audio file".to_string())
+       .ok_or_else(|| "yt-dlp finished without saving an audio file".to_string())
 }
 
 /// Find the file yt-dlp wrote. `--print after_move:filepath` gives the exact
@@ -461,27 +461,27 @@ pub fn download_to_file(page_url: &str, output_template: &std::path::Path) -> Re
 /// (`.part`, `.ytdl`, `.temp`) are never treated as audio.
 fn locate_downloaded_file(stdout: &str, directory: &Path) -> Option<PathBuf> {
     let printed = stdout
-        .lines()
-        .rev()
-        .map(str::trim)
-        .filter(|line| !line.is_empty())
-        .map(PathBuf::from)
-        .find(|path| path.is_file());
+       .lines()
+       .rev()
+       .map(str::trim)
+       .filter(|line| !line.is_empty())
+       .map(PathBuf::from)
+       .find(|path| path.is_file());
     if printed.is_some() {
         return printed;
     }
     let mut candidates = std::fs::read_dir(directory)
-        .ok()?
-        .filter_map(|entry| entry.ok())
-        .map(|entry| entry.path())
-        .filter(|path| path.is_file())
-        .filter(|path| {
+       .ok()?
+       .filter_map(|entry| entry.ok())
+       .map(|entry| entry.path())
+       .filter(|path| path.is_file())
+       .filter(|path| {
             path.extension()
-                .and_then(|value| value.to_str())
-                .map(|value| value != "part" && value != "ytdl" && value != "temp")
-                .unwrap_or(false)
+               .and_then(|value| value.to_str())
+               .map(|value| value != "part" && value != "ytdl" && value != "temp")
+               .unwrap_or(false)
         })
-        .collect::<Vec<_>>();
+       .collect::<Vec<_>>();
     candidates.sort();
     candidates.pop()
 }
@@ -513,7 +513,7 @@ pub fn search_video_ids(query: &str, limit: usize) -> Result<Vec<YtSearchHit>, S
         ],
         // Search is interactive: 20 seconds is already a long time to wait.
         // The old 60-second cap could leave the whole Search view stuck on
-        // "Searching…" when YouTube was slow or unreachable.
+        // "Searching" when YouTube was slow or unreachable.
         Duration::from_secs(20),
     )?;
     let mut hits = Vec::new();
@@ -531,19 +531,19 @@ pub fn search_video_ids(query: &str, limit: usize) -> Result<Vec<YtSearchHit>, S
             continue;
         };
         let Some(title) = value.get("title").and_then(Value::as_str)
-            .map(str::trim)
-            .filter(|title| !title.is_empty())
+           .map(str::trim)
+           .filter(|title| !title.is_empty())
         else {
             continue;
         };
         let uploader = value.get("uploader")
-            .or_else(|| value.get("channel"))
-            .and_then(Value::as_str)
-            .unwrap_or("Unknown channel")
-            .to_owned();
+           .or_else(|| value.get("channel"))
+           .and_then(Value::as_str)
+           .unwrap_or("Unknown channel")
+           .to_owned();
         let duration_secs = value.get("duration").and_then(Value::as_f64)
-            .filter(|seconds| *seconds >= 0.0)
-            .map(|seconds| seconds as u64);
+           .filter(|seconds| *seconds >= 0.0)
+           .map(|seconds| seconds as u64);
         hits.push(YtSearchHit {
             id: id.to_owned(),
             title: title.to_owned(),
@@ -573,9 +573,9 @@ pub fn best_audio_url(page_url: &str) -> Result<String, String> {
         Duration::from_secs(60),
     )?;
     stdout.lines().map(str::trim)
-        .find(|line| line.starts_with("https://"))
-        .map(str::to_owned)
-        .ok_or_else(|| "yt-dlp did not return an audio URL for this track".to_string())
+       .find(|line| line.starts_with("https://"))
+       .map(str::to_owned)
+       .ok_or_else(|| "yt-dlp did not return an audio URL for this track".to_string())
 }
 
 /// Makes sure a direct media URL points at one of the expected media hosts.
@@ -583,7 +583,7 @@ pub fn best_audio_url(page_url: &str) -> Result<String, String> {
 /// unexpected host.
 pub fn check_direct_audio_host(url: &str, allowed_host_suffixes: &[&str]) -> Result<(), String> {
     let parsed = reqwest::Url::parse(url)
-        .map_err(|_| "The audio URL yt-dlp returned is not a valid URL".to_string())?;
+       .map_err(|_| "The audio URL yt-dlp returned is not a valid URL".to_string())?;
     if parsed.scheme() != "https"
         || !parsed.username().is_empty()
         || parsed.password().is_some()
@@ -637,14 +637,14 @@ mod tests {
             &path,
             "# Netscape HTTP Cookie File\n.youtube.com\tTRUE\t/\tTRUE\t0\tPREF\tnot-an-account\n",
         )
-        .unwrap();
+       .unwrap();
         assert!(!cookie_file_has_auth(&path));
 
         std::fs::write(
             &path,
             ".youtube.com\tTRUE\t/\tTRUE\t0\tSAPISID\taccount-value\n",
         )
-        .unwrap();
+       .unwrap();
         assert!(cookie_file_has_auth(&path));
 
         std::fs::write(&path, "# only a header\n").unwrap();
@@ -701,7 +701,7 @@ mod tests {
             Some(audio.clone())
         );
         // A quiet old yt-dlp still resolves to the real audio file, never a
-        // leftover .part/.ytdl file.
+        // leftover.part/.ytdl file.
         let fallback = locate_downloaded_file("", &dir).unwrap();
         assert_eq!(fallback.file_name().unwrap(), "audio.m4a");
 
@@ -714,15 +714,15 @@ mod tests {
     #[test]
     fn drains_child_output_larger_than_one_pipe_buffer() {
         let child = Command::new("sh")
-            .arg("-c")
-            .arg("i=0; while [ $i -lt 4000 ]; do echo '0123456789012345678901234567890123456789'; i=$((i+1)); done")
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .expect("test shell starts");
+           .arg("-c")
+           .arg("i=0; while [ $i -lt 4000 ]; do echo '0123456789012345678901234567890123456789'; i=$((i+1)); done")
+           .stdin(Stdio::null())
+           .stdout(Stdio::piped())
+           .stderr(Stdio::piped())
+           .spawn()
+           .expect("test shell starts");
         let (success, stdout, _) = collect_process_output(child, Duration::from_secs(10))
-            .expect("large output is collected");
+           .expect("large output is collected");
         assert!(success);
         assert!(stdout.len() > 100_000, "collected {} bytes", stdout.len());
     }
