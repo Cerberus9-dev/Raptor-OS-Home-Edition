@@ -168,6 +168,31 @@ assert_contains files/system_files/10-raptor-wine.conf "WINEDEBUG=-all,+err"
 assert_contains files/scripts/raptor-wine/install.sh 'export UMU_LOG="${UMU_LOG:-1}"'
 assert_contains files/scripts/raptor-wine/install.sh "Raptor compatibility launch diagnostics"
 assert_contains files/scripts/raptor-wine/install.sh 'log="$state_dir/${mode}-${stamp}-$$.log"'
+
+# Prefix tool: safe non-destructive inspect/backup/restore/migrate. Verify it
+# installs, passes its self-test, and refuses to overwrite / destroys data.
+pt_tmp="$(mktemp --suffix=.sh)"
+awk "/^cat <<'PREFIXTOOL' > \/usr\/bin\/raptor-proton-prefix-tool\$/ { inside=1; next } /^PREFIXTOOL\$/ && inside { exit } inside { print }" files/scripts/raptor-wine/install.sh > "$pt_tmp"
+test -s "$pt_tmp"
+bash -n "$pt_tmp"
+PATH="/usr/bin:/bin:/usr/local/bin:$PATH" bash "$pt_tmp" self-test >/dev/null 2>&1 \
+  || { echo "FAIL: raptor-proton-prefix-tool self-test failed"; exit 1; }
+# backup refuses to overwrite an existing destination
+pt_store="$(mktemp -d)"
+mkdir -p "$pt_store/p/drive_c"; : > "$pt_store/p/system.reg"; : > "$pt_store/p/user.reg"
+install -m 0755 "$pt_tmp" "$pt_store/tool"
+bash "$pt_store/tool" backup "$pt_store/p" "$pt_store/bak" >/dev/null 2>&1
+if bash "$pt_store/tool" backup "$pt_store/p" "$pt_store/bak" >/dev/null 2>&1; then
+  echo "FAIL: prefix tool backup overwrote an existing destination"; exit 1
+fi
+# restore moves the current prefix aside rather than deleting it
+mkdir -p "$pt_store/r/drive_c"; : > "$pt_store/r/system.reg"; : > "$pt_store/r/user.reg"
+echo keep > "$pt_store/r/drive_c/marker"
+bash "$pt_store/tool" restore "$pt_store/bak" "$pt_store/r" >/dev/null 2>&1
+test ! -e "$pt_store/r/drive_c/marker" || { echo "FAIL: prefix restore did not replace target"; exit 1; }
+ls -d "$pt_store"/r.pre-restore-* >/dev/null 2>&1 || { echo "FAIL: prefix restore did not keep the old prefix aside"; exit 1; }
+rm -rf "$pt_store" "$pt_tmp"
+echo "Raptor Proton prefix tool contracts passed."
 assert_contains files/scripts/raptor-wine/install.sh 'chmod 600 "$log"'
 assert_not_contains files/scripts/raptor-wine/install.sh '${stamp}-$.log"'
 assert_contains files/scripts/raptor-wine/install.sh "wine --version"
@@ -1680,6 +1705,22 @@ assert_contains files/scripts/raptor-dolphin-stability/install.sh 'ark --batch -
 assert_contains files/scripts/raptor-dolphin-stability/install.sh 'ark --add %F'
 assert_contains files/scripts/raptor-dolphin-stability/install.sh 'chmod 0755 "$SERVICE_MENU_DIR/raptor-ark-create.desktop"'
 
+# ARK extraction safety: Raptor does not reimplement extraction; it drives
+# Ark's own CLI in batch mode, and Ark/libarchive handles path traversal,
+# unicode filenames, and overwrite prompts. Assert we never bypass Ark with an
+# unsafe raw extractor and that the Dolphin freeze/crash workaround is intact.
+assert_contains files/scripts/raptor-dolphin-stability/install.sh 'ark --batch --autodestination --autosubfolder %F'
+assert_contains files/scripts/raptor-dolphin-stability/install.sh 'ark --batch --dialog %F'
+assert_contains files/scripts/raptor-dolphin-stability/install.sh 'ark --add %F'
+assert_contains files/scripts/raptor-dolphin-stability/install.sh 'kfilemetadata'
+assert_contains files/scripts/raptor-dolphin-stability/install.sh 'extractfileitemaction'
+# No Raptor script should pipe an archive into a raw extractor that bypasses
+# Ark's safety checks (the supported path is Ark itself).
+if grep -rlE 'unzip .*-o |tar -xf .*/\.|bsdtar -xf' files/scripts/raptor-dolphin-stability/ 2>/dev/null | grep -q .; then
+  echo "FAIL: raptor-dolphin-stability bypasses Ark with a raw extractor"
+  exit 1
+fi
+
 
 echo "=== Checking Cortex multi-page control center ==="
 assert_contains files/scripts/raptor-cortex/install.sh 'Adw.ViewStack()'
@@ -2923,7 +2964,7 @@ assert_contains "$hardware_sh" 'tune_power_save "$dev"'
 # Bluetooth: duplicate records are pruned, and the friendly adapter alias is
 # re-applied from the minute timer so a controller never keeps showing hci0.
 assert_contains "$hardware_sh" "cat << 'BTPRUNE' > /usr/lib/raptor/bt-prune"
-assert_contains "$hardware_sh" 'removed the duplicate record'
+assert_contains "$hardware_sh" 'removed the stale duplicate record'
 assert_contains "$hardware_sh" 'has_keys '
 assert_contains "$hardware_sh" 'ExecStart=-/usr/lib/raptor/bt-name'
 assert_contains "$hardware_sh" 'ExecStart=-/usr/lib/raptor/bt-prune'
@@ -3078,8 +3119,9 @@ test ! -e "$wifi_resume/state/connected"
 rm -rf "$wifi_resume"
 
 # Duplicate pruning: an empty record that shares a paired device's name is
-# removed; the record with key material, and an unpaired record with its own
-# name, are kept.
+# removed only when that paired device is currently connected and the empty
+# record is genuinely stale (>2h); an empty record with its own name, and a
+# RECENT empty duplicate (a device that may be reconnecting), are kept.
 bt_store="$(mktemp -d)"
 mkdir -p "$bt_store/bin" "$bt_store/AA:BB:CC:DD:EE:FF/11:22:33:44:55:66" \
          "$bt_store/AA:BB:CC:DD:EE:FF/11:22:33:44:55:77" \
@@ -3089,8 +3131,13 @@ printf 'Name=Headset\n' > "$bt_store/AA:BB:CC:DD:EE:FF/11:22:33:44:55:77/info"
 printf '\\nName=Keyboard\n' > "$bt_store/AA:BB:CC:DD:EE:FF/11:22:33:44:55:88/info"
 touch -d '2 hours ago' "$bt_store/AA:BB:CC:DD:EE:FF/11:22:33:44:55:77/info" \
       "$bt_store/AA:BB:CC:DD:EE:FF/11:22:33:44:55:88/info"
+# ...66 is the connected paired device; ...77 is a stale duplicate of it and
+# is pruned; ...88 has its own name and is kept.
 cat > "$bt_store/bin/bluetoothctl" <<'BTCTL'
 #!/bin/sh
+if [ "$1" = "devices" ] && [ "$2" = "Connected" ]; then
+  echo "Device 11:22:33:44:55:66"
+fi
 exit 0
 BTCTL
 chmod +x "$bt_store/bin/bluetoothctl"
@@ -3098,7 +3145,16 @@ PATH="$bt_store/bin:$PATH" RAPTOR_BT_STORE="$bt_store" bash "$bt_prune_tmp"
 test ! -e "$bt_store/AA:BB:CC:DD:EE:FF/11:22:33:44:55:77"
 test -e "$bt_store/AA:BB:CC:DD:EE:FF/11:22:33:44:55:66/info"
 test -e "$bt_store/AA:BB:CC:DD:EE:FF/11:22:33:44:55:88"
-rm -rf "$bt_store"
+# A RECENT empty duplicate of a connected device must be kept (reconnecting).
+bt_recent="$(mktemp -d)"
+mkdir -p "$bt_recent/AA:BB:CC:DD:EE:FF/11:22:33:44:55:66" \
+         "$bt_recent/AA:BB:CC:DD:EE:FF/11:22:33:44:55:77"
+printf '[LinkKey]\nKey=abc\nName=Headset\n' > "$bt_recent/AA:BB:CC:DD:EE:FF/11:22:33:44:55:66/info"
+printf 'Name=Headset\n' > "$bt_recent/AA:BB:CC:DD:EE:FF/11:22:33:44:55:77/info"
+touch "$bt_recent/AA:BB:CC:DD:EE:FF/11:22:33:44:55:77/info"
+PATH="$bt_store/bin:$PATH" RAPTOR_BT_STORE="$bt_recent" bash "$bt_prune_tmp"
+test -e "$bt_recent/AA:BB:CC:DD:EE:FF/11:22:33:44:55:77"
+rm -rf "$bt_store" "$bt_recent"
 
 # Headset audio: a card stuck on the phone profile is returned to A2DP while
 # media plays, and never while something is capturing from the mic.
