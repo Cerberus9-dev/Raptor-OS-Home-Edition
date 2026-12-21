@@ -24,6 +24,26 @@ fi
 if [[ $_wine_found -eq 0 ]]; then
   echo "RAPTOR_WINE_WARNING: Wine is not installed in this image; the Raptor Wine wrappers will ask the user to install it from the App Picker." >&2
 fi
+cat <<'WINEBIN' > /usr/bin/raptor-wine-bin
+#!/usr/bin/env bash
+set -euo pipefail
+# Single wine entry point used by all Raptor Wine wrappers. Resolves to a
+# native wine on PATH if present, otherwise falls back to Flatpak's
+# org.winehq.Wine so a Flatpak-installed wine works transparently.
+if command -v wine >/dev/null 2>&1; then
+  exec wine "$@"
+elif command -v wine64 >/dev/null 2>&1; then
+  exec wine64 "$@"
+elif command -v wine-stable >/dev/null 2>&1; then
+  exec wine-stable "$@"
+elif command -v flatpak >/dev/null 2>&1 && flatpak list --app 2>/dev/null | grep -q '^org.winehq.Wine'; then
+  exec flatpak run org.winehq.Wine "$@"
+fi
+echo "Raptor Wine: no Wine installation found (native wine or Flatpak org.winehq.Wine)." >&2
+exit 1
+WINEBIN
+chmod 0755 /usr/bin/raptor-wine-bin
+
 cat <<'WINE' > /usr/bin/raptor-wine
 #!/usr/bin/env bash
 set -euo pipefail
@@ -33,17 +53,22 @@ set -euo pipefail
 # PATH (or is named wine64/wine-stable) isn't misreported as "not installed".
 raptor_wine_bin() {
   local c
-  # Common command names (wine may be wine64/wine-stable/wine-core on some
-  # images, and may not be first on PATH in launcher/desktop contexts).
+  # Native wine on PATH.
   for c in wine wine64 wine-stable wine8 wine-core wine64-8 wine64-unstable; do
-    if command -v "$c" >/dev/null 2>&1; then command -v "$c"; return 0; fi
+    if command -v "$c" >/dev/null 2>&1; then printf '/usr/bin/raptor-wine-bin'; return 0; fi
   done
-  # Common filesystem locations.
+  # Native wine at a filesystem location.
   for c in /usr/bin/wine /usr/bin/wine64 /usr/bin/wine-stable /usr/bin/wine8 \
            /usr/bin/wine-core /usr/games/wine "$HOME/.local/bin/wine" \
            /usr/lib/wine/wine /opt/wine/bin/wine; do
-    [[ -x "$c" ]] && { printf '%s' "$c"; return 0; }
+    [[ -x "$c" ]] && { printf '/usr/bin/raptor-wine-bin'; return 0; }
   done
+  # Flatpak wine: no native binary, but the raptor-wine-bin wrapper dispatches
+  # to `flatpak run org.winehq.Wine` so it works transparently.
+  if command -v flatpak >/dev/null 2>&1 && flatpak list --app 2>/dev/null | grep -q '^org.winehq.Wine'; then
+    printf '/usr/bin/raptor-wine-bin'
+    return 0
+  fi
   return 1
 }
 
@@ -139,29 +164,29 @@ raptor_check_wine_prefix() {
 raptor_check_wine_prefix || exit 1
 
 if [[ $# -eq 0 ]]; then
-  exec wine
+  exec /usr/bin/raptor-wine-bin
 fi
 
 first="$1"
 case "${first,,}" in
   *.msi)
     shift
-    exec wine msiexec /i "$first" "$@"
+    exec /usr/bin/raptor-wine-bin msiexec /i "$first" "$@"
     ;;
   *.lnk)
     # A .lnk is a Windows shortcut, not an executable. Let Wine resolve it so
     # shortcuts copied out of a prefix still open their target with the right
     # working directory, instead of failing with "not a valid Win32 application".
     shift
-    exec wine start /unix "$first" "$@"
+    exec /usr/bin/raptor-wine-bin start /unix "$first" "$@"
     ;;
   *.exe|*.com|*.bat)
-    exec wine "$@"
+    exec /usr/bin/raptor-wine-bin "$@"
     ;;
   *)
     # Preserve Wine's normal command semantics for winecfg, wineboot,
     # regedit, control, arbitrary commands, and caller-supplied options.
-    exec wine "$@"
+    exec /usr/bin/raptor-wine-bin "$@"
     ;;
 esac
 WINE
@@ -761,13 +786,17 @@ set -euo pipefail
 raptor_wine_bin() {
   local c
   for c in wine wine64 wine-stable wine8 wine-core wine64-8 wine64-unstable; do
-    if command -v "$c" >/dev/null 2>&1; then command -v "$c"; return 0; fi
+    if command -v "$c" >/dev/null 2>&1; then printf '/usr/bin/raptor-wine-bin'; return 0; fi
   done
   for c in /usr/bin/wine /usr/bin/wine64 /usr/bin/wine-stable /usr/bin/wine8 \
            /usr/bin/wine-core /usr/games/wine "$HOME/.local/bin/wine" \
            /usr/lib/wine/wine /opt/wine/bin/wine; do
-    [[ -x "$c" ]] && { printf '%s' "$c"; return 0; }
+    [[ -x "$c" ]] && { printf '/usr/bin/raptor-wine-bin'; return 0; }
   done
+  if command -v flatpak >/dev/null 2>&1 && flatpak list --app 2>/dev/null | grep -q '^org.winehq.Wine'; then
+    printf '/usr/bin/raptor-wine-bin'
+    return 0
+  fi
   return 1
 }
 
@@ -922,13 +951,17 @@ set -euo pipefail
 raptor_wine_bin() {
   local c
   for c in wine wine64 wine-stable wine8 wine-core wine64-8 wine64-unstable; do
-    if command -v "$c" >/dev/null 2>&1; then command -v "$c"; return 0; fi
+    if command -v "$c" >/dev/null 2>&1; then printf '/usr/bin/raptor-wine-bin'; return 0; fi
   done
   for c in /usr/bin/wine /usr/bin/wine64 /usr/bin/wine-stable /usr/bin/wine8 \
            /usr/bin/wine-core /usr/games/wine "$HOME/.local/bin/wine" \
            /usr/lib/wine/wine /opt/wine/bin/wine; do
-    [[ -x "$c" ]] && { printf '%s' "$c"; return 0; }
+    [[ -x "$c" ]] && { printf '/usr/bin/raptor-wine-bin'; return 0; }
   done
+  if command -v flatpak >/dev/null 2>&1 && flatpak list --app 2>/dev/null | grep -q '^org.winehq.Wine'; then
+    printf '/usr/bin/raptor-wine-bin'
+    return 0
+  fi
   return 1
 }
 
@@ -978,7 +1011,7 @@ else
 fi
 
 case "$action" in
-  config) exec winecfg ;;
+  config) exec /usr/bin/raptor-wine-bin winecfg ;;
   drive)
     prefix="${WINEPREFIX:-$HOME/.wine}"
     if [[ ! -d "$prefix/drive_c" ]]; then

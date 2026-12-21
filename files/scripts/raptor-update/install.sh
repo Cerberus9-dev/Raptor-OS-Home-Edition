@@ -1055,38 +1055,37 @@ def write_settings(prefs):
 
 def format_latest_updates_summary():
     """Summarise the most recent update for the boot popup in plain terms."""
-    chunks = []
     payload = read_staged_whats_new()
     if isinstance(payload, dict) and any(whats_new_identity(payload)):
         text = format_staged_whats_new(payload)
         if text:
-            chunks.append("Last update:\n" + text)
+            return text
     pending = gather_whats_new()
     if pending:
-        chunks.append("Waiting to install:\n" + pending)
-    if not chunks:
-        return "No update record yet. Open Update Manager to check for updates."
-    return "\n\n".join(chunks)
+        return "Updates waiting to install:\n" + pending
+    return "No updates have been installed yet."
 
 
 def format_staged_whats_new(payload):
-    """Render the one-time post-update popup text in plain language."""
+    """Render the one-time post-update popup in everyday language."""
     if not isinstance(payload, dict):
         return ""
     packages = payload.get("packages") or []
     summary = payload.get("summary") or ""
-    lines = ["Raptor OS has been updated.", ""]
+    lines = ["Your Raptor OS update is ready.", ""]
     if summary.strip() and not summary.lstrip().startswith("{"):
         lines.append("What changed:")
-        lines.append(summary[:400])
+        lines.append(summary[:200])
     elif packages:
-        lines.append("Updated packages:")
-        for name in packages[:12]:
+        lines.append("Updated parts of the system:")
+        for name in packages[:8]:
             lines.append(f"  • {name}")
-        if len(packages) > 12:
-            lines.append(f"  …and {len(packages) - 12} more.")
+        if len(packages) > 8:
+            lines.append(f"  …and {len(packages) - 8} more.")
     else:
-        lines.append("No detailed changes were reported for this update.")
+        lines.append("No detailed change notes were included with this update.")
+    lines.append("")
+    lines.append("Reboot your computer to finish applying the update.")
     return "\n".join(lines).strip()
 
 
@@ -2887,9 +2886,10 @@ class RaptorUpdateWindow(Adw.ApplicationWindow):
         self._staged_popup_shown = True
 
         body = (
-            "A summary of the latest update is shown here when it appears after "
-            "an update. Turn it off in the window to only see updates by opening "
-            "Update Manager. Full details are also saved in Update History."
+            "This is a short summary of what changed in your latest Raptor OS "
+            "update. Turn this off in the window if you only want to see it by "
+            "opening Update Manager. The full details are also saved in Update "
+            "History."
         )
         self._present_text_dialog(
             "Latest updates",
