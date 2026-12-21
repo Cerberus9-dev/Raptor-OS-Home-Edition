@@ -1734,9 +1734,26 @@ def _ensure_rpm_ostree_daemon(emit=None):
     except OSError as exc:
         log(f"Could not read {os.environ.get('RAPTOR_RPM_OSTREED_CONFIG', '/etc/rpm-ostreed.conf')}: {exc}")
 
-    # 2) Reset a failed/start-limit-hit daemon and start it (ignore errors if
-    #    it is already running or socket-activated on demand).
-    if fixed or True:
+    # 2) Reset a failed/start-limit-hit daemon and start it — but ONLY when the
+    #    daemon is actually not answering. Probing health is read-only and does
+    #    not need authentication, so a healthy daemon is left alone: otherwise
+    #    every time the window opened we would reset/restart rpm-ostreed and
+    #    pop an authentication prompt even though nothing was wrong.
+    def _daemon_answers():
+        try:
+            probe = subprocess.run(
+                ["rpm-ostree", "status"],
+                capture_output=True, text=True, timeout=20,
+            )
+            return (probe.returncode == 0
+                    or "Loaded:" in (probe.stdout or "")
+                    or "Object:" in (probe.stdout or ""))
+        except (OSError, subprocess.SubprocessError):
+            return False
+
+    # A socket-activated daemon that is not running yet still answers (and gets
+    # started on demand), so treat "answers" as healthy and skip the restart.
+    if fixed or not _daemon_answers():
         for cmd in (
             ["systemctl", "reset-failed", "rpm-ostreed.service"],
             ["systemctl", "restart", "rpm-ostreed.service"],
@@ -1747,15 +1764,8 @@ def _ensure_rpm_ostree_daemon(emit=None):
                 pass
         # Give it a moment, then confirm the daemon answers.
         time.sleep(2)
-        try:
-            probe = subprocess.run(
-                ["rpm-ostree", "status"],
-                capture_output=True, text=True, timeout=30,
-            )
-            if probe.returncode == 0 or "Loaded:" in (probe.stdout or "") or "Object:" in (probe.stdout or ""):
-                return True
-        except (OSError, subprocess.SubprocessError):
-            pass
+        if _daemon_answers():
+            return True
 
     # 3) Even if the probe is inconclusive, a successful config write is worth
     #    reporting; the next retry may succeed once the daemon is up.
