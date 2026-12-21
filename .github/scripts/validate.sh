@@ -145,6 +145,36 @@ assert_contains files/system_files/raptor-app-catalog.sh "APP_CATALOGUE=("
 # can source it at runtime.
 assert_contains recipes/recipe.yml "raptor-app-catalog.sh"
 assert_contains recipes/recipe-xfce.yml "raptor-app-catalog.sh"
+
+# Pre-install app picker: runs in the installer before first boot, reuses the
+# shared catalogue, and must generate correct manifests (flatpak ids and
+# multi-package rpm ids preserved, not flattened) and apply them.
+test -f files/system_files/raptor-preinstall-apps.sh
+bash -n files/system_files/raptor-preinstall-apps.sh
+grep -q 'raptor-preinstall-apps.sh' recipes/recipe.yml
+grep -q 'raptor-preinstall-apps.sh' recipes/recipe-xfce.yml
+grep -q 'raptor-preinstall-apps.sh select' .github/iso/raptor-ks.cfg
+grep -q 'raptor-preinstall-apps.sh apply' .github/iso/raptor-ks.cfg
+# Manifest logic: a flatpak id and a multi-package rpm id must both survive
+# (the rpm list must not be flattened into one token).
+pi_test="$(mktemp -d)"
+RAPTOR_APP_CATALOG="$PWD/files/system_files/raptor-app-catalog.sh" \
+    bash -c '
+        source "$1"                       # preinstall script (defines build_manifest; source guard prevents dispatch)
+        load_catalog
+        tidx=0; widx=0
+        for i in "${!APP_CATALOGUE[@]}"; do
+            IFS="|" read -r _ _ id _ <<< "${APP_CATALOGUE[$i]}"
+            if [[ "$id" == org.telegram.desktop ]]; then tidx=$((i+1)); fi
+            if [[ "$id" == rpm:wine* ]]; then widx=$((i+1)); fi
+        done
+        build_manifest "$tidx $widx" "$2"
+        grep -qxF "flatpak org.telegram.desktop" "$2"
+        grep -qE "^rpm wine wine-mono mingw32-wine-gecko mingw64-wine-gecko winetricks protontricks umu-launcher$" "$2"
+    ' bash "$PWD/files/system_files/raptor-preinstall-apps.sh" "$pi_test/manifest.list" \
+    || { echo "FAIL: preinstall manifest generation (flatpak/rpm ids)"; rm -rf "$pi_test"; exit 1; }
+rm -rf "$pi_test"
+echo "Pre-install app picker contracts passed."
 assert_contains files/scripts/raptor-wine/install.sh "exec wine"
 assert_contains files/scripts/raptor-wine/install.sh 'umu-run "${launch_command[@]}"'
 assert_contains files/scripts/raptor-wine/install.sh 'umu-run ""'
@@ -385,7 +415,7 @@ assert_contains files/system_files/raptor-app-choice.sh 'Exec=/usr/bin/raptor-ap
 assert_contains files/system_files/raptor-app-choice.sh 'if [[ -f "${STAMP_FILE}" && "${REOPEN}" -ne 1 ]]'
 assert_contains files/system_files/raptor-app-choice.sh 'if [[ "${REOPEN}" -ne 1 ]]; then touch "${STAMP_FILE}"; fi'
 assert_contains files/system_files/raptor-app-choice.sh '--search-column=3'
-assert_contains files/system_files/raptor-app-choice.sh 'org.kde.kdeconnect'
+assert_contains files/system_files/raptor-app-catalog.sh 'org.kde.kdeconnect'
 # The picker's own launcher belongs in the Raptor OS menu on both desktops.
 assert_contains files/system_files/raptor-app-choice.sh 'Categories=X-RaptorOS;System;Settings;'
 # The first-boot service has no tty; sudo must use the zenity askpass.
@@ -1445,9 +1475,9 @@ assert_contains files/system_files/raptor-chat-choice.sh 'GoofCord'
 assert_contains files/system_files/raptor-chat-choice.sh 'flatpak remote-add --user --if-not-exists flathub'
 assert_contains files/system_files/raptor-chat-choice.sh 'flatpak install --user -y --noninteractive flathub'
 assert_contains files/system_files/raptor-chat-choice.sh 'flatpak info --user'
-assert_contains files/system_files/raptor-app-choice.sh 'org.localsend.localsend_app'
+assert_contains files/system_files/raptor-app-catalog.sh "org.localsend.localsend_app"
 assert_contains files/system_files/raptor-app-choice.sh 'it.mijorus.gearlever'
-assert_contains files/system_files/raptor-app-choice.sh 'net.nokyan.Resources'
+assert_contains files/system_files/raptor-app-catalog.sh 'net.nokyan.Resources'
 assert_contains recipes/recipe.yml "raptor-bt-name.service"
 assert_contains files/scripts/raptor-hardware-fixes/install.sh 'bluetoothctl list'
 assert_contains files/scripts/raptor-hardware-fixes/install.sh 'mapfile -t controllers'
@@ -2801,7 +2831,7 @@ assert_not_contains files/system_files/raptor-firstboot.service "plasma-plasmash
 assert_contains files/system_files/raptor-app-choice.sh 'XDG_SESSION_TYPE'
 assert_contains files/scripts/raptor-gaming/install.sh "/usr/share/xsessions/xfce.desktop"
 # The picker offers disk tools (the Plasma image ships them as base apps).
-assert_contains files/system_files/raptor-app-choice.sh "org.gnome.DiskUtility"
+assert_contains files/system_files/raptor-app-catalog.sh "org.gnome.DiskUtility"
 assert_contains files/system_files/raptor-app-choice.sh "rpm:gparted"
 # Wallpaper sets the backdrop on Xfce through xfconf now.
 assert_contains files/scripts/raptor-wallpaper-manager/install.sh "xfconf-query"
