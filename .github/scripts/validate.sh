@@ -321,7 +321,12 @@ done
 # Raptor Wine and Raptor Proton are Raptor OS menu entries on both desktops.
 assert_contains files/scripts/raptor-wine/install.sh 'Categories=X-RaptorOS;System;Utility;'
 assert_contains files/scripts/raptor-wine/install.sh 'Categories=X-RaptorOS;Game;'
-assert_contains files/scripts/raptor-wine/install.sh '"Categories=X-RaptorOS;" + category'
+# Prefixes are exposed as TOOLS (CLI wrappers in ~/.local/bin plus one shared
+# "Raptor Proton Tools" launcher), not as per-app application-menu entries.
+assert_contains files/scripts/raptor-wine/install.sh 'raptor-proton-' 
+assert_contains files/scripts/raptor-wine/install.sh 'Raptor Proton Tools'
+assert_contains files/scripts/raptor-wine/install.sh 'raptor-proton-launch-installed'
+assert_not_contains files/scripts/raptor-wine/install.sh 'raptor-proton-apps'
 # The Thunar port launches the same wrappers as Dolphin's servicemenu.
 assert_contains files/scripts/raptor-xfce-thunar-actions/install.sh 'raptor-wine-open %F'
 assert_contains files/scripts/raptor-xfce-thunar-actions/install.sh 'raptor-proton-open %F'
@@ -1799,20 +1804,22 @@ assert_contains files/scripts/raptor-dolphin-stability/install.sh 'set -euo pipe
 echo "=== Shell syntax: archive stability installer ==="
 bash -n files/scripts/raptor-dolphin-stability/install.sh
 assert_contains files/scripts/raptor-dolphin-stability/install.sh 'raptor-ark-extract.desktop'
-assert_contains files/scripts/raptor-dolphin-stability/install.sh 'ark --batch --autodestination --autosubfolder %F'
-assert_contains files/scripts/raptor-dolphin-stability/install.sh 'ark --batch --dialog %F'
+assert_contains files/scripts/raptor-dolphin-stability/install.sh 'ark --autodestination --autosubfolder %F'
+assert_contains files/scripts/raptor-dolphin-stability/install.sh 'ark --dialog %F'
 assert_contains files/scripts/raptor-dolphin-stability/install.sh 'ark --add %F'
 assert_contains files/scripts/raptor-dolphin-stability/install.sh 'chmod 0755 "$SERVICE_MENU_DIR/raptor-ark-create.desktop"'
 
 # ARK extraction safety: Raptor does not reimplement extraction; it drives
-# Ark's own CLI in batch mode, and Ark/libarchive handles path traversal,
-# unicode filenames, and overwrite prompts. Assert we never bypass Ark with an
-# unsafe raw extractor and that the Dolphin freeze/crash workaround is intact.
-assert_contains files/scripts/raptor-dolphin-stability/install.sh 'ark --batch --autodestination --autosubfolder %F'
-assert_contains files/scripts/raptor-dolphin-stability/install.sh 'ark --batch --dialog %F'
+# Ark's own CLI (interactive, so progress/completion and overwrite prompts are
+# shown by Ark), and Ark/libarchive handles path traversal, unicode filenames,
+# and overwrite prompts. Assert we never bypass Ark with an unsafe raw
+# extractor and that the Dolphin freeze/crash workaround is intact.
+assert_contains files/scripts/raptor-dolphin-stability/install.sh 'ark --autodestination --autosubfolder %F'
+assert_contains files/scripts/raptor-dolphin-stability/install.sh 'ark --dialog %F'
 assert_contains files/scripts/raptor-dolphin-stability/install.sh 'ark --add %F'
 assert_contains files/scripts/raptor-dolphin-stability/install.sh 'kfilemetadata'
 assert_contains files/scripts/raptor-dolphin-stability/install.sh 'extractfileitemaction'
+assert_not_contains files/scripts/raptor-dolphin-stability/install.sh 'ark --batch'
 # No Raptor script should pipe an archive into a raw extractor that bypasses
 # Ark's safety checks (the supported path is Ark itself).
 if grep -rlE 'unzip .*-o |tar -xf .*/\.|bsdtar -xf' files/scripts/raptor-dolphin-stability/ 2>/dev/null | grep -q .; then
