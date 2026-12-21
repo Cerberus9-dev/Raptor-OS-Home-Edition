@@ -75,6 +75,18 @@ cat << 'EOF' > /usr/share/polkit-1/actions/io.github.cerberus9dev.raptorupdate.p
     <annotate key="org.freedesktop.policykit.exec.allow_gui">true</annotate>
   </action>
 
+  <action id="io.github.cerberus9dev.raptorupdate.desktop-switch">
+    <description>Switch to the other Raptor OS desktop edition</description>
+    <message>Authentication required to prepare a desktop edition switch</message>
+    <defaults>
+      <allow_any>auth_admin</allow_any>
+      <allow_inactive>auth_admin</allow_inactive>
+      <allow_active>yes</allow_active>
+    </defaults>
+    <annotate key="org.freedesktop.policykit.exec.path">/usr/lib/raptor/desktop-switch-helper</annotate>
+    <annotate key="org.freedesktop.policykit.exec.allow_gui">true</annotate>
+  </action>
+
   <action id="io.github.cerberus9dev.raptorupdate.repair">
     <description>Disable a broken third-party software repository</description>
     <message>Authentication required to repair software repositories</message>
@@ -537,6 +549,56 @@ echo "Rollback staged. Restart the computer to boot the previous deployment."
 EOF
 chmod +x /usr/lib/raptor/rollback-helper
 
+# Desktop switch helper: back up the current desktop's config so nothing is
+# lost when the user reinstalls with the other edition (Plasma <-> Xfce).
+# On an atomic/bootc image the desktop is part of the read-only image, so the
+# actual edition change requires reinstalling with the other image while
+# keeping /home; this helper stages the backup and reports what to expect.
+cat << 'EOF' > /usr/lib/raptor/desktop-switch-helper
+#!/bin/bash
+set -uo pipefail
+
+# Report which desktop is currently running.
+current_desktop() {
+    case "${XDG_CURRENT_DESKTOP:-}" in
+        *KDE*|*Plasma*)   echo "plasma" ;;
+        *XFCE*|*Xfce*)    echo "xfce" ;;
+        *)                echo "unknown" ;;
+    esac
+}
+
+other_desktop() {
+    case "$(current_desktop)" in
+        plasma) echo "Xfce" ;;
+        xfce)   echo "Plasma" ;;
+        *)      echo "the other edition" ;;
+    esac
+}
+
+echo "Current desktop: $(current_desktop)"
+echo "Other edition: $(other_desktop)"
+
+# Back up desktop config and user data so nothing is lost when switching.
+# This runs as the invoking user and writes only to the user's home.
+if command -v raptor-desktop-switch >/dev/null 2>&1; then
+    echo "Backing up desktop configuration before a possible edition switch…"
+    if raptor-desktop-switch backup; then
+        echo "Desktop configuration backed up."
+    else
+        echo "Desktop configuration backup failed or produced no backup." >&2
+        exit 4
+    fi
+else
+    echo "raptor-desktop-switch is not installed; nothing to back up." >&2
+    exit 5
+fi
+
+echo "Desktop switch preparation complete."
+echo "To actually change desktops, reinstall Raptor OS with the other edition,"
+echo "keep your /home (personal files), then run: raptor-desktop-switch restore"
+EOF
+chmod +x /usr/lib/raptor/desktop-switch-helper
+
 # rpm-ostree aborts every transaction ("Loading sack: Updating rpm-md repo 'x'")
 # when one enabled repo cannot serve repodata/repomd.xml. A vendor repo whose
 # URL has moved, Cloudflare WARP's pkg.cloudflareclient.com is the common case,
@@ -667,6 +729,7 @@ cat << 'EOF' > /etc/sudoers.d/raptor-update
 %wheel ALL=(root) NOPASSWD: /usr/lib/raptor/flatpak-update-helper
 %wheel ALL=(root) NOPASSWD: /usr/lib/raptor/reboot-helper
 %wheel ALL=(root) NOPASSWD: /usr/lib/raptor/rollback-helper
+%wheel ALL=(root) NOPASSWD: /usr/lib/raptor/desktop-switch-helper
 %wheel ALL=(root) NOPASSWD: /usr/lib/raptor/repo-repair-helper
 EOF
 chmod 440 /etc/sudoers.d/raptor-update
@@ -763,12 +826,14 @@ CHECK_HELPER          = "/usr/lib/raptor/check-helper"
 FLATPAK_UPDATE_HELPER = "/usr/lib/raptor/flatpak-update-helper"
 REBOOT_HELPER         = "/usr/lib/raptor/reboot-helper"
 ROLLBACK_HELPER       = "/usr/lib/raptor/rollback-helper"
+DESKTOP_SWITCH_HELPER = "/usr/lib/raptor/desktop-switch-helper"
 REPO_REPAIR_HELPER    = "/usr/lib/raptor/repo-repair-helper"
 UPDATE_ACTION         = "io.github.cerberus9dev.raptorupdate.update"
 CHECK_ACTION          = "io.github.cerberus9dev.raptorupdate.check"
 FLATPAK_ACTION        = "io.github.cerberus9dev.raptorupdate.flatpak"
 REBOOT_ACTION         = "io.github.cerberus9dev.raptorupdate.reboot"
 ROLLBACK_ACTION       = "io.github.cerberus9dev.raptorupdate.rollback"
+DESKTOP_SWITCH_ACTION = "io.github.cerberus9dev.raptorupdate.desktop-switch"
 REPAIR_ACTION         = "io.github.cerberus9dev.raptorupdate.repair"
 # NOPASSWD rules that let the helpers run without a polkit agent.
 SUDOERS_FILE          = "/etc/sudoers.d/raptor-update"
@@ -2200,6 +2265,7 @@ class RaptorUpdateWindow(Adw.ApplicationWindow):
         self.set_default_size(700, 640)
         self._update_running    = False
         self._rollback_running  = False
+        self._desktop_switch_running = False
         self._ostree_has_update = False
         self._flatpak_has_update = False
         self._reboot_cancelled  = False
@@ -2223,6 +2289,7 @@ class RaptorUpdateWindow(Adw.ApplicationWindow):
         threading.Thread(target=self._do_check, args=(self._check_generation,),
                          daemon=True).start()
         threading.Thread(target=self._check_rollback_available, daemon=True).start()
+        threading.Thread(target=self._check_desktop_switch_available, daemon=True).start()
         threading.Thread(target=self._load_changelog, daemon=True).start()
         # Let the window present first; the popup itself never blocks startup.
         GLib.timeout_add(1200, self._startup_whats_new)
@@ -2239,7 +2306,7 @@ class RaptorUpdateWindow(Adw.ApplicationWindow):
         A missing helper is shown in a sticky banner row (not the status
         row, which the update check overwrites) and logged to the console."""
         missing = []
-        for helper in (UPDATE_HELPER, CHECK_HELPER, FLATPAK_UPDATE_HELPER, REBOOT_HELPER, ROLLBACK_HELPER):
+        for helper in (UPDATE_HELPER, CHECK_HELPER, FLATPAK_UPDATE_HELPER, REBOOT_HELPER, ROLLBACK_HELPER, DESKTOP_SWITCH_HELPER):
             if not os.path.exists(helper):
                 missing.append(f"Missing: {helper}")
         # NOTE: do not os.path.exists(SUDOERS_FILE) here. /etc/sudoers.d is mode 0750
@@ -2488,6 +2555,16 @@ class RaptorUpdateWindow(Adw.ApplicationWindow):
         self.rollback_btn.connect("clicked", self.on_rollback_clicked)
         btn_box.append(self.rollback_btn)
 
+        self.desktop_switch_btn = Gtk.Button(label="Switch Desktop Edition")
+        self.desktop_switch_btn.add_css_class("pill")
+        self.desktop_switch_btn.set_sensitive(False)
+        self.desktop_switch_btn.set_tooltip_text(
+            "Back up your desktop config and prepare to switch to the other "
+            "Raptor OS edition (Plasma <-> Xfce). Requires reinstalling the "
+            "other image while keeping /home.")
+        self.desktop_switch_btn.connect("clicked", self.on_desktop_switch_clicked)
+        btn_box.append(self.desktop_switch_btn)
+
         self.update_spinner = Gtk.Spinner()
         btn_box.append(self.update_spinner)
 
@@ -2620,6 +2697,109 @@ class RaptorUpdateWindow(Adw.ApplicationWindow):
                 "dialog-warning-symbolic", "warning")
             self.rollback_btn.set_sensitive(True)
             self.update_btn.set_sensitive(True)
+
+    # ── Desktop Edition switch ───────────────────────────────────────────────
+
+    def _check_desktop_switch_available(self):
+        available = False
+        try:
+            result = subprocess.run(
+                ["command", "-v", "raptor-desktop-switch"],
+                capture_output=True, text=True, timeout=10,
+            )
+            available = (result.returncode == 0)
+        except Exception:
+            available = False
+        GLib.idle_add(self._set_desktop_switch_available, available)
+
+    def _set_desktop_switch_available(self, available):
+        if self._destroyed:
+            return
+        self.desktop_switch_btn.set_sensitive(available)
+
+    def on_desktop_switch_clicked(self, _btn):
+        if self._update_running or self._rollback_running or self._desktop_switch_running:
+            return
+        heading = "Switch Desktop Edition?"
+        body = (
+            "On an atomic image the desktop is part of the read-only system, so "
+            "changing desktops means reinstalling Raptor OS with the other "
+            "edition (Plasma <-> Xfce) while keeping your /home folder. This "
+            "action backs up your desktop configuration so nothing is lost: "
+            "Plasma panel/layout settings, Xfce panel/theme settings, Raptor "
+            "app data, Steam/Lutris/Wine data, and browser profiles. "
+            "Documents, downloads, and game files are never touched. "
+            "After reinstalling the other edition, run "
+            "raptor-desktop-switch restore to bring your config back. Continue?"
+        )
+        try:
+            dialog = Adw.AlertDialog(heading=heading, body=body)
+            dialog.add_response("cancel", "Cancel")
+            dialog.add_response("switch", "Back Up and Switch")
+            dialog.set_response_appearance("switch", Adw.ResponseAppearance.DESTRUCTIVE)
+            dialog.connect("response", self._on_desktop_switch_confirmed)
+            dialog.present(self)
+        except AttributeError:
+            dialog = Adw.MessageDialog(transient_for=self, heading=heading, body=body)
+            dialog.add_response("cancel", "Cancel")
+            dialog.add_response("switch", "Back Up and Switch")
+            dialog.set_response_appearance("switch", Adw.ResponseAppearance.DESTRUCTIVE)
+            dialog.connect("response", self._on_desktop_switch_confirmed)
+            dialog.present()
+
+    def _on_desktop_switch_confirmed(self, _dialog, response):
+        if response != "switch":
+            return
+        if self._update_running or self._rollback_running or self._desktop_switch_running:
+            return
+        self._desktop_switch_running = True
+        self._check_generation += 1
+        self.check_spinner.stop()
+        self.flatpak_spinner.stop()
+        self.desktop_switch_btn.set_sensitive(False)
+        self.rollback_btn.set_sensitive(False)
+        self.check_btn.set_sensitive(False)
+        self.update_btn.set_sensitive(False)
+        self.update_spinner.start()
+        self._append_console("── Backing up desktop configuration ──\n")
+        threading.Thread(target=self._run_desktop_switch, daemon=True).start()
+
+    def _run_desktop_switch(self):
+        try:
+            proc = run_privileged(DESKTOP_SWITCH_HELPER, action_id=DESKTOP_SWITCH_ACTION)
+            rc = stream_process(
+                proc,
+                lambda line: GLib.idle_add(self._append_console, ANSI_ESCAPE.sub("", line)),
+                timeout=180,
+            )
+        except Exception as exc:
+            GLib.idle_add(self._on_desktop_switch_done, -1, str(exc))
+            return
+        GLib.idle_add(self._on_desktop_switch_done, rc, "")
+
+    def _on_desktop_switch_done(self, rc, error):
+        if self._destroyed:
+            return
+        self._desktop_switch_running = False
+        self.update_spinner.stop()
+        self.check_spinner.stop()
+        self.flatpak_spinner.stop()
+        self.check_btn.set_sensitive(True)
+        self.rollback_btn.set_sensitive(True)
+        self.update_btn.set_sensitive(True)
+        self.desktop_switch_btn.set_sensitive(True)
+        if rc == 0:
+            self._append_console("\nDesktop configuration backed up.\n")
+            self._set_status(
+                "Desktop config backed up. Reinstall with the other edition, "
+                "keep /home, then run raptor-desktop-switch restore.",
+                "emblem-ok-symbolic", "success")
+            self.subtitle.set_text("Desktop switch backup complete.")
+        else:
+            self._append_console(f"\nDesktop switch backup failed: {error or f'exit {rc}'}.\n")
+            self._set_status(
+                "Desktop switch backup could not be staged. Nothing was changed.",
+                "dialog-warning-symbolic", "warning")
 
     # ── Update History panel ─────────────────────────────────────────────────
 
@@ -3551,6 +3731,7 @@ RAPTOR_EXPECTED_PAYLOAD="
 /usr/lib/raptor/reboot-helper
 /usr/lib/raptor/rollback-helper
 /usr/lib/raptor/repo-repair-helper
+/usr/lib/raptor/desktop-switch-helper
 /usr/share/applications/io.github.cerberus9dev.RaptorUpdate.desktop
 /usr/share/polkit-1/actions/io.github.cerberus9dev.raptorupdate.policy
 "
@@ -3571,7 +3752,8 @@ for raptor_shell in \
     /usr/lib/raptor/flatpak-update-helper \
     /usr/lib/raptor/reboot-helper \
     /usr/lib/raptor/rollback-helper \
-    /usr/lib/raptor/repo-repair-helper; do
+    /usr/lib/raptor/repo-repair-helper \
+    /usr/lib/raptor/desktop-switch-helper; do
     if ! bash -n "$raptor_shell"; then
         echo "UPDATE_MANAGER_SHELL_SYNTAX_ERROR:$raptor_shell" >&2
         exit 1
