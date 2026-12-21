@@ -2,7 +2,7 @@
 
 ## [Unreleased]
 
-Fixes land here on top of v3.0.0. This section accumulates until the next numbered release; the release version stays v3.0 until a deliberate version bump.
+Here's what I changed since v3.0.0. I'll fold this into the next release notes when it ships.
 
 ### Requirements and installer builds
 - The Xfce image is now the named pick for a 4 GB machine and a low-power Intel Processor N200/N100 or older i3. Both CPU rows in the requirements table list the N200/N100 (4 cores, 4 threads), and a new section states plainly what to expect on that class of hardware: the desktop and Raptor apps run normally, browsing is comfortable with a few tabs, gaming wants 8 GB, and boot time, idle memory and frame rates on 4 GB and low-power CPUs have not been benchmarked on real hardware yet.
