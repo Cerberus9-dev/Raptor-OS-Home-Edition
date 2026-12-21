@@ -262,6 +262,8 @@ modules:
       - raptor-gaming-devices/install.sh
       - raptor-hardware-fixes/install.sh
       - raptor-music/install.sh
+      - raptor-plasma-lowmem/install.sh
+      - raptor-desktop-switch/install.sh
       - shroudly-raptor/install.sh
 
   # ── Systemd units ───────────────────────────────────────────────────────────
@@ -305,6 +307,7 @@ modules:
     user:
       enabled:
         - raptor-firstboot.service
+        - raptor-plasma-lowmem.service
         - raptor-wine-associations.service
         - gamemoded.service
 

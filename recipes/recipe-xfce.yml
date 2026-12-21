@@ -386,6 +386,7 @@ modules:
       - raptor-gaming-devices/install.sh
       - raptor-hardware-fixes/install.sh
       - raptor-music/install.sh
+      - raptor-desktop-switch/install.sh
       - shroudly-raptor/install.sh
 
   # ── Systemd units ───────────────────────────────────────────────────────────
