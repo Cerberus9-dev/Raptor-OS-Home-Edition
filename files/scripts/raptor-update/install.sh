@@ -1751,9 +1751,25 @@ def _ensure_rpm_ostree_daemon(emit=None):
         except (OSError, subprocess.SubprocessError):
             return False
 
-    # A socket-activated daemon that is not running yet still answers (and gets
-    # started on demand), so treat "answers" as healthy and skip the restart.
-    if fixed or not _daemon_answers():
+    def _daemon_active():
+        # Fast, read-only unit state. "active" or "activating" means the daemon
+        # is up or coming up (socket-activated); do not restart those even if a
+        # single status probe timed out, or we would prompt for authentication
+        # for no reason.
+        try:
+            state = subprocess.run(
+                ["systemctl", "is-active", "rpm-ostreed.service"],
+                capture_output=True, text=True, timeout=10,
+            ).stdout.strip()
+        except (OSError, subprocess.SubprocessError):
+            return False
+        return state in ("active", "activating")
+
+    # Healthy if it answers OR the unit is active/activating. Only a daemon
+    # that is genuinely failed/inactive and not answering gets reset+restarted
+    # (and thus an authentication prompt).
+    healthy = _daemon_answers() or _daemon_active()
+    if fixed or not healthy:
         for cmd in (
             ["systemctl", "reset-failed", "rpm-ostreed.service"],
             ["systemctl", "restart", "rpm-ostreed.service"],
