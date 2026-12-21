@@ -33,7 +33,8 @@ mkdir -p /usr/bin \
          /usr/share/icons/hicolor/scalable/apps \
          /usr/share/wallpapers/RaptorOS/contents/images \
          /usr/share/plasma/plasmoids/org.raptor.wallpaper/contents/ui \
-         /usr/share/kio/servicemenus
+         /usr/share/kio/servicemenus \
+         /usr/share/khotmenu
 
 # ── Bundled Raptor photographic wallpapers ───────────────────────────────────
 # Four real 1920x1080 photographs ship as a real KPackage wallpaper bundle
