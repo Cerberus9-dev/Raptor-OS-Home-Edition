@@ -22,6 +22,8 @@ modules:
         destination: /usr/bin/raptor-app-choice.sh
       - source: ../files/system_files/raptor-app-catalog.sh
         destination: /usr/share/raptor/raptor-app-catalog.sh
+      - source: ../files/system_files/raptor-preinstall-apps.sh
+        destination: /usr/bin/raptor-preinstall-apps.sh
       # Grant Flatpak apps Wayland + fallback-X11 display sockets system-wide
       # (Prism Launcher sandbox fix). The oneshot writes Flatpak's system
       # overrides (/var/lib/flatpak/overrides) idempotently at boot.
