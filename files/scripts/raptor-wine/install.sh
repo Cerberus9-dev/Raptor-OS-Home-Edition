@@ -9,7 +9,19 @@ set -euo pipefail
 # Wine may not be in the base image any more, it can come from the firstboot
 # App Picker instead. The wrappers below check for Wine when they run and
 # tell the user how to install it, so only warn here and keep building.
-if ! command -v wine >/dev/null 2>&1; then
+_wine_found=0
+for c in wine wine64 wine-stable wine8 wine-core; do
+  if command -v "$c" >/dev/null 2>&1; then _wine_found=1; break; fi
+done
+for c in /usr/bin/wine /usr/bin/wine64 /usr/bin/wine-stable /usr/bin/wine8 \
+         /usr/bin/wine-core /usr/games/wine "$HOME/.local/bin/wine" \
+         /opt/wine/bin/wine; do
+  [[ -x "$c" ]] && { _wine_found=1; break; }
+done
+if command -v flatpak >/dev/null 2>&1 && flatpak list --app 2>/dev/null | grep -q '^org.winehq.Wine'; then
+  _wine_found=1
+fi
+if [[ $_wine_found -eq 0 ]]; then
   echo "RAPTOR_WINE_WARNING: Wine is not installed in this image; the Raptor Wine wrappers will ask the user to install it from the App Picker." >&2
 fi
 cat <<'WINE' > /usr/bin/raptor-wine
@@ -21,20 +33,39 @@ set -euo pipefail
 # PATH (or is named wine64/wine-stable) isn't misreported as "not installed".
 raptor_wine_bin() {
   local c
-  for c in wine wine64 wine-stable; do
+  # Common command names (wine may be wine64/wine-stable/wine-core on some
+  # images, and may not be first on PATH in launcher/desktop contexts).
+  for c in wine wine64 wine-stable wine8 wine-core wine64-8 wine64-unstable; do
     if command -v "$c" >/dev/null 2>&1; then command -v "$c"; return 0; fi
   done
-  for c in /usr/bin/wine /usr/bin/wine64 /usr/bin/wine-stable /usr/games/wine "$HOME/.local/bin/wine"; do
+  # Common filesystem locations.
+  for c in /usr/bin/wine /usr/bin/wine64 /usr/bin/wine-stable /usr/bin/wine8 \
+           /usr/bin/wine-core /usr/games/wine "$HOME/.local/bin/wine" \
+           /usr/lib/wine/wine /opt/wine/bin/wine; do
     [[ -x "$c" ]] && { printf '%s' "$c"; return 0; }
   done
   return 1
 }
 
-# Wine is installed from the App Picker now, so it may not be here yet.
-# Say so plainly instead of failing with "wine: command not found".
-if ! raptor_wine_bin >/dev/null 2>&1; then
-  echo "Raptor Wine: Wine isn't installed yet." >&2
-  echo "Open the Raptor App Picker and install Wine, then try again." >&2
+# Wine may come from the App Picker, so it may not be in this image yet.
+# Try a best-effort auto-install (Flatpak, works without reboot on atomic
+# systems) before reporting it missing.
+ensure_wine_installed() {
+  if raptor_wine_bin >/dev/null 2>&1; then return 0; fi
+  if command -v flatpak >/dev/null 2>&1; then
+    echo "Raptor Wine: Wine not found; attempting to install org.winehq.Wine (this may take a while)..." >&2
+    if flatpak install --user -y org.winehq.Wine >/dev/null 2>&1; then
+      echo "Raptor Wine: Flatpak Wine installed." >&2
+      if raptor_wine_bin >/dev/null 2>&1; then return 0; fi
+    fi
+  fi
+  return 1
+}
+
+if ! ensure_wine_installed; then
+  echo "Raptor Wine: Wine isn't installed." >&2
+  echo "Checked: wine, wine64, wine-stable, wine8, wine-core in PATH and /usr/bin, /usr/games, ~/.local/bin, /opt/wine/bin." >&2
+  echo "Install Wine from the Raptor App Picker, or enable Flatpak and try again." >&2
   exit 1
 fi
 
@@ -729,10 +760,12 @@ set -euo pipefail
 
 raptor_wine_bin() {
   local c
-  for c in wine wine64 wine-stable; do
+  for c in wine wine64 wine-stable wine8 wine-core wine64-8 wine64-unstable; do
     if command -v "$c" >/dev/null 2>&1; then command -v "$c"; return 0; fi
   done
-  for c in /usr/bin/wine /usr/bin/wine64 /usr/bin/wine-stable /usr/games/wine "$HOME/.local/bin/wine"; do
+  for c in /usr/bin/wine /usr/bin/wine64 /usr/bin/wine-stable /usr/bin/wine8 \
+           /usr/bin/wine-core /usr/games/wine "$HOME/.local/bin/wine" \
+           /usr/lib/wine/wine /opt/wine/bin/wine; do
     [[ -x "$c" ]] && { printf '%s' "$c"; return 0; }
   done
   return 1
@@ -888,23 +921,37 @@ set -euo pipefail
 
 raptor_wine_bin() {
   local c
-  for c in wine wine64 wine-stable; do
+  for c in wine wine64 wine-stable wine8 wine-core wine64-8 wine64-unstable; do
     if command -v "$c" >/dev/null 2>&1; then command -v "$c"; return 0; fi
   done
-  for c in /usr/bin/wine /usr/bin/wine64 /usr/bin/wine-stable /usr/games/wine "$HOME/.local/bin/wine"; do
+  for c in /usr/bin/wine /usr/bin/wine64 /usr/bin/wine-stable /usr/bin/wine8 \
+           /usr/bin/wine-core /usr/games/wine "$HOME/.local/bin/wine" \
+           /usr/lib/wine/wine /opt/wine/bin/wine; do
     [[ -x "$c" ]] && { printf '%s' "$c"; return 0; }
   done
   return 1
 }
 
+ensure_wine_installed() {
+  if raptor_wine_bin >/dev/null 2>&1; then return 0; fi
+  if command -v flatpak >/dev/null 2>&1; then
+    echo "Raptor Wine: Wine not found; attempting to install org.winehq.Wine (this may take a while)..." >&2
+    if flatpak install --user -y org.winehq.Wine >/dev/null 2>&1; then
+      echo "Raptor Wine: Flatpak Wine installed." >&2
+      if raptor_wine_bin >/dev/null 2>&1; then return 0; fi
+    fi
+  fi
+  return 1
+}
+
 # Wine is installed from the App Picker now, so it may not be here yet.
-if ! raptor_wine_bin >/dev/null 2>&1; then
+if ! ensure_wine_installed; then
   if command -v kdialog >/dev/null 2>&1; then
-    kdialog --error "Wine isn't installed yet. Open the Raptor App Picker and install Wine, then try again."
+    kdialog --error "Wine isn't installed. Install it from the Raptor App Picker (or enable Flatpak for auto-install), then try again."
   elif command -v zenity >/dev/null 2>&1; then
-    zenity --error --title="Raptor Wine" --text="Wine isn't installed yet. Open the Raptor App Picker and install Wine, then try again."
+    zenity --error --title="Raptor Wine" --text="Wine isn't installed. Install it from the Raptor App Picker (or enable Flatpak for auto-install), then try again."
   else
-    echo "Raptor Wine: Wine isn't installed yet. Open the Raptor App Picker and install Wine, then try again." >&2
+    echo "Raptor Wine: Wine isn't installed. Checked wine/wine64/wine-stable/wine8/wine-core in PATH, /usr/bin, /usr/games, ~/.local/bin, /opt/wine/bin, and Flatpak. Install Wine from the Raptor App Picker, or enable Flatpak and try again." >&2
   fi
   exit 1
 fi
