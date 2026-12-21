@@ -73,6 +73,8 @@ modules:
         destination: /etc/xdg/xfce4/xfconf/xfce-perchannel-xml/thunar.xml
       - source: ../files/system_files/raptor-app-choice.sh
         destination: /usr/bin/raptor-app-choice.sh
+      - source: ../files/system_files/raptor-app-catalog.sh
+        destination: /usr/share/raptor/raptor-app-catalog.sh
       - source: ../files/system_files/raptor-browser-choice.sh
         destination: /usr/bin/raptor-browser-choice.sh
       - source: ../files/system_files/raptor-chat-choice.sh

@@ -136,7 +136,15 @@ assert_not_contains recipes/recipe.yml "- mingw32-wine-gecko"
 assert_not_contains recipes/recipe.yml "- mingw64-wine-gecko"
 assert_not_contains recipes/recipe.yml "- winetricks"
 assert_not_contains recipes/recipe.yml "- umu-launcher"
-assert_contains files/system_files/raptor-app-choice.sh "rpm:wine wine-mono mingw32-wine-gecko mingw64-wine-gecko winetricks protontricks umu-launcher"
+# The app catalogue (incl. the rpm:wine entry) lives in a shared file that
+# both the first-boot picker and the installer-time picker source.
+assert_contains files/system_files/raptor-app-catalog.sh "rpm:wine wine-mono mingw32-wine-gecko mingw64-wine-gecko winetricks protontricks umu-launcher"
+assert_contains files/system_files/raptor-app-choice.sh "raptor-app-catalog.sh"
+assert_contains files/system_files/raptor-app-catalog.sh "APP_CATALOGUE=("
+# The catalog must be installed into the image by both editions so the picker
+# can source it at runtime.
+assert_contains recipes/recipe.yml "raptor-app-catalog.sh"
+assert_contains recipes/recipe-xfce.yml "raptor-app-catalog.sh"
 assert_contains files/scripts/raptor-wine/install.sh "exec wine"
 assert_contains files/scripts/raptor-wine/install.sh 'umu-run "${launch_command[@]}"'
 assert_contains files/scripts/raptor-wine/install.sh 'umu-run ""'
