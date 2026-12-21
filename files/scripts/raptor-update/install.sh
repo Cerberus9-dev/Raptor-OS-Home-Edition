@@ -1054,53 +1054,39 @@ def write_settings(prefs):
 
 
 def format_latest_updates_summary():
-    """Summarise the most recent update (and any pending one) for the boot popup."""
-    # Prefer the staged/last completed update record; fall back to pending.
-    payload = read_staged_whats_new()
-    if not isinstance(payload, dict) or not any(whats_new_identity(payload)):
-        payload = None
+    """Summarise the most recent update for the boot popup in plain terms."""
     chunks = []
-    if payload is not None:
+    payload = read_staged_whats_new()
+    if isinstance(payload, dict) and any(whats_new_identity(payload)):
         text = format_staged_whats_new(payload)
         if text:
-            chunks.append("Last installed update:\n" + text)
-    # Pending (not yet installed) update, if any.
+            chunks.append("Last update:\n" + text)
     pending = gather_whats_new()
     if pending:
-        chunks.append("Pending (not yet installed):\n" + pending)
+        chunks.append("Waiting to install:\n" + pending)
     if not chunks:
-        return "No update record is available yet. Use Check Again to load one."
+        return "No update record yet. Open Update Manager to check for updates."
     return "\n\n".join(chunks)
 
 
 def format_staged_whats_new(payload):
-    """Render the one-time post-update popup text."""
+    """Render the one-time post-update popup text in plain language."""
     if not isinstance(payload, dict):
         return ""
     packages = payload.get("packages") or []
     summary = payload.get("summary") or ""
-    lines = ["Raptor OS was updated.", ""]
-    if payload.get("version"):
-        lines.append(f"Version: {payload['version']}")
-    if payload.get("commit"):
-        lines.append(f"Deployment: {payload['commit'][:16]}")
-    if payload.get("staged_at"):
-        lines.append(f"Staged: {payload['staged_at']}")
-    lines.append("")
+    lines = ["Raptor OS has been updated.", ""]
     if summary.strip() and not summary.lstrip().startswith("{"):
-        if packages:
-            lines.append(f"Packages changed ({len(packages)}):")
-        else:
-            lines.append("Package changes:")
-        lines.append(summary[:16000])
+        lines.append("What changed:")
+        lines.append(summary[:400])
     elif packages:
-        lines.append(f"Packages changed ({len(packages)}):")
-        for name in packages[:200]:
+        lines.append("Updated packages:")
+        for name in packages[:12]:
             lines.append(f"  • {name}")
-        if len(packages) > 200:
-            lines.append(f"   and {len(packages) - 200} more (see Update History).")
+        if len(packages) > 12:
+            lines.append(f"  …and {len(packages) - 12} more.")
     else:
-        lines.append("No package-level details were reported for this update.")
+        lines.append("No detailed changes were reported for this update.")
     return "\n".join(lines).strip()
 
 
@@ -3509,6 +3495,12 @@ whats_new="/var/lib/raptor/update-whats-new.json"
 command -v jq >/dev/null 2>&1 || exit 0
 state_dir="${XDG_STATE_HOME:-$HOME/.local/state}/raptor-update"
 seen="$state_dir/whats-new-seen.json"
+# Honour the user's "Show on boot" preference: if it is off, never open the
+# update manager automatically on login (only manual opening shows it).
+if command -v jq >/dev/null 2>&1 && [ -r "$state_dir/settings.json" ]; then
+    show_on_boot="$(jq -r '.show_whats_new_on_boot // true' "$state_dir/settings.json" 2>/dev/null || true)"
+    [ "$show_on_boot" = "false" ] && exit 0
+fi
 commit="$(jq -r '.commit // ""' "$whats_new" 2>/dev/null || true)"
 staged="$(jq -r '.staged_at // ""' "$whats_new" 2>/dev/null || true)"
 # A record without an identity cannot be marked seen reliably; never loop.
