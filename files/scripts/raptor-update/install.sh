@@ -3385,8 +3385,39 @@ class RaptorUpdateWindow(Adw.ApplicationWindow):
         if rc == 0:
             GLib.idle_add(self._on_update_success)
         elif rc == 77:
-            # rpm-ostree had nothing to stage, so there is no reboot to offer.
-            GLib.idle_add(self._on_nothing_to_update)
+            # rpm-ostree had nothing to stage. Do not leave the user's Flatpak
+            # apps outdated just because the system image is current: update
+            # Flatpaks too. Flatpak is not installed, fall through to the
+            # "nothing to update" outcome.
+            if _have("flatpak"):
+                GLib.idle_add(
+                    self._append_log,
+                    "\n── No system update to stage; updating Flatpak apps ──\n",
+                )
+                try:
+                    proc = run_privileged(
+                        FLATPAK_UPDATE_HELPER, action_id=FLATPAK_ACTION)
+                except RuntimeError as e:
+                    GLib.idle_add(self._append_log, f"\nERROR: {e}\n")
+                    GLib.idle_add(self._on_flatpak_only_error, -1, str(e))
+                    return
+                try:
+                    rc2 = stream_process(
+                        proc,
+                        lambda line: GLib.idle_add(
+                            self._append_log, ANSI_ESCAPE.sub("", line)),
+                        timeout=3 * 60 * 60,
+                    )
+                except Exception as e:
+                    GLib.idle_add(self._append_log, f"\nERROR reading output: {e}\n")
+                    GLib.idle_add(self._on_flatpak_only_error, -1, str(e))
+                    return
+                if rc2 == 0:
+                    GLib.idle_add(self._on_flatpak_only_success)
+                else:
+                    GLib.idle_add(self._on_flatpak_only_error, rc2)
+            else:
+                GLib.idle_add(self._on_nothing_to_update)
         else:
             GLib.idle_add(self._on_update_error, rc)
 
