@@ -20,6 +20,13 @@ modules:
         destination: /usr/lib/systemd/user/raptor-firstboot.service
       - source: ../files/system_files/raptor-app-choice.sh
         destination: /usr/bin/raptor-app-choice.sh
+      # Grant Flatpak apps Wayland + fallback-X11 display sockets system-wide
+      # (Prism Launcher sandbox fix). The oneshot writes Flatpak's system
+      # overrides (/var/lib/flatpak/overrides) idempotently at boot.
+      - source: ../files/system_files/flatpak-display-sockets.sh
+        destination: /usr/lib/raptor/flatpak-display-sockets.sh
+      - source: ../files/system_files/raptor-flatpak-display-sockets.service
+        destination: /usr/lib/systemd/system/raptor-flatpak-display-sockets.service
       - source: ../files/system_files/raptor-browser-choice.sh
         destination: /usr/bin/raptor-browser-choice.sh
       - source: ../files/system_files/raptor-chat-choice.sh
@@ -263,6 +270,11 @@ modules:
         - power-profiles-daemon.service
         - raptor-gpu-profile.service
         - raptor-bt-name.service
+        # Flatpak display sockets (Wayland + fallback-X11) system-wide, so
+        # sandboxed Flatpak apps like Prism Launcher can open a window without
+        # manual --socket flags. Idempotent oneshot writes Flatpak's system
+        # overrides at boot and repairs them if removed.
+        - raptor-flatpak-display-sockets.service
       masked:
         # systemd-oomd kills processes under memory pressure. Permanently
         # disabled per user request (2026-11-18): the kernel OOM killer
