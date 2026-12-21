@@ -120,12 +120,15 @@ Actions=extractHere;extractTo;
 [Desktop Action extractHere]
 Name=Extract Here (into a folder)
 Icon=ark
-Exec=ark --batch --autodestination --autosubfolder %F
+# Use Ark's own interface (no --batch) so the user sees Ark's progress and
+# knows when extraction finishes; -e/--autodestination and -a/--autosubfolder
+# keep it extracting next to the archive the same way the old batch action did.
+Exec=ark --autodestination --autosubfolder %F
 
 [Desktop Action extractTo]
 Name=Extract To
 Icon=ark
-Exec=ark --batch --dialog %F
+Exec=ark --dialog %F
 ARK_EXTRACT
 chmod 0755 "$SERVICE_MENU_DIR/raptor-ark-extract.desktop"
 
