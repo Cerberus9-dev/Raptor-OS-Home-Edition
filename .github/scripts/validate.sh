@@ -1476,7 +1476,7 @@ assert_contains files/system_files/raptor-chat-choice.sh 'flatpak remote-add --u
 assert_contains files/system_files/raptor-chat-choice.sh 'flatpak install --user -y --noninteractive flathub'
 assert_contains files/system_files/raptor-chat-choice.sh 'flatpak info --user'
 assert_contains files/system_files/raptor-app-catalog.sh "org.localsend.localsend_app"
-assert_contains files/system_files/raptor-app-choice.sh 'it.mijorus.gearlever'
+assert_contains files/system_files/raptor-app-catalog.sh 'it.mijorus.gearlever'
 assert_contains files/system_files/raptor-app-catalog.sh 'net.nokyan.Resources'
 assert_contains recipes/recipe.yml "raptor-bt-name.service"
 assert_contains files/scripts/raptor-hardware-fixes/install.sh 'bluetoothctl list'
@@ -2832,7 +2832,7 @@ assert_contains files/system_files/raptor-app-choice.sh 'XDG_SESSION_TYPE'
 assert_contains files/scripts/raptor-gaming/install.sh "/usr/share/xsessions/xfce.desktop"
 # The picker offers disk tools (the Plasma image ships them as base apps).
 assert_contains files/system_files/raptor-app-catalog.sh "org.gnome.DiskUtility"
-assert_contains files/system_files/raptor-app-choice.sh "rpm:gparted"
+assert_contains files/system_files/raptor-app-catalog.sh "rpm:gparted"
 # Wallpaper sets the backdrop on Xfce through xfconf now.
 assert_contains files/scripts/raptor-wallpaper-manager/install.sh "xfconf-query"
 assert_contains files/scripts/raptor-wallpaper-manager/install.sh "xfce4-desktop"
