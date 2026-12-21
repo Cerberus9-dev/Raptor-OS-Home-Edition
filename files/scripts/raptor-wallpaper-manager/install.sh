@@ -3218,6 +3218,7 @@ fi
 # background); it is separate from the patched "Desktop and Wallpaper" action
 # above and is non-destructive: a missing or changed file leaves the stock
 # desktop menu untouched.
+mkdir -p /usr/share/khotmenu
 cat << 'EOF' > /usr/share/khotmenu/raptor-wallpaper.desktop
 [Desktop Entry]
 Type=Service
