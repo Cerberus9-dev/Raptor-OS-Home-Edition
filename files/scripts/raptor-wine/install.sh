@@ -527,9 +527,7 @@ category="$(zenity --list --radiolist --title="Raptor Proton, Application catego
   --column="" --column="Menu section" TRUE "Game" FALSE "Utility" 2>/dev/null)" || exit 0
 [[ "$category" == "Game" || "$category" == "Utility" ]] || exit 0
 
-desktop_dir="$HOME/.local/share/applications/raptor-proton-apps"
-mkdir -p "$desktop_dir"
-python3 - "$desktop_dir" "$app_name" "$prefix" "$exe" "$category" <<'PY'
+python3 - "$app_name" "$prefix" "$exe" "$category" <<'PY'
 import hashlib
 import os
 import re
@@ -544,36 +542,37 @@ def exec_quote(value):
     value = value.replace("%", "%%")
     return '"' + value + '"'
 
+# Expose the prefix app as a TOOL: a CLI wrapper in ~/.local/bin plus one
+# shared "Raptor Proton Tools" launcher, instead of an application-menu entry.
 slug = re.sub(r"[^A-Za-z0-9._-]+", "-", name).strip("-") or "application"
-digest = hashlib.sha256((prefix + "\0" + executable).encode()).hexdigest()[:10]
-path = os.path.join(directory, "raptor-proton-" + slug[:48] + "-" + digest + ".desktop")
-icon = "applications-games" if category == "Game" else "application-x-executable"
-body = "\n".join([
-    "[Desktop Entry]",
-    "Type=Application",
-    "Version=1.1",
-    "Name=" + key_escape(name),
-    "Comment=Launch " + key_escape(name) + " with Raptor Proton",
-    "Exec=/usr/bin/raptor-proton-launch-installed " + exec_quote(prefix) + " " + exec_quote(executable),
-    "TryExec=/usr/bin/raptor-proton-launch-installed",
-    "Icon=" + icon,
-    "Terminal=false",
-    "StartupNotify=false",
-    "Categories=X-RaptorOS;" + category + ";",
-    "",
-])
-with open(path, "w", encoding="utf-8") as stream:
-    stream.write(body)
-os.chmod(path, 0o644)
-print(path)
+tool_bin = os.path.expanduser("~/.local/bin/raptor-proton-" + slug[:48])
+os.makedirs(os.path.dirname(tool_bin), exist_ok=True)
+with open(tool_bin, "w", encoding="utf-8") as stream:
+    stream.write("#!/bin/bash\n"
+                 "# Raptor Proton tool: launch " + executable + " from the " + prefix + " prefix.\n"
+                 "exec /usr/bin/raptor-proton-launch-installed " + exec_quote(prefix) + " "
+                 + exec_quote(executable) + " \\$@\n")
+os.chmod(tool_bin, 0o755)
+tools_entry = os.path.expanduser("~/.local/share/applications/raptor-proton-tools.desktop")
+os.makedirs(os.path.dirname(tools_entry), exist_ok=True)
+with open(tools_entry, "w", encoding="utf-8") as stream:
+    stream.write("[Desktop Entry]\n"
+                 "Type=Application\n"
+                 "Version=1.1\n"
+                 "Name=Raptor Proton Tools\n"
+                 "Comment=Launch Raptor Proton tools (prefixes)\n"
+                 "Exec=/usr/bin/raptor-proton-manager\n"
+                 "Icon=applications-system\n"
+                 "Terminal=false\n"
+                 "Categories=X-RaptorOS;Utility;\n")
+print(tool_bin)
 PY
-command -v update-desktop-database >/dev/null 2>&1 && update-desktop-database "$desktop_dir" >/dev/null 2>&1 || true
 # Refresh the application cache in the background rather than blocking the installer.
 if command -v kbuildsycoca6 >/dev/null 2>&1; then
   kbuildsycoca6 --noincremental >/dev/null 2>&1 &
 fi
 command -v notify-send >/dev/null 2>&1 && notify-send --app-name="Raptor Proton" \
-  "Added to applications" "$app_name is now listed under $category."
+  "Added tool" "$app_name is now available as a Proton tool (in ~/.local/bin)."
 REGISTER
 chmod 0755 /usr/bin/raptor-proton-register-apps
 
@@ -1096,44 +1095,39 @@ choice="$(dlg_pick 'Choose the Steam/Proton prefix:' "${ids[@]}")" || exit 0
 prefix="${roots[$choice]}"
 exe="$(dlg_file "$prefix/drive_c")" || exit 0
 [[ -n "$exe" && -f "$exe" ]] || exit 0
-name="$(dlg_name 'Name shown in the application launcher:' "$(basename "$exe" .exe)")" || exit 0
+name="$(dlg_name 'Name shown for the tool:' "$(basename "$exe" .exe)")" || exit 0
 [[ -n "$name" ]] || exit 0
 safe="$(printf '%s' "$name" | tr -cd '[:alnum:] _.-' | sed 's/[[:space:]]\+/-/g')"
 safe="${safe:-app}"
-dir="$HOME/.local/share/applications/raptor-proton-apps"
-mkdir -p "$dir"
-desktop="$dir/raptor-proton-$choice-$safe.desktop"
-# Desktop files are not shell scripts. Escape the name and quote the executable
-# path so spaces, quotes and dollar signs in a Windows install folder cannot
-# produce a broken launcher.
-desktop_escape() {
-  local value="$1"
-  value="${value//\\/\\\\}"
-  value="${value//$'\n'/ }"
-  value="${value//$'\r'/}"
-  printf '%s' "$value"
-}
-desktop_exec_quote() {
-  local value="$1"
-  value="${value//\\/\\\\}"
-  value="${value//\"/\\\"}"
-  value="${value//\$/\\\$}"
-  value="${value//%/%%}"
-  printf '"%s"' "$value"
-}
-{
-  printf '%s\n' '[Desktop Entry]' 'Type=Application' 'Version=1.1'
-  printf 'Name=%s\n' "$(desktop_escape "$name")"
-  printf 'Comment=%s\n' "Launch $(desktop_escape "$name") from Steam/Proton prefix $choice"
-  printf 'Exec=/usr/bin/raptor-proton-prefix-open %s %s\n' \
-    "$choice" "$(desktop_exec_quote "$exe")"
-  printf '%s\n' 'TryExec=/usr/bin/raptor-proton-prefix-open' \
-    'Icon=applications-games' 'Terminal=false' 'StartupNotify=false' 'Categories=X-RaptorOS;Game;Utility;'
-} > "$desktop"
-chmod 0644 "$desktop"
-command -v update-desktop-database >/dev/null 2>&1 && update-desktop-database "$dir" >/dev/null 2>&1 || true
+# Prefixes are exposed as TOOLS (CLI wrappers in ~/.local/bin plus one
+# "Raptor Proton Tools" launcher), not as application-menu entries, so they
+# don't clutter the app list the way ordinary apps do.
+tools_dir="$HOME/.local/bin"
+mkdir -p "$tools_dir"
+tool_bin="$tools_dir/raptor-proton-${safe}"
+cat > "$tool_bin" <<TOOL_EOF
+#!/bin/bash
+# Raptor Proton tool: launch "$exe" from the $choice prefix.
+exec /usr/bin/raptor-proton-prefix-open "$choice" "$(printf '%q' "$exe")" "\$@"
+TOOL_EOF
+chmod 0755 "$tool_bin"
+tool_entry="${XDG_DATA_HOME:-$HOME/.local/share}/applications/raptor-proton-tools.desktop"
+mkdir -p "$(dirname "$tool_entry")"
+cat > "$tool_entry" <<ENTRY
+[Desktop Entry]
+Type=Application
+Version=1.1
+Name=Raptor Proton Tools
+Comment=Launch Raptor Proton tools (prefixes)
+Exec=/usr/bin/raptor-proton-manager
+Icon=applications-system
+Terminal=false
+Categories=X-RaptorOS;Utility;
+ENTRY
+command -v update-desktop-database >/dev/null 2>&1 && update-desktop-database "$(dirname "$tool_entry")" >/dev/null 2>&1 || true
 command -v kbuildsycoca6 >/dev/null 2>&1 && kbuildsycoca6 --noincremental >/dev/null 2>&1 || true
-dlg_msg "Added $name to the application launcher."
+hash -r 2>/dev/null || true
+dlg_msg "Added tool '$name' (run as 'raptor-proton-${safe}').";
 PREFIX
 cat <<'PREFIXOPEN' > /usr/bin/raptor-proton-prefix-open
 #!/usr/bin/env bash

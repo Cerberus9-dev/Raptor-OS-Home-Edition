@@ -3211,6 +3211,32 @@ else
     echo "Raptor Wallpaper: Plasma desktop action not found; leaving the stock action" >&2
 fi
 
+# ── Desktop-background right-click (KHotMenu) ─────────────────────────────────
+# Right-click empty desktop background → Raptor Wallpaper opens the picker.
+# This is a KHotMenu (the context-menu mechanism Plasma uses for the desktop
+# background); it is separate from the patched "Desktop and Wallpaper" action
+# above and is non-destructive: a missing or changed file leaves the stock
+# desktop menu untouched.
+cat << 'EOF' > /usr/share/khotmenu/raptor-wallpaper.desktop
+[Desktop Entry]
+Type=Service
+X-KDE-ServiceTypes=KonqPopupMenu/Plugin
+X-KDE-Priority=TopLevel
+Name=Raptor Wallpaper
+Comment=Open the Raptor Wallpaper picker, or set a chosen image as the wallpaper
+Exec=/usr/bin/raptor-wallpaper-launch
+Icon=raptor-wallpaper
+MimeType=image/png;image/jpeg;image/webp;image/bmp;image/svg+xml;
+
+[Desktop Action open]
+Name=Open Raptor Wallpaper
+Exec=/usr/bin/raptor-wallpaper-launch
+
+[Desktop Action set]
+Name=Set as Wallpaper
+Exec=/usr/bin/raptor-wallpaper-launch --apply %f
+EOF
+
 # Xfce's desktop menu runs xfdesktop-settings, found through PATH (with a
 # compiled-in fallback). Keep the real binary and put a wrapper in its place,
 # so the desktop's "Desktop Settings" action opens Raptor Wallpaper. The
@@ -3252,6 +3278,7 @@ RAPTOR_EXPECTED_PAYLOAD="
 /usr/share/applications/raptor-wallpaper.desktop
 /usr/share/icons/hicolor/scalable/apps/raptor-wallpaper.svg
 /usr/share/kio/servicemenus/raptor-set-wallpaper.desktop
+/usr/share/khotmenu/raptor-wallpaper.desktop
 /usr/share/wallpapers/RaptorOS/metadata.desktop
 /usr/share/plasma/plasmoids/org.raptor.wallpaper/metadata.json
 /usr/share/plasma/plasmoids/org.raptor.wallpaper/contents/ui/main.qml

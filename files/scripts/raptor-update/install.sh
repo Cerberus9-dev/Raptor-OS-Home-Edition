@@ -1054,53 +1054,39 @@ def write_settings(prefs):
 
 
 def format_latest_updates_summary():
-    """Summarise the most recent update (and any pending one) for the boot popup."""
-    # Prefer the staged/last completed update record; fall back to pending.
-    payload = read_staged_whats_new()
-    if not isinstance(payload, dict) or not any(whats_new_identity(payload)):
-        payload = None
+    """Summarise the most recent update for the boot popup in plain terms."""
     chunks = []
-    if payload is not None:
+    payload = read_staged_whats_new()
+    if isinstance(payload, dict) and any(whats_new_identity(payload)):
         text = format_staged_whats_new(payload)
         if text:
-            chunks.append("Last installed update:\n" + text)
-    # Pending (not yet installed) update, if any.
+            chunks.append("Last update:\n" + text)
     pending = gather_whats_new()
     if pending:
-        chunks.append("Pending (not yet installed):\n" + pending)
+        chunks.append("Waiting to install:\n" + pending)
     if not chunks:
-        return "No update record is available yet. Use Check Again to load one."
+        return "No update record yet. Open Update Manager to check for updates."
     return "\n\n".join(chunks)
 
 
 def format_staged_whats_new(payload):
-    """Render the one-time post-update popup text."""
+    """Render the one-time post-update popup text in plain language."""
     if not isinstance(payload, dict):
         return ""
     packages = payload.get("packages") or []
     summary = payload.get("summary") or ""
-    lines = ["Raptor OS was updated.", ""]
-    if payload.get("version"):
-        lines.append(f"Version: {payload['version']}")
-    if payload.get("commit"):
-        lines.append(f"Deployment: {payload['commit'][:16]}")
-    if payload.get("staged_at"):
-        lines.append(f"Staged: {payload['staged_at']}")
-    lines.append("")
+    lines = ["Raptor OS has been updated.", ""]
     if summary.strip() and not summary.lstrip().startswith("{"):
-        if packages:
-            lines.append(f"Packages changed ({len(packages)}):")
-        else:
-            lines.append("Package changes:")
-        lines.append(summary[:16000])
+        lines.append("What changed:")
+        lines.append(summary[:400])
     elif packages:
-        lines.append(f"Packages changed ({len(packages)}):")
-        for name in packages[:200]:
+        lines.append("Updated packages:")
+        for name in packages[:12]:
             lines.append(f"  • {name}")
-        if len(packages) > 200:
-            lines.append(f"   and {len(packages) - 200} more (see Update History).")
+        if len(packages) > 12:
+            lines.append(f"  …and {len(packages) - 12} more.")
     else:
-        lines.append("No package-level details were reported for this update.")
+        lines.append("No detailed changes were reported for this update.")
     return "\n".join(lines).strip()
 
 
@@ -1734,9 +1720,42 @@ def _ensure_rpm_ostree_daemon(emit=None):
     except OSError as exc:
         log(f"Could not read {os.environ.get('RAPTOR_RPM_OSTREED_CONFIG', '/etc/rpm-ostreed.conf')}: {exc}")
 
-    # 2) Reset a failed/start-limit-hit daemon and start it (ignore errors if
-    #    it is already running or socket-activated on demand).
-    if fixed or True:
+    # 2) Reset a failed/start-limit-hit daemon and start it — but ONLY when the
+    #    daemon is actually not answering. Probing health is read-only and does
+    #    not need authentication, so a healthy daemon is left alone: otherwise
+    #    every time the window opened we would reset/restart rpm-ostreed and
+    #    pop an authentication prompt even though nothing was wrong.
+    def _daemon_answers():
+        try:
+            probe = subprocess.run(
+                ["rpm-ostree", "status"],
+                capture_output=True, text=True, timeout=20,
+            )
+            return (probe.returncode == 0
+                    or "Loaded:" in (probe.stdout or "")
+                    or "Object:" in (probe.stdout or ""))
+        except (OSError, subprocess.SubprocessError):
+            return False
+
+    def _daemon_active():
+        # Fast, read-only unit state. "active" or "activating" means the daemon
+        # is up or coming up (socket-activated); do not restart those even if a
+        # single status probe timed out, or we would prompt for authentication
+        # for no reason.
+        try:
+            state = subprocess.run(
+                ["systemctl", "is-active", "rpm-ostreed.service"],
+                capture_output=True, text=True, timeout=10,
+            ).stdout.strip()
+        except (OSError, subprocess.SubprocessError):
+            return False
+        return state in ("active", "activating")
+
+    # Healthy if it answers OR the unit is active/activating. Only a daemon
+    # that is genuinely failed/inactive and not answering gets reset+restarted
+    # (and thus an authentication prompt).
+    healthy = _daemon_answers() or _daemon_active()
+    if fixed or not healthy:
         for cmd in (
             ["systemctl", "reset-failed", "rpm-ostreed.service"],
             ["systemctl", "restart", "rpm-ostreed.service"],
@@ -1747,15 +1766,8 @@ def _ensure_rpm_ostree_daemon(emit=None):
                 pass
         # Give it a moment, then confirm the daemon answers.
         time.sleep(2)
-        try:
-            probe = subprocess.run(
-                ["rpm-ostree", "status"],
-                capture_output=True, text=True, timeout=30,
-            )
-            if probe.returncode == 0 or "Loaded:" in (probe.stdout or "") or "Object:" in (probe.stdout or ""):
-                return True
-        except (OSError, subprocess.SubprocessError):
-            pass
+        if _daemon_answers():
+            return True
 
     # 3) Even if the probe is inconclusive, a successful config write is worth
     #    reporting; the next retry may succeed once the daemon is up.
@@ -3483,6 +3495,12 @@ whats_new="/var/lib/raptor/update-whats-new.json"
 command -v jq >/dev/null 2>&1 || exit 0
 state_dir="${XDG_STATE_HOME:-$HOME/.local/state}/raptor-update"
 seen="$state_dir/whats-new-seen.json"
+# Honour the user's "Show on boot" preference: if it is off, never open the
+# update manager automatically on login (only manual opening shows it).
+if command -v jq >/dev/null 2>&1 && [ -r "$state_dir/settings.json" ]; then
+    show_on_boot="$(jq -r '.show_whats_new_on_boot // true' "$state_dir/settings.json" 2>/dev/null || true)"
+    [ "$show_on_boot" = "false" ] && exit 0
+fi
 commit="$(jq -r '.commit // ""' "$whats_new" 2>/dev/null || true)"
 staged="$(jq -r '.staged_at // ""' "$whats_new" 2>/dev/null || true)"
 # A record without an identity cannot be marked seen reliably; never loop.

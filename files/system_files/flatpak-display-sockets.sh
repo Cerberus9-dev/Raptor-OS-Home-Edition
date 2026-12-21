@@ -108,3 +108,10 @@ write_if_changed "$OVERRIDES_DIR/global" "$(merge_override "$OVERRIDES_DIR/globa
 write_if_changed "$OVERRIDES_DIR/$PRISM_APP" "$(merge_override "$OVERRIDES_DIR/$PRISM_APP")"
 
 log "display socket policy ensured (wayland + fallback-x11, system-wide)"
+
+# Best-effort: ask Flatpak's system helper to re-read the overrides now so a
+# running flatpakd picks up the sockets policy without waiting for the next
+# app launch. try-restart only acts on units that are already running, and
+# missing units are ignored. Overrides are also re-read from disk per app
+# launch, so this is a reload hint, not a hard dependency.
+systemctl try-restart flatpak-system-helper.service flatpak-system-setup.service 2>/dev/null || true
