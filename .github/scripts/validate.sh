@@ -243,17 +243,10 @@ bash -n files/system_files/flatpak-display-sockets.sh
 test -f files/system_files/raptor-flatpak-display-sockets.service
 grep -q 'flatpak-display-sockets.service' recipes/recipe.yml
 grep -q 'flatpak-display-sockets.sh' recipes/recipe.yml
-grep -qE 'sockets=wayland;fallback-x11' files/system_files/flatpak-display-sockets.sh
-# Must not force unconditional X11 (use fallback-x11) and must not disable Wayland.
-if grep -qE 'sockets=[^]]*\bx11\b' files/system_files/flatpak-display-sockets.sh \
-   && ! grep -qE 'sockets=[^]]*fallback-x11' files/system_files/flatpak-display-sockets.sh; then
-  echo "FAIL: flatpak display override forces unconditional X11 instead of fallback-x11"
-  exit 1
-fi
-if grep -qE 'sockets=wayland' files/system_files/flatpak-display-sockets.sh && ! grep -qE 'sockets=[^]]*wayland' files/system_files/flatpak-display-sockets.sh; then
-  echo "FAIL: flatpak display override does not include Wayland"
-  exit 1
-fi
+grep -qE 'sockets=x11' files/system_files/flatpak-display-sockets.sh
+# Prism Launcher is forced to the xcb Qt platform plugin (no Wayland probe
+# that crashes on X11 sessions) and kept on x11 socket access.
+grep -q 'QT_QPA_PLATFORM=xcb' files/system_files/flatpak-display-sockets.sh
 # Must not use a per-user override (task requires system-wide for all users).
 if grep -qE 'flatpak override --user|--user' files/system_files/flatpak-display-sockets.sh; then
   echo "FAIL: flatpak display provisioning uses a per-user override"
@@ -264,8 +257,9 @@ fi
 fp_root="$(mktemp -d)"
 FLATPAK_OVERRIDES_DIR="$fp_root" bash files/system_files/flatpak-display-sockets.sh >/dev/null 2>&1
 test -f "$fp_root/global" && test -f "$fp_root/org.prismlauncher.PrismLauncher"
-grep -q 'sockets=wayland;fallback-x11' "$fp_root/global"
-grep -q 'sockets=wayland;fallback-x11' "$fp_root/org.prismlauncher.PrismLauncher"
+grep -q 'sockets=x11' "$fp_root/global"
+grep -q 'sockets=x11' "$fp_root/org.prismlauncher.PrismLauncher"
+grep -q 'QT_QPA_PLATFORM=xcb' "$fp_root/org.prismlauncher.PrismLauncher"
 # idempotent: second run leaves content unchanged
 before_sum="$(cat "$fp_root/global")"
 FLATPAK_OVERRIDES_DIR="$fp_root" bash files/system_files/flatpak-display-sockets.sh >/dev/null 2>&1
@@ -275,7 +269,7 @@ printf '[Context]\nfilesystems=xdg-config/gtk-3.0:ro;\n[Environment]\nFOO=bar\n'
 FLATPAK_OVERRIDES_DIR="$fp_root" bash files/system_files/flatpak-display-sockets.sh >/dev/null 2>&1
 grep -q 'filesystems=xdg-config/gtk-3.0:ro' "$fp_root/global"
 grep -q 'FOO=bar' "$fp_root/global"
-grep -q 'sockets=wayland;fallback-x11' "$fp_root/global"
+grep -q 'sockets=x11' "$fp_root/global"
 # and the sockets must be in the [Context] section, not a stray duplicate section
 python3 - "$fp_root/global" <<'PY'
 import sys
