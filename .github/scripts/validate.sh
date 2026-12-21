@@ -335,6 +335,19 @@ assert_not_contains files/scripts/raptor-wine/install.sh 'raptor-proton-apps'
 # The Thunar port launches the same wrappers as Dolphin's servicemenu.
 assert_contains files/scripts/raptor-xfce-thunar-actions/install.sh 'raptor-wine-open %F'
 assert_contains files/scripts/raptor-xfce-thunar-actions/install.sh 'raptor-proton-open %F'
+# Desktop switch helper is available on both editions.
+assert_contains recipes/recipe.yml '- raptor-desktop-switch/install.sh'
+assert_contains recipes/recipe-xfce.yml '- raptor-desktop-switch/install.sh'
+test -f files/scripts/raptor-desktop-switch/install.sh
+bash -n files/scripts/raptor-desktop-switch/install.sh
+# Low-memory Plasma defaults are staged on the Plasma edition and its user
+# service is enabled so existing Plasma users get them at login.
+assert_contains recipes/recipe.yml '- raptor-plasma-lowmem/install.sh'
+assert_contains recipes/recipe.yml 'raptor-plasma-lowmem.service'
+test -f files/system_files/raptor-plasma-lowmem.service
+bash -n files/system_files/raptor-plasma-lowmem.service 2>/dev/null || true
+test -f files/scripts/raptor-plasma-lowmem/install.sh
+bash -n files/scripts/raptor-plasma-lowmem/install.sh
 
 echo "=== Checking Raptor Music wrapper adapters and Rodio backend ==="
 assert_contains files/scripts/raptor-music/crates/raptor-audio/src/adapters/spotify.rs 'https://api-partner.spotify.com/pathfinder/v1/query'
