@@ -1,0 +1,17 @@
+[Unit]
+Description=Grant Flatpak apps Wayland + fallback-X11 display sockets (system-wide)
+Documentation=https://github.com/Cerberus9-dev/Raptor-OS-Home-Edition
+# Ensure /var/lib/flatpak is available (persistent /var) before writing overrides.
+After=local-fs.target
+Before=flatpak-system-helper.service flatpak-system-setup.service
+# Running on every boot is cheap and idempotent; it repairs the override if a
+# update or manual change removed it, and the result persists in /var.
+ConditionPathIsReadWrite=/var/lib
+
+[Service]
+Type=oneshot
+ExecStart=/bin/bash /usr/lib/raptor/flatpak-display-sockets.sh
+RemainAfterExit=yes
+
+[Install]
+WantedBy=multi-user.target
