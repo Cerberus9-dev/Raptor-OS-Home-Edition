@@ -292,6 +292,17 @@ assert sockets_in_ctx, "sockets not present in [Context]"
 PY
 rm -rf "$fp_root"
 echo "Flatpak display-sockets provisioning contracts passed."
+
+# Ordering: the override must be in place before the graphical session / display
+# manager starts, so a Flatpak launched right after boot sees fresh sockets.
+assert_contains files/system_files/raptor-flatpak-display-sockets.service 'After=sysinit.target'
+assert_contains files/system_files/raptor-flatpak-display-sockets.service 'graphical.target'
+assert_contains files/system_files/raptor-flatpak-display-sockets.service 'display-manager.service'
+# Best-effort reload hint so flatpakd re-reads overrides without waiting for the
+# next app launch (fixes intermittent "won't open after fresh reboot").
+assert_contains files/system_files/flatpak-display-sockets.sh 'try-restart'
+assert_contains files/system_files/flatpak-display-sockets.sh 'flatpak-system-helper.service'
+assert_contains files/system_files/flatpak-display-sockets.sh 'flatpak-system-setup.service'
 assert_contains files/scripts/raptor-wine/install.sh 'chmod 600 "$log"'
 assert_not_contains files/scripts/raptor-wine/install.sh '${stamp}-$.log"'
 assert_contains files/scripts/raptor-wine/install.sh "wine --version"
