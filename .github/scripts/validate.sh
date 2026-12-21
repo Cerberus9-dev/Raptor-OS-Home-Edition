@@ -1422,6 +1422,16 @@ grep -Fq 'allDesktops.length;' "$wallpaper_tmp"
 grep -Fq 'or _desktop_points_at_raptor(desktop_image)' "$wallpaper_tmp"
 grep -Fq 'raptorWallpaperRunner' files/scripts/raptor-wallpaper-manager/install.sh
 grep -Fq 'onTriggered: root.raptorOpenWallpaper()' files/scripts/raptor-wallpaper-manager/install.sh
+# Desktop-background right-click: a KHotMenu for the desktop background that
+# opens the picker and can set a chosen image, plus the Dolphin image
+# servicemenu. Assert both are installed and the KHotMenu has both actions
+# and no silent batch extraction.
+grep -Fq '/usr/share/khotmenu/raptor-wallpaper.desktop' files/scripts/raptor-wallpaper-manager/install.sh
+grep -Fq 'X-KDE-ServiceTypes=KonqPopupMenu/Plugin' files/scripts/raptor-wallpaper-manager/install.sh
+grep -Fq 'Name=Open Raptor Wallpaper' files/scripts/raptor-wallpaper-manager/install.sh
+grep -Fq 'Name=Set as Wallpaper' files/scripts/raptor-wallpaper-manager/install.sh
+grep -Fq '/usr/share/kio/servicemenus/raptor-set-wallpaper.desktop' files/scripts/raptor-wallpaper-manager/install.sh
+grep -Fq '/usr/share/khotmenu/raptor-wallpaper.desktop' files/scripts/raptor-wallpaper-manager/install.sh
 grep -Fq 'xfdesktop-settings.raptor-real' files/scripts/raptor-wallpaper-manager/install.sh
 grep -Fq -- '--socket-id' files/scripts/raptor-wallpaper-manager/install.sh
 grep -Fq 'def _desktop_points_at_raptor' "$wallpaper_tmp"
