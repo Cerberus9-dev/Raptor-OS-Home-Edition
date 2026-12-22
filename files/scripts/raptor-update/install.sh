@@ -1119,15 +1119,29 @@ def write_settings(prefs):
 
 
 def format_latest_updates_summary():
-    """Summarise the most recent update for the boot popup in plain terms."""
+    """Short, plain-language summary for the boot popup.
+
+    Deliberately does NOT dump the package list here: the popup should read as a
+    quick "your update is ready, reboot to finish" note. The full package detail
+    lives in Update History and in the manual What's New view so the popup stays
+    a simple summary.
+    """
     payload = read_staged_whats_new()
     if isinstance(payload, dict) and any(whats_new_identity(payload)):
-        text = format_staged_whats_new(payload)
-        if text:
-            return text
+        version = payload.get("version") or ""
+        head = "Your Raptor OS update is ready."
+        if version:
+            head += f" (version {version})"
+        return (
+            f"{head}\n\n"
+            "Reboot your computer to finish applying the update."
+        )
     pending = gather_whats_new()
     if pending:
-        return "Updates waiting to install:\n" + pending
+        return (
+            "Updates are ready to install.\n\n"
+            "Press Update to install them, then reboot when prompted."
+        )
     return "No updates have been installed yet."
 
 
@@ -3481,12 +3495,17 @@ class RaptorUpdateWindow(Adw.ApplicationWindow):
         if self._destroyed:
             return
         self.update_spinner.stop()
+        self._update_running = False
         self._append_log("\n✓ System update staged.\n")
         # Persist the exact package list alongside the raw helper output, so
         # Update History answers "what actually changed?" later.
         package_summary = format_package_summary(read_staged_whats_new())
         self._record_update_history("System update staged, reboot required", package_summary)
         self.whats_new_btn.set_sensitive(True)
+        # Clear the busy flag so the Reboot Now button and Check button actually
+        # respond (on_reboot_clicked/on_check_clicked bail out while this is True,
+        # which left Reboot Now doing nothing after a successful update).
+        self.check_btn.set_sensitive(True)
         self._set_status(
             "Update installed.",
             "emblem-ok-symbolic", "success")
