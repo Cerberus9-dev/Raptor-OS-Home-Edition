@@ -232,10 +232,13 @@ ls -d "$pt_store"/r.pre-restore-* >/dev/null 2>&1 || { echo "FAIL: prefix restor
 rm -rf "$pt_store" "$pt_tmp"
 echo "Raptor Proton prefix tool contracts passed."
 
-# Flatpak display sockets: system-wide Wayland + fallback-X11 for Flatpak apps
-# (Prism Launcher fix). Must be a system override (not --user), must prefer
-# wayland + fallback-x11 over unconditional x11, must not weaken with other
-# permissions, and the provisioning script must merge idempotently.
+# Flatpak display sockets: system-wide X11 (XWayland) for Flatpak apps
+# (Prism Launcher / Sober / MissionCenter / Nook fix). Must be a system
+# override (not --user), must grant x11 so XWayland serves apps on Wayland
+# sessions too, must NOT grant Wayland (Qt apps probe it and crash before
+# opening on X11-only sessions; Prism is forced to xcb instead), must not
+# weaken with other permissions, and the provisioning script must merge
+# idempotently and write a trailing newline.
 # The canonical copy lives in files/system_files and is installed by the recipe;
 # validate that copy and the recipe wiring.
 test -f files/system_files/flatpak-display-sockets.sh
@@ -243,7 +246,7 @@ bash -n files/system_files/flatpak-display-sockets.sh
 test -f files/system_files/raptor-flatpak-display-sockets.service
 grep -q 'flatpak-display-sockets.service' recipes/recipe.yml
 grep -q 'flatpak-display-sockets.sh' recipes/recipe.yml
-grep -qE 'sockets=wayland;fallback-x11' files/system_files/flatpak-display-sockets.sh
+grep -qE 'sockets=x11' files/system_files/flatpak-display-sockets.sh
 # Prism Launcher is forced to the xcb Qt platform plugin (no Wayland probe
 # that crashes on X11 sessions) and kept on x11 socket access.
 grep -q 'QT_QPA_PLATFORM=xcb' files/system_files/flatpak-display-sockets.sh
@@ -257,8 +260,8 @@ fi
 fp_root="$(mktemp -d)"
 FLATPAK_OVERRIDES_DIR="$fp_root" bash files/system_files/flatpak-display-sockets.sh >/dev/null 2>&1
 test -f "$fp_root/global" && test -f "$fp_root/org.prismlauncher.PrismLauncher"
-grep -q 'sockets=wayland;fallback-x11' "$fp_root/global"
-grep -q 'sockets=wayland;fallback-x11' "$fp_root/org.prismlauncher.PrismLauncher"
+grep -q 'sockets=x11' "$fp_root/global"
+grep -q 'sockets=x11' "$fp_root/org.prismlauncher.PrismLauncher"
 grep -q 'QT_QPA_PLATFORM=xcb' "$fp_root/org.prismlauncher.PrismLauncher"
 # idempotent: second run leaves content unchanged
 before_sum="$(cat "$fp_root/global")"
@@ -269,7 +272,7 @@ printf '[Context]\nfilesystems=xdg-config/gtk-3.0:ro;\n[Environment]\nFOO=bar\n'
 FLATPAK_OVERRIDES_DIR="$fp_root" bash files/system_files/flatpak-display-sockets.sh >/dev/null 2>&1
 grep -q 'filesystems=xdg-config/gtk-3.0:ro' "$fp_root/global"
 grep -q 'FOO=bar' "$fp_root/global"
-grep -q 'sockets=wayland;fallback-x11' "$fp_root/global"
+grep -q 'sockets=x11' "$fp_root/global"
 # and the sockets must be in the [Context] section, not a stray duplicate section
 python3 - "$fp_root/global" <<'PY'
 import sys
@@ -284,6 +287,11 @@ for line in lines:
         sockets_in_ctx = True
 assert sockets_in_ctx, "sockets not present in [Context]"
 PY
+# Override files must end with a newline (the provisioning writer must not emit
+# a final line lacking LF, which some Flatpak parsers reject).
+for f in "$fp_root/global" "$fp_root/org.prismlauncher.PrismLauncher"; do
+  [[ "$(tail -c1 "$f" | xxd -p)" == "0a" ]] || { echo "FAIL: $f missing trailing newline"; exit 1; }
+done
 rm -rf "$fp_root"
 echo "Flatpak display-sockets provisioning contracts passed."
 
