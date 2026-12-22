@@ -428,8 +428,11 @@ pub fn download_to_file(page_url: &str, output_template: &std::path::Path) -> Re
             &template,
             page_url,
         ],
-        Duration::from_secs(180),
-    )?;
+// Music tracks are seconds to a minute or two; cap the download so a hung
+            // stream or stalled solver fails fast with a clear error instead of
+            // leaving the UI stuck on "Loading" for minutes.
+            Duration::from_secs(90),
+        )?;
     if !success {
         let detail = stderr.lines().map(str::trim)
             .filter(|line| !line.is_empty())
@@ -441,6 +444,9 @@ pub fn download_to_file(page_url: &str, output_template: &std::path::Path) -> Re
             .collect::<String>();
         if detail.is_empty() {
             return Err("yt-dlp failed without an error message".into());
+        }
+        if detail.contains("took too long") {
+            return Err("This track's download stalled and was stopped. Check your connection and try again.".into());
         }
         if detail.contains("ffmpeg") {
             return Err("yt-dlp needs ffmpeg to save this track. It ships with the Raptor OS image, update the image and try again.".into());
