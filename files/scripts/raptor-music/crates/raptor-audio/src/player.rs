@@ -24,6 +24,10 @@ pub enum PlayerCommand {
     Stop { session_token: Uuid },
 }
 
+/// The default skip interval in seconds. Forward/backward skip by this amount;
+/// the value is configurable at runtime through `set_skip_interval`.
+pub const DEFAULT_SKIP_INTERVAL_SECS: f64 = 15.0;
+
 const MAX_TONE_DB: f32 = 12.0;
 
 /// A remote track is allowed to take this long to resolve and download before
@@ -532,6 +536,64 @@ fn download_remote_audio(source: &PlaybackSource) -> Result<tempfile::NamedTempF
     }
 }
 
+/// Per-user offline library: downloaded music that stays on disk and can be
+/// played instantly (and offline) from here instead of re-downloading.
+/// Kept out of XDG_RUNTIME_DIR (often tmpfs) and separate from the transient
+/// prefetch cache so a downloaded track survives a reboot and the cache bound.
+fn offline_library_dir() -> PathBuf {
+    let data_root = std::env::var_os("XDG_DATA_HOME")
+        .map(PathBuf::from)
+        .filter(|path| path.is_absolute())
+        .or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".local").join("share")))
+        .unwrap_or_else(std::env::temp_dir);
+    data_root.join("raptor-music").join("offline")
+}
+
+/// Download a remote track into the persistent offline library and return the
+/// path of the finished file. The caller wraps it in
+/// `PlaybackSource::LocalFile` to play it. Repeated downloads of the same
+/// provider/track reuse an existing file (same stable hash), so re-downloading
+/// is a no-op rather than a second copy. Refuses unsafe URLs through the same
+/// provider resolvers used for playback.
+///
+/// This is disk-backed, so it does not count against the transient prefetch
+/// cache bound; the caller (UI) decides how much to keep.
+pub fn download_track_to_offline(source: &PlaybackSource) -> Result<PathBuf, String> {
+    let key = remote_source_key(source)
+        .ok_or_else(|| "Only online streams can be downloaded for offline".to_string())?;
+    let dir = offline_library_dir();
+    std::fs::create_dir_all(&dir)
+        .map_err(|error| format!("Could not create the offline library: {error}"))?;
+    let path = dir.join(format!("{}{}", prefetch_hash(&key), ".bin"));
+    if path.is_file() && std::fs::metadata(&path).map(|info| info.len() > 0).unwrap_or(false) {
+        return Ok(path);
+    }
+    let file = download_remote_audio(source)?;
+    let size = std::fs::metadata(file.path()).map(|info| info.len()).unwrap_or(0);
+    if size == 0 {
+        return Err("The download produced an empty file".into());
+    }
+    // Persist atomically: write to a sibling temp then rename, so a crash
+    // mid-download never leaves a truncated file that looks complete.
+    let tmp = dir.join(format!(".{}.part", prefetch_hash(&key)));
+    file.persist(&tmp).map_err(|error| format!("Could not keep the offline download: {error}"))?;
+    if path.exists() {
+        let _ = std::fs::remove_file(&path);
+    }
+    std::fs::rename(&tmp, &path)
+        .map_err(|error| format!("Could not finalize the offline download: {error}"))?;
+    Ok(path)
+}
+
+/// Wrap an offline-library path as a local playback source when a finished
+/// download exists; `None` when the track has not been downloaded offline.
+pub fn offline_local_source(source: &PlaybackSource) -> Option<PlaybackSource> {
+    let key = remote_source_key(source)?;
+    let path = offline_library_dir().join(format!("{}{}", prefetch_hash(&key), ".bin"));
+    (path.is_file() && std::fs::metadata(&path).map(|info| info.len() > 0).unwrap_or(false))
+        .then(|| PlaybackSource::LocalFile { path })
+}
+
 /// One direct media URL that can be opened as a progressive HTTP stream.
 struct ProgressiveAudio {
     url: String,
@@ -943,6 +1005,8 @@ pub struct AudioPlayer {
     // ring buffer, so changing them never restarts the track.
     volume: Arc<AtomicU32>,
     balance: Arc<AtomicU32>,
+    // Forward/backward skip interval in seconds (f32 bits), default 15.
+    skip_interval: Arc<AtomicU32>,
     tone_bass: Arc<AtomicU32>,
     tone_mid: Arc<AtomicU32>,
     tone_treble: Arc<AtomicU32>,
@@ -981,6 +1045,7 @@ impl AudioPlayer {
         let duration_secs = Arc::new(Mutex::new(None));
         let volume = Arc::new(AtomicU32::new(1.0f32.to_bits()));
         let balance = Arc::new(AtomicU32::new(0.0f32.to_bits()));
+        let skip_interval = Arc::new(AtomicU32::new((DEFAULT_SKIP_INTERVAL_SECS as f32).to_bits()));
         let tone_bass = Arc::new(AtomicU32::new(0.0f32.to_bits()));
         let tone_mid = Arc::new(AtomicU32::new(0.0f32.to_bits()));
         let tone_treble = Arc::new(AtomicU32::new(0.0f32.to_bits()));
@@ -1007,7 +1072,7 @@ impl AudioPlayer {
 
         Self {
             command_tx, event_rx, state, position_secs, duration_secs, volume, balance,
-            tone_bass, tone_mid, tone_treble, prefetch_cache, prefetch_inflight,
+            skip_interval, tone_bass, tone_mid, tone_treble, prefetch_cache, prefetch_inflight,
         }
     }
 
@@ -1105,6 +1170,69 @@ impl AudioPlayer {
         if position_secs.is_finite() && position_secs >= 0.0 {
             let _ = self.command_tx.send(PlayerCommand::Seek { position_secs, session_token });
         }
+    }
+
+    /// Set the forward/backward skip interval in seconds (default 15). Applied
+    /// to the next `skip`/`skip_by` call; the audio worker is untouched, so the
+    /// current track keeps playing.
+    pub fn set_skip_interval(&self, seconds: f64) {
+        if seconds.is_finite() && seconds > 0.0 {
+            self.skip_interval
+                .store((seconds.clamp(1.0, 600.0) as f32).to_bits(), Ordering::Relaxed);
+        }
+    }
+
+    /// Current configured skip interval in seconds (default 15).
+    pub fn skip_interval_secs(&self) -> f64 {
+        f32::from_bits(self.skip_interval.load(Ordering::Relaxed)) as f64
+    }
+
+    /// Skip forward/backward by a fixed number of seconds. Computes the target
+    /// from the worker's current playback position and reuses the seek path,
+    /// which re-decodes from the target (instant for local/offline/prefetched
+    /// files). Clamps to the track duration when the duration is known, so a
+    /// skip past the end lands on the last frame instead of overshooting.
+    /// Repeated calls accumulate, so skips can run continuously (infinite).
+    pub fn skip_by(&self, delta_secs: f64, session_token: Uuid) {
+        if !delta_secs.is_finite() {
+            return;
+        }
+        let current = self.get_position_secs() as f64;
+        let duration = self.get_duration_secs().map(|value| value as f64);
+        let target = (current + delta_secs).max(0.0);
+        let target = duration.map(|value| target.min(value)).unwrap_or(target);
+        self.seek(target, session_token);
+    }
+
+    /// Skip by the configured interval (default 15s) forward (positive delta)
+    /// or backward (negative delta). This is the transport skip: forward and
+    /// backward are the same mechanism, so skip-ahead/skip-back stay in sync.
+    pub fn skip(&self, session_token: Uuid) {
+        let delta = self.skip_interval_secs();
+        self.skip_by(delta, session_token);
+    }
+
+    /// Skip backward by the configured interval (default 15s).
+    pub fn skip_back(&self, session_token: Uuid) {
+        let delta = -self.skip_interval_secs();
+        self.skip_by(delta, session_token);
+    }
+
+    /// Download an online track into the persistent offline library and return
+    /// its path. Play that path via `PlaybackSource::LocalFile` for instant,
+    /// offline playback. Idempotent per provider/track.
+    pub fn download_for_offline(
+        &self,
+        source: &PlaybackSource,
+    ) -> Result<PathBuf, String> {
+        download_track_to_offline(source)
+    }
+
+    /// If the track is already in the offline library, return a local source
+    /// for it (instant, offline); otherwise `None` and the caller should stream
+    /// or download first.
+    pub fn offline_source(&self, source: &PlaybackSource) -> Option<PlaybackSource> {
+        offline_local_source(source)
     }
 
     pub fn stop(&self, session_token: Uuid) {
@@ -2270,5 +2398,110 @@ mod command_tests {
         assert!(!current.force_full_buffer);
         assert!(!paused.load(Ordering::Acquire));
         assert_eq!(events, vec![PlayerEvent::SessionTerminated { session_token: old_token }]);
+    }
+}
+
+#[cfg(test)]
+mod skip_and_offline_tests {
+    use super::*;
+
+    #[test]
+    fn default_skip_interval_is_fifteen_seconds() {
+        assert_eq!(DEFAULT_SKIP_INTERVAL_SECS, 15.0);
+        let player = AudioPlayer::new();
+        assert_eq!(player.skip_interval_secs(), 15.0);
+    }
+
+    #[test]
+    fn skip_interval_can_be_configured_and_is_clamped() {
+        let player = AudioPlayer::new();
+        player.set_skip_interval(30.0);
+        assert_eq!(player.skip_interval_secs(), 30.0);
+        // Clamped to a sane floor/ceiling so a typo cannot produce a 0s or 1h skip.
+        player.set_skip_interval(0.0);
+        assert_eq!(player.skip_interval_secs(), 15.0);
+        player.set_skip_interval(10_000.0);
+        assert_eq!(player.skip_interval_secs(), 600.0);
+    }
+
+    #[test]
+    fn skip_by_ignores_non_finite_deltas() {
+        let player = AudioPlayer::new();
+        // On a fresh Idle player the position is 0 and duration is None; a NaN
+        // or infinite delta must be a no-op rather than seeking somewhere odd.
+        player.skip_by(f64::NAN, Uuid::new_v4());
+        player.skip_by(f64::INFINITY, Uuid::new_v4());
+        assert_eq!(player.get_position_secs(), 0);
+    }
+
+    #[test]
+    fn only_online_streams_can_be_downloaded_offline() {
+        let local = PlaybackSource::LocalFile {
+            path: PathBuf::from("/music/local.flac"),
+        };
+        assert!(download_track_to_offline(&local).is_err());
+    }
+
+    #[test]
+    fn offline_source_is_none_until_a_download_exists() {
+        // Isolate from any real user library so the test is deterministic.
+        let temp = tempfile::tempdir().unwrap();
+        let previous_xdg = std::env::var_os("XDG_DATA_HOME");
+        std::env::set_var("XDG_DATA_HOME", temp.path());
+        let result = {
+            let source = PlaybackSource::RemoteStream {
+                provider_id: "youtube".into(),
+                provider_track_id: "dQw4w9WgXcQ".into(),
+            };
+            offline_local_source(&source)
+        };
+        match previous_xdg {
+            Some(xdg) => std::env::set_var("XDG_DATA_HOME", xdg),
+            None => std::env::remove_var("XDG_DATA_HOME"),
+        }
+        assert!(result.is_none(), "an untouched offline library has no local source");
+    }
+
+    #[test]
+    fn offline_source_wraps_a_finished_download_as_a_local_file() {
+        let temp = tempfile::tempdir().unwrap();
+        let previous_xdg = std::env::var_os("XDG_DATA_HOME");
+        std::env::set_var("XDG_DATA_HOME", temp.path());
+        let result = (|| {
+            let source = PlaybackSource::RemoteStream {
+                provider_id: "youtube".into(),
+                provider_track_id: "dQw4w9WgXcQ".into(),
+            };
+            // Simulate an existing offline file under the hashed name.
+            let dir = offline_library_dir();
+            std::fs::create_dir_all(&dir).unwrap();
+            let key = remote_source_key(&source).unwrap();
+            std::fs::write(dir.join(format!("{}{}", prefetch_hash(&key), ".bin")), b"audio").unwrap();
+            offline_local_source(&source)
+        })();
+        match previous_xdg {
+            Some(xdg) => std::env::set_var("XDG_DATA_HOME", xdg),
+            None => std::env::remove_var("XDG_DATA_HOME"),
+        }
+        match result {
+            Some(PlaybackSource::LocalFile { path }) => {
+                assert!(path.is_file(), "the offline local source must point at the file");
+            }
+            _ => panic!("a present offline download must become a LocalFile source"),
+        }
+    }
+
+    #[test]
+    fn skip_math_clamps_to_duration_when_known() {
+        // Pure re-implementation of the clamp in skip_by, so the boundary
+        // behaviour is covered without a live audio device.
+        fn clamp_target(current: f64, delta: f64, duration: Option<u64>) -> f64 {
+            let target = (current + delta).max(0.0);
+            duration.map(|value| target.min(value as f64)).unwrap_or(target)
+        }
+        assert_eq!(clamp_target(100.0, 15.0, Some(200)), 115.0);
+        assert_eq!(clamp_target(190.0, 15.0, Some(200)), 200.0); // past end -> last frame
+        assert_eq!(clamp_target(5.0, -15.0, Some(200)), 0.0); // before start -> 0
+        assert_eq!(clamp_target(10.0, 15.0, None), 25.0); // unknown duration -> no clamp
     }
 }

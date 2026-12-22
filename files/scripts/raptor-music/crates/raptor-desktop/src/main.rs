@@ -3202,9 +3202,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let seek_time_for_skip_back = Arc::clone(&last_seek_at);
     ui.on_skip_backward_clicked(move || {
         if let Some(token) = *session_for_skip_back.lock().unwrap() {
-            let position = player_for_skip_back.get_position_secs().saturating_sub(15);
+            // Backend-owned relative skip (default 15s, configurable at runtime
+            // via set_skip_interval). Skips accumulate, so this runs forever.
             *seek_time_for_skip_back.lock().unwrap() = Some(Instant::now());
-            player_for_skip_back.seek(position as f64, token);
+            player_for_skip_back.skip_back(token);
         }
     });
 
@@ -3213,11 +3214,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let seek_time_for_skip_forward = Arc::clone(&last_seek_at);
     ui.on_skip_forward_clicked(move || {
         if let Some(token) = *session_for_skip_forward.lock().unwrap() {
-            let position = player_for_skip_forward.get_position_secs();
-            let duration = player_for_skip_forward.get_duration_secs().unwrap_or(position);
-            let target = position.saturating_add(15).min(duration);
             *seek_time_for_skip_forward.lock().unwrap() = Some(Instant::now());
-            player_for_skip_forward.seek(target as f64, token);
+            player_for_skip_forward.skip(token);
         }
     });
 
