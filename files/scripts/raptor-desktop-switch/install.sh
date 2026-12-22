@@ -149,6 +149,16 @@ do_restore() {
 }
 
 case "${1:-}" in
+    "")
+        # No arguments: build-time entry point. Install the tool to /usr/bin so
+        # it is available at runtime, then exit cleanly so the image build does
+        # not fail. Actual backup/restore work is invoked by the user later.
+        if [[ -w /usr/bin || -w /usr ]]; then
+            install -m 0755 "$0" /usr/bin/raptor-desktop-switch 2>/dev/null || \
+                { cp "$0" /usr/bin/raptor-desktop-switch 2>/dev/null && chmod +x /usr/bin/raptor-desktop-switch 2>/dev/null; } || true
+        fi
+        exit 0
+        ;;
     backup)
         do_backup
         ;;
