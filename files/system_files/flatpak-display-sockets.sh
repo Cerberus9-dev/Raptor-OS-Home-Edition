@@ -9,14 +9,15 @@
 #
 #   wayland      - native Wayland (preferred; apps keep using Wayland)
 #   fallback-x11 - X11 only through XWayland when a Wayland connection is
-#                 not usable. Preferred over unconditional "x11" because it
-#                 does not force apps onto X11 and does not expose the X11
-#                 socket when Wayland works.
+#                 not usable. Combined with wayland this gives Wayland-native
+#                 apps their socket on Wayland sessions and X11 via XWayland
+#                 on X11-only sessions, without forcing every app onto X11.
 #
-# We intentionally add no other permissions (no filesystem/device/etc.) and we
-# do not disable Wayland or force X11. The override is idempotent: it merges
-# the sockets into any existing global override (preserving all other keys and
-# sections) and writes the Prism-specific file only when content changes.
+# We grant both wayland and fallback-x11: Flatpak's sandbox blocks the Wayland
+# socket by default, so Wayland-native apps (Prism, Sober, MissionCenter on a
+# Wayland session) cannot open a window without this grant. fallback-x11 then
+# covers X11-only sessions. We intentionally add no other permissions
+# (no filesystem/device/etc.) and we do not disable Wayland or force X11.
 #
 # Runs as root from a oneshot systemd unit on boot/first-boot. This is
 # provisioning, not a per-launch workaround: the result lives in Flatpak's
@@ -26,9 +27,9 @@ set -euo pipefail
 
 OVERRIDES_DIR="${FLATPAK_OVERRIDES_DIR:-/var/lib/flatpak/overrides}"
 LOG_TAG="raptor-flatpak-display"
-SOCKETS='sockets=x11'
+SOCKETS='sockets=wayland;fallback-x11'
 PRISM_APP='org.prismlauncher.PrismLauncher'
-PRISM_SOCKETS='sockets=x11'
+PRISM_SOCKETS='sockets=wayland;fallback-x11'
 PRISM_ENV='[Environment]\nQT_QPA_PLATFORM=xcb'
 
 log() { logger -t "$LOG_TAG" "$*" 2>/dev/null || echo "$LOG_TAG: $*" >&2; }
@@ -103,16 +104,14 @@ write_if_changed() {
 mkdir -p "$OVERRIDES_DIR"
 chmod 0755 "$OVERRIDES_DIR"
 
-# 1) System-wide global override: grant X11 sockets to every Flatpak app.
-# We intentionally do NOT grant Wayland here: on an X11-only session (most
-# Bazzite/Xfce setups) Qt apps see the Wayland grant, try Wayland, crash, and
-# then fail on xcb too. Granting only x11 lets XWayland/X11 apps open.
-# A Wayland-native session can still use Wayland (it is the default there);
-# this override only guarantees x11 access so nothing is blocked.
+# 1) System-wide global override: grant Wayland + fallback-X11 sockets to every
+#    Flatpak app. Wayland is needed for Wayland-native apps (Flatpak blocks the
+#    Wayland socket by default); fallback-x11 covers X11-only sessions via
+#    XWayland without forcing every app onto X11.
 write_if_changed "$OVERRIDES_DIR/global" "$(merge_override "$OVERRIDES_DIR/global")"
 
-# 2) Prism Launcher: force the xcb Qt platform plugin so it never probes
-# Wayland first (which crashes on X11 sessions). Keep x11 socket access.
+# 2) Prism Launcher: grant wayland + fallback-x11 and force the xcb Qt platform
+#    plugin so it never probes Wayland first (which crashes on X11 sessions).
 prism_content="$(merge_override "$OVERRIDES_DIR/$PRISM_APP" "$PRISM_SOCKETS")"
 # Ensure an [Environment] section with QT_QPA_PLATFORM=xcb exists.
 if ! printf '%s' "$prism_content" | grep -q '^\[Environment\]'; then
@@ -120,7 +119,7 @@ if ! printf '%s' "$prism_content" | grep -q '^\[Environment\]'; then
 fi
 write_if_changed "$OVERRIDES_DIR/$PRISM_APP" "$prism_content"
 
-log "display socket policy ensured (x11 system-wide; Prism forced to xcb)"
+log "display socket policy ensured (wayland + fallback-x11 system-wide; Prism forced to xcb)"
 
 # Best-effort: ask Flatpak's system helper to re-read the overrides now so a
 # running flatpakd picks up the sockets policy without waiting for the next

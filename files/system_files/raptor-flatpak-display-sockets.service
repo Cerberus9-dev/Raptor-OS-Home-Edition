@@ -1,5 +1,5 @@
 [Unit]
-Description=Grant Flatpak apps X11 display sockets system-wide (fixes apps that won't open on X11 sessions)
+Description=Grant Flatpak apps Wayland + fallback-X11 display sockets system-wide (fixes sandboxed apps that won't open on Wayland or X11 sessions)
 Documentation=https://github.com/Cerberus9-dev/Raptor-OS-Home-Edition
 # Ensure /var/lib/flatpak is available (persistent /var) before writing
 # overrides, and finish before the graphical session / display manager so
