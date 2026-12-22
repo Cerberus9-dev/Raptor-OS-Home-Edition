@@ -2417,9 +2417,13 @@ mod skip_and_offline_tests {
         let player = AudioPlayer::new();
         player.set_skip_interval(30.0);
         assert_eq!(player.skip_interval_secs(), 30.0);
-        // Clamped to a sane floor/ceiling so a typo cannot produce a 0s or 1h skip.
+        // A non-positive value is ignored, keeping the last valid interval, so a
+        // typo can never produce a 0s (or reset-to-default surprise) skip.
         player.set_skip_interval(0.0);
-        assert_eq!(player.skip_interval_secs(), 15.0);
+        assert_eq!(player.skip_interval_secs(), 30.0);
+        player.set_skip_interval(f64::NAN);
+        assert_eq!(player.skip_interval_secs(), 30.0);
+        // A too-large value is clamped to the 600s ceiling.
         player.set_skip_interval(10_000.0);
         assert_eq!(player.skip_interval_secs(), 600.0);
     }
