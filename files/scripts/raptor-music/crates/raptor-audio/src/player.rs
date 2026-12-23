@@ -1295,9 +1295,17 @@ impl AudioPlayer {
             };
 
             'play_session: loop {
+                eprintln!(
+                    "Raptor Music [audio]: play session start token={} source={:?} preserve_paused={}",
+                    session.token, session.source, session.preserve_paused
+                );
                 session.preserve_paused = is_paused_shared.load(Ordering::Acquire);
                 if !session.preserve_paused {
                     *state.lock().unwrap() = PlayerState::Loading;
+                    eprintln!(
+                        "Raptor Music [audio]: state=Loading token={}",
+                        session.token
+                    );
                 }
                 is_paused_shared.store(session.preserve_paused, Ordering::Release);
                 *position_secs.lock().unwrap() = session.start_offset_secs.max(0.0).floor() as u64;
@@ -1399,14 +1407,45 @@ impl AudioPlayer {
                                 &cancelled,
                                 LOAD_TIMEOUT,
                             ) {
-                                LoadWait::Ready(result) => result,
-                                LoadWait::Timeout => Err(
-                                    "This track took too long to resolve. Check your connection or try another source."
-                                        .to_string(),
-                                ),
-                                LoadWait::Ended => break 'play_session,
-                                LoadWait::Restart => continue 'play_session,
-                                LoadWait::CommandChannelClosed => return,
+                                LoadWait::Ready(result) => {
+                                    eprintln!(
+                                        "Raptor Music [audio]: loader ready token={} result={:?}",
+                                        session.token,
+                                        result.as_ref().ok().map(|_| "ok").unwrap_or("err")
+                                    );
+                                    result
+                                }
+                                LoadWait::Timeout => {
+                                    eprintln!(
+                                        "Raptor Music [audio]: loader timeout token={}",
+                                        session.token
+                                    );
+                                    Err(
+                                        "This track took too long to resolve. Check your connection or try another source."
+                                            .to_string(),
+                                    )
+                                }
+                                LoadWait::Ended => {
+                                    eprintln!(
+                                        "Raptor Music [audio]: loader ended token={}",
+                                        session.token
+                                    );
+                                    break 'play_session;
+                                }
+                                LoadWait::Restart => {
+                                    eprintln!(
+                                        "Raptor Music [audio]: loader restart token={}",
+                                        session.token
+                                    );
+                                    continue 'play_session;
+                                }
+                                LoadWait::CommandChannelClosed => {
+                                    eprintln!(
+                                        "Raptor Music [audio]: loader channel closed token={}",
+                                        session.token
+                                    );
+                                    return;
+                                }
                             };
 
                             match loaded {
@@ -1666,8 +1705,18 @@ impl AudioPlayer {
                 };
 
                 let stream = match stream_result {
-                    Ok(s) => s,
+                    Ok(s) => {
+                        eprintln!(
+                            "Raptor Music [audio]: output stream built token={} channels={} rate={}",
+                            session.token, target_channels, target_sample_rate
+                        );
+                        s
+                    }
                     Err(e) => {
+                        eprintln!(
+                            "Raptor Music [audio]: output stream build failed token={}: {e}",
+                            session.token
+                        );
                         *state.lock().unwrap() = PlayerState::Error;
                         let _ = event_tx.send(PlayerEvent::PlaybackFailed { session_token: session.token, error_message: e.to_string() });
                         let _ = event_tx.send(PlayerEvent::SessionTerminated { session_token: session.token });
@@ -1676,38 +1725,60 @@ impl AudioPlayer {
                     }
                 };
 
-                // The output device stays stopped until the first decoded
-                // chunk is in the ring. This avoids the initial underrun that
-                // otherwise plays silence while the first range response
-                // arrives, without adding a hard-coded startup delay.
-                let mut output_started = false;
+                // Start the output device before filling the ring so the
+                // callback drains it as we go. This prevents a deadlock where
+                // the first decoded packet is larger than the ring and nothing
+                // is consuming it yet. Playing is only reported once audio is
+                // actually flowing (see the started_reported guard below).
+                if let Err(error) = stream.play() {
+                    eprintln!(
+                        "Raptor Music [audio]: stream.play() failed token={}: {error}",
+                        session.token
+                    );
+                    *state.lock().unwrap() = PlayerState::Error;
+                    let _ = event_tx.send(PlayerEvent::PlaybackFailed { session_token: session.token, error_message: error.to_string() });
+                    let _ = event_tx.send(PlayerEvent::SessionTerminated { session_token: session.token });
+                    session.remote_file = None;
+                    break 'play_session;
+                }
+                let mut output_started = true;
                 let mut started_reported = false;
 
                 // A Pause pressed while the source was still resolving must
                 // survive into the just-built output stream. Preserve it from
                 // the shared pause flag rather than the stale session value.
                 session.preserve_paused = is_paused_shared.load(Ordering::Acquire);
-                // NOTE: Playing/SessionStarted are reported only once the output
-                // stream has actually started producing audio (below), not here.
+                // NOTE: Playing/SessionStarted are reported only once audio is
+                // actually flowing (samples_read > 0), not when the stream is
+                // merely opened, so a stalled decode still shows Loading.
 
                 let mut eof_reached = false;
 
                 loop {
-                    // Report playback as started only once the output stream is
-                    // actually running and has produced audio, never before.
+                    // Report playback as started only once audio is actually
+                    // flowing through the output device, not merely when the
+                    // stream is opened. A stalled decode keeps the state at
+                    // Loading so the desktop fail-safe can end it.
                     if !started_reported && output_started {
-                        started_reported = true;
-                        if session.preserve_paused {
-                            *state.lock().unwrap() = PlayerState::Paused;
-                            let _ = event_tx.send(PlayerEvent::Paused { session_token: session.token });
-                        } else {
-                            *state.lock().unwrap() = PlayerState::Playing;
+                        let samples_read_now = samples_read.load(Ordering::Relaxed);
+                        if samples_read_now > 0 || session.preserve_paused {
+                            started_reported = true;
+                            eprintln!(
+                                "Raptor Music [audio]: playback started token={} paused={} samples_read={}",
+                                session.token, session.preserve_paused, samples_read_now
+                            );
+                            if session.preserve_paused {
+                                *state.lock().unwrap() = PlayerState::Paused;
+                                let _ = event_tx.send(PlayerEvent::Paused { session_token: session.token });
+                            } else {
+                                *state.lock().unwrap() = PlayerState::Playing;
+                            }
+                            let _ = event_tx.send(PlayerEvent::SessionStarted {
+                                session_token: session.token,
+                                track_id: session.track_id,
+                                queue_entry_id: session.queue_entry_id,
+                            });
                         }
-                        let _ = event_tx.send(PlayerEvent::SessionStarted {
-                            session_token: session.token,
-                            track_id: session.track_id,
-                            queue_entry_id: session.queue_entry_id,
-                        });
                     }
                     if let Ok(_err) = err_rx.try_recv() {
                         drop(stream);
@@ -1836,19 +1907,6 @@ impl AudioPlayer {
                                         thread::sleep(std::time::Duration::from_millis(2));
                                     }
                                 }
-                                if !output_started {
-                                    if let Err(error) = stream.play() {
-                                        *state.lock().unwrap() = PlayerState::Error;
-                                        let _ = event_tx.send(PlayerEvent::PlaybackFailed {
-                                            session_token: session.token,
-                                            error_message: error.to_string(),
-                                        });
-                                        let _ = event_tx.send(PlayerEvent::SessionTerminated { session_token: session.token });
-                                        session.remote_file = None;
-                                        break 'play_session;
-                                    }
-                                    output_started = true;
-                                }
                             }
                             Ok(None) => {
                                 let mut flushed = Vec::new();
@@ -1909,19 +1967,6 @@ impl AudioPlayer {
                                                 thread::sleep(std::time::Duration::from_millis(2));
                                             }
                                         }
-                                        if !output_started {
-                                            if let Err(error) = stream.play() {
-                                                *state.lock().unwrap() = PlayerState::Error;
-                                                let _ = event_tx.send(PlayerEvent::PlaybackFailed {
-                                                    session_token: session.token,
-                                                    error_message: error.to_string(),
-                                                });
-                                                let _ = event_tx.send(PlayerEvent::SessionTerminated { session_token: session.token });
-                                                session.remote_file = None;
-                                                break 'play_session;
-                                            }
-                                            output_started = true;
-                                        }
                                     }
                                     Err(e) => {
                                         drop(stream);
@@ -1933,10 +1978,18 @@ impl AudioPlayer {
                                     }
                                 }
                                 eof_reached = true;
+                                eprintln!(
+                                    "Raptor Music [audio]: EOF reached token={}",
+                                    session.token
+                                );
                             }
                             Err(error) => {
                                 drop(stream);
                                 if using_stream {
+                                    eprintln!(
+                                        "Raptor Music [audio]: progressive stream decode failed token={}: {error}; retrying with full download",
+                                        session.token
+                                    );
                                     // A progressive read failed mid-track:
                                     // remember where the listener was, then
                                     // retry from the complete file. The flag
@@ -1948,6 +2001,10 @@ impl AudioPlayer {
                                     *state.lock().unwrap() = PlayerState::Loading;
                                     continue 'play_session;
                                 }
+                                eprintln!(
+                                    "Raptor Music [audio]: decode error token={}: {error}",
+                                    session.token
+                                );
                                 *state.lock().unwrap() = PlayerState::Error;
                                 let _ = event_tx.send(PlayerEvent::PlaybackFailed { session_token: session.token, error_message: error });
                                 let _ = event_tx.send(PlayerEvent::SessionTerminated { session_token: session.token });
@@ -1988,6 +2045,10 @@ impl AudioPlayer {
                         let read = samples_read.load(Ordering::Relaxed);
                         if read >= written {
                             thread::sleep(std::time::Duration::from_millis(60));
+                            eprintln!(
+                                "Raptor Music [audio]: natural EOF token={} written={} read={}",
+                                session.token, written, read
+                            );
                             let _ = event_tx.send(PlayerEvent::NaturalEof { session_token: session.token, queue_entry_id: session.queue_entry_id });
                             let _ = event_tx.send(PlayerEvent::SessionTerminated { session_token: session.token });
                             drop(stream);
@@ -2404,6 +2465,34 @@ mod command_tests {
         assert!(!current.force_full_buffer);
         assert!(!paused.load(Ordering::Acquire));
         assert_eq!(events, vec![PlayerEvent::SessionTerminated { session_token: old_token }]);
+    }
+
+    #[test]
+    fn a_remote_load_that_times_out_returns_load_wait_timeout() {
+        let token = Uuid::new_v4();
+        let mut current = session(token);
+        let state = Mutex::new(PlayerState::Loading);
+        let paused = AtomicBool::new(false);
+        let (_event_tx, _event_rx) = unbounded();
+        let (_command_tx, command_rx) = unbounded();
+        let (_load_tx, load_rx) = unbounded();
+        let cancelled = AtomicBool::new(false);
+        let started = Instant::now();
+
+        let outcome = wait_for_remote_loader(
+            &mut current,
+            &command_rx,
+            &load_rx,
+            &state,
+            &_event_tx,
+            &paused,
+            &cancelled,
+            Duration::from_millis(50),
+        );
+
+        assert!(matches!(outcome, LoadWait::Timeout));
+        assert!(started.elapsed() < Duration::from_secs(1));
+        assert!(cancelled.load(Ordering::Acquire));
     }
 }
 
