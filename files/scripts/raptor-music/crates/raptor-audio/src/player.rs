@@ -1681,28 +1681,34 @@ impl AudioPlayer {
                 // otherwise plays silence while the first range response
                 // arrives, without adding a hard-coded startup delay.
                 let mut output_started = false;
+                let mut started_reported = false;
 
                 // A Pause pressed while the source was still resolving must
                 // survive into the just-built output stream. Preserve it from
                 // the shared pause flag rather than the stale session value.
                 session.preserve_paused = is_paused_shared.load(Ordering::Acquire);
-                if session.preserve_paused {
-                    *state.lock().unwrap() = PlayerState::Paused;
-                } else {
-                    *state.lock().unwrap() = PlayerState::Playing;
-                }
-                let _ = event_tx.send(PlayerEvent::SessionStarted {
-                    session_token: session.token,
-                    track_id: session.track_id,
-                    queue_entry_id: session.queue_entry_id,
-                });
-                if session.preserve_paused {
-                    let _ = event_tx.send(PlayerEvent::Paused { session_token: session.token });
-                }
+                // NOTE: Playing/SessionStarted are reported only once the output
+                // stream has actually started producing audio (below), not here.
 
                 let mut eof_reached = false;
 
                 loop {
+                    // Report playback as started only once the output stream is
+                    // actually running and has produced audio, never before.
+                    if !started_reported && output_started {
+                        started_reported = true;
+                        if session.preserve_paused {
+                            *state.lock().unwrap() = PlayerState::Paused;
+                            let _ = event_tx.send(PlayerEvent::Paused { session_token: session.token });
+                        } else {
+                            *state.lock().unwrap() = PlayerState::Playing;
+                        }
+                        let _ = event_tx.send(PlayerEvent::SessionStarted {
+                            session_token: session.token,
+                            track_id: session.track_id,
+                            queue_entry_id: session.queue_entry_id,
+                        });
+                    }
                     if let Ok(_err) = err_rx.try_recv() {
                         drop(stream);
                         *state.lock().unwrap() = PlayerState::Error;
