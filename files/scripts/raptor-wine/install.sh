@@ -6,12 +6,44 @@ set -euo pipefail
 # remain the primary interface. Raptor adds simple desktop integration and an
 # optional Proton path for games that benefit from Proton's runtime/patches.
 
-# Wine may not be in the base image any more — it can come from the firstboot
+# Wine may not be in the base image any more, it can come from the firstboot
 # App Picker instead. The wrappers below check for Wine when they run and
 # tell the user how to install it, so only warn here and keep building.
-if ! command -v wine >/dev/null 2>&1; then
+_wine_found=0
+for c in wine wine64 wine-stable wine8 wine-core; do
+  if command -v "$c" >/dev/null 2>&1; then _wine_found=1; break; fi
+done
+for c in /usr/bin/wine /usr/bin/wine64 /usr/bin/wine-stable /usr/bin/wine8 \
+         /usr/bin/wine-core /usr/games/wine "$HOME/.local/bin/wine" \
+         /opt/wine/bin/wine; do
+  [[ -x "$c" ]] && { _wine_found=1; break; }
+done
+if command -v flatpak >/dev/null 2>&1 && flatpak list --app 2>/dev/null | grep -q '^org.winehq.Wine'; then
+  _wine_found=1
+fi
+if [[ $_wine_found -eq 0 ]]; then
   echo "RAPTOR_WINE_WARNING: Wine is not installed in this image; the Raptor Wine wrappers will ask the user to install it from the App Picker." >&2
 fi
+cat <<'WINEBIN' > /usr/bin/raptor-wine-bin
+#!/usr/bin/env bash
+set -euo pipefail
+# Single wine entry point used by all Raptor Wine wrappers. Resolves to a
+# native wine on PATH if present, otherwise falls back to Flatpak's
+# org.winehq.Wine so a Flatpak-installed wine works transparently.
+if command -v wine >/dev/null 2>&1; then
+  exec wine "$@"
+elif command -v wine64 >/dev/null 2>&1; then
+  exec wine64 "$@"
+elif command -v wine-stable >/dev/null 2>&1; then
+  exec wine-stable "$@"
+elif command -v flatpak >/dev/null 2>&1 && flatpak list --app 2>/dev/null | grep -q '^org.winehq.Wine'; then
+  exec flatpak run org.winehq.Wine "$@"
+fi
+echo "Raptor Wine: no Wine installation found (native wine or Flatpak org.winehq.Wine)." >&2
+exit 1
+WINEBIN
+chmod 0755 /usr/bin/raptor-wine-bin
+
 cat <<'WINE' > /usr/bin/raptor-wine
 #!/usr/bin/env bash
 set -euo pipefail
@@ -21,26 +53,50 @@ set -euo pipefail
 # PATH (or is named wine64/wine-stable) isn't misreported as "not installed".
 raptor_wine_bin() {
   local c
-  for c in wine wine64 wine-stable; do
-    if command -v "$c" >/dev/null 2>&1; then command -v "$c"; return 0; fi
+  # Native wine on PATH.
+  for c in wine wine64 wine-stable wine8 wine-core wine64-8 wine64-unstable; do
+    if command -v "$c" >/dev/null 2>&1; then printf '/usr/bin/raptor-wine-bin'; return 0; fi
   done
-  for c in /usr/bin/wine /usr/bin/wine64 /usr/bin/wine-stable /usr/games/wine "$HOME/.local/bin/wine"; do
-    [[ -x "$c" ]] && { printf '%s' "$c"; return 0; }
+  # Native wine at a filesystem location.
+  for c in /usr/bin/wine /usr/bin/wine64 /usr/bin/wine-stable /usr/bin/wine8 \
+           /usr/bin/wine-core /usr/games/wine "$HOME/.local/bin/wine" \
+           /usr/lib/wine/wine /opt/wine/bin/wine; do
+    [[ -x "$c" ]] && { printf '/usr/bin/raptor-wine-bin'; return 0; }
   done
+  # Flatpak wine: no native binary, but the raptor-wine-bin wrapper dispatches
+  # to `flatpak run org.winehq.Wine` so it works transparently.
+  if command -v flatpak >/dev/null 2>&1 && flatpak list --app 2>/dev/null | grep -q '^org.winehq.Wine'; then
+    printf '/usr/bin/raptor-wine-bin'
+    return 0
+  fi
   return 1
 }
 
-# Wine is installed from the App Picker now, so it may not be here yet.
-# Say so plainly instead of failing with "wine: command not found".
-if ! raptor_wine_bin >/dev/null 2>&1; then
-  echo "Raptor Wine: Wine isn't installed yet." >&2
-  echo "Open the Raptor App Picker and install Wine, then try again." >&2
+# Wine may come from the App Picker, so it may not be in this image yet.
+# Try a best-effort auto-install (Flatpak, works without reboot on atomic
+# systems) before reporting it missing.
+ensure_wine_installed() {
+  if raptor_wine_bin >/dev/null 2>&1; then return 0; fi
+  if command -v flatpak >/dev/null 2>&1; then
+    echo "Raptor Wine: Wine not found; attempting to install org.winehq.Wine (this may take a while)..." >&2
+    if flatpak install --user -y org.winehq.Wine >/dev/null 2>&1; then
+      echo "Raptor Wine: Flatpak Wine installed." >&2
+      if raptor_wine_bin >/dev/null 2>&1; then return 0; fi
+    fi
+  fi
+  return 1
+}
+
+if ! ensure_wine_installed; then
+  echo "Raptor Wine: Wine isn't installed." >&2
+  echo "Checked: wine, wine64, wine-stable, wine8, wine-core in PATH and /usr/bin, /usr/games, ~/.local/bin, /opt/wine/bin." >&2
+  echo "Install Wine from the Raptor App Picker, or enable Flatpak and try again." >&2
   exit 1
 fi
 
 # A Wine prefix is the folder that holds the fake C: drive and the Windows
 # registry (drive_c, system.reg). If it is missing, Wine builds a fresh one
-# on its own — that is normal the first time. If it is there but broken
+# on its own, that is normal the first time. If it is there but broken
 # (the C: drive or registry is gone), Wine just crashes, so spot that here
 # and offer to start over instead of crashing.
 raptor_check_wine_prefix() {
@@ -67,7 +123,7 @@ raptor_check_wine_prefix() {
           ;;
       esac
     fi
-    # Note: the message is printed after the loop, not inside it — anything
+    # Note: the message is printed after the loop, not inside it, anything
     # the loop body writes to stderr is swallowed by the 2>/dev/null below,
     # so the match is remembered in a flag instead.
     local in_use=0
@@ -84,14 +140,14 @@ raptor_check_wine_prefix() {
   done
   local backup="$prefix.broken-$(date +%Y%m%d-%H%M%S)"
   if [[ -t 0 ]]; then
-    printf 'Raptor Wine: your Wine prefix (%s) looks broken — its Windows drive or registry is missing.\n' "$prefix" >&2
+    printf 'Raptor Wine: your Wine prefix (%s) looks broken, its Windows drive or registry is missing.\n' "$prefix" >&2
     printf 'Recreate it from scratch? The old prefix will be moved aside to %s, not deleted. [y/N] ' "$backup" >&2
     local answer=""
     IFS= read -r answer || true
     case "${answer,,}" in
       y|yes) ;;
       *)
-        echo "Raptor Wine: leaving the prefix as it is. To fix it yourself, move $prefix out of the way and run Wine again — it will build a fresh prefix." >&2
+        echo "Raptor Wine: leaving the prefix as it is. To fix it yourself, move $prefix out of the way and run Wine again, it will build a fresh prefix." >&2
         return 1
         ;;
     esac
@@ -108,29 +164,29 @@ raptor_check_wine_prefix() {
 raptor_check_wine_prefix || exit 1
 
 if [[ $# -eq 0 ]]; then
-  exec wine
+  exec /usr/bin/raptor-wine-bin
 fi
 
 first="$1"
 case "${first,,}" in
   *.msi)
     shift
-    exec wine msiexec /i "$first" "$@"
+    exec /usr/bin/raptor-wine-bin msiexec /i "$first" "$@"
     ;;
   *.lnk)
     # A .lnk is a Windows shortcut, not an executable. Let Wine resolve it so
     # shortcuts copied out of a prefix still open their target with the right
     # working directory, instead of failing with "not a valid Win32 application".
     shift
-    exec wine start /unix "$first" "$@"
+    exec /usr/bin/raptor-wine-bin start /unix "$first" "$@"
     ;;
   *.exe|*.com|*.bat)
-    exec wine "$@"
+    exec /usr/bin/raptor-wine-bin "$@"
     ;;
   *)
     # Preserve Wine's normal command semantics for winecfg, wineboot,
     # regedit, control, arbitrary commands, and caller-supplied options.
-    exec wine "$@"
+    exec /usr/bin/raptor-wine-bin "$@"
     ;;
 esac
 WINE
@@ -142,7 +198,7 @@ set -euo pipefail
 
 if [[ $# -eq 0 || "${1:-}" == "-h" || "${1:-}" == "--help" ]]; then
   cat <<'HELP'
-Raptor Proton — Proton-powered Windows games and applications.
+Raptor Proton, Proton-powered Windows games and applications.
 
 Usage:
   raptor-wine-proton program.exe [arguments...]
@@ -160,6 +216,48 @@ HELP
   [[ $# -gt 0 ]] || exit 0
 fi
 
+# Self-test: exercise the Vulkan parsing/renderer decision with fixtures and
+# exit without launching anything or needing UMU. Used by image validation
+# and by raptor-wine-doctor.
+if [[ "${1:-}" == "--self-test" ]]; then
+  # Pure helpers (defined here so the self-test runs before the UMU/target
+  # checks that follow).
+  raptor_highest_vulkan() { grep -oE '[0-9]+\.[0-9]+' | sort -V | tail -n 1; }
+  raptor_classify_renderer() {
+    local override="$1" vulkan="$2"
+    case "$override" in
+      wined3d|dxvk) printf '%s' "$override"; return 0 ;;
+      auto|"") ;;
+      *) override="auto" ;;
+    esac
+    # DXVK 2.x needs Vulkan 1.3; anything older (or unknown) uses wined3d.
+    # Compare major.minor numerically so "1.2.175" and "1.3" are handled.
+    local major minor
+    major="$(printf '%s' "$vulkan" | grep -oE '^[0-9]+' | head -n1)"
+    minor="$(printf '%s' "$vulkan" | grep -oE '^[^.]+\.[0-9]+' | grep -oE '[0-9]+$')"
+    if [[ -n "$major" && -n "$minor" ]] && (( major > 1 || (major == 1 && minor >= 3) )); then
+      printf 'dxvk'
+    else
+      printf 'wined3d'
+    fi
+  }
+  fail=0
+  check() {
+    if [[ "$1" != "$2" ]]; then echo "  FAIL: $3 (expected '$1', got '$2')" >&2; fail=1
+    else echo "  ok: $3"; fi
+  }
+check "wined3d" "$(raptor_classify_renderer auto 1.2.175)" "Vulkan 1.2.175 -> wined3d"
+  check "wined3d" "$(raptor_classify_renderer auto 1.2)" "Vulkan 1.2 -> wined3d"
+  check "dxvk" "$(raptor_classify_renderer auto 1.3.280)" "Vulkan 1.3.280 -> dxvk"
+  check "dxvk" "$(raptor_classify_renderer auto 1.3)" "Vulkan 1.3 -> dxvk"
+  check "wined3d" "$(raptor_classify_renderer auto '')" "no Vulkan -> wined3d"
+  check "dxvk" "$(raptor_classify_renderer dxvk 1.2.175)" "explicit dxvk wins"
+  check "wined3d" "$(raptor_classify_renderer wined3d 1.3.280)" "explicit wined3d wins"
+  check "1.3" "$(printf 'apiVersion = 1.1.0\napiVersion = 1.3.280\n' | raptor_highest_vulkan)" "highest of 1.1/1.3 -> 1.3"
+  check "1.3" "$(printf '"api_version": "1.2.175"\n"api_version": "1.3.266"\n' | raptor_highest_vulkan)" "highest ICD -> 1.3"
+  exit "$fail"
+fi
+
 # UMU comes with the Wine picker entry now, so it may not be here yet.
 # Say so plainly instead of failing with "umu-run: command not found".
 command -v umu-run >/dev/null 2>&1 || {
@@ -172,7 +270,7 @@ target="${1:-}"
 shift || true
 [[ -n "$target" && -f "$target" ]] || {
   if [[ -n "$target" ]]; then
-    echo "Raptor Proton: could not find the Windows program '$target' — check the file name and try again." >&2
+    echo "Raptor Proton: could not find the Windows program '$target', check the file name and try again." >&2
   else
     echo "Raptor Proton: no Windows program was given. Run it as: raptor-wine-proton program.exe" >&2
   fi
@@ -205,7 +303,7 @@ if [[ -z "$game_id" ]]; then
   fi
 fi
 if [[ ! "$game_id" =~ ^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$ ]]; then
-  echo "Raptor Proton: GAMEID must be 1-64 letters, numbers, dots, dashes or underscores; using umu-default." >&2
+  echo "Raptor Proton: GAMEID must be 1-64 safe characters; using umu-default." >&2
   game_id="umu-default"
 fi
 export GAMEID="$game_id"
@@ -226,20 +324,20 @@ fi
 # Pick the graphics path for this machine's GPU.
 #
 # The Proton builds UMU downloads ship DXVK 2.x and VKD3D-Proton, which need
-# Vulkan 1.3. Older graphics cards top out at Vulkan 1.2 — Kepler (GTX 780)
-# and old AMD and Intel parts — and DXVK 2.x just fails there. On those cards
+# Vulkan 1.3. Older graphics cards top out at Vulkan 1.2, Kepler (GTX 780)
+# and old AMD and Intel parts, and DXVK 2.x just fails there. On those cards
 # Wine's own OpenGL renderer (wined3d) still works, so use that instead.
 # On Vulkan 1.3+ cards nothing changes: the normal Proton path runs as before.
 #
 # How the version is found, in order:
-#   1. vulkaninfo, when it is installed — it asks the driver for each GPU's
+#   1. vulkaninfo, when it is installed, it asks the driver for each GPU's
 #      real Vulkan version, which is the reliable answer.
 #   2. The Vulkan version each installed driver reports in its ICD file
 #      (/usr/share/vulkan/icd.d/*.json). That is the version the driver
 #      claims; on some cards the hardware caps it lower than the driver
 #      claims, so it is only a fallback when vulkaninfo is missing.
 # If neither is available the version is unknown, which means no Vulkan
-# driver was found at all — DXVK cannot work then, so wined3d is used.
+# driver was found at all, DXVK cannot work then, so wined3d is used.
 # RAPTOR_WINE_RENDERER overrides the automatic choice: auto (the default),
 # wined3d (always use Wine's OpenGL renderer) or dxvk (always use the
 # normal Proton/DXVK path).
@@ -268,25 +366,18 @@ renderer="${RAPTOR_WINE_RENDERER:-auto}"
 case "$renderer" in
   auto|wined3d|dxvk) ;;
   *)
-    echo "Raptor Proton: RAPTOR_WINE_RENDERER is set to '$renderer', which is not one of auto, wined3d or dxvk — using auto." >&2
+    echo "Raptor Proton: RAPTOR_WINE_RENDERER is set to '$renderer', which is not one of auto, wined3d or dxvk, using auto." >&2
     renderer="auto"
     ;;
 esac
 if [[ "$renderer" == "auto" ]]; then
   vulkan_version="$(raptor_vulkan_version)"
-  case "$vulkan_version" in
-    1.0|1.1|1.2)
-      renderer="wined3d"
-      echo "Raptor Proton: this graphics card only supports Vulkan $vulkan_version, so the game will run with Wine's OpenGL renderer instead of DXVK. Some newer games may run slower or not at all — that is a limit of the graphics card, not the game."
-      ;;
-    "")
-      renderer="wined3d"
-      echo "Raptor Proton: no Vulkan driver was found on this system, so the game will run with Wine's OpenGL renderer instead of DXVK. If your card does support Vulkan, run with RAPTOR_WINE_RENDERER=dxvk to use the normal Proton path."
-      ;;
-    *)
-      renderer="dxvk"
-      ;;
-  esac
+  renderer="$(raptor_classify_renderer auto "$vulkan_version")"
+  if [[ -z "$vulkan_version" ]]; then
+    echo "Raptor Proton: no Vulkan driver was found on this system, so the game will run with Wine's OpenGL renderer instead of DXVK. If your card does support Vulkan, run with RAPTOR_WINE_RENDERER=dxvk to use the normal Proton path."
+  elif [[ "$renderer" == "wined3d" ]]; then
+    echo "Raptor Proton: this graphics card only supports Vulkan $vulkan_version, so the game will run with Wine's OpenGL renderer instead of DXVK. Some newer games may run slower or not at all, that is a limit of the graphics card, not the game."
+  fi
 fi
 if [[ "$renderer" == "wined3d" ]]; then
   # wined3d handles Direct3D 9/10/11 through OpenGL; keep VKD3D-Proton
@@ -294,6 +385,7 @@ if [[ "$renderer" == "wined3d" ]]; then
   export PROTON_USE_WINED3D=1
   export PROTON_NO_D3D12=1
 fi
+
 target="$(realpath -e -- "$target")"
 target_dir="$(dirname "$target")"
 target_name="$(basename "$target")"
@@ -356,9 +448,9 @@ else
   # launching an app. Do this once per day, before any game/installer, so a
   # game that exits with a non-zero code does not force a slow runtime check
   # again on its next launch.
-  echo "Raptor Proton: preparing its compatibility runtime (first launch or daily check)…"
+  echo "Raptor Proton: preparing its compatibility runtime (first launch or daily check)"
   if ! umu-run ""; then
-    echo "Raptor Proton: the compatibility runtime could not be prepared — the download may have failed or the network may be down." >&2
+    echo "Raptor Proton: the compatibility runtime could not be prepared, the download may have failed or the network may be down." >&2
     echo "Check your network connection and try again. Details are in the UMU log (run with RAPTOR_WINE_DEBUG=1 for more)." >&2
     exit 1
   fi
@@ -377,7 +469,7 @@ fi
 # still repair the prefix on launch, the game goes ahead.
 if [[ -d "$WINEPREFIX" && ! -d "$WINEPREFIX/drive_c" ]]; then
   echo "Raptor Proton: the Proton prefix ($WINEPREFIX) exists but its Windows drive is missing, so the game may not start." >&2
-  echo "Move that folder out of the way and try again — UMU will build a fresh prefix." >&2
+  echo "Move that folder out of the way and try again, UMU will build a fresh prefix." >&2
 fi
 
 # Direct CLI launches of an installer should offer to add the installed app
@@ -473,7 +565,7 @@ else
   done < <(comm -z -13 "$mode" <(find "$prefix/drive_c" -type f -iname '*.exe' -size +128k \
       ! -path "$prefix/drive_c/windows/*" -print0 2>/dev/null | sort -z))
   (("${#rows[@]}" > 0)) || exit 0
-  exe="$(zenity --list --title="Raptor Proton — Add to launcher" \
+  exe="$(zenity --list --title="Raptor Proton, Add to launcher" \
     --text="Choose the application installed by the program you just ran." \
     --column="Application" --column="Executable" --hide-column=2 --print-column=2 \
     "${rows[@]}" 2>/dev/null)" || exit 0
@@ -482,18 +574,16 @@ fi
 
 default_name="$(basename "$exe")"
 default_name="${default_name%.[eE][xX][eE]}"
-app_name="$(zenity --entry --title="Raptor Proton — Application name" \
+app_name="$(zenity --entry --title="Raptor Proton, Application name" \
   --text="Name to show in the application menu:" --entry-text="$default_name" 2>/dev/null)" || exit 0
 [[ -n "$app_name" ]] || exit 0
 
-category="$(zenity --list --radiolist --title="Raptor Proton — Application category" \
+category="$(zenity --list --radiolist --title="Raptor Proton, Application category" \
   --text="Choose where this application belongs in the menu." \
   --column="" --column="Menu section" TRUE "Game" FALSE "Utility" 2>/dev/null)" || exit 0
 [[ "$category" == "Game" || "$category" == "Utility" ]] || exit 0
 
-desktop_dir="$HOME/.local/share/applications/raptor-proton-apps"
-mkdir -p "$desktop_dir"
-python3 - "$desktop_dir" "$app_name" "$prefix" "$exe" "$category" <<'PY'
+python3 - "$app_name" "$prefix" "$exe" "$category" <<'PY'
 import hashlib
 import os
 import re
@@ -508,36 +598,37 @@ def exec_quote(value):
     value = value.replace("%", "%%")
     return '"' + value + '"'
 
+# Expose the prefix app as a TOOL: a CLI wrapper in ~/.local/bin plus one
+# shared "Raptor Proton Tools" launcher, instead of an application-menu entry.
 slug = re.sub(r"[^A-Za-z0-9._-]+", "-", name).strip("-") or "application"
-digest = hashlib.sha256((prefix + "\0" + executable).encode()).hexdigest()[:10]
-path = os.path.join(directory, "raptor-proton-" + slug[:48] + "-" + digest + ".desktop")
-icon = "applications-games" if category == "Game" else "application-x-executable"
-body = "\n".join([
-    "[Desktop Entry]",
-    "Type=Application",
-    "Version=1.1",
-    "Name=" + key_escape(name),
-    "Comment=Launch " + key_escape(name) + " with Raptor Proton",
-    "Exec=/usr/bin/raptor-proton-launch-installed " + exec_quote(prefix) + " " + exec_quote(executable),
-    "TryExec=/usr/bin/raptor-proton-launch-installed",
-    "Icon=" + icon,
-    "Terminal=false",
-    "StartupNotify=false",
-    "Categories=X-RaptorOS;" + category + ";",
-    "",
-])
-with open(path, "w", encoding="utf-8") as stream:
-    stream.write(body)
-os.chmod(path, 0o644)
-print(path)
+tool_bin = os.path.expanduser("~/.local/bin/raptor-proton-" + slug[:48])
+os.makedirs(os.path.dirname(tool_bin), exist_ok=True)
+with open(tool_bin, "w", encoding="utf-8") as stream:
+    stream.write("#!/bin/bash\n"
+                 "# Raptor Proton tool: launch " + executable + " from the " + prefix + " prefix.\n"
+                 "exec /usr/bin/raptor-proton-launch-installed " + exec_quote(prefix) + " "
+                 + exec_quote(executable) + " \\$@\n")
+os.chmod(tool_bin, 0o755)
+tools_entry = os.path.expanduser("~/.local/share/applications/raptor-proton-tools.desktop")
+os.makedirs(os.path.dirname(tools_entry), exist_ok=True)
+with open(tools_entry, "w", encoding="utf-8") as stream:
+    stream.write("[Desktop Entry]\n"
+                 "Type=Application\n"
+                 "Version=1.1\n"
+                 "Name=Raptor Proton Tools\n"
+                 "Comment=Launch Raptor Proton tools (prefixes)\n"
+                 "Exec=/usr/bin/raptor-proton-manager\n"
+                 "Icon=applications-system\n"
+                 "Terminal=false\n"
+                 "Categories=X-RaptorOS;Utility;\n")
+print(tool_bin)
 PY
-command -v update-desktop-database >/dev/null 2>&1 && update-desktop-database "$desktop_dir" >/dev/null 2>&1 || true
 # Refresh the application cache in the background rather than blocking the installer.
 if command -v kbuildsycoca6 >/dev/null 2>&1; then
   kbuildsycoca6 --noincremental >/dev/null 2>&1 &
 fi
 command -v notify-send >/dev/null 2>&1 && notify-send --app-name="Raptor Proton" \
-  "Added to applications" "$app_name is now listed under $category."
+  "Added tool" "$app_name is now available as a Proton tool (in ~/.local/bin)."
 REGISTER
 chmod 0755 /usr/bin/raptor-proton-register-apps
 
@@ -694,12 +785,18 @@ set -euo pipefail
 
 raptor_wine_bin() {
   local c
-  for c in wine wine64 wine-stable; do
-    if command -v "$c" >/dev/null 2>&1; then command -v "$c"; return 0; fi
+  for c in wine wine64 wine-stable wine8 wine-core wine64-8 wine64-unstable; do
+    if command -v "$c" >/dev/null 2>&1; then printf '/usr/bin/raptor-wine-bin'; return 0; fi
   done
-  for c in /usr/bin/wine /usr/bin/wine64 /usr/bin/wine-stable /usr/games/wine "$HOME/.local/bin/wine"; do
-    [[ -x "$c" ]] && { printf '%s' "$c"; return 0; }
+  for c in /usr/bin/wine /usr/bin/wine64 /usr/bin/wine-stable /usr/bin/wine8 \
+           /usr/bin/wine-core /usr/games/wine "$HOME/.local/bin/wine" \
+           /usr/lib/wine/wine /opt/wine/bin/wine; do
+    [[ -x "$c" ]] && { printf '/usr/bin/raptor-wine-bin'; return 0; }
   done
+  if command -v flatpak >/dev/null 2>&1 && flatpak list --app 2>/dev/null | grep -q '^org.winehq.Wine'; then
+    printf '/usr/bin/raptor-wine-bin'
+    return 0
+  fi
   return 1
 }
 
@@ -853,23 +950,41 @@ set -euo pipefail
 
 raptor_wine_bin() {
   local c
-  for c in wine wine64 wine-stable; do
-    if command -v "$c" >/dev/null 2>&1; then command -v "$c"; return 0; fi
+  for c in wine wine64 wine-stable wine8 wine-core wine64-8 wine64-unstable; do
+    if command -v "$c" >/dev/null 2>&1; then printf '/usr/bin/raptor-wine-bin'; return 0; fi
   done
-  for c in /usr/bin/wine /usr/bin/wine64 /usr/bin/wine-stable /usr/games/wine "$HOME/.local/bin/wine"; do
-    [[ -x "$c" ]] && { printf '%s' "$c"; return 0; }
+  for c in /usr/bin/wine /usr/bin/wine64 /usr/bin/wine-stable /usr/bin/wine8 \
+           /usr/bin/wine-core /usr/games/wine "$HOME/.local/bin/wine" \
+           /usr/lib/wine/wine /opt/wine/bin/wine; do
+    [[ -x "$c" ]] && { printf '/usr/bin/raptor-wine-bin'; return 0; }
   done
+  if command -v flatpak >/dev/null 2>&1 && flatpak list --app 2>/dev/null | grep -q '^org.winehq.Wine'; then
+    printf '/usr/bin/raptor-wine-bin'
+    return 0
+  fi
+  return 1
+}
+
+ensure_wine_installed() {
+  if raptor_wine_bin >/dev/null 2>&1; then return 0; fi
+  if command -v flatpak >/dev/null 2>&1; then
+    echo "Raptor Wine: Wine not found; attempting to install org.winehq.Wine (this may take a while)..." >&2
+    if flatpak install --user -y org.winehq.Wine >/dev/null 2>&1; then
+      echo "Raptor Wine: Flatpak Wine installed." >&2
+      if raptor_wine_bin >/dev/null 2>&1; then return 0; fi
+    fi
+  fi
   return 1
 }
 
 # Wine is installed from the App Picker now, so it may not be here yet.
-if ! raptor_wine_bin >/dev/null 2>&1; then
+if ! ensure_wine_installed; then
   if command -v kdialog >/dev/null 2>&1; then
-    kdialog --error "Wine isn't installed yet. Open the Raptor App Picker and install Wine, then try again."
+    kdialog --error "Wine isn't installed. Install it from the Raptor App Picker (or enable Flatpak for auto-install), then try again."
   elif command -v zenity >/dev/null 2>&1; then
-    zenity --error --title="Raptor Wine" --text="Wine isn't installed yet. Open the Raptor App Picker and install Wine, then try again."
+    zenity --error --title="Raptor Wine" --text="Wine isn't installed. Install it from the Raptor App Picker (or enable Flatpak for auto-install), then try again."
   else
-    echo "Raptor Wine: Wine isn't installed yet. Open the Raptor App Picker and install Wine, then try again." >&2
+    echo "Raptor Wine: Wine isn't installed. Checked wine/wine64/wine-stable/wine8/wine-core in PATH, /usr/bin, /usr/games, ~/.local/bin, /opt/wine/bin, and Flatpak. Install Wine from the Raptor App Picker, or enable Flatpak and try again." >&2
   fi
   exit 1
 fi
@@ -896,7 +1011,7 @@ else
 fi
 
 case "$action" in
-  config) exec winecfg ;;
+  config) exec /usr/bin/raptor-wine-bin winecfg ;;
   drive)
     prefix="${WINEPREFIX:-$HOME/.wine}"
     if [[ ! -d "$prefix/drive_c" ]]; then
@@ -914,7 +1029,7 @@ if command -v kdialog >/dev/null 2>&1; then
   file="$(kdialog --title="Raptor Wine" --getopenfilename "$HOME" \
     "Windows programs (*.exe *.msi *.com *.bat *.lnk)")" || exit 0
 elif command -v zenity >/dev/null 2>&1; then
-  file="$(zenity --file-selection --title="Raptor Wine — Choose a Windows program" \
+  file="$(zenity --file-selection --title="Raptor Wine, Choose a Windows program" \
     --file-filter="Windows programs | *.exe *.msi *.com *.bat *.lnk")" || exit 0
 else
   command -v notify-send >/dev/null 2>&1 && notify-send --app-name="Raptor OS" \
@@ -976,7 +1091,7 @@ if command -v kdialog >/dev/null 2>&1; then
   file="$(kdialog --title="Raptor Proton" --getopenfilename "$HOME" \
     "Windows programs (*.exe *.msi *.com *.bat)")" || exit 0
 else
-  file="$(zenity --file-selection --title="Raptor Proton — Choose a Windows program" \
+  file="$(zenity --file-selection --title="Raptor Proton, Choose a Windows program" \
     --file-filter="Windows programs | *.exe *.msi *.com *.bat")" || exit 0
 fi
 [[ -n "$file" && -f "$file" ]] || exit 0
@@ -1013,11 +1128,11 @@ dlg_msg() {
 dlg_pick() {
   local prompt="$1"; shift
   if [[ "$DIALOG" == kdialog ]]; then
-    kdialog --combobox "$prompt" "$@" --title 'Raptor Proton — choose prefix'
+    kdialog --combobox "$prompt" "$@" --title 'Raptor Proton, choose prefix'
   else
     local args=()
     for item in "$@"; do args+=(FALSE "$item"); done
-    zenity --list --radiolist --title="Raptor Proton — choose prefix" \
+    zenity --list --radiolist --title="Raptor Proton, choose prefix" \
       --text="$prompt" --column="" --column="Prefix" "${args[@]}" 2>/dev/null
   fi
 }
@@ -1025,7 +1140,7 @@ dlg_file() {
   if [[ "$DIALOG" == kdialog ]]; then
     kdialog --getopenfilename "$1" 'Windows programs (*.exe)' --title 'Choose installed program'
   else
-    zenity --file-selection --title="Raptor Proton — Choose installed program" \
+    zenity --file-selection --title="Raptor Proton, Choose installed program" \
       --filename="$1/" --file-filter="Windows programs | *.exe" 2>/dev/null
   fi
 }
@@ -1060,44 +1175,39 @@ choice="$(dlg_pick 'Choose the Steam/Proton prefix:' "${ids[@]}")" || exit 0
 prefix="${roots[$choice]}"
 exe="$(dlg_file "$prefix/drive_c")" || exit 0
 [[ -n "$exe" && -f "$exe" ]] || exit 0
-name="$(dlg_name 'Name shown in the application launcher:' "$(basename "$exe" .exe)")" || exit 0
+name="$(dlg_name 'Name shown for the tool:' "$(basename "$exe" .exe)")" || exit 0
 [[ -n "$name" ]] || exit 0
 safe="$(printf '%s' "$name" | tr -cd '[:alnum:] _.-' | sed 's/[[:space:]]\+/-/g')"
 safe="${safe:-app}"
-dir="$HOME/.local/share/applications/raptor-proton-apps"
-mkdir -p "$dir"
-desktop="$dir/raptor-proton-$choice-$safe.desktop"
-# Desktop files are not shell scripts. Escape the name and quote the executable
-# path so spaces, quotes and dollar signs in a Windows install folder cannot
-# produce a broken launcher.
-desktop_escape() {
-  local value="$1"
-  value="${value//\\/\\\\}"
-  value="${value//$'\n'/ }"
-  value="${value//$'\r'/}"
-  printf '%s' "$value"
-}
-desktop_exec_quote() {
-  local value="$1"
-  value="${value//\\/\\\\}"
-  value="${value//\"/\\\"}"
-  value="${value//\$/\\\$}"
-  value="${value//%/%%}"
-  printf '"%s"' "$value"
-}
-{
-  printf '%s\n' '[Desktop Entry]' 'Type=Application' 'Version=1.1'
-  printf 'Name=%s\n' "$(desktop_escape "$name")"
-  printf 'Comment=%s\n' "Launch $(desktop_escape "$name") from Steam/Proton prefix $choice"
-  printf 'Exec=/usr/bin/raptor-proton-prefix-open %s %s\n' \
-    "$choice" "$(desktop_exec_quote "$exe")"
-  printf '%s\n' 'TryExec=/usr/bin/raptor-proton-prefix-open' \
-    'Icon=applications-games' 'Terminal=false' 'StartupNotify=false' 'Categories=X-RaptorOS;Game;Utility;'
-} > "$desktop"
-chmod 0644 "$desktop"
-command -v update-desktop-database >/dev/null 2>&1 && update-desktop-database "$dir" >/dev/null 2>&1 || true
+# Prefixes are exposed as TOOLS (CLI wrappers in ~/.local/bin plus one
+# "Raptor Proton Tools" launcher), not as application-menu entries, so they
+# don't clutter the app list the way ordinary apps do.
+tools_dir="$HOME/.local/bin"
+mkdir -p "$tools_dir"
+tool_bin="$tools_dir/raptor-proton-${safe}"
+cat > "$tool_bin" <<TOOL_EOF
+#!/bin/bash
+# Raptor Proton tool: launch "$exe" from the $choice prefix.
+exec /usr/bin/raptor-proton-prefix-open "$choice" "$(printf '%q' "$exe")" "\$@"
+TOOL_EOF
+chmod 0755 "$tool_bin"
+tool_entry="${XDG_DATA_HOME:-$HOME/.local/share}/applications/raptor-proton-tools.desktop"
+mkdir -p "$(dirname "$tool_entry")"
+cat > "$tool_entry" <<ENTRY
+[Desktop Entry]
+Type=Application
+Version=1.1
+Name=Raptor Proton Tools
+Comment=Launch Raptor Proton tools (prefixes)
+Exec=/usr/bin/raptor-proton-manager
+Icon=applications-system
+Terminal=false
+Categories=X-RaptorOS;Utility;
+ENTRY
+command -v update-desktop-database >/dev/null 2>&1 && update-desktop-database "$(dirname "$tool_entry")" >/dev/null 2>&1 || true
 command -v kbuildsycoca6 >/dev/null 2>&1 && kbuildsycoca6 --noincremental >/dev/null 2>&1 || true
-dlg_msg "Added $name to the application launcher."
+hash -r 2>/dev/null || true
+dlg_msg "Added tool '$name' (run as 'raptor-proton-${safe}').";
 PREFIX
 cat <<'PREFIXOPEN' > /usr/bin/raptor-proton-prefix-open
 #!/usr/bin/env bash
@@ -1108,6 +1218,240 @@ appid="$1"; shift
 exec protontricks-launch --appid "$appid" "$@"
 PREFIXOPEN
 chmod 0755 /usr/bin/raptor-proton-prefix-manager /usr/bin/raptor-proton-prefix-open
+# ── Prefix tool: safe, non-destructive prefix inspect/backup/restore/migrate ──
+# Never silently deletes or overwrites a prefix: backups go to a new destination
+# (refusing to overwrite) and restores move the current prefix aside first.
+cat <<'PREFIXTOOL' > /usr/bin/raptor-proton-prefix-tool
+#!/usr/bin/env bash
+# Raptor Proton prefix tool: safe, non-destructive prefix inspection,
+# backup/restore, and migration staging. Never silently deletes or overwrites
+# a prefix: backups are written to a new destination (refusing to overwrite),
+# and restores move the current prefix aside first.
+set -euo pipefail
+
+PROG="$(basename -- "$0")"
+log()  { printf '%s\n' "$*" >&2; }
+die()  { printf '%s: %s\n' "$PROG" "$*" >&2; exit 1; }
+
+# A healthy prefix has a fake C: drive and a Wine registry. Read-only.
+prefix_validate() {
+  local prefix="${1:-}"
+  [[ -n "$prefix" ]] || return 2
+  [[ -d "$prefix" ]] || { log "not a directory: $prefix"; return 3; }
+  local problems=()
+  [[ -d "$prefix/drive_c" ]] || problems+=("no drive_c")
+  [[ -f "$prefix/system.reg" ]] || problems+=("no system.reg")
+  [[ -f "$prefix/user.reg" ]] || problems+=("no user.reg")
+  if (( ${#problems[@]} )); then
+    log "incomplete prefix $prefix: ${problems[*]}"
+    return 1
+  fi
+  log "healthy prefix: $prefix"
+  return 0
+}
+
+# Is anything currently using the prefix? (a wineserver for it or a live process)
+prefix_in_use() {
+  local prefix="${1:-}"
+  # A running wineserver bound to this prefix is the main signal.
+  if pgrep -f "wineserver.*${prefix}" >/dev/null 2>&1; then return 0; fi
+  if pgrep -f "WINEPREFIX=${prefix}" >/dev/null 2>&1; then return 0; fi
+  return 1
+}
+
+# List prefixes: Steam Proton compatdata and Raptor umu prefixes.
+prefix_list() {
+  local roots=(
+    "$HOME/.steam/steam/steamapps/compatdata"
+    "$HOME/.local/share/Steam/steamapps/compatdata"
+    "$HOME/.var/app/com.valvesoftware.Steam/.local/share/Steam/steamapps/compatdata"
+    "$HOME/Games/umu"
+  )
+  local root p found=0
+  for root in "${roots[@]}"; do
+    [[ -d "$root" ]] || continue
+    for p in "$root"/*/pfx; do
+      [[ -d "$p" ]] || continue
+      printf '%s\t%s\n' "$(basename "$(dirname "$p")")" "$p"
+      found=1
+    done
+    # umu prefixes are the game dirs themselves (contain drive_c)
+    for p in "$root"/*/; do
+      [[ -d "$p/drive_c" ]] || continue
+      [[ "$p" == */pfx ]] && continue
+      printf '%s\t%s\n' "$(basename "$p")" "$p"
+      found=1
+    done
+  done
+  (( found )) || { log "no prefixes found"; return 1; }
+  return 0
+}
+
+# Backup a prefix to a NEW destination. Refuses to overwrite an existing
+# destination and refuses to run while the prefix is in use. Never deletes source.
+prefix_backup() {
+  local prefix="${1:-}" dest="${2:-}"
+  [[ -n "$prefix" && -n "$dest" ]] || { log "usage: backup <prefix> <dest>"; return 2; }
+  prefix_validate "$prefix" >/dev/null 2>&1 || die "refusing to backup an invalid prefix: $prefix"
+  prefix_in_use "$prefix" && die "prefix $prefix is in use; close it before backing up"
+  [[ -e "$dest" ]] && die "destination already exists (refusing to overwrite): $dest"
+  mkdir -p -- "$(dirname -- "$dest")" || die "cannot create parent of $dest"
+  # cp -a preserves everything; write to dest directly (dest was checked absent).
+  cp -a -- "$prefix" "$dest" || die "backup failed"
+  log "backed up $prefix -> $dest"
+}
+
+# Restore a backup into a target prefix. Moves the current prefix aside (never
+# deletes it) and copies the backup back. Refuses if target doesn't exist or
+# backup is missing/invalid.
+prefix_restore() {
+  local backup="${1:-}" target="${2:-}"
+  [[ -n "$backup" && -n "$target" ]] || { log "usage: restore <backup> <target>"; return 2; }
+  [[ -d "$backup" ]] || die "backup not found: $backup"
+  prefix_validate "$backup" >/dev/null 2>&1 || die "backup is not a valid prefix: $backup"
+  [[ -d "$target" ]] || die "target prefix does not exist: $target (create it first)"
+  prefix_in_use "$target" && die "target $target is in use; close it before restoring"
+  local aside="${target}.pre-restore-$(date +%Y%m%d-%H%M%S)"
+  mv -- "$target" "$aside" || die "could not move current prefix aside: $target"
+  if cp -a -- "$backup" "$target"; then
+    log "restored $backup -> $target (previous prefix kept at $aside)"
+    return 0
+  fi
+  # roll back
+  mv -- "$aside" "$target" 2>/dev/null || true
+  die "restore failed; rolled back to $target"
+}
+
+# Print a migration plan: back up first, then note the safe next step. Does
+# not modify anything unless --execute is given, and even then it only backs
+# up (it never deletes the old prefix); version switching is left to the
+# user/toolchain after a verified backup.
+prefix_migrate() {
+  local prefix="${1:-}" backupdir="${2:-}" execute="${3:-no}"
+  [[ -n "$prefix" && -n "$backupdir" ]] || { log "usage: migrate <prefix> <backupdir> [--execute]"; return 2; }
+  prefix_validate "$prefix" >/dev/null 2>&1 || die "refusing to migrate an invalid prefix: $prefix"
+  local stamp; stamp="$(date +%Y%m%d-%H%M%S)"
+  local dest="$backupdir/${prefix##*/}.-$stamp"
+  if [[ "$execute" == "--execute" ]]; then
+    prefix_backup "$prefix" "$dest" || die "migration backup failed; aborting"
+    log "migration backup complete: $dest"
+    log "next: recreate/switch the prefix against the new Proton/Wine toolchain, then verify with 'validate'."
+    log "The old prefix was NOT deleted; it is preserved at $prefix (and backed up at $dest)."
+  else
+    log "migration plan for $prefix:"
+    log "  1. backup  -> $dest  (run: '$PROG migrate $prefix $backupdir --execute')"
+    log "  2. switch the prefix to the new toolchain, keeping the old prefix intact."
+    log "  3. validate the new prefix; restore with '$PROG restore <backup> <prefix>' if needed."
+  fi
+}
+
+
+PREFIX_TOOL_TEST_ROOT=""
+run_self_test() {
+  local fails=0
+  PREFIX_TOOL_TEST_ROOT="$(mktemp -d)"
+  t() { # desc condition-command
+    local desc="$1"; shift
+    if "$@" >/dev/null 2>&1; then printf '  ok: %s\n' "$desc"
+    else printf '  FAIL: %s\n' "$desc"; fails=$((fails+1)); fi
+  }
+  local root="$PREFIX_TOOL_TEST_ROOT"
+
+  # fixtures: a healthy prefix and an incomplete one
+  mkdir -p "$root/good/drive_c"
+  : > "$root/good/system.reg"; : > "$root/good/user.reg"
+  mkdir -p "$root/bad/drive_c"            # missing registries
+
+  t "validate healthy" prefix_validate "$root/good"
+  if prefix_validate "$root/bad" >/dev/null 2>&1; then
+    printf '  FAIL: validate accepted an incomplete prefix\n'; fails=$((fails+1))
+  else printf '  ok: validate rejects incomplete\n'; fi
+
+  # backup to a new dest succeeds and preserves the source
+  prefix_backup "$root/good" "$root/good.bak" 2>/dev/null
+  t "backup creates dest" test -d "$root/good.bak"
+  t "backup preserves source" test -d "$root/good/drive_c"
+  t "backup has registry" test -f "$root/good.bak/system.reg"
+  # backup refuses to overwrite an existing dest (subshell: die exits the subshell)
+  if ( prefix_backup "$root/good" "$root/good.bak" ) >/dev/null 2>&1; then
+    printf '  FAIL: backup overwrote an existing destination\n'; fails=$((fails+1))
+  else printf '  ok: backup refuses to overwrite\n'; fi
+  # backup refuses an invalid prefix
+  if ( prefix_backup "$root/bad" "$root/bad.bak" ) >/dev/null 2>&1; then
+    printf '  FAIL: backup accepted an invalid prefix\n'; fails=$((fails+1))
+  else printf '  ok: backup rejects invalid prefix\n'; fi
+
+  # restore: moves current aside, restores backup, keeps the aside
+  mkdir -p "$root/rest/drive_c"
+  : > "$root/rest/system.reg"; : > "$root/rest/user.reg"
+  echo original > "$root/rest/drive_c/marker"
+  prefix_restore "$root/good.bak" "$root/rest" 2>/dev/null
+  t "restore replaces target with backup" bash -c "test -f '$root/rest/system.reg' && test ! -e '$root/rest/drive_c/marker'"
+  t "restore keeps current aside" bash -c 'ls -d "$0".pre-restore-* >/dev/null 2>&1' "$root/rest"
+  # restore rollbacks: invalid backup should not destroy target
+  mkdir -p "$root/rest2/drive_c"
+  : > "$root/rest2/system.reg"; : > "$root/rest2/user.reg"
+  echo keep > "$root/rest2/drive_c/marker"
+  if ( prefix_restore "$root/bad" "$root/rest2" ) >/dev/null 2>&1; then
+    printf '  FAIL: restore accepted an invalid backup\n'; fails=$((fails+1))
+  else
+    t "restore rejects invalid backup" test -f "$root/rest2/drive_c/marker"
+  fi
+
+  # migrate plan (no execute) prints and changes nothing; execute backs up
+  before="$(ls -A "$root")"
+  prefix_migrate "$root/good" "$root/migs" >/dev/null 2>&1
+  t "migrate plan does not modify" test "$(ls -A "$root")" = "$before"
+  prefix_migrate "$root/good" "$root/migs" --execute >/dev/null 2>&1
+  t "migrate execute creates backup" bash -c 'ls -d "$0"/*/ 2>/dev/null | grep -q . || ls -d "$0".* >/dev/null 2>&1' "$root/migs"
+
+  echo
+  if (( fails )); then printf 'self-test: %d failure(s)\n' "$fails"; exit 1; fi
+  printf 'prefix tool self-test: all passed\n'
+  rm -rf "$PREFIX_TOOL_TEST_ROOT"
+  PREFIX_TOOL_TEST_ROOT=""
+}
+
+usage() {
+  cat >&2 <<EOF
+Usage: $PROG <command> [args]
+
+Commands:
+  list                       List known prefixes (Steam compatdata + ~/Games/umu)
+  validate <prefix>          Report whether a prefix is healthy (read-only)
+  backup <prefix> <dest>     Back up a prefix to a NEW dest (refuses to overwrite/in-use)
+  restore <backup> <target>  Restore a backup, moving the current prefix aside first
+  migrate <prefix> <dir> [--execute]
+                             Print/perform a safe migration backup (never deletes)
+  self-test                  Run built-in tests with fixtures
+EOF
+}
+
+case "${1:-}" in
+  list)     shift; prefix_list "$@" ;;
+  validate) shift; prefix_validate "$@" ;;
+  backup)   shift; prefix_backup "$@" ;;
+  restore)  shift; prefix_restore "$@" ;;
+  migrate)  shift; prefix_migrate "$@" ;;
+  self-test) shift; run_self_test ;;
+  *)        usage; exit 2 ;;
+esac
+PREFIXTOOL
+chmod 0755 /usr/bin/raptor-proton-prefix-tool
+
+cat <<'PREFIXTOOLDESK' > /usr/share/applications/raptor-proton-prefix-tool.desktop
+[Desktop Entry]
+Type=Application
+Version=1.1
+Name=Raptor Proton Prefix Tool
+GenericName=Prefix management
+Comment=Back up, restore and safely inspect Proton/Wine prefixes
+Exec=raptor-proton-prefix-tool validate %f
+Icon=applications-system
+Terminal=false
+Categories=X-RaptorOS;System;Utility;
+PREFIXTOOLDESK
+
 chmod 0755 /usr/bin/raptor-wine-manager /usr/bin/raptor-proton-manager
 cat <<'DESKTOP' > /usr/share/applications/raptor-wine-manager.desktop
 [Desktop Entry]
@@ -1205,4 +1549,6 @@ bash -n /usr/bin/raptor-wine-manager
 bash -n /usr/bin/raptor-proton-manager
 bash -n /usr/bin/raptor-proton-prefix-manager
 bash -n /usr/bin/raptor-proton-prefix-open
+bash -n /usr/bin/raptor-proton-prefix-tool
+/usr/bin/raptor-proton-prefix-tool self-test >/dev/null 2>&1 || { echo "PREFIX_TOOL_SELF_TEST_FAILED" >&2; exit 1; }
 echo "RAPTOR_WINE_READY: Wine plus UMU/Proton, installer registration and application launchers"

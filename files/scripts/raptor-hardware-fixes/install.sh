@@ -2,7 +2,7 @@
 set -euo pipefail
 
 # =============================================================================
-# Raptor OS — laptop hardware recovery (touchpad, Wi-Fi, Bluetooth, mute LEDs)
+# Raptor OS, laptop hardware recovery (touchpad, Wi-Fi, Bluetooth, mute LEDs)
 #
 # Installs the resume hook, Wi-Fi watchdog, and helpers under
 # /usr/lib/raptor/. It adds no desktop applications or menu entries.
@@ -45,26 +45,26 @@ trap 'rm -f "$WELCOME_FILE"' EXIT
 cat > "$WELCOME_FILE" <<'WELCOME_TEXT'
 WELCOME TO RAPTOR OS HOME
 
-A more welcoming, capable desktop — built to make your computer feel like yours again.
+A more welcoming, capable desktop, built to make your computer feel like yours again.
 
 THE RAPTOR OS APP SUITE
 
-• Raptor Cortex — understand your hardware, monitor system health, and choose
+• Raptor Cortex, understand your hardware, monitor system health, and choose
   power/performance behavior without digging through terminal commands.
 
-• Raptor Update Manager — check for system and application updates in one place.
+• Raptor Update Manager, check for system and application updates in one place.
 
-• Raptor Wallpaper — browse and apply wallpapers from a simple gallery.
+• Raptor Wallpaper, browse and apply wallpapers from a simple gallery.
 
-• Raptor Music — manage and play your local music library and playlists.
+• Raptor Music, manage and play your local music library and playlists.
 
-• Shroudly — the upstream network-privacy app, packaged for Raptor OS.
+• Shroudly, the upstream network-privacy app, packaged for Raptor OS.
   It can help work around deep-packet-inspection (DPI) blocking. Some features
   change proxy or network settings; review its prompts before enabling them.
 
-• Raptor Wine — run Windows applications with the familiar Wine setup.
+• Raptor Wine, run Windows applications with the familiar Wine setup.
 
-• Raptor Proton — optional Proton-powered compatibility for Windows games.
+• Raptor Proton, optional Proton-powered compatibility for Windows games.
   It uses UMU/Proton outside the Steam client; normal Windows applications
   should continue to use standard Wine. Some games and protected software may not run.
 
@@ -122,7 +122,7 @@ scan_empty() { [[ -z "$(timeout 12 nmcli -t -f SSID device wifi list 2>/dev/null
 # asks NetworkManager to pick a network; this asks for a specific known profile,
 # which is what a user does by hand when Wi-Fi does not come back on its own.
 # Read-only with respect to the profiles: nothing is edited, nothing is turned
-# off, and a profile the user disabled is never selected — `nmcli connection up`
+# off, and a profile the user disabled is never selected, `nmcli connection up`
 # only activates a profile that is allowed to autoconnect or was picked here.
 connect_known() {  # connect_known
     local name profile_ssid ssid d
@@ -302,7 +302,7 @@ for dev in $(wifi_devs); do
                     log "resume: Wi-Fi was not connected before suspend, not touching it"; continue
                 fi
                 # No record at all: the pre hook did not run (or /run was cleared).
-                # Nothing is guessed from that — only a saved network that is in
+                # Nothing is guessed from that, only a saved network that is in
                 # range is activated, and a user with the radio off was caught above.
                 sleep "$SETTLE"
                 connected "$dev" && continue
@@ -369,11 +369,80 @@ for dev in $(wifi_devs); do
                 log "watch: repeated Wi-Fi failures; automatic driver reload is disabled (use explicit recovery if needed)"
             fi
             ;;
+        live)
+            # Event-driven (NetworkManager dispatcher): react promptly when a
+            # known network appears or the link changes. Fast path only, no
+            # long escalation, no driver reload; the periodic watchdog still
+            # handles stubborn cases. Never touches a manual/off profile.
+            have_profiles || continue
+            [[ "$(nmcli_status radio wifi)" == enabled ]] || continue
+            if connected "$dev"; then
+                touch "$STATE_DIR/wifi-last-connected" 2>/dev/null || true
+                continue
+            fi
+            # Refresh the scan list instead of trusting a possibly stale
+            # cached one: a network that just appeared must show up before we
+            # try to activate a profile for it.
+            timeout 12 nmcli device wifi rescan >/dev/null 2>&1 || true
+            sleep 2
+            if connect_known; then
+                log "live: $dev reconnected to a known network"
+            else
+                log "live: no known network in range on $dev"
+            fi
+            ;;
     esac
 done
 exit 0
 WIFI
 chmod +x /usr/lib/raptor/wifi-recover
+
+# Live Wi-Fi refresh: react to NetworkManager events (link up, connectivity
+# change, DHCP change, scan results) and promptly re-activate the best known
+# profile, without toggling Wi-Fi off/on. The periodic watchdog still exists
+# as a backstop; this makes the refresh immediate when a network appears.
+cat << 'LIVEDISP' > /etc/NetworkManager/dispatcher.d/99-raptor-wifi-live
+#!/bin/bash
+# Raptor OS: live Wi-Fi refresh. Fires on NetworkManager dispatcher events.
+# Re-activates a known profile whose network is in range when the link comes
+# up or connectivity changes, so we reconnect promptly without a manual
+# off/on cycle. Never disables autoconnect or touches user-disabled profiles.
+ACTION="$1"
+INTERFACE="$2"
+case "$ACTION" in
+    up|connectivity|dhcp4-change|dhcp6-change|wifi-scan|ready)
+        # Only act on Wi-Fi devices; leave ethernet/vpn alone.
+        case "${INTERFACE}" in
+            wlp*|wlan*|wlx*) ;;
+            *) exit 0 ;;
+        esac
+        ;;
+    *)
+        exit 0
+        ;;
+esac
+
+LIB="/usr/lib/raptor"
+[ -x "$LIB/wifi-recover" ] || exit 0
+
+# Light debounce: rapid scan/connectivity events should not spawn many passes.
+LOCK="/run/raptor/wifi-live.lock"
+exec 9>"$LOCK" 2>/dev/null || exit 0
+flock -n 9 || exit 0
+
+# If already connected and healthy, do nothing (avoid needless reactivation).
+if timeout 5 nmcli -t -f GENERAL.STATE device show "$INTERFACE" 2>/dev/null | grep -q '^100'; then
+    exit 0
+fi
+
+# Ask wifi-recover to reactivate a known in-range profile (fast path).
+timeout 40 "$LIB/wifi-recover" live "$INTERFACE" >/dev/null 2>&1 || true
+exit 0
+LIVEDISP
+# Ensure the dispatcher dir exists (NetworkManager runs scripts there).
+mkdir -p /etc/NetworkManager/dispatcher.d 2>/dev/null || true
+chmod 0755 /etc/NetworkManager/dispatcher.d 2>/dev/null || true
+chmod 0755 /etc/NetworkManager/dispatcher.d/99-raptor-wifi-live 2>/dev/null || true
 
 # ── Bluetooth: escalating recovery (pre | resume | force) ────────────────────
 cat << 'BT' > /usr/lib/raptor/bt-recover
@@ -586,18 +655,30 @@ connected_macs() {
 
 removed=0
 connected="$(connected_macs)"
+# A device that is not connected right now may simply be sleeping/out of range
+# and trying to come back; removing its record every minute would force a
+# re-pair/reconnect and look like "Bluetooth randomly disconnects". So a
+# keyed-less record is only pruned when it is an unambiguous duplicate: a
+# keyed device with the SAME name is currently connected, the candidate is
+# not connected, and the candidate is genuinely stale (hours old, not minutes).
+stale_minutes="${RAPTOR_BT_PRUNE_STALE_MIN:-120}"
 for adapter_dir in "$STORE"/*/; do
     [ -d "$adapter_dir" ] || continue
     adapter="$(basename "$adapter_dir")"
     [[ "$adapter" =~ ^([[:xdigit:]]{2}:){5}[[:xdigit:]]{2}$ ]] || continue
-    declare -A paired=()
+    declare -A paired=()        # name -> 1 if a keyed device exists
+    declare -A connected_paired=()  # name -> 1 if a keyed device is connected
     for dev_dir in "$adapter_dir"*/; do
         [ -f "$dev_dir/info" ] || continue
         has_keys "$dev_dir/info" || continue
         name="$(name_of "$dev_dir/info")"
         [ -n "$name" ] && paired["$name"]=1
+        mac="$(basename "$dev_dir")"
+        if grep -Fqx "$mac" <<<"$connected"; then
+            [ -n "$name" ] && connected_paired["$name"]=1
+        fi
     done
-    (( ${#paired[@]} )) || { unset paired; continue; }
+    (( ${#paired[@]} )) || { unset paired connected_paired; continue; }
     for dev_dir in "$adapter_dir"*/; do
         info="$dev_dir/info"
         [ -f "$info" ] || continue
@@ -606,16 +687,20 @@ for adapter_dir in "$STORE"/*/; do
         has_keys "$info" && continue
         name="$(name_of "$info")"
         [ -n "$name" ] && [ -n "${paired[$name]:-}" ] || continue
+        # Only prune when a keyed device with this name is actually connected
+        # (so this is a duplicate of a live device, not the device the user is
+        # trying to reconnect) and the candidate is genuinely stale.
+        [ -n "${connected_paired[$name]:-}" ] || continue
         grep -Fqx "$mac" <<<"$connected" && continue
-        find "$info" -mmin -10 2>/dev/null | grep -q . && continue
+        find "$info" -mmin -"$stale_minutes" 2>/dev/null | grep -q . && continue
         if command -v bluetoothctl >/dev/null 2>&1; then
             printf 'select %s\nremove %s\n' "$adapter" "$mac" | timeout 10 bluetoothctl >/dev/null 2>&1 || true
         fi
         [ -d "$dev_dir" ] && rm -rf "$dev_dir"
-        log "removed the duplicate record $name ($mac) on $adapter"
+        log "removed the stale duplicate record $name ($mac) on $adapter"
         removed=$((removed + 1))
     done
-    unset paired
+    unset paired connected_paired
 done
 (( removed )) && log "removed $removed duplicate Bluetooth record(s)"
 exit 0
@@ -774,7 +859,7 @@ def a2dp_index(obj):
 
 
 def mac_of(value):
-    """bluez_card.09_3B_... or bluez_output.09_3B_....1 -> 09:3B:..."""
+    """bluez_card.09_3B_* or bluez_output.09_3B_.*1 -> 09:3B:*"""
     text = str(value or "")
     if text.startswith(("bluez_card.", "bluez_output.")):
         text = text.split(".", 1)[1]
@@ -856,6 +941,47 @@ def reconnect(mac, reason):
     return True
 
 
+def audio_device_macs(objects):
+    """MACs of every Bluetooth audio card PipeWire knows about."""
+    macs = set()
+    for obj in objects:
+        if obj.get("type") != "PipeWire:Interface:Device":
+            continue
+        values = props(obj)
+        if values.get("media.class") != "Audio/Device":
+            continue
+        if (values.get("device.api") != "bluez5"
+                and not str(values.get("device.name") or "").startswith("bluez_card.")):
+            continue
+        mac = mac_of(values.get("api.bluez5.address")) or mac_of(values.get("device.name"))
+        if mac:
+            macs.add(mac)
+    return macs
+
+
+def bluez_profiles_by_mac(objects):
+    """Profiles advertised by the card's live audio nodes.
+
+    The card device node can carry bluez5.profile="off" while a healthy sink is
+    already on A2DP, so reading only that property makes the timer "repair" a
+    working headset and reconnect it. The sink/source nodes carry the profile
+    PipeWire is actually using; error-state nodes are left to the transport
+    repair below.
+    """
+    profiles = {}
+    for obj in objects:
+        if obj.get("type") != "PipeWire:Interface:Node":
+            continue
+        if obj.get("info", {}).get("state") == "error":
+            continue
+        values = props(obj)
+        mac = mac_of(values.get("api.bluez5.address") or values.get("node.name"))
+        profile = values.get("api.bluez5.profile")
+        if mac and profile:
+            profiles.setdefault(mac, set()).add(str(profile))
+    return profiles
+
+
 def main():
     if not shutil.which(PW_DUMP) or not shutil.which(WPCTL):
         return 0
@@ -864,6 +990,7 @@ def main():
         return 0
     if any(is_capture(obj) for obj in objects):
         return 0                      # something owns the microphone
+    profiles_by_mac = bluez_profiles_by_mac(objects)
     playing = any(is_stream(obj, "Stream/Output/Audio", ("running", "error"))
                   for obj in objects)
     # No early return when nothing plays: earbuds that connect on the phone
@@ -885,6 +1012,15 @@ def main():
         mac = (mac_of(values.get("api.bluez5.address"))
                or mac_of(values.get("device.name")))
         active = str(values.get("device.profile.name") or "")
+        node_profiles = profiles_by_mac.get(mac)
+        if node_profiles:
+            active = ("a2dp-sink"
+                      if any(p.startswith("a2dp") and p != "off"
+                             for p in node_profiles)
+                      else next(iter(node_profiles), active))
+        else:
+            active = str(values.get("device.profile.name")
+                         or values.get("bluez5.profile") or "")
         if not (active.startswith("headset-head-unit") or active in ("off", "")):
             if mac:
                 healthy.add(mac)
@@ -901,7 +1037,7 @@ def main():
         if switched is not None and switched.returncode == 0:
             print(f"Bluetooth card {card}: {active or 'off'} -> a2dp-sink",
                   flush=True)
-            reason = "the phone profile kept coming back"
+            reason = "the card was off or on the headset profile"
         else:
             print(f"Bluetooth card {card}: could not switch {active} to "
                   "a2dp-sink", flush=True)
@@ -922,6 +1058,14 @@ def main():
         tries = read_int(state_path("bt-audio-tries-" + mac)) + 1
         write_int(state_path("bt-audio-tries-" + mac), tries)
         if tries >= 2:
+            if len(audio_device_macs(objects)) > 1:
+                skip_stamp = state_path("bt-audio-skip-" + mac)
+                last_skip = read_int(skip_stamp)
+                if int(time.time()) - last_skip > 600:
+                    print(f"Bluetooth device {mac}: skipping reconnect; "
+                          "another audio device is connected", flush=True)
+                    write_int(skip_stamp, int(time.time()))
+                continue
             write_int(state_path("bt-audio-tries-" + mac), 0)
             reconnect(mac, reason)
     return 0
@@ -1085,6 +1229,27 @@ def mac_of(values, name):
     return None
 
 
+def bluez_profiles_by_mac(document):
+    """Profiles advertised by the card's live audio nodes.
+
+    The device node can report bluez5.profile="off" while a healthy sink is
+    already on A2DP; the sink/source nodes carry the profile PipeWire uses.
+    """
+    profiles = {}
+    for obj in document:
+        if obj.get("type") != "PipeWire:Interface:Node":
+            continue
+        if obj.get("info", {}).get("state") == "error":
+            continue
+        values = obj.get("info", {}).get("props") or {}
+        mac = mac_of({"api.bluez5.address": values.get("api.bluez5.address")},
+                     values.get("node.name") or "")
+        profile = values.get("api.bluez5.profile")
+        if mac and profile:
+            profiles.setdefault(mac, set()).add(str(profile))
+    return profiles
+
+
 def bluez_cards():
     """Bluetooth audio cards, or None when the PipeWire session is unreadable."""
     result = run([PW_DUMP], timeout=20)
@@ -1096,6 +1261,7 @@ def bluez_cards():
         return None
     if not isinstance(document, list):
         return None
+    profiles_by_mac = bluez_profiles_by_mac(document)
     cards = []
     for obj in document:
         if obj.get("type") != "PipeWire:Interface:Device":
@@ -1119,14 +1285,25 @@ def bluez_cards():
                 "available": profile.get("available", True)
                 not in (False, "no", 0),
             })
+        mac = mac_of(values, name)
+        active = str(values.get("device.profile.name") or "")
+        node_profiles = profiles_by_mac.get(mac)
+        if node_profiles:
+            active = ("a2dp-sink"
+                      if any(p.startswith("a2dp") and p != "off"
+                             for p in node_profiles)
+                      else next(iter(node_profiles), active))
+        else:
+            active = str(values.get("device.profile.name")
+                         or values.get("bluez5.profile") or "")
         cards.append({
             "id": obj.get("id"),
             "name": name,
-            "mac": mac_of(values, name),
+            "mac": mac,
             "description": str(values.get("device.description")
                                or values.get("api.bluez5.alias")
                                or name),
-            "active": str(values.get("device.profile.name") or ""),
+            "active": active,
             "profiles": profiles,
         })
     return cards
@@ -1393,7 +1570,7 @@ chmod 0755 /usr/bin/raptor-bt-fix
 # whatever libinput classes as a touchpad and re-binds just that I2C/serio device;
 # USB and Bluetooth touchpads are left alone.
 # Keyboard/mouse: the same half-initialised resume failure hits built-in PS/2
-# keyboards (atkbd) and USB HID keyboards/mice — the screen wakes fine but input
+# keyboards (atkbd) and USB HID keyboards/mice, the screen wakes fine but input
 # is dead and Caps Lock can stick flashing. Same fix, same shape: find whatever
 # libinput classes as a keyboard or mouse (touchpads excluded) and re-bind just
 # that serio/i2c/hid/usb device; Bluetooth input is left to bt-recover.
@@ -1529,21 +1706,47 @@ exit 0
 EOF
 chmod +x /usr/lib/systemd/system-sleep/raptor-resume
 
-# ── Timer: Wi-Fi watchdog + LED binding after boot ───────────────────────────
+# ── Timer: Wi-Fi/Bluetooth watchdog + LED binding after boot ────────────────
+# Recover a powered-but-unresponsive Bluetooth controller. The hardware timer
+# runs this every minute; it skips an intentional disable and backs off for
+# five minutes after a failed attempt so a wedged adapter is not reset often.
+cat << 'BTWATCH' > /usr/lib/raptor/bt-watchdog
+#!/bin/bash
+set -u
+command -v bluetoothctl >/dev/null 2>&1 || exit 0
+
+mkdir -p /run/raptor
+STAMP="${RAPTOR_BT_WATCHDOG_STAMP:-/run/raptor/bt-watchdog-last}"
+now=$(date +%s)
+last=$(cat "$STAMP" 2>/dev/null || echo 0)
+info="$(timeout 5 bluetoothctl show 2>/dev/null)" || exit 0
+
+grep -Eq '^[[:space:]]*Powered: no[[:space:]]*$' <<<"$info" && exit 0
+if grep -Eq '^[[:space:]]*Powered: yes[[:space:]]*$' <<<"$info" \
+   && grep -Eq '^Controller [[:xdigit:]:]{17}([[:space:]]|$)' <<<"$info"; then
+    exit 0
+fi
+(( now - last < 300 )) && exit 0
+date +%s > "$STAMP" 2>/dev/null || true
+logger -t raptor-bt "watchdog: controller unhealthy, running recovery"
+exec /usr/lib/raptor/bt-recover force
+BTWATCH
+chmod +x /usr/lib/raptor/bt-watchdog
+
 cat << 'EOF' > /usr/lib/systemd/system/raptor-hardware.service
 [Unit]
-Description=Raptor OS -- Wi-Fi watchdog and mute-LED binding
+Description=Raptor OS -- Wi-Fi/Bluetooth watchdog and mute-LED binding
 After=NetworkManager.service sound.target
 
 [Service]
 Type=oneshot
 ExecStart=-/usr/lib/raptor/leds-sync
 ExecStart=-/usr/lib/raptor/wifi-recover watch
-# Re-apply the friendly adapter alias and drop duplicate records every minute:
-# a controller that appears after boot, or after a resume, would otherwise keep
-# showing its kernel name (hci0) until the next reboot.
+# Re-apply the friendly adapter alias every minute (safe: it only sets the
+# alias). Prune duplicate/stale Bluetooth records on a separate hourly timer,
+# not every minute, so a device that is reconnecting is never churned.
 ExecStart=-/usr/lib/raptor/bt-name
-ExecStart=-/usr/lib/raptor/bt-prune
+ExecStart=-/usr/lib/raptor/bt-watchdog
 EOF
 cat << 'EOF' > /usr/lib/systemd/system/raptor-hardware.timer
 [Unit]
@@ -1557,6 +1760,31 @@ AccuracySec=10s
 [Install]
 WantedBy=timers.target
 EOF
+
+# Prune stale/duplicate Bluetooth records hourly (see bt-prune): the guard
+# requires a connected same-name device and a >2h-old candidate, so a device
+# that is merely reconnecting is never removed.
+cat << 'EOF' > /usr/lib/systemd/system/raptor-bt-prune.service
+[Unit]
+Description=Raptor OS -- prune stale/duplicate Bluetooth records
+
+[Service]
+Type=oneshot
+ExecStart=-/usr/lib/raptor/bt-prune
+EOF
+cat << 'EOF' > /usr/lib/systemd/system/raptor-bt-prune.timer
+[Unit]
+Description=Raptor OS -- hourly Bluetooth record pruning
+
+[Timer]
+OnBootSec=10min
+OnUnitActiveSec=1h
+AccuracySec=1min
+
+[Install]
+WantedBy=timers.target
+EOF
+systemctl enable raptor-bt-prune.timer 2>/dev/null || true
 systemctl enable raptor-hardware.timer 2>/dev/null || true
 
 # USB Bluetooth adapters must never autosuspend: a suspended adapter that fails

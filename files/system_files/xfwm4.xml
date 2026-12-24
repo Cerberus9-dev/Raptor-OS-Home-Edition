@@ -1,9 +1,9 @@
 <?xml version="1.0" encoding="UTF-8"?>
-<!-- Raptor OS defaults for xfwm4 — the Windows-like window behaviour.
+<!-- Raptor OS defaults for xfwm4, the Windows-like window behaviour.
      Ported from the Plasma defaults in files/system_files/
      raptor-windows-kwinrc (same intent, in xfconf terms): title-bar
      buttons, snapping, and window behaviour. This is a system-wide
-     default — a user's own setting always wins over it.
+     default, a user's own setting always wins over it.
      The property names, types, and values are xfwm4's own: button_layout
      is the O|HMC string the window manager reads (O menu on the left;
      H minimize, M maximize, C close on the right); snap_width is the
@@ -19,8 +19,8 @@
      4 GB machines where XRender compositing costs real frames, and Xfce's
      own screen tearing and transparency effects are not worth that on a
      GTX 780 or an integrated GPU. GameMode still saves the current value,
-     turns compositing off for a game and restores the saved value after —
-     see files/scripts/raptor-cortex/install.sh — so this is a starting
+     turns compositing off for a game and restores the saved value after.
+     see files/scripts/raptor-cortex/install.sh, so this is a starting
      point, not a locked setting; the user can turn it back on in Settings.
      Also NOT set here: KWin's CenterSnapZone and SnapOnlyWhenOverlapping,
      which have no xfwm4 equivalent: xfwm4 has no center snapping, and it

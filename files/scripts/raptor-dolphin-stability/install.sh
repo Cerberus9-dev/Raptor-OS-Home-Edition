@@ -2,12 +2,12 @@
 set -euo pipefail
 
 # ═════════════════════════════════════════════════════════════════════════════
-# Raptor OS — Dolphin stability hardening (archive selection freeze/crash)
+# Raptor OS, Dolphin stability hardening (archive selection freeze/crash)
 # ═════════════════════════════════════════════════════════════════════════════
 # Selecting or right-clicking files makes Dolphin load every KFileItemAction
 # plugin that agrees with the selection's MIME types, to decide which context
-# actions to offer. Ark ships three such plugins — "Compress", "Extract" and
-# the drag&drop extract — and all three advertise "application/octet-stream",
+# actions to offer. Ark ships three such plugins, "Compress", "Extract" and
+# the drag&drop extract, and all three advertise "application/octet-stream",
 # so they are queried for virtually ANY selection, archive or not.
 #
 # To decide whether to show themselves each plugin then calls determineMimeType
@@ -15,12 +15,12 @@ set -euo pipefail
 # scan blocks the UI for seconds (KDE bug 499551), and loading the kerfuffle
 # plugins can segfault Dolphin outright (KDE bugs 482016, 420429). Disabling
 # these context actions is the upstream-blessed workaround; it only removes the
-# right-click "Compress/Extract…" entries. Double-clicking an archive to open
+# right-click "Compress/Extract" entries. Double-clicking an archive to open
 # it in Ark (wired up via raptor-mimeapps.list) is unaffected.
 #
 # On top of that, selecting an archive makes Dolphin compute its "Contents"
 # through KFileMetaData's in-process archive extractor (libarchive / KF6Archive).
-# On a big archive, or a slow/loaded disk, that blocking read wedges the UI —
+# On a big archive, or a slow/loaded disk, that blocking read wedges the UI.
 # and if Baloo was running it queues behind baloo's own content reads (KDE bug
 # 495145). We therefore also drop kfilemetadata's archive + AppImage extractors
 # (AppImage is an ISO-level reader too), so selecting a .zip can never read the
@@ -41,8 +41,8 @@ PLUGIN_DIRS=(
 )
 
 PLUGINS=(
-    compressfileitemaction  # "Compress as ZIP / 7z…" context menu
-    extractfileitemaction   # "Extract here / Extract to…" context menu
+    compressfileitemaction  # "Compress as ZIP / 7z" context menu
+    extractfileitemaction   # "Extract here / Extract to" context menu
     ark_dndextract          # "Extract" drag-and-drop action
 )
 
@@ -120,12 +120,15 @@ Actions=extractHere;extractTo;
 [Desktop Action extractHere]
 Name=Extract Here (into a folder)
 Icon=ark
-Exec=ark --batch --autodestination --autosubfolder %F
+# Use Ark's own interface (no --batch) so the user sees Ark's progress and
+# knows when extraction finishes; -e/--autodestination and -a/--autosubfolder
+# keep it extracting next to the archive the same way the old batch action did.
+Exec=ark --autodestination --autosubfolder %F
 
 [Desktop Action extractTo]
-Name=Extract To…
+Name=Extract To
 Icon=ark
-Exec=ark --batch --dialog %F
+Exec=ark --dialog %F
 ARK_EXTRACT
 chmod 0755 "$SERVICE_MENU_DIR/raptor-ark-extract.desktop"
 
@@ -142,7 +145,7 @@ MimeType=application/*;audio/*;font/*;image/*;inode/directory;message/*;model/*;
 Actions=createArchive;
 
 [Desktop Action createArchive]
-Name=Create Archive…
+Name=Create Archive
 Icon=ark
 Exec=ark --add %F
 ARK_CREATE

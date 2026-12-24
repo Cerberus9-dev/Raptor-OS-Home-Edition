@@ -2,7 +2,7 @@
 set -uo pipefail
 
 # =============================================================================
-# Raptor OS — remove unwanted base-image packages (tolerant)
+# Raptor OS, remove unwanted base-image packages (tolerant)
 #
 # Fedora 45 / Bazzite 45 images are plain bootc images: there is no
 # /sysroot/ostree inside the build container, so every rpm-ostree command
@@ -14,7 +14,7 @@ set -uo pipefail
 # This used to be the `remove:` list of the recipe's rpm-ostree module, which
 # aborted the WHOLE image build with
 #     error: No installed package matches '<pkg>'
-# as soon as one listed package was absent from the base image — which happens
+# as soon as one listed package was absent from the base image, which happens
 # every time Bazzite drops or renames a package. Here every package is checked
 # first: absent ones are skipped, and a removal that fails (for example a
 # dependency conflict) is a warning, not a failed build.
@@ -23,12 +23,12 @@ set -uo pipefail
 # resolves a removal across the whole dependency graph and takes dependents
 # with it:
 #
-#   * podman — bootc requires it. Removing podman also removes bootc,
+#   * podman, bootc requires it. Removing podman also removes bootc,
 #     rpm-ostree, greenboot and distrobox, which leaves an image that cannot
 #     run `bootc switch`/`upgrade` or Raptor Update Manager, and it made the
 #     later BlueBuild `kargs` module abort with "'bootc' package is not
 #     installed".
-#   * gcc and make — kernel-devel requires them. Removing either takes
+#   * gcc and make, kernel-devel requires them. Removing either takes
 #     kernel-devel and kernel-devel-matched with it, and the base excludes
 #     kernel packages from dnf installs, so they cannot be reinstalled: the
 #     Xfce image can no longer install `akmods` and its NVIDIA driver build
@@ -105,12 +105,12 @@ echo "Removing: ${present[*]}"
 if "${DNF_REMOVE[@]}" "${present[@]}"; then
     echo "OK: removed ${#present[@]} package(s)"
 else
-    # Batch failed (e.g. one package is required by another) — go one by one so
+    # Batch failed (e.g. one package is required by another), go one by one so
     # a single conflict does not leave everything else installed.
     echo "WARNING: batch removal failed, retrying one package at a time"
     for pkg in "${present[@]}"; do
         rpm -q "$pkg" >/dev/null 2>&1 || continue
-        "${DNF_REMOVE[@]}" "$pkg" || echo "WARNING: could not remove $pkg — leaving it installed"
+        "${DNF_REMOVE[@]}" "$pkg" || echo "WARNING: could not remove $pkg, leaving it installed"
     done
 fi
 

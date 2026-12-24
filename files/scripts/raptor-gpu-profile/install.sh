@@ -2,7 +2,7 @@
 set -euo pipefail
 
 # =============================================================================
-# Raptor OS — GPU Profile Detection & Configuration  v3.0
+# Raptor OS, GPU Profile Detection & Configuration  v3.0
 #
 # BUILD-TIME: writes static config files, the runtime detection script,
 #             and the systemd service that runs it on boot.
@@ -20,7 +20,7 @@ mkdir -p /etc/environment.d \
          /etc/raptor
 
 cat << 'ENVEOF' > /etc/environment.d/raptor-gpu.conf
-# Raptor OS: GPU profile — applied at boot by raptor-gpu-profile.service.
+# Raptor OS: GPU profile, applied at boot by raptor-gpu-profile.service.
 # This file is the safe fallback written at image build time.
 # It will be replaced on first boot once the GPU is detected.
 MESA_SHADER_CACHE_DISABLE=false
@@ -93,7 +93,7 @@ fi
 # (see amd-si-cik-pci-ids.md): 72 SI IDs, 78 CIK IDs.
 #   SI  (GCN 1.0): Tahiti 13, Pitcairn 12, Verde 24, Oland 17, Hainan 6
 #   CIK (GCN 1.1): Bonaire 12, Hawaii 12, Kaveri 22, Kabini 16, Mullins 16
-# Deliberately NOT listed: 0x684c (Pitcairn) — amdgpu refuses it outright —
+# Deliberately NOT listed: 0x684c (Pitcairn), amdgpu refuses it outright.
 # and Tonga/Topaz (R9 380/380X, R7 350; GCN 3), which are not SI/CIK.
 # CIK APUs are included because the kernel gates them on cik_support exactly
 # like the discrete cards (docs.kernel.org/gpu/amdgpu/module-parameters.html:
@@ -367,7 +367,7 @@ if [ -f "$ENVFILE" ]; then
             if [ -d "$RUNTIME_DIR" ]; then
                 DBUS="unix:path=$RUNTIME_DIR/bus"
                 # set-environment accepts KEY=VALUE pairs directly (import-environment
-                # only accepts variable names already in the current env — wrong here).
+                # only accepts names already present in the environment, which is not the case here).
                 sudo -u "#$uid" \
                      DBUS_SESSION_BUS_ADDRESS="$DBUS" \
                      timeout 2s systemctl --user set-environment "${LIVE_VARS[@]}" \
@@ -390,7 +390,7 @@ chmod +x /usr/lib/raptor/gpu-detect.sh
 # (Project Zomboid, older titles). Applied per-device to avoid issues with apps
 # that are incompatible (browsers, which use their own GL thread management).
 # dri3=true: use DRI3 for X11 (lower latency, better tearing prevention on X11).
-# throttle_cpu_to_gpu=false: don't stall the CPU waiting for GPU — lets the game
+# throttle_cpu_to_gpu=false: don't stall the CPU waiting for GPU, lets the game
 # pre-generate more draw calls.
 mkdir -p /etc/drirc.d
 cat << 'DRIRC' > /etc/drirc.d/99-raptor-mesa.conf
@@ -410,7 +410,7 @@ DRIRC
 # ── systemd service (runs gpu-detect.sh at boot) ──────────────────────────────
 cat << 'SVCEOF' > /usr/lib/systemd/system/raptor-gpu-profile.service
 [Unit]
-Description=Raptor OS — GPU Profile Detection & Configuration
+Description=Raptor OS, GPU Profile Detection & Configuration
 After=sysinit.target
 Before=display-manager.service
 
@@ -423,7 +423,7 @@ RemainAfterExit=yes
 WantedBy=multi-user.target
 SVCEOF
 
-# Enable the unit here — this installer owns the service. It used to be enabled
+# Enable the unit here, this installer owns the service. It used to be enabled
 # by raptor-hud.sh, which also defined a competing copy of the unit; the copy in
 # hud.sh was discarded (gpu-profile.sh runs later) but the `systemctl enable`
 # was not, so removing the duplicate without moving this line would have left
@@ -457,13 +457,13 @@ SUDOERS
 chmod 440 /etc/sudoers.d/raptor-gpu
 if command -v visudo >/dev/null 2>&1; then
     if ! visudo -cf /etc/sudoers.d/raptor-gpu; then
-        echo "FATAL: /etc/sudoers.d/raptor-gpu is invalid — refusing to ship a" >&2
+        echo "FATAL: /etc/sudoers.d/raptor-gpu is invalid, refusing to ship a" >&2
         echo "       broken rule set. sudo ignores a malformed drop-in entirely," >&2
         echo "       which would make every GPU profile switch fail for all users." >&2
         exit 1
     fi
 else
-    echo "WARNING: visudo unavailable — /etc/sudoers.d/raptor-gpu NOT validated" >&2
+    echo "WARNING: visudo unavailable, /etc/sudoers.d/raptor-gpu NOT validated" >&2
 fi
 
 

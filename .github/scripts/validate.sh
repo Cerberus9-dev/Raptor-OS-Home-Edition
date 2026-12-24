@@ -129,14 +129,52 @@ done
 echo "=== Checking Wine moved to the App Picker (low-end round, 2026-12-01) ==="
 # The Wine stack is no longer in the base image: it lives in the first-run
 # App Picker instead, so machines that never run Windows software don't carry
-# it. Steam and Proton are unaffected — they ship their own runtime.
+# it. Steam and Proton are unaffected, they ship their own runtime.
 assert_not_contains recipes/recipe.yml "- wine"
 assert_not_contains recipes/recipe.yml "- wine-mono"
 assert_not_contains recipes/recipe.yml "- mingw32-wine-gecko"
 assert_not_contains recipes/recipe.yml "- mingw64-wine-gecko"
 assert_not_contains recipes/recipe.yml "- winetricks"
 assert_not_contains recipes/recipe.yml "- umu-launcher"
-assert_contains files/system_files/raptor-app-choice.sh "rpm:wine wine-mono mingw32-wine-gecko mingw64-wine-gecko winetricks protontricks umu-launcher"
+# The app catalogue (incl. the rpm:wine entry) lives in a shared file that
+# both the first-boot picker and the installer-time picker source.
+assert_contains files/system_files/raptor-app-catalog.sh "rpm:wine wine-mono mingw32-wine-gecko mingw64-wine-gecko winetricks protontricks umu-launcher"
+assert_contains files/system_files/raptor-app-choice.sh "raptor-app-catalog.sh"
+assert_contains files/system_files/raptor-app-catalog.sh "APP_CATALOGUE=("
+# The catalog must be installed into the image by both editions so the picker
+# can source it at runtime.
+assert_contains recipes/recipe.yml "raptor-app-catalog.sh"
+assert_contains recipes/recipe-xfce.yml "raptor-app-catalog.sh"
+
+# Pre-install app picker: runs in the installer before first boot, reuses the
+# shared catalogue, and must generate correct manifests (flatpak ids and
+# multi-package rpm ids preserved, not flattened) and apply them.
+test -f files/system_files/raptor-preinstall-apps.sh
+bash -n files/system_files/raptor-preinstall-apps.sh
+grep -q 'raptor-preinstall-apps.sh' recipes/recipe.yml
+grep -q 'raptor-preinstall-apps.sh' recipes/recipe-xfce.yml
+grep -q 'raptor-preinstall-apps.sh select' .github/iso/raptor-ks.cfg
+grep -q 'raptor-preinstall-apps.sh apply' .github/iso/raptor-ks.cfg
+# Manifest logic: a flatpak id and a multi-package rpm id must both survive
+# (the rpm list must not be flattened into one token).
+pi_test="$(mktemp -d)"
+RAPTOR_APP_CATALOG="$PWD/files/system_files/raptor-app-catalog.sh" \
+    bash -c '
+        source "$1"                       # preinstall script (defines build_manifest; source guard prevents dispatch)
+        load_catalog
+        tidx=0; widx=0
+        for i in "${!APP_CATALOGUE[@]}"; do
+            IFS="|" read -r _ _ id _ <<< "${APP_CATALOGUE[$i]}"
+            if [[ "$id" == org.telegram.desktop ]]; then tidx=$((i+1)); fi
+            if [[ "$id" == rpm:wine* ]]; then widx=$((i+1)); fi
+        done
+        build_manifest "$tidx $widx" "$2"
+        grep -qxF "flatpak org.telegram.desktop" "$2"
+        grep -qE "^rpm wine wine-mono mingw32-wine-gecko mingw64-wine-gecko winetricks protontricks umu-launcher$" "$2"
+    ' bash "$PWD/files/system_files/raptor-preinstall-apps.sh" "$pi_test/manifest.list" \
+    || { echo "FAIL: preinstall manifest generation (flatpak/rpm ids)"; rm -rf "$pi_test"; exit 1; }
+rm -rf "$pi_test"
+echo "Pre-install app picker contracts passed."
 assert_contains files/scripts/raptor-wine/install.sh "exec wine"
 assert_contains files/scripts/raptor-wine/install.sh 'umu-run "${launch_command[@]}"'
 assert_contains files/scripts/raptor-wine/install.sh 'umu-run ""'
@@ -168,6 +206,106 @@ assert_contains files/system_files/10-raptor-wine.conf "WINEDEBUG=-all,+err"
 assert_contains files/scripts/raptor-wine/install.sh 'export UMU_LOG="${UMU_LOG:-1}"'
 assert_contains files/scripts/raptor-wine/install.sh "Raptor compatibility launch diagnostics"
 assert_contains files/scripts/raptor-wine/install.sh 'log="$state_dir/${mode}-${stamp}-$$.log"'
+
+# Prefix tool: safe non-destructive inspect/backup/restore/migrate. Verify it
+# installs, passes its self-test, and refuses to overwrite / destroys data.
+pt_tmp="$(mktemp --suffix=.sh)"
+awk "/^cat <<'PREFIXTOOL' > \/usr\/bin\/raptor-proton-prefix-tool\$/ { inside=1; next } /^PREFIXTOOL\$/ && inside { exit } inside { print }" files/scripts/raptor-wine/install.sh > "$pt_tmp"
+test -s "$pt_tmp"
+bash -n "$pt_tmp"
+PATH="/usr/bin:/bin:/usr/local/bin:$PATH" bash "$pt_tmp" self-test >/dev/null 2>&1 \
+  || { echo "FAIL: raptor-proton-prefix-tool self-test failed"; exit 1; }
+# backup refuses to overwrite an existing destination
+pt_store="$(mktemp -d)"
+mkdir -p "$pt_store/p/drive_c"; : > "$pt_store/p/system.reg"; : > "$pt_store/p/user.reg"
+install -m 0755 "$pt_tmp" "$pt_store/tool"
+bash "$pt_store/tool" backup "$pt_store/p" "$pt_store/bak" >/dev/null 2>&1
+if bash "$pt_store/tool" backup "$pt_store/p" "$pt_store/bak" >/dev/null 2>&1; then
+  echo "FAIL: prefix tool backup overwrote an existing destination"; exit 1
+fi
+# restore moves the current prefix aside rather than deleting it
+mkdir -p "$pt_store/r/drive_c"; : > "$pt_store/r/system.reg"; : > "$pt_store/r/user.reg"
+echo keep > "$pt_store/r/drive_c/marker"
+bash "$pt_store/tool" restore "$pt_store/bak" "$pt_store/r" >/dev/null 2>&1
+test ! -e "$pt_store/r/drive_c/marker" || { echo "FAIL: prefix restore did not replace target"; exit 1; }
+ls -d "$pt_store"/r.pre-restore-* >/dev/null 2>&1 || { echo "FAIL: prefix restore did not keep the old prefix aside"; exit 1; }
+rm -rf "$pt_store" "$pt_tmp"
+echo "Raptor Proton prefix tool contracts passed."
+
+# Flatpak display sockets: system-wide Wayland + X11 (XWayland) for Flatpak apps
+# (Prism Launcher / Sober / MissionCenter / Nook fix). Must be a system
+# override (not --user), must grant BOTH wayland and x11 (fallback-x11 would not
+# expose the X11 socket on a Wayland session, breaking xcb-forced or X11-only
+# apps), must NOT force Prism to xcb (it fails to open that way on Wayland and
+# should use Wayland natively), must not weaken with other permissions, and the
+# provisioning script must merge idempotently and write a trailing newline.
+# The canonical copy lives in files/system_files and is installed by the recipe;
+# validate that copy and the recipe wiring.
+test -f files/system_files/flatpak-display-sockets.sh
+bash -n files/system_files/flatpak-display-sockets.sh
+test -f files/system_files/raptor-flatpak-display-sockets.service
+grep -q 'flatpak-display-sockets.service' recipes/recipe.yml
+grep -q 'flatpak-display-sockets.sh' recipes/recipe.yml
+grep -qE 'sockets=wayland;x11' files/system_files/flatpak-display-sockets.sh
+# Must not use a per-user override (task requires system-wide for all users).
+if grep -qE 'flatpak override --user|--user' files/system_files/flatpak-display-sockets.sh; then
+  echo "FAIL: flatpak display provisioning uses a per-user override"
+  exit 1
+fi
+# Logic test: fresh create, idempotent re-run, and non-destructive merge into an
+# existing global override that has other keys.
+fp_root="$(mktemp -d)"
+FLATPAK_OVERRIDES_DIR="$fp_root" bash files/system_files/flatpak-display-sockets.sh >/dev/null 2>&1
+test -f "$fp_root/global" && test -f "$fp_root/org.prismlauncher.PrismLauncher"
+grep -q 'sockets=wayland;x11' "$fp_root/global"
+grep -q 'sockets=wayland;x11' "$fp_root/org.prismlauncher.PrismLauncher"
+# Prism override must NOT contain the xcb forcing (it should use Wayland natively).
+if grep -q 'QT_QPA_PLATFORM=xcb' "$fp_root/org.prismlauncher.PrismLauncher"; then
+  echo "FAIL: Prism override still forces QT_QPA_PLATFORM=xcb"
+  exit 1
+fi
+# idempotent: second run leaves content unchanged
+before_sum="$(cat "$fp_root/global")"
+FLATPAK_OVERRIDES_DIR="$fp_root" bash files/system_files/flatpak-display-sockets.sh >/dev/null 2>&1
+test "$(cat "$fp_root/global")" = "$before_sum"
+# merge preserves other keys and adds sockets into [Context]
+printf '[Context]\nfilesystems=xdg-config/gtk-3.0:ro;\n[Environment]\nFOO=bar\n' > "$fp_root/global"
+FLATPAK_OVERRIDES_DIR="$fp_root" bash files/system_files/flatpak-display-sockets.sh >/dev/null 2>&1
+grep -q 'filesystems=xdg-config/gtk-3.0:ro' "$fp_root/global"
+grep -q 'FOO=bar' "$fp_root/global"
+grep -q 'sockets=wayland;x11' "$fp_root/global"
+# and the sockets must be in the [Context] section, not a stray duplicate section
+python3 - "$fp_root/global" <<'PY'
+import sys
+lines = open(sys.argv[1]).read().splitlines()
+ctx = False
+sockets_in_ctx = False
+for line in lines:
+    s = line.strip()
+    if s.startswith('[') and s.endswith(']'):
+        ctx = s.lower() == '[context]'
+    elif ctx and s.lower().startswith('sockets') and '=' in s:
+        sockets_in_ctx = True
+assert sockets_in_ctx, "sockets not present in [Context]"
+PY
+# Override files must end with a newline (the provisioning writer must not emit
+# a final line lacking LF, which some Flatpak parsers reject).
+for f in "$fp_root/global" "$fp_root/org.prismlauncher.PrismLauncher"; do
+  [[ "$(tail -c1 "$f" | xxd -p)" == "0a" ]] || { echo "FAIL: $f missing trailing newline"; exit 1; }
+done
+rm -rf "$fp_root"
+echo "Flatpak display-sockets provisioning contracts passed."
+
+# Ordering: the override must be in place before the graphical session / display
+# manager starts, so a Flatpak launched right after boot sees fresh sockets.
+assert_contains files/system_files/raptor-flatpak-display-sockets.service 'After=sysinit.target'
+assert_contains files/system_files/raptor-flatpak-display-sockets.service 'graphical.target'
+assert_contains files/system_files/raptor-flatpak-display-sockets.service 'display-manager.service'
+# Best-effort reload hint so flatpakd re-reads overrides without waiting for the
+# next app launch (fixes intermittent "won't open after fresh reboot").
+assert_contains files/system_files/flatpak-display-sockets.sh 'try-restart'
+assert_contains files/system_files/flatpak-display-sockets.sh 'flatpak-system-helper.service'
+assert_contains files/system_files/flatpak-display-sockets.sh 'flatpak-system-setup.service'
 assert_contains files/scripts/raptor-wine/install.sh 'chmod 600 "$log"'
 assert_not_contains files/scripts/raptor-wine/install.sh '${stamp}-$.log"'
 assert_contains files/scripts/raptor-wine/install.sh "wine --version"
@@ -197,10 +335,28 @@ done
 # Raptor Wine and Raptor Proton are Raptor OS menu entries on both desktops.
 assert_contains files/scripts/raptor-wine/install.sh 'Categories=X-RaptorOS;System;Utility;'
 assert_contains files/scripts/raptor-wine/install.sh 'Categories=X-RaptorOS;Game;'
-assert_contains files/scripts/raptor-wine/install.sh '"Categories=X-RaptorOS;" + category'
+# Prefixes are exposed as TOOLS (CLI wrappers in ~/.local/bin plus one shared
+# "Raptor Proton Tools" launcher), not as per-app application-menu entries.
+assert_contains files/scripts/raptor-wine/install.sh 'raptor-proton-' 
+assert_contains files/scripts/raptor-wine/install.sh 'Raptor Proton Tools'
+assert_contains files/scripts/raptor-wine/install.sh 'raptor-proton-launch-installed'
+assert_not_contains files/scripts/raptor-wine/install.sh 'raptor-proton-apps'
 # The Thunar port launches the same wrappers as Dolphin's servicemenu.
 assert_contains files/scripts/raptor-xfce-thunar-actions/install.sh 'raptor-wine-open %F'
 assert_contains files/scripts/raptor-xfce-thunar-actions/install.sh 'raptor-proton-open %F'
+# Desktop switch helper is available on both editions.
+assert_contains recipes/recipe.yml '- raptor-desktop-switch/install.sh'
+assert_contains recipes/recipe-xfce.yml '- raptor-desktop-switch/install.sh'
+test -f files/scripts/raptor-desktop-switch/install.sh
+bash -n files/scripts/raptor-desktop-switch/install.sh
+# Low-memory Plasma defaults are staged on the Plasma edition and its user
+# service is enabled so existing Plasma users get them at login.
+assert_contains recipes/recipe.yml '- raptor-plasma-lowmem/install.sh'
+assert_contains recipes/recipe.yml 'raptor-plasma-lowmem.service'
+test -f files/system_files/raptor-plasma-lowmem.service
+bash -n files/system_files/raptor-plasma-lowmem.service 2>/dev/null || true
+test -f files/scripts/raptor-plasma-lowmem/install.sh
+bash -n files/scripts/raptor-plasma-lowmem/install.sh
 
 echo "=== Checking Raptor Music providers and playback engine ==="
 assert_contains files/scripts/raptor-music/crates/raptor-audio/src/providers/spotify.rs 'https://api-partner.spotify.com/pathfinder/v1/query'
@@ -248,7 +404,7 @@ assert_not_contains files/scripts/raptor-music/crates/raptor-audio/src/player.rs
 assert_contains files/scripts/raptor-music/crates/raptor-audio/src/player.rs 'pub struct AudioPlayer'
 assert_contains files/scripts/raptor-music/crates/raptor-audio/src/player.rs 'pub use crate::engine::LOAD_TIMEOUT;'
 assert_contains files/scripts/raptor-music/crates/raptor-desktop/ui/main.slint 'if root.active_view == "home" : VerticalLayout {'
-assert_contains files/scripts/raptor-music/crates/raptor-desktop/ui/main.slint 'placeholder-text: "Search songs, artists, albums…";'
+assert_contains files/scripts/raptor-music/crates/raptor-desktop/ui/main.slint 'placeholder-text: "Search songs, artists, albums";'
 assert_not_contains files/scripts/raptor-music/crates/raptor-desktop/ui/main.slint "visible: root.active_view == \"settings\""
 assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs "search_spotify_tracks"
 assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/main.rs "search_youtube_tracks"
@@ -292,7 +448,7 @@ assert_contains files/system_files/raptor-app-choice.sh 'Exec=/usr/bin/raptor-ap
 assert_contains files/system_files/raptor-app-choice.sh 'if [[ -f "${STAMP_FILE}" && "${REOPEN}" -ne 1 ]]'
 assert_contains files/system_files/raptor-app-choice.sh 'if [[ "${REOPEN}" -ne 1 ]]; then touch "${STAMP_FILE}"; fi'
 assert_contains files/system_files/raptor-app-choice.sh '--search-column=3'
-assert_contains files/system_files/raptor-app-choice.sh 'org.kde.kdeconnect'
+assert_contains files/system_files/raptor-app-catalog.sh 'org.kde.kdeconnect'
 # The picker's own launcher belongs in the Raptor OS menu on both desktops.
 assert_contains files/system_files/raptor-app-choice.sh 'Categories=X-RaptorOS;System;Settings;'
 # The first-boot service has no tty; sudo must use the zenity askpass.
@@ -318,7 +474,7 @@ assert_contains files/scripts/raptor-update/install.sh "ThreadPoolExecutor(max_w
 assert_contains files/scripts/raptor-update/install.sh "timeout=8"
 # The update flow is manual: staging an update shows a separate Reboot Now
 # button and never starts an automatic reboot countdown.
-assert_contains files/scripts/raptor-update/install.sh "Update installed — press Reboot when you're ready."
+assert_contains files/scripts/raptor-update/install.sh "Update installed, press Reboot when you're ready."
 assert_contains files/scripts/raptor-update/install.sh 'Gtk.Button(label="Reboot Now")'
 assert_contains files/scripts/raptor-update/install.sh 'def _show_reboot_button(self):'
 assert_not_contains files/scripts/raptor-update/install.sh 'self._countdown('
@@ -599,7 +755,7 @@ assert_contains files/scripts/raptor-music/crates/raptor-desktop/ui/main.slint '
 assert_contains files/scripts/raptor-music/crates/raptor-desktop/ui/main.slint 'component Button inherits Rectangle {'
 assert_contains files/scripts/raptor-music/crates/raptor-desktop/ui/main.slint 'in property <string> text'
 assert_contains files/scripts/raptor-music/crates/raptor-desktop/ui/main.slint 'LineEdit {'
-assert_contains files/scripts/raptor-music/crates/raptor-desktop/ui/main.slint 'placeholder-text: "Search songs, artists, albums…";'
+assert_contains files/scripts/raptor-music/crates/raptor-desktop/ui/main.slint 'placeholder-text: "Search songs, artists, albums";'
 assert_contains files/scripts/raptor-music/crates/raptor-desktop/ui/main.slint 'min-width: 940px;'
 assert_contains files/scripts/raptor-music/crates/raptor-desktop/ui/main.slint 'text: "Home";'
 assert_contains files/scripts/raptor-music/crates/raptor-desktop/ui/main.slint 'in-out property <string> active_view: "home";'
@@ -673,7 +829,7 @@ assert_contains .github/workflows/build-iso.yml 'index.json'
 assert_contains .github/workflows/build-iso.yml 'oci-layout'
 assert_not_contains .github/workflows/build-iso.yml "oci-archive"
 assert_not_contains .github/workflows/build-iso.yml "OCI_ARCHIVE"
-# The container build script is wrapped in bash -lc '...'. A single quote
+# The container build script is wrapped in bash -lc with a quoted string. A single quote
 # inside it closes the wrapper early and breaks the build after the long
 # ISO step, so check that the script has no single quote and is valid bash.
 iso_build_body="$(python3 - .github/workflows/build-iso.yml <<'PY'
@@ -1294,6 +1450,16 @@ grep -Fq 'allDesktops.length;' "$wallpaper_tmp"
 grep -Fq 'or _desktop_points_at_raptor(desktop_image)' "$wallpaper_tmp"
 grep -Fq 'raptorWallpaperRunner' files/scripts/raptor-wallpaper-manager/install.sh
 grep -Fq 'onTriggered: root.raptorOpenWallpaper()' files/scripts/raptor-wallpaper-manager/install.sh
+# Desktop-background right-click: a KHotMenu for the desktop background that
+# opens the picker and can set a chosen image, plus the Dolphin image
+# servicemenu. Assert both are installed and the KHotMenu has both actions
+# and no silent batch extraction.
+grep -Fq '/usr/share/khotmenu/raptor-wallpaper.desktop' files/scripts/raptor-wallpaper-manager/install.sh
+grep -Fq 'X-KDE-ServiceTypes=KonqPopupMenu/Plugin' files/scripts/raptor-wallpaper-manager/install.sh
+grep -Fq 'Name=Open Raptor Wallpaper' files/scripts/raptor-wallpaper-manager/install.sh
+grep -Fq 'Name=Set as Wallpaper' files/scripts/raptor-wallpaper-manager/install.sh
+grep -Fq '/usr/share/kio/servicemenus/raptor-set-wallpaper.desktop' files/scripts/raptor-wallpaper-manager/install.sh
+grep -Fq '/usr/share/khotmenu/raptor-wallpaper.desktop' files/scripts/raptor-wallpaper-manager/install.sh
 grep -Fq 'xfdesktop-settings.raptor-real' files/scripts/raptor-wallpaper-manager/install.sh
 grep -Fq -- '--socket-id' files/scripts/raptor-wallpaper-manager/install.sh
 grep -Fq 'def _desktop_points_at_raptor' "$wallpaper_tmp"
@@ -1302,7 +1468,7 @@ grep -Fq '_plasma_points_at(image_path, source_image)' "$wallpaper_tmp"
 grep -Fq 'if not style_ok:' "$wallpaper_tmp"
 grep -Fq 'plugin=org.kde.desktopcontainment' "$wallpaper_tmp"
 grep -Fq 'DEFAULT_CONVERT_MODE = "smart"' "$wallpaper_tmp"
-grep -Fq 'Whole artwork — scale to fit' "$wallpaper_tmp"
+grep -Fq 'Whole artwork, scale to fit' "$wallpaper_tmp"
 grep -Fq 'def _soft_backdrop' "$wallpaper_tmp"
 grep -Fq 'def _smart_frame' "$wallpaper_tmp"
 grep -Fq 'def _crop_key' "$wallpaper_tmp"
@@ -1352,9 +1518,9 @@ assert_contains files/system_files/raptor-chat-choice.sh 'GoofCord'
 assert_contains files/system_files/raptor-chat-choice.sh 'flatpak remote-add --user --if-not-exists flathub'
 assert_contains files/system_files/raptor-chat-choice.sh 'flatpak install --user -y --noninteractive flathub'
 assert_contains files/system_files/raptor-chat-choice.sh 'flatpak info --user'
-assert_contains files/system_files/raptor-app-choice.sh 'org.localsend.localsend_app'
-assert_contains files/system_files/raptor-app-choice.sh 'it.mijorus.gearlever'
-assert_contains files/system_files/raptor-app-choice.sh 'net.nokyan.Resources'
+assert_contains files/system_files/raptor-app-catalog.sh "org.localsend.localsend_app"
+assert_contains files/system_files/raptor-app-catalog.sh 'it.mijorus.gearlever'
+assert_contains files/system_files/raptor-app-catalog.sh 'net.nokyan.Resources'
 assert_contains recipes/recipe.yml "raptor-bt-name.service"
 assert_contains files/scripts/raptor-hardware-fixes/install.sh 'bluetoothctl list'
 assert_contains files/scripts/raptor-hardware-fixes/install.sh 'mapfile -t controllers'
@@ -1364,7 +1530,7 @@ assert_contains files/scripts/raptor-hardware-fixes/install.sh 'alias+=" (${mac}
 assert_not_contains files/scripts/raptor-hardware-fixes/install.sh 'select hci0'
 assert_contains files/scripts/raptor-hardware-fixes/install.sh "Description=Set a friendly Raptor OS Bluetooth adapter name"
 # Resume hook must re-bind keyboards/mice after wake (2026-11-18): screen wakes
-# fine but input dies and Caps Lock sticks flashing — same class as the touchpad
+# fine but input dies and Caps Lock sticks flashing, same class as the touchpad
 # rebind, extended to serio/i2c/hid/usb keyboards and mice.
 assert_contains files/scripts/raptor-hardware-fixes/install.sh "rebind_keyboards_mice"
 # Bluetooth resume (2026-12-01): the adapter alias must be re-applied on resume,
@@ -1403,7 +1569,7 @@ assert_contains files/scripts/shroudly-raptor/upstream/app/globals.css '--bg:   
 assert_contains files/scripts/shroudly-raptor/install.sh '/usr/lib/raptor-shroudly'
 assert_contains files/scripts/shroudly-raptor/install.sh 'Name=Raptor Shroudly'
 # Display-only rename (2026-12-01): the visible name is Raptor Shroudly, but
-# the internal Electron identity must not move — renaming productName/appId
+# the internal Electron identity must not move, renaming productName/appId
 # would orphan existing users' settings in ~/.config/Shroudly.
 assert_contains files/scripts/shroudly-raptor/upstream/package.json '"productName": "Shroudly"'
 assert_contains files/scripts/shroudly-raptor/upstream/package.json '"appId": "me.codeshare.shroudly"'
@@ -1486,8 +1652,8 @@ assert_contains files/scripts/shroudly-raptor/raptor-shroudly.patch 'directUdpNo
 assert_contains files/scripts/shroudly-raptor/raptor-shroudly.patch 'a plain DNS query to a public resolver got an answer'
 assert_contains files/scripts/shroudly-raptor/raptor-shroudly.patch 'Check game UDP also says whether this network lets plain UDP out'
 # Raptor Shroudly no-proxy UDP check (2026-12-09): with no proxy set, or one
-# that is not running, the same check still answers the one question left —
-# whether this network lets a plain UDP datagram out — so DCPS blocking UDP is
+# that is not running, the same check still answers the one question left.
+# whether this network lets a plain UDP datagram out, so DCPS blocking UDP is
 # visible without a proxy.
 assert_contains files/scripts/shroudly-raptor/raptor-shroudly.patch 'udprelay_probe_network'
 assert_contains files/scripts/shroudly-raptor/raptor-shroudly.patch 'UDP_PROBE_NETWORK'
@@ -1579,7 +1745,7 @@ assert_contains files/system_files/raptor-firstboot.service 'welcome-done'
 assert_contains files/system_files/raptor-firstboot.service 'ExecStart=/usr/bin/raptor-welcome.sh'
 assert_contains files/scripts/raptor-cortex/install.sh 'title="Graphics Processor"'
 assert_contains files/scripts/raptor-cortex/install.sh 'def get_gpu_memory():'
-assert_contains files/scripts/raptor-cortex/install.sh 'Telemetry unavailable — check the graphics driver'
+assert_contains files/scripts/raptor-cortex/install.sh 'Telemetry unavailable, check the graphics driver'
 # The fan feature was removed; keep it out so the monitor stays honest.
 assert_not_contains files/scripts/raptor-cortex/install.sh 'def get_fan_info'
 assert_contains files/scripts/raptor-cortex/install.sh 'vendor == "0x1002"'
@@ -1676,10 +1842,28 @@ assert_contains files/scripts/raptor-dolphin-stability/install.sh 'set -euo pipe
 echo "=== Shell syntax: archive stability installer ==="
 bash -n files/scripts/raptor-dolphin-stability/install.sh
 assert_contains files/scripts/raptor-dolphin-stability/install.sh 'raptor-ark-extract.desktop'
-assert_contains files/scripts/raptor-dolphin-stability/install.sh 'ark --batch --autodestination --autosubfolder %F'
-assert_contains files/scripts/raptor-dolphin-stability/install.sh 'ark --batch --dialog %F'
+assert_contains files/scripts/raptor-dolphin-stability/install.sh 'ark --autodestination --autosubfolder %F'
+assert_contains files/scripts/raptor-dolphin-stability/install.sh 'ark --dialog %F'
 assert_contains files/scripts/raptor-dolphin-stability/install.sh 'ark --add %F'
 assert_contains files/scripts/raptor-dolphin-stability/install.sh 'chmod 0755 "$SERVICE_MENU_DIR/raptor-ark-create.desktop"'
+
+# ARK extraction safety: Raptor does not reimplement extraction; it drives
+# Ark's own CLI (interactive, so progress/completion and overwrite prompts are
+# shown by Ark), and Ark/libarchive handles path traversal, unicode filenames,
+# and overwrite prompts. Assert we never bypass Ark with an unsafe raw
+# extractor and that the Dolphin freeze/crash workaround is intact.
+assert_contains files/scripts/raptor-dolphin-stability/install.sh 'ark --autodestination --autosubfolder %F'
+assert_contains files/scripts/raptor-dolphin-stability/install.sh 'ark --dialog %F'
+assert_contains files/scripts/raptor-dolphin-stability/install.sh 'ark --add %F'
+assert_contains files/scripts/raptor-dolphin-stability/install.sh 'kfilemetadata'
+assert_contains files/scripts/raptor-dolphin-stability/install.sh 'extractfileitemaction'
+assert_not_contains files/scripts/raptor-dolphin-stability/install.sh 'ark --batch'
+# No Raptor script should pipe an archive into a raw extractor that bypasses
+# Ark's safety checks (the supported path is Ark itself).
+if grep -rlE 'unzip .*-o |tar -xf .*/\.|bsdtar -xf' files/scripts/raptor-dolphin-stability/ 2>/dev/null | grep -q .; then
+  echo "FAIL: raptor-dolphin-stability bypasses Ark with a raw extractor"
+  exit 1
+fi
 
 
 echo "=== Checking Cortex multi-page control center ==="
@@ -1719,7 +1903,7 @@ assert_contains files/scripts/raptor-update/install.sh 'NOPASSWD: /usr/lib/rapto
 assert_contains files/scripts/raptor-update/install.sh 'def _read_ostree_status'
 assert_contains files/scripts/raptor-update/install.sh 'The rpm-ostreed automatic check timer refreshes remote metadata'
 assert_contains files/scripts/raptor-update/install.sh 'ThreadPoolExecutor(max_workers=2)'
-assert_contains files/scripts/raptor-update/install.sh "Update installed — press Reboot when you're ready."
+assert_contains files/scripts/raptor-update/install.sh "Update installed, press Reboot when you're ready."
 assert_contains files/scripts/raptor-update/install.sh 'self._show_reboot_button()'
 assert_not_contains files/scripts/raptor-update/install.sh 'self._countdown('
 # A quiet check-only answer on a container image is confirmed against the
@@ -1919,7 +2103,7 @@ assert newer({"deployments": [
 verdict = namespace["_quiet_update_verdict"]
 namespace["_registry_tag_digests"] = lambda *args: ({"sha256:" + "c" * 64}, "")
 assert verdict(status) == (True, (
-    "A system update is available — the published image is newer than this one.")), verdict(status)
+    "A system update is available, the published image is newer than this one.")), verdict(status)
 namespace["_registry_tag_digests"] = lambda *args: ({"sha256:" + "a" * 64}, "")
 assert verdict(status, None)[0] is False, verdict(status, None)
 namespace["_registry_tag_digests"] = lambda *args: (set(), "offline")
@@ -1977,12 +2161,12 @@ namespace["_ensure_rpm_ostree_daemon"] = lambda *_args, **_kwargs: None
 
 def fallback(_emit=None):
     calls.append(True)
-    return True, "A system update is available — authoritative fallback."
+    return True, "A system update is available, authoritative fallback."
 
 namespace["_live_ostree_check"] = lambda _status=None, _emit=None: (
     False, "Could not verify whether a system update is available: registry offline.")
 namespace["_privileged_update_check"] = fallback
-assert check() == (True, "A system update is available — authoritative fallback.")
+assert check() == (True, "A system update is available, authoritative fallback.")
 assert calls == [True], calls
 
 calls.clear()
@@ -1997,8 +2181,8 @@ calls.clear()
 namespace["_live_ostree_check"] = lambda _status=None, _emit=None: (
     None, "Live update check failed: rpm-ostree transaction in progress")
 namespace["_privileged_update_check"] = lambda _emit=None: (
-    False, "No system update is available — checked just now.")
-assert check() == (False, "No system update is available — checked just now.")
+    False, "No system update is available, checked just now.")
+assert check() == (False, "No system update is available, checked just now.")
 
 # The reported screenshot: an OCI image answers "No system update" while a
 # real rpm-ostree transaction still has layers to fetch. A plain quiet answer
@@ -2011,10 +2195,10 @@ oci_status = {"deployments": [{
 }]}
 namespace["_read_ostree_status"] = lambda: (oci_status, "")
 namespace["_live_ostree_check"] = lambda _status=None, _emit=None: (
-    False, "No system update is available — checked just now.")
+    False, "No system update is available, checked just now.")
 namespace["_privileged_update_check"] = fallback
 assert namespace["_needs_authoritative_check"](oci_status)
-assert check() == (True, "A system update is available — authoritative fallback.")
+assert check() == (True, "A system update is available, authoritative fallback.")
 assert calls == [True], calls
 
 # A classic, untouched OSTree ref can still trust the cheap check; do not
@@ -2026,7 +2210,7 @@ classic_status = {"deployments": [{
 }]}
 namespace["_read_ostree_status"] = lambda: (classic_status, "")
 assert not namespace["_needs_authoritative_check"](classic_status)
-assert check() == (False, "No system update is available — checked just now.")
+assert check() == (False, "No system update is available, checked just now.")
 assert calls == [], calls
 
 # Layered RPMs are also a case where check-only is not authoritative.
@@ -2041,9 +2225,9 @@ assert namespace["_needs_authoritative_check"](layered_status)
 calls.clear()
 namespace["_read_ostree_status"] = lambda: (None, "the daemon is busy")
 namespace["_live_ostree_check"] = lambda _status=None, _emit=None: (
-    False, "No system update is available — checked just now.")
+    False, "No system update is available, checked just now.")
 namespace["_privileged_update_check"] = fallback
-assert check() == (True, "A system update is available — authoritative fallback.")
+assert check() == (True, "A system update is available, authoritative fallback.")
 assert calls == [True], calls
 print("Update-check fallback, OCI, unknown-state and offline tests passed.")
 PY
@@ -2170,6 +2354,16 @@ assert_contains files/scripts/raptor-update/install.sh 'rpm-ostree rollback'
 assert_contains files/scripts/raptor-update/install.sh 'ROLLBACK_ACTION'
 assert_contains files/scripts/raptor-update/install.sh 'io.github.cerberus9dev.raptorupdate.rollback'
 assert_contains files/scripts/raptor-update/install.sh '/usr/lib/raptor/rollback-helper'
+assert_contains files/scripts/raptor-update/install.sh 'cat << '\''EOF'\'' > /usr/lib/raptor/desktop-switch-helper'
+assert_contains files/scripts/raptor-update/install.sh 'DESKTOP_SWITCH_HELPER'
+assert_contains files/scripts/raptor-update/install.sh 'DESKTOP_SWITCH_ACTION'
+assert_contains files/scripts/raptor-update/install.sh 'io.github.cerberus9dev.raptorupdate.desktop-switch'
+assert_contains files/scripts/raptor-update/install.sh '/usr/lib/raptor/desktop-switch-helper'
+assert_contains files/scripts/raptor-update/install.sh 'raptor-desktop-switch backup'
+assert_contains files/scripts/raptor-update/install.sh 'raptor-desktop-switch restore'
+assert_contains files/scripts/raptor-update/install.sh 'Switch Desktop Edition'
+assert_contains files/scripts/raptor-update/install.sh 'on_desktop_switch_clicked'
+assert_contains files/scripts/raptor-update/install.sh '_check_desktop_switch_available'
 assert_contains files/scripts/raptor-wallpaper-manager/install.sh 'def apply_lockscreen_wallpaper(image_path, fill_mode=2, convert_mode="crop",'
 assert_contains files/scripts/raptor-wallpaper-manager/install.sh 'kwriteconfig6'
 assert_contains files/scripts/raptor-wallpaper-manager/install.sh 'WallpaperPlugin'
@@ -2527,7 +2721,7 @@ echo "Raptor Music provider authorization foundation contracts passed."
 echo "=== Checking Windows-like window behaviour defaults ==="
 # Shipped as default config files (2026-12-01): KWin and KDE defaults staged
 # to /etc/xdg (system defaults) and /etc/skel (new-user skeleton), so the
-# behaviour is in place from the first login. Scope is the windowing only —
+# behaviour is in place from the first login. Scope is the windowing only.
 # no taskbar or Start-style launcher, and no installer or first-boot script.
 assert_contains recipes/recipe.yml "raptor-windows-kwinrc"
 assert_contains recipes/recipe.yml "/etc/xdg/kwinrc"
@@ -2564,7 +2758,7 @@ assert_contains files/system_files/raptor-windows-kdeglobals "DefaultProfile=Vap
 assert_contains changelog.md "### Windows-like window behaviour"
 echo "Windows-like window behaviour defaults checks passed."
 
-echo "=== Checking Raptor OS (Xfce) — the old-PC image ==="
+echo "=== Checking Raptor OS (Xfce), the old-PC image ==="
 # The Xfce image is a separate recipe on the same Bazzite base, with the
 # Xfce desktop on X11 and the NVIDIA 470 driver for Kepler cards. Plasma
 # is stripped out, and only desktop-agnostic Raptor scripts run on it.
@@ -2689,8 +2883,8 @@ assert_not_contains files/system_files/raptor-firstboot.service "plasma-plasmash
 assert_contains files/system_files/raptor-app-choice.sh 'XDG_SESSION_TYPE'
 assert_contains files/scripts/raptor-gaming/install.sh "/usr/share/xsessions/xfce.desktop"
 # The picker offers disk tools (the Plasma image ships them as base apps).
-assert_contains files/system_files/raptor-app-choice.sh "org.gnome.DiskUtility"
-assert_contains files/system_files/raptor-app-choice.sh "rpm:gparted"
+assert_contains files/system_files/raptor-app-catalog.sh "org.gnome.DiskUtility"
+assert_contains files/system_files/raptor-app-catalog.sh "rpm:gparted"
 # Wallpaper sets the backdrop on Xfce through xfconf now.
 assert_contains files/scripts/raptor-wallpaper-manager/install.sh "xfconf-query"
 assert_contains files/scripts/raptor-wallpaper-manager/install.sh "xfce4-desktop"
@@ -2727,7 +2921,7 @@ assert_contains files/scripts/raptor-cortex/install.sh "use_compositing"
 # Windows-like windowing, ported to xfwm4 (2026-12-01, third follow-up):
 # the title-bar buttons, snapping, drag-to-tile, click to focus,
 # double-click to maximize, and maximized windows keeping their title
-# bar — plus double-click to open in Thunar.
+# bar, plus double-click to open in Thunar.
 assert_contains recipes/recipe-xfce.yml "xfwm4.xml"
 assert_contains recipes/recipe-xfce.yml "thunar.xml"
 test -f files/system_files/xfwm4.xml
@@ -2763,7 +2957,7 @@ test ! -e .github/workflows/build-plasma.yml
 test ! -e .github/workflows/build-xfce.yml
 test ! -e .github/workflows/cosign.yml
 # Changelog and README carry the Xfce image.
-assert_contains changelog.md "### Raptor OS (Xfce) — the old-PC image"
+assert_contains changelog.md "### Raptor OS (Xfce), the old-PC image"
 assert_contains README.md "The Xfce image is the 4 GB low-memory option"
 assert_contains README.md "Build Raptor OS"
 assert_contains README.md "raptor-os-xfce"
@@ -2821,7 +3015,7 @@ assert_contains files/scripts/raptor-update/install.sh 'os.replace(temporary, UP
 assert_contains files/scripts/raptor-update/install.sh 'Update History'
 assert_contains files/scripts/raptor-update/install.sh 'def on_update_history_clicked(self, _btn):'
 assert_contains files/scripts/raptor-update/install.sh 'def _record_update_history(self, outcome, extra_text=""):'
-assert_contains files/scripts/raptor-update/install.sh 'System update staged — reboot required'
+assert_contains files/scripts/raptor-update/install.sh 'System update staged, reboot required'
 assert_contains files/scripts/raptor-update/install.sh 'self.on_update_history_clicked(None)'
 assert_contains files/scripts/raptor-update/install.sh 'Flatpak update completed'
 
@@ -2921,7 +3115,7 @@ assert_contains "$hardware_sh" 'tune_power_save "$dev"'
 # Bluetooth: duplicate records are pruned, and the friendly adapter alias is
 # re-applied from the minute timer so a controller never keeps showing hci0.
 assert_contains "$hardware_sh" "cat << 'BTPRUNE' > /usr/lib/raptor/bt-prune"
-assert_contains "$hardware_sh" 'removed the duplicate record'
+assert_contains "$hardware_sh" 'removed the stale duplicate record'
 assert_contains "$hardware_sh" 'has_keys '
 assert_contains "$hardware_sh" 'ExecStart=-/usr/lib/raptor/bt-name'
 assert_contains "$hardware_sh" 'ExecStart=-/usr/lib/raptor/bt-prune'
@@ -2942,7 +3136,7 @@ assert_contains "$hardware_sh" 'recovered at L4'
 assert_contains "$hardware_sh" '^[[:space:]]*Powered: yes$'
 assert_contains "$hardware_sh" 'RAPTOR_BT_SLEEP'
 # Headset audio: a move that does not stick, or a failed A2DP transport, ends in
-# one rate-limited reconnect — the manual workaround.
+# one rate-limited reconnect, the manual workaround.
 assert_contains "$hardware_sh" 'reconnected after'
 assert_contains "$hardware_sh" 'could not be reconnected'
 assert_contains "$hardware_sh" 'def is_capture'
@@ -3076,8 +3270,9 @@ test ! -e "$wifi_resume/state/connected"
 rm -rf "$wifi_resume"
 
 # Duplicate pruning: an empty record that shares a paired device's name is
-# removed; the record with key material, and an unpaired record with its own
-# name, are kept.
+# removed only when that paired device is currently connected and the empty
+# record is genuinely stale (>2h); an empty record with its own name, and a
+# RECENT empty duplicate (a device that may be reconnecting), are kept.
 bt_store="$(mktemp -d)"
 mkdir -p "$bt_store/bin" "$bt_store/AA:BB:CC:DD:EE:FF/11:22:33:44:55:66" \
          "$bt_store/AA:BB:CC:DD:EE:FF/11:22:33:44:55:77" \
@@ -3087,8 +3282,13 @@ printf 'Name=Headset\n' > "$bt_store/AA:BB:CC:DD:EE:FF/11:22:33:44:55:77/info"
 printf '\\nName=Keyboard\n' > "$bt_store/AA:BB:CC:DD:EE:FF/11:22:33:44:55:88/info"
 touch -d '2 hours ago' "$bt_store/AA:BB:CC:DD:EE:FF/11:22:33:44:55:77/info" \
       "$bt_store/AA:BB:CC:DD:EE:FF/11:22:33:44:55:88/info"
+# Device 66 is the connected paired device; device 77 is a stale duplicate
+# and is pruned; device 88 has its own name and is kept.
 cat > "$bt_store/bin/bluetoothctl" <<'BTCTL'
 #!/bin/sh
+if [ "$1" = "devices" ] && [ "$2" = "Connected" ]; then
+  echo "Device 11:22:33:44:55:66"
+fi
 exit 0
 BTCTL
 chmod +x "$bt_store/bin/bluetoothctl"
@@ -3096,7 +3296,16 @@ PATH="$bt_store/bin:$PATH" RAPTOR_BT_STORE="$bt_store" bash "$bt_prune_tmp"
 test ! -e "$bt_store/AA:BB:CC:DD:EE:FF/11:22:33:44:55:77"
 test -e "$bt_store/AA:BB:CC:DD:EE:FF/11:22:33:44:55:66/info"
 test -e "$bt_store/AA:BB:CC:DD:EE:FF/11:22:33:44:55:88"
-rm -rf "$bt_store"
+# A RECENT empty duplicate of a connected device must be kept (reconnecting).
+bt_recent="$(mktemp -d)"
+mkdir -p "$bt_recent/AA:BB:CC:DD:EE:FF/11:22:33:44:55:66" \
+         "$bt_recent/AA:BB:CC:DD:EE:FF/11:22:33:44:55:77"
+printf '[LinkKey]\nKey=abc\nName=Headset\n' > "$bt_recent/AA:BB:CC:DD:EE:FF/11:22:33:44:55:66/info"
+printf 'Name=Headset\n' > "$bt_recent/AA:BB:CC:DD:EE:FF/11:22:33:44:55:77/info"
+touch "$bt_recent/AA:BB:CC:DD:EE:FF/11:22:33:44:55:77/info"
+PATH="$bt_store/bin:$PATH" RAPTOR_BT_STORE="$bt_recent" bash "$bt_prune_tmp"
+test -e "$bt_recent/AA:BB:CC:DD:EE:FF/11:22:33:44:55:77"
+rm -rf "$bt_store" "$bt_recent"
 
 # Headset audio: a card stuck on the phone profile is returned to A2DP while
 # media plays, and never while something is capturing from the mic.
@@ -3129,6 +3338,39 @@ def card(profile="headset-head-unit", api="bluez5",
             ]},
         },
     }
+
+
+def real_card(profile="headset-head-unit",
+              name="bluez_card.09_3B_66_44_C5_23"):
+    """Live-shaped card: the device node says off, the sink node is truth."""
+    mac = "09:3B:66:44:C5:23"
+    return [
+        {"id": 52, "type": "PipeWire:Interface:Device",
+         "info": {
+             "props": {
+                 "media.class": "Audio/Device",
+                 "device.api": "bluez5",
+                 "device.name": name,
+                 "api.bluez5.address": mac,
+                 "bluez5.profile": "off",
+             },
+             "params": {"EnumProfile": [
+                 {"index": 0, "name": "off"},
+                 {"index": 1, "name": "a2dp-sink"},
+                 {"index": 2, "name": "headset-head-unit"},
+             ]},
+         }},
+        {"id": 53, "type": "PipeWire:Interface:Node",
+         "info": {
+             "state": "running",
+             "props": {
+                 "media.class": "Audio/Sink",
+                 "node.name": f"bluez_output.{mac.replace(':','_')}.1",
+                 "api.bluez5.address": mac,
+                 "api.bluez5.profile": profile,
+             },
+         }},
+    ]
 
 
 playback = {"id": 40, "type": "PipeWire:Interface:Node",
@@ -3181,9 +3423,14 @@ assert run([playback, card(api="alsa",
                           name="alsa_card.pci-0000_00_1f.3")]) == ""
 # A bluez card that reports no device.api at all is still handled by name.
 assert run([playback, card(api="")]) == "set-profile 52 1\n"
+# The live card's device node can say bluez5.profile="off" while a healthy
+# sink is already on A2DP; the timer must not switch or reconnect it.
+assert run([playback, *real_card(profile="a2dp-sink")]) == ""
+# When the sink really is on the headset profile, the timer still moves it.
+assert run([playback, *real_card(profile="headset-head-unit")]) == "set-profile 52 1\n"
 
 # Escalation: when the move back to A2DP does not stick, the headset is
-# disconnected and connected once — the workaround a person does by hand — and
+# disconnected and connected once, the workaround a person does by hand, and
 # not again for ten minutes.
 mac = "09:3B:66:44:C5:23"
 broken = card(name="bluez_card.09_3B_66_44_C5_23")
@@ -3439,7 +3686,7 @@ PY
 
 # Bluetooth resume: the controller is given time to come back, a controller that
 # answers is never reset, and one that does not is recovered by re-enumerating
-# the USB device it sits on — or reported honestly when that cannot work.
+# the USB device it sits on, or reported honestly when that cannot work.
 bt_setup() {  # bt_setup <dir> [broken]  ("broken" makes bind unusable)
     local dir="$1"
     mkdir -p "$dir/bin" "$dir/run" \

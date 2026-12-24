@@ -15,7 +15,7 @@ pub fn convert_channels(
     }
     if input.len() % in_channels != 0 {
         return Err(format!(
-            "Input length {} is not aligned to channel count {}",
+            "Input length {} does not match the channel count {}",
             input.len(), in_channels
         ));
     }

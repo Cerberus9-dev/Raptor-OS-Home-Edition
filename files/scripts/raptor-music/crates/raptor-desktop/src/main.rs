@@ -717,14 +717,16 @@ use raptor_audio::cancel::CancelToken;
 use raptor_audio::engine::AudioDecoder;
 use raptor_audio::player::AudioPlayer;
 use raptor_audio::providers::{
-    match_spotify_to_youtube, AudiusAdapter, BandcampAdapter, CatalogArtist, CatalogCollection,
+    AudiusAdapter, BandcampAdapter, CatalogArtist, CatalogCollection,
     PageCache, ProviderArtistProfile, ProviderSearchPage, SearchProvider, SearchRequest,
     SearchSort, SoundCloudAdapter, SpotifyAdapter, YouTubeAdapter,
 };
 use raptor_library::{LibraryDatabase, Playlist, QueueEntry};
 use raptor_core::models::{Track, PlaybackSource, PlayerState, PlayerEvent, UnifiedTrack, PlaybackTarget, AudioSourceKind, PlaybackAccess, ProviderTrackRecord};
 use raptor_core::podcast::{parse_feed, parse_itunes_search, PodcastShow};
-use raptor_core::playback::{plan_queue_replacement, radio_append_positions};
+use raptor_core::playback::{
+    decide_previous, plan_queue_replacement, radio_append_positions, PreviousAction,
+};
 use raptor_core::queue::{QueueAction, QueueManager};
 
 const TRACK_PROVIDER_KEYS: [&str; 5] = ["spotify", "soundcloud", "youtube", "audius", "bandcamp"];
@@ -935,6 +937,13 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let player = Arc::new(AudioPlayer::new());
 
     let ui = MainWindow::new()?;
+    // Preflight the external tools YouTube/SoundCloud playback depends on and
+    // surface a clear warning up front instead of a generic failure mid-play.
+    let dependencies = raptor_audio::providers::ytdlp::check_media_dependencies();
+    if !dependencies.ok() {
+        eprintln!("Raptor Music: {}", dependencies.summary());
+        ui.set_player_state_label(dependencies.summary().into());
+    }
     let autoplay_setting = Arc::new(AtomicBool::new(true));
     // Radio results prepared while the last queued song is still playing.
     // The key is the seed track id so a stale result can never be used for a
@@ -1310,10 +1319,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 Ok(profile) => {
                     let summary = profile.summary();
                     let playlists = profile.playlists.iter().take(12).map(|p| format!("• {} ({} tracks)", p.name, p.tracks.len())).collect::<Vec<_>>().join("\\n");
-                    let saved = profile.saved_tracks.iter().take(8).map(|t| format!("• {} — {}", t.title, t.artist)).collect::<Vec<_>>().join("\\n");
+                    let saved = profile.saved_tracks.iter().take(8).map(|t| format!("• {}, {}", t.title, t.artist)).collect::<Vec<_>>().join("\\n");
                     let artists = profile.followed_artists.iter().take(8).map(|a| a.name.clone()).collect::<Vec<_>>().join(", ");
                     let library_artists = profile.library_artists.iter().take(8).map(|a| a.name.clone()).collect::<Vec<_>>().join(", ");
-                    let history = profile.listening_history.iter().take(5).map(|h| format!("• {} — {}", h.track.title, h.track.artist)).collect::<Vec<_>>().join("\\n");
+                    let history = profile.listening_history.iter().take(5).map(|h| format!("• {}, {}", h.track.title, h.track.artist)).collect::<Vec<_>>().join("\\n");
                     format!("{} · {}\\n{} playlists · {} saved tracks · {} followed artists · {} library artists · {} listening events\\n\\nPLAYLISTS\\n{}\\n\\nSAVED TRACKS\\n{}\\n\\nFOLLOWED ARTISTS\\n{}\\n\\nLIBRARY ARTISTS\\n{}\\n\\nRECENT LISTENING HISTORY\\n{}\\n\\nImported {}", record.display_name.as_deref().or(record.username.as_deref()).unwrap_or("Imported profile"), record.provider, summary.playlists, summary.saved_tracks, summary.followed_artists, summary.library_artists, summary.listening_events, if playlists.is_empty() { "No playlists in this export" } else { &playlists }, if saved.is_empty() { "No saved tracks in this export" } else { &saved }, if artists.is_empty() { "No followed artists in this export" } else { &artists }, if library_artists.is_empty() { "No library artists in this export" } else { &library_artists }, if history.is_empty() { "No listening history in this export" } else { &history }, record.imported_at)
                 }
                 Err(error) => format!("This saved profile could not be read: {error}")
@@ -1530,7 +1539,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             return;
         }
 
-        ui.set_online_search_status("Searching…".into());
+        ui.set_online_search_status("Searching".into());
         ui.set_podcast_episode_list(slint::ModelRc::new(slint::VecModel::from(Vec::<TrackData>::new())));
         *online_podcast_episodes_for_search.lock().unwrap() = Vec::new();
         ui.set_podcast_show_title("".into());
@@ -1686,7 +1695,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                             let early_rows = unified_tracks_to_slint(&early_tracks);
                             ui.set_online_track_list(slint::ModelRc::new(slint::VecModel::from(early_rows)));
                             ui.set_online_search_status(format!(
-                                "{count} songs · finding artists, albums and podcasts…"
+                                "{count} songs · finding artists, albums and podcasts"
                             ).into());
                         }
                     }
@@ -1966,8 +1975,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         let Some(show) = show else { return; };
         let request_generation = generation_for_podcast.fetch_add(1, Ordering::AcqRel) + 1;
         let Some(ui) = ui_handle_podcast.upgrade() else { return; };
-        ui.set_online_search_status(format!("Loading {}…", show.title).into());
-        ui.set_player_state_label("Loading episodes…".into());
+        ui.set_online_search_status(format!("Loading {}", show.title).into());
+        ui.set_player_state_label("Loading episodes".into());
         ui.set_podcast_show_title(show.title.clone().into());
         ui.set_podcast_episode_list(slint::ModelRc::new(slint::VecModel::from(Vec::<TrackData>::new())));
         let ui_weak = ui_handle_podcast.clone();
@@ -2030,7 +2039,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         let episodes = episodes_for_episode_select.lock().unwrap().clone();
         let Some(_) = episodes.get(idx as usize) else { return; };
         let Some(ui) = ui_handle_episode_select.upgrade() else { return; };
-        ui.set_player_state_label("Loading episode…".into());
+        ui.set_player_state_label("Loading episode".into());
         play_queue_from_tracks_at(
             &ui,
             &player_for_episode_select,
@@ -2083,7 +2092,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
         let request_generation = generation_for_collection.fetch_add(1, Ordering::AcqRel) + 1;
         if let Some(ui) = ui_handle_collection.upgrade() {
-            ui.set_online_search_status(format!("Loading {}…", collection.title).into());
+            ui.set_online_search_status(format!("Loading {}", collection.title).into());
         }
         let ui_weak = ui_handle_collection.clone();
         let tracks_state = Arc::clone(&tracks_for_collection);
@@ -2182,8 +2191,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
         let request_generation = generation_for_collection_play.fetch_add(1, Ordering::AcqRel) + 1;
         let request_intent = bump_playback_intent();
-        ui.set_online_search_status(format!("Loading {}…", collection.title).into());
-        ui.set_player_state_label("Loading album…".into());
+        ui.set_online_search_status(format!("Loading {}", collection.title).into());
+        ui.set_player_state_label("Loading album".into());
         let ui_weak = ui_handle_collection_play.clone();
         let generation_state = Arc::clone(&generation_for_collection_play);
         let db = Arc::clone(&db_for_collection_play);
@@ -2250,9 +2259,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             ui.set_active_view("artist".into());
             ui.set_artist_profile_name(artist.name.clone().into());
             ui.set_artist_profile_handle(format!("@{}", artist.handle).into());
-            ui.set_artist_profile_bio("Loading artist catalog…".into());
-            ui.set_artist_profile_stats("Loading profile…".into());
-            ui.set_artist_profile_status("Loading releases and tracks…".into());
+            ui.set_artist_profile_bio("Loading artist catalog".into());
+            ui.set_artist_profile_stats("Loading profile".into());
+            ui.set_artist_profile_status("Loading releases and tracks".into());
             ui.set_online_track_list(slint::ModelRc::new(slint::VecModel::from(Vec::<TrackData>::new())));
             ui.set_online_collection_list(slint::ModelRc::new(slint::VecModel::from(Vec::<TrackData>::new())));
             ui.set_selected_online_track_index(-1);
@@ -2700,6 +2709,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         } else {
             ui.get_selected_queue_index()
         };
+        // Next skips rows that failed in this run and stops at the last row.
         let cursor = if base < 0 { None } else { Some(base as usize) };
         let failed = failed_for_next.lock().map(|set| set.clone()).unwrap_or_default();
         let mut manager = queue_manager_for(&queue, cursor, &failed);
@@ -2711,6 +2721,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     let db_for_previous = Arc::clone(&db);
     let failed_for_previous = Arc::clone(&failed_queue_entries);
+    let player_for_previous = Arc::clone(&player);
     let ui_handle_previous = ui.as_weak();
     ui.on_previous_clicked(move || {
         let ui = match ui_handle_previous.upgrade() {
@@ -2721,19 +2732,33 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         if queue.is_empty() {
             return;
         }
-        let base = if ui.get_playing_queue_index() >= 0 {
-            ui.get_playing_queue_index()
+        let playing = ui.get_playing_queue_index();
+        let base = if playing >= 0 {
+            playing
         } else {
             ui.get_selected_queue_index()
         };
         if base < 0 {
             return;
         }
-        let failed = failed_for_previous.lock().map(|set| set.clone()).unwrap_or_default();
-        let mut manager = queue_manager_for(&queue, Some(base as usize), &failed);
-        if let Some(previous) = manager.previous_manual() {
-            ui.set_selected_queue_index(previous as i32);
-            ui.invoke_play_clicked();
+        let position = player_for_previous.get_position_secs();
+        match decide_previous(queue.len(), Some(base as usize), position as f64, 3.0) {
+            // Within the restart window (or first row): replay the current
+            // track from the start.
+            Some(PreviousAction::RestartCurrent) => {
+                ui.set_selected_queue_index(playing.max(0) as i32);
+                ui.invoke_play_clicked();
+            }
+            // Otherwise step back, skipping rows that failed in this run.
+            Some(PreviousAction::PlayPrevious(_)) => {
+                let failed = failed_for_previous.lock().map(|set| set.clone()).unwrap_or_default();
+                let mut manager = queue_manager_for(&queue, Some(base as usize), &failed);
+                if let Some(previous) = manager.previous_manual() {
+                    ui.set_selected_queue_index(previous as i32);
+                    ui.invoke_play_clicked();
+                }
+            }
+            None => {}
         }
     });
 
@@ -2896,7 +2921,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             // "Start song radio" replaces the queue with the seed plus similar
             // tracks and starts the seed immediately. It is a playback action,
             // not another search, so no external page or player is involved.
-            ui.set_player_state_label("Starting radio…".into());
+            ui.set_player_state_label("Starting radio".into());
             let request_intent = bump_playback_intent();
             let seed = track;
             let db = Arc::clone(&db_for_track_menu);
@@ -3569,9 +3594,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let seek_time_for_skip_back = Arc::clone(&last_seek_at);
     ui.on_skip_backward_clicked(move || {
         if let Some(token) = *session_for_skip_back.lock().unwrap() {
-            let position = player_for_skip_back.get_position_secs().saturating_sub(15);
+            // Backend-owned relative skip (default 15s, configurable at runtime
+            // via set_skip_interval). Skips accumulate, so this runs forever.
             *seek_time_for_skip_back.lock().unwrap() = Some(Instant::now());
-            player_for_skip_back.seek(position as f64, token);
+            player_for_skip_back.skip_back(token);
         }
     });
 
@@ -3580,11 +3606,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let seek_time_for_skip_forward = Arc::clone(&last_seek_at);
     ui.on_skip_forward_clicked(move || {
         if let Some(token) = *session_for_skip_forward.lock().unwrap() {
-            let position = player_for_skip_forward.get_position_secs();
-            let duration = player_for_skip_forward.get_duration_secs().unwrap_or(position);
-            let target = position.saturating_add(15).min(duration);
             *seek_time_for_skip_forward.lock().unwrap() = Some(Instant::now());
-            player_for_skip_forward.seek(target as f64, token);
+            player_for_skip_forward.skip(token);
         }
     });
 
@@ -5165,7 +5188,7 @@ fn short_error(error: &str) -> String {
     if trimmed.chars().count() <= 200 {
         trimmed.to_owned()
     } else {
-        format!("{}…", trimmed.chars().take(197).collect::<String>())
+        format!("{}...", trimmed.chars().take(195).collect::<String>())
     }
 }
 
@@ -5250,7 +5273,7 @@ fn dedup_key(track: &UnifiedTrack) -> String {
 /// mainstream hit, a SoundCloud upload, a Bandcamp release and an Audius
 /// track sit side by side in the order the providers were given.
 ///
-/// The same track on several providers collapses into one row — matched by
+/// The same track on several providers collapses into one row, matched by
 /// ISRC when both rows carry one, otherwise by title, artist and duration.
 /// The surviving row is the one that plays best, and a track that only
 /// exists on one provider is never dropped.
@@ -5441,8 +5464,8 @@ mod discord_rpc_tests {
     #[test]
     fn discord_presence_templates_replace_track_fields() {
         assert_eq!(
-            render_presence_template("Now playing {title} — {artist}", "Nightcall", "Kavinsky", "Playing"),
-            "Now playing Nightcall — Kavinsky"
+            render_presence_template("Now playing {title}, {artist}", "Nightcall", "Kavinsky", "Playing"),
+            "Now playing Nightcall, Kavinsky"
         );
     }
 
@@ -5716,6 +5739,16 @@ mod catalog_continuation_tests {
         assert!(final_status.contains("No matching tracks found"));
         assert!(final_status.contains("Spotify search failed"));
     }
+
+    #[test]
+    fn short_error_keeps_short_messages_and_trims_long_ones() {
+        assert_eq!(short_error("Spotify search failed"), "Spotify search failed");
+        let long = "x".repeat(200);
+        assert_eq!(short_error(&long).chars().count(), 200);
+        let longer = "x".repeat(300);
+        assert_eq!(short_error(&longer).chars().count(), 198);
+        assert!(short_error(&longer).ends_with("..."));
+    }
 }
 
 
@@ -5930,7 +5963,7 @@ fn play_queue_from_tracks_at(
         .unwrap_or(0) as i32;
     ui.set_selected_queue_index(start_position);
     ui.set_playing_queue_index(-1);
-    ui.set_player_state_label("Loading…".into());
+    ui.set_player_state_label("Loading".into());
     play_track_now(
         ui,
         player,
@@ -5987,9 +6020,9 @@ fn play_track_now(
             // second time. With no selected queue row, `selection_changed`
             // stays false and the Paused branch in on_play_clicked runs.
             ui.set_selected_queue_index(-1);
-            ui.set_player_state_label("Paused while loading — press Play to resume".into());
+            ui.set_player_state_label("Paused while loading, press Play to resume".into());
         } else {
-            ui.set_player_state_label("Still loading this track…".into());
+            ui.set_player_state_label("Still loading this track".into());
         }
         return;
     }
@@ -6093,16 +6126,24 @@ fn play_spotify_track_with_youtube_audio(
     active_entry: Arc<Mutex<Option<Uuid>>>,
 ) {
     let player = Arc::clone(player);
+    let artist_list: Vec<String> = if artists.trim().is_empty() {
+        Vec::new()
+    } else {
+        artists.split(',').map(|item| item.trim().to_string()).filter(|item| !item.is_empty()).collect()
+    };
     let ui_for_status = ui_weak.clone();
     let _ = slint::invoke_from_event_loop(move || {
         if let Some(ui) = ui_for_status.upgrade() {
-            ui.set_player_state_label("Finding audio on YouTube…".into());
+            ui.set_player_state_label("Finding audio on YouTube".into());
         }
     });
     std::thread::spawn(move || {
-        let found = match_spotify_to_youtube(&title, &artists);
+        // Verify the YouTube result against the track's title and artists
+        // instead of trusting the first search hit, which may be a cover or an
+        // unrelated upload.
+        let found = YouTubeAdapter::search_best_matching_video(&title, &artist_list);
         let (play_result, failure) = match found {
-            Ok(Some(source)) => {
+            Ok(Some(video_id)) => {
                 // Hold the active-session lock across the check and the Play
                 // command. A tap on another row takes the same lock, so it
                 // either wins before this check (and this stale lookup exits)
@@ -6114,7 +6155,10 @@ fn play_spotify_track_with_youtube_audio(
                     return;
                 }
                 let result = player.play(
-                    source,
+                    PlaybackSource::RemoteStream {
+                        provider_id: "youtube".into(),
+                        provider_track_id: video_id,
+                    },
                     track_id,
                     queue_entry_id,
                     session_token,
@@ -6140,10 +6184,16 @@ fn play_spotify_track_with_youtube_audio(
             *active_entry.lock().unwrap() = None;
             let label = match failure {
                 Some(error) if error.contains("yt-dlp is not installed") => {
-                    "Spotify matched no in-app audio, and yt-dlp is not installed".to_string()
+                    "Could not resolve audio: yt-dlp is not installed (it ships with Raptor OS, update the image).".to_string()
                 }
-                Some(error) => format!("Spotify matched no in-app audio: {}", short_error(&error)),
-                None => "Spotify matched no in-app audio; try a YouTube or SoundCloud result".to_string(),
+                Some(error) if error.contains("ffmpeg") => {
+                    "Could not resolve audio: ffmpeg is missing or yt-dlp needs it to remux this stream.".to_string()
+                }
+                Some(error) if error.contains("Node") || error.contains("node") || error.contains("js-runtime") || error.contains("ejs") => {
+                    "Could not resolve audio: yt-dlp needs a JavaScript runtime (Node.js) for YouTube.".to_string()
+                }
+                Some(error) => format!("Could not find a matching audio stream for this track: {}", short_error(&error)),
+                None => "No matching audio found on YouTube for this track; try a YouTube or SoundCloud result.".to_string(),
             };
             let _ = slint::invoke_from_event_loop(move || {
                 if let Some(ui) = ui_weak.upgrade() {
@@ -6697,7 +6747,7 @@ fn unified_tracks_to_slint(tracks: &[UnifiedTrack]) -> Vec<TrackData> {
             duration: if track.duration_secs.is_some() {
                 format!("{}:{:02}", duration / 60, duration % 60).into()
             } else {
-                "—".into()
+                ", ".into()
             },
             has_cover: unified_track_has_cover(track),
             initial: track_initial(&track.title).into(),
@@ -6782,7 +6832,7 @@ fn unified_track_artwork_url(track: &UnifiedTrack) -> Option<String> {
 
 /// Whether the cover for this row can be drawn right now. It is cheap (a cache
 /// lookup, not a decode) and is recomputed whenever a list is rebuilt after
-/// artwork prefetching, so a row switches from its fallback tile to the real
+/// artwork prefetching, so a row swaps its fallback tile for the real
 /// image instead of staying blank.
 fn unified_track_has_cover(track: &UnifiedTrack) -> bool {
     if let Some(url) = unified_track_artwork_url(track) {

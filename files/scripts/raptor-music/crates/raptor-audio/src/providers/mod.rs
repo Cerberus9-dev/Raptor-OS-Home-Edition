@@ -265,15 +265,18 @@ pub fn match_spotify_to_youtube(
     title: &str,
     artist: &str,
 ) -> Result<Option<PlaybackSource>, PlaybackError> {
-    let query = match (artist.trim().is_empty(), title.trim().is_empty()) {
-        (true, true) => return Ok(None),
-        (true, false) => title.trim().to_string(),
-        (false, true) => artist.trim().to_string(),
-        (false, false) => format!("{} {}", artist.trim(), title.trim()),
-    };
-    let hits = ytdlp::search_video_ids(&query, 5).map_err(PlaybackError::SourceResolution)?;
-    Ok(hits.into_iter().next().map(|hit| PlaybackSource::RemoteStream {
-        provider_id: "youtube".into(),
-        provider_track_id: hit.id,
-    }))
+    if title.trim().is_empty() && artist.trim().is_empty() {
+        return Ok(None);
+    }
+    let artists: Vec<String> = artist
+        .split(',')
+        .map(|item| item.trim().to_string())
+        .filter(|item| !item.is_empty())
+        .collect();
+    let title = if title.trim().is_empty() { artist.trim() } else { title.trim() };
+    Ok(crate::providers::youtube::search_best_matching_video(title, &artists)?
+        .map(|id| PlaybackSource::RemoteStream {
+            provider_id: "youtube".into(),
+            provider_track_id: id,
+        }))
 }

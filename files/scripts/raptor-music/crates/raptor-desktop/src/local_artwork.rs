@@ -75,7 +75,7 @@ fn artwork_cache() -> &'static Mutex<HashMap<ArtworkCacheKey, Option<PathBuf>>> 
 ///
 /// Embedded artwork is extracted and cached under the user's cache directory;
 /// when the file has none, artwork next to the track (`cover.jpg`, `folder.png`,
-/// `front.jpg`, …) is returned directly. Only the track's own directory is
+/// `front.jpg`, ) is returned directly. Only the track's own directory is
 /// searched; parent folders are never used. The resolved answer is memoized
 /// per file identity so refreshing a large library does not decode tags again.
 pub fn cover_path_for_audio_file(audio_path: &Path) -> Option<PathBuf> {

@@ -100,9 +100,18 @@ fn ytdlp_missing(error: &std::io::Error) -> String {
 /// The minimum yt-dlp release that handles YouTube's 2026-11-23 player change.
 const MIN_YTDLP_VERSION: &str = "2026.11.23";
 
-/// Finds the best available yt-dlp binary: user-installed locations first
-/// (which may carry a newer release than the distro package), then PATH.
+/// Finds the best available yt-dlp binary: an explicit `RAPTOR_YTDLP`
+/// override first (used by tests and for power users who ship a custom
+/// binary), then user-installed locations (which may carry a newer release
+/// than the distro package), then PATH. Returns the path to use, falling back
+/// to "yt-dlp" on PATH.
 fn resolve_ytdlp_binary() -> String {
+    if let Some(override_path) = std::env::var("RAPTOR_YTDLP").ok()
+        .map(|value| value.trim().to_string())
+        .filter(|value| !value.is_empty())
+    {
+        return override_path;
+    }
     let home = std::env::var("HOME").unwrap_or_default();
     let candidates = [
         format!("{home}/.local/bin/yt-dlp"),
@@ -164,6 +173,109 @@ fn ytdlp_version_check() {
     if let Some(warning) = ytdlp_version_warning(&binary) {
         eprintln!("Raptor Music: {warning}");
     }
+}
+
+/// Result of a best-effort check for the external tools YouTube/SoundCloud
+/// playback depends on. This is a preflight hint, not a guarantee: a tool can
+/// be present but still fail at use time (network, bot checks, format changes).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MediaDependencies {
+    pub ytdlp_present: bool,
+    pub ytdlp_version: Option<String>,
+    pub ytdlp_sufficient: bool,
+    pub node_present: bool,
+    pub ffmpeg_present: bool,
+    pub missing: Vec<&'static str>,
+}
+
+impl MediaDependencies {
+    /// True when yt-dlp is new enough and Node + FFmpeg are available. YouTube
+    /// audio resolution needs all three (yt-dlp orchestrates, Node runs its
+    /// JS/EJS solver, FFmpeg remuxes HLS/Opus).
+    pub fn ok(&self) -> bool {
+        self.ytdlp_present && self.ytdlp_sufficient && self.node_present && self.ffmpeg_present
+    }
+
+    /// A single human-readable summary suitable for logs or a UI message.
+    pub fn summary(&self) -> String {
+        if self.ok() {
+            return "Media dependencies OK (yt-dlp, Node.js, ffmpeg).".to_string();
+        }
+        let mut parts = Vec::new();
+        if !self.ytdlp_present {
+            parts.push("yt-dlp not found");
+        } else if !self.ytdlp_sufficient {
+            parts.push("yt-dlp is too old");
+        }
+        if !self.node_present {
+            parts.push("Node.js not found (yt-dlp needs it for YouTube)");
+        }
+        if !self.ffmpeg_present {
+            parts.push("ffmpeg not found (yt-dlp needs it to remux audio)");
+        }
+        format!("Media dependencies incomplete: {}.", parts.join("; "))
+    }
+}
+
+/// Runs a tool and returns its stdout on success, or None if it is missing,
+/// fails, or exceeds `timeout`. The child is killed on timeout so a hung probe
+/// cannot block the caller.
+fn probe_command(binary: &str, args: &[&str], timeout: Duration) -> Option<String> {
+    let mut child = Command::new(binary).args(args).stdin(Stdio::null())
+        .stdout(Stdio::piped()).stderr(Stdio::null()).spawn().ok()?;
+    let start = Instant::now();
+    let status = loop {
+        match child.try_wait().ok()? {
+            Some(status) => break status,
+            None => {
+                if start.elapsed() >= timeout {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return None;
+                }
+                std::thread::sleep(Duration::from_millis(50));
+            }
+        }
+    };
+    if !status.success() {
+        return None;
+    }
+    let output = child.wait_with_output().ok()?;
+    Some(String::from_utf8_lossy(&output.stdout).trim().to_string())
+}
+
+/// Best-effort detection of the external tools YouTube/SoundCloud playback
+/// needs. Never fails hard: it reports what is missing so callers can show a
+/// precise error instead of a generic playback failure.
+pub fn check_media_dependencies() -> MediaDependencies {
+    let ytdlp = resolve_ytdlp_binary();
+    let ytdlp_version = probe_command(&ytdlp, &["--version"], Duration::from_secs(10));
+    let ytdlp_present = ytdlp_version.is_some();
+    let ytdlp_sufficient = ytdlp_version
+        .as_deref()
+        .and_then(parse_ytdlp_version)
+        .map(|(y, m, d)| {
+            let (min_y, min_m, min_d) = parse_ytdlp_version(MIN_YTDLP_VERSION).unwrap_or((2026, 11, 23));
+            (y, m, d) >= (min_y, min_m, min_d)
+        })
+        .unwrap_or(false);
+    let node_present = probe_command("node", &["--version"], Duration::from_secs(10)).is_some();
+    let ffmpeg_present = probe_command("ffmpeg", &["-version"], Duration::from_secs(10)).is_some();
+
+    let mut missing = Vec::new();
+    if !ytdlp_present {
+        missing.push("yt-dlp");
+    } else if !ytdlp_sufficient {
+        missing.push("yt-dlp (too old)");
+    }
+    if !node_present {
+        missing.push("node");
+    }
+    if !ffmpeg_present {
+        missing.push("ffmpeg");
+    }
+
+    MediaDependencies { ytdlp_present, ytdlp_version, ytdlp_sufficient, node_present, ffmpeg_present, missing }
 }
 
 /// Runs yt-dlp with the given arguments and returns success, standard output
@@ -329,6 +441,9 @@ pub fn download_to_file(
     cancel: &CancelToken,
 ) -> Result<PathBuf, String> {
     let template = output_template.to_string_lossy().into_owned();
+    // A music track should finish in seconds or a minute or two. Cap the
+    // download so a stalled stream fails with a clear error instead of
+    // leaving the interface on Loading for minutes.
     let (success, stdout, stderr) = run_ytdlp_raw(
         &[
             "--force-overwrites",
@@ -349,9 +464,15 @@ pub fn download_to_file(
             "--",
             page_url,
         ],
-        Duration::from_secs(180),
+        Duration::from_secs(90),
         cancel,
-    )?;
+    ).map_err(|error| {
+        if error.contains("took too long") {
+            "This track's download stalled and was stopped. Check your connection and try again.".to_string()
+        } else {
+            error
+        }
+    })?;
     if !success {
         let detail = short_ytdlp_error(&stderr);
         if detail.contains("ffmpeg") {
@@ -695,6 +816,22 @@ mod tests {
             "cancellation waited {:?}",
             started.elapsed()
         );
+    }
+
+    #[test]
+    fn dependency_report_is_self_consistent() {
+        let deps = check_media_dependencies();
+        assert_eq!(deps.ok(), deps.missing.is_empty());
+        if deps.ok() {
+            assert!(deps.summary().contains("OK"));
+        } else {
+            assert!(deps.summary().contains("incomplete"));
+            for item in &deps.missing {
+                let base = item.split(' ').next().unwrap_or(item);
+                assert!(deps.summary().to_lowercase().contains(&base.to_lowercase()),
+                    "summary should mention {base}: {}", deps.summary());
+            }
+        }
     }
 
     #[test]

@@ -1,6 +1,6 @@
 # yaml-language-server: $schema=https://schema.blue-build.org/recipe-v1.json
 name: raptor-os
-description: Raptor OS — a Bazzite-based custom image for gaming, development, and creative work.
+description: Raptor OS, a Bazzite-based custom image for gaming, development, and creative work.
 base-image: ghcr.io/ublue-os/bazzite
 # Pinned to Fedora 45. Bazzite 45 moved to a Fedora 45 base built as a plain bootc image
 # (no /sysroot/ostree), so `rpm-ostree install` and `rpm-ostree override remove` abort in
@@ -14,12 +14,23 @@ modules:
   # ── Static files ─────────────────────────────────────────────────────────
   - type: files
     files:
-      # User service — must live in the user unit dir so it runs inside the
+      # User service, must live in the user unit dir so it runs inside the
       # login session (needed for GUI dialogs and correct env on Wayland).
       - source: ../files/system_files/raptor-firstboot.service
         destination: /usr/lib/systemd/user/raptor-firstboot.service
       - source: ../files/system_files/raptor-app-choice.sh
         destination: /usr/bin/raptor-app-choice.sh
+      - source: ../files/system_files/raptor-app-catalog.sh
+        destination: /usr/share/raptor/raptor-app-catalog.sh
+      - source: ../files/system_files/raptor-preinstall-apps.sh
+        destination: /usr/bin/raptor-preinstall-apps.sh
+      # Grant Flatpak apps Wayland + fallback-X11 display sockets system-wide
+      # (Prism Launcher sandbox fix). The oneshot writes Flatpak's system
+      # overrides (/var/lib/flatpak/overrides) idempotently at boot.
+      - source: ../files/system_files/flatpak-display-sockets.sh
+        destination: /usr/lib/raptor/flatpak-display-sockets.sh
+      - source: ../files/system_files/raptor-flatpak-display-sockets.service
+        destination: /usr/lib/systemd/system/raptor-flatpak-display-sockets.service
       - source: ../files/system_files/raptor-browser-choice.sh
         destination: /usr/bin/raptor-browser-choice.sh
       - source: ../files/system_files/raptor-chat-choice.sh
@@ -43,7 +54,7 @@ modules:
       # double-click to open. KWin reads these as system defaults; new
       # users get the same files in their home from /etc/skel, so the
       # behaviour is in place from the first login. Scope is the windowing
-      # only — the panel and the app launcher stay Plasma's own defaults.
+      # only, the panel and the app launcher stay Plasma's own defaults.
       # Bazzite's desktop presets remove /etc/xdg/kwinrc, so staging the
       # kwinrc file replaces nothing. The kdeglobals file keeps Bazzite's
       # desktop preset keys verbatim (fonts, look-and-feel, Konsole
@@ -196,18 +207,19 @@ modules:
         # the Wine stack (wine, wine-mono, the Gecko runtimes, winetricks,
         # protontricks, umu-launcher) is offered in the first-run App Picker
         # instead, so machines that never run Windows software don't carry it.
-        # Steam and Proton still work without it — they ship their own runtime.
+        # Steam and Proton still work without it, they ship their own runtime.
 
-        # Python + GObject — required by Raptor GTK4/Adwaita apps
+        # Python + GObject, required by Raptor GTK4/Adwaita apps
         - python3
         - python3-gobject
+        - python3-pip
         - gtk4
         - libadwaita
         # librsvg2: SVG gdk-pixbuf loader the Raptor Wallpaper gallery needs
         # for its thumbnails (bundled wallpapers are SVG, 2026-12-01).
         - librsvg2
 
-        # Theming — Qt6/KF6 only. kvantum-qt5 and qt5-qtbase were dropped in
+        # Theming, Qt6/KF6 only. kvantum-qt5 and qt5-qtbase were dropped in
         # the 2026-12-01 low-end round: no Raptor app or base app uses Qt5.
         - kde-partitionmanager
         - kvantum
@@ -218,10 +230,10 @@ modules:
     configurations:
       - notify: true
         scope: system
-        # Core system tools only — everything else moved to firstboot app picker
+        # Core system tools only, everything else moved to firstboot app picker
         install:
           - net.davidotek.pupgui2
-        # No browser ships in the image on purpose — the default image stays as
+        # No browser ships in the image on purpose, the default image stays as
         # minimal as possible. All popular browsers (Firefox, Brave, Chromium,
         # Chrome, Edge) are offered as downloads in the firstboot browser-choice
         # dialog instead, keeping sizing/policy fully in the user's hands.
@@ -251,6 +263,8 @@ modules:
       - raptor-gaming-devices/install.sh
       - raptor-hardware-fixes/install.sh
       - raptor-music/install.sh
+      - raptor-plasma-lowmem/install.sh
+      - raptor-desktop-switch/install.sh
       - shroudly-raptor/install.sh
 
   # ── Systemd units ───────────────────────────────────────────────────────────
@@ -263,6 +277,11 @@ modules:
         - power-profiles-daemon.service
         - raptor-gpu-profile.service
         - raptor-bt-name.service
+        # Flatpak display sockets (Wayland + fallback-X11) system-wide, so
+        # sandboxed Flatpak apps like Prism Launcher can open a window without
+        # manual --socket flags. Idempotent oneshot writes Flatpak's system
+        # overrides at boot and repairs them if removed.
+        - raptor-flatpak-display-sockets.service
       masked:
         # systemd-oomd kills processes under memory pressure. Permanently
         # disabled per user request (2026-11-18): the kernel OOM killer
@@ -289,6 +308,7 @@ modules:
     user:
       enabled:
         - raptor-firstboot.service
+        - raptor-plasma-lowmem.service
         - raptor-wine-associations.service
         - gamemoded.service
 

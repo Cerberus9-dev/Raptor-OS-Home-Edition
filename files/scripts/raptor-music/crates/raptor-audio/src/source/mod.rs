@@ -10,7 +10,7 @@
 pub mod http_stream;
 pub mod prefetch;
 
-mod resolver;
+pub(crate) mod resolver;
 
 pub use resolver::{
     fallback_download, open_decoder, resolve_source, OpenError, ResolvedAudio,

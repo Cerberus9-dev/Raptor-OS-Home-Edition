@@ -415,7 +415,7 @@ fn extension_from_url(url: &str, default: &'static str) -> &'static str {
 }
 
 /// Completes a full download and returns the owned temporary file.
-pub(super) fn download_to_temp(
+pub(crate) fn download_to_temp(
     source: &PlaybackSource,
     cancel: &CancelToken,
 ) -> Result<NamedTempFile, String> {

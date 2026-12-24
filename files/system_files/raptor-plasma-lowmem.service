@@ -1,0 +1,14 @@
+[Unit]
+Description=Apply low-memory Plasma 6 defaults (compositor effects, animation)
+Documentation=https://github.com/Cerberus9-dev/Raptor-OS-Home-Edition
+# Only meaningful inside a Plasma graphical session.
+After=graphical-session.target plasma-shell.service
+Wants=graphical-session.target
+
+[Service]
+Type=oneshot
+ExecStart=/bin/bash /usr/lib/raptor/raptor-plasma-lowmem.sh
+RemainAfterExit=yes
+
+[Install]
+WantedBy=graphical-session.target

@@ -764,7 +764,7 @@ index 5c2d2fb..9add255 100644
 +/* ── Raptor: making the proxy's UDP replies look like the server's ───────
 + * The program's UDP socket expects an answer from the game server it sent to;
 + * the relay answers under its own address, so the payload is put back into a
-+ * datagram from that server to the socket that asked (udp_build_reply) and
++ * datagram sourced by that server for the socket that asked (udp_build_reply) and
 + * sent through the marked raw socket, exactly as the DNS gate sends its
 + * answers (dnsgate.h). Ports are host order here; udp_build_reply wants them
 + * as they go on the wire. */
@@ -1038,7 +1038,7 @@ index e2493c9..4b97c9e 100644
    RAWSCOPE_UDP_DECOYS,   /* decoy datagrams sent ahead of voice / STUN requests */
 +  RAWSCOPE_UDP_RELAYED,  /* game datagrams carried through the proxy's UDP relay
 +                          * (udprelay.h) instead of going straight out */
-+  RAWSCOPE_UDP_REPLIES,  /* replies from that relay injected back to the program */
++  RAWSCOPE_UDP_REPLIES,  /* replies injected back into the program by that relay */
    RAWSCOPE_QUIC_DROPPED, /* QUIC Initials dropped so the browser takes TCP */
    RAWSCOPE_DNS_ANSWERED, /* other programs' DNS questions answered from encrypted DNS (dnsgate.h) */
    RAWSCOPE_DNS_PASSED,   /* ... and sent on to their own server unchanged */
@@ -2180,7 +2180,7 @@ index 6d34fdb..977c244 100644
 +  uint8_t vn[16] = { 0xc0, 0, 0, 0, 0, 0, 0, 0, 0 };
 +  CHECK(udp_is_quic_payload(vn, sizeof(vn)) == 1);
 +
-+  /* RakNet ACK 0xC0: count 1, range start 0x00000001... bytes 1-4 are
++  /* RakNet ACK 0xC0: count 1, range start 0x00000001 through bytes 1-4 are
 +   * 00 01 00 00, not a version. The old fixed-bit test sent this direct. */
 +  uint8_t ack[19] = { 0xc0, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
 +                      0x00, 0x00, 0x00, 0x00, 0x00, 0x01, 0x00, 0x02, 0x00, 0x03 };
@@ -4438,7 +4438,7 @@ index 44c71a5..585c0d6 100644
 +    if (advanced.active && advanced.mode === 'advanced') {
 +      // The full Advanced engine is a superset of this one: it queues the
 +      // whole game-port range as well as TCP, DNS and QUIC. Stopping it for
-+      // UDP-only silently dropped the layer that unlocks sites and apps
++      // UDP-only silently dropped the layer that reaches sites and apps
 +      // that ignore the proxy, while the window still said Advanced was on.
 +      return;
 +    }
@@ -8464,7 +8464,7 @@ index 6461e5b..8dcb828 100644
 +  SystemProxy._setExec(fakeExec({ gsettings: fakeGsettings(auto) }));
 +  const pacFound = await gnome.detectNetworkProxy();
 +  t.ok(pacFound && pacFound.url === 'http://10.9.8.7:8080' && pacFound.kind === 'pac',
-+    `a PAC fetched from the network is reduced to its first proxy (${JSON.stringify(pacFound)})`);
++    `a PAC fetched off the network keeps only its first proxy (${JSON.stringify(pacFound)})`);
 +  pacServer.close();
 +
 +  // KDE manual entries keep their scheme: a SOCKS-only proxy must not be
