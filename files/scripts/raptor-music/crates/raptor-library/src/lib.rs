@@ -634,6 +634,17 @@ impl LibraryDatabase {
         Ok(self.get_all_unified_tracks()?.into_iter().find(|track| track.id == id))
     }
 
+    /// Removes a saved track from the library. Playlist entries and queue rows
+    /// that reference it are removed by the existing foreign-key cascades.
+    /// Returns false when the track was not in the library.
+    pub fn remove_unified_track(&self, id: Uuid) -> Result<bool, LibraryError> {
+        let deleted = self.conn.execute(
+            "DELETE FROM tracks WHERE id = ?1",
+            [id.to_string()],
+        )?;
+        Ok(deleted > 0)
+    }
+
     pub fn create_playlist(&self, name: &str, description: Option<&str>) -> Result<Uuid, LibraryError> {
         let name = name.trim();
         if name.is_empty() {
@@ -969,6 +980,68 @@ mod migration_tests {
         let db = LibraryDatabase::new(":memory:").unwrap();
         let error = db.set_playlist_artwork(Uuid::new_v4(), Some("/tmp/cover.png")).unwrap_err();
         assert!(error.to_string().contains("Playlist not found"));
+    }
+
+    #[test]
+    fn saved_tracks_playlists_and_queue_persist_and_remove_cleanly_after_restart() {
+        use raptor_core::models::{
+            AudioSourceKind, PlaybackAccess, PlaybackSource, PlaybackTarget, ProviderTrackRecord,
+        };
+        let path = std::env::temp_dir().join(format!("raptor-library-restart-{}.db", Uuid::new_v4()));
+        let track = UnifiedTrack::from_provider(
+            ProviderTrackRecord {
+                source: AudioSourceKind::SoundCloud,
+                source_track_id: "restart-track-1".into(),
+                title: "Restart Song".into(),
+                artists: vec!["Restart Artist".into()],
+                album: Some("Restart Album".into()),
+                artwork_url: Some("https://i1.sndcdn.com/artworks-restart.jpg".into()),
+                duration_secs: Some(183),
+                isrc: None,
+            },
+            PlaybackAccess::DirectStream,
+            PlaybackTarget::Native(PlaybackSource::RemoteStream {
+                provider_id: "soundcloud".into(),
+                provider_track_id: "restart-track-1".into(),
+            }),
+        );
+        let playlist_id;
+        let entry_id = Uuid::new_v4();
+        {
+            let db = LibraryDatabase::new(&path).unwrap();
+            db.upsert_unified_track(&track).unwrap();
+            playlist_id = db.create_playlist("Restart Mix", Some("saved for later")).unwrap();
+            db.add_track_to_playlist(playlist_id, track.id).unwrap();
+            db.rename_playlist(playlist_id, "Renamed Restart Mix").unwrap();
+            db.save_queue(&[QueueEntry {
+                queue_entry_id: entry_id,
+                track_id: track.id,
+                position: 0,
+            }]).unwrap();
+        }
+
+        // Reopen the database as a fresh process would.
+        let reopened = LibraryDatabase::new(&path).unwrap();
+        let saved = reopened.get_all_unified_tracks().unwrap();
+        assert_eq!(saved.len(), 1);
+        assert_eq!(saved[0].title, "Restart Song");
+        assert_eq!(saved[0].artwork_url.as_deref(), Some("https://i1.sndcdn.com/artworks-restart.jpg"));
+        assert_eq!(saved[0].access, PlaybackAccess::DirectStream);
+        let playlists = reopened.get_playlists().unwrap();
+        assert_eq!(playlists.len(), 1);
+        assert_eq!(playlists[0].name, "Renamed Restart Mix");
+        assert_eq!(reopened.get_playlist_tracks(playlist_id).unwrap().len(), 1);
+        let queue = reopened.get_queue().unwrap();
+        assert_eq!(queue.len(), 1);
+        assert_eq!(queue[0].track_id, track.id);
+
+        assert!(reopened.remove_unified_track(track.id).unwrap());
+        assert!(reopened.get_all_unified_tracks().unwrap().is_empty());
+        assert!(reopened.get_playlist_tracks(playlist_id).unwrap().is_empty());
+        assert!(reopened.get_queue().unwrap().is_empty());
+        assert!(!reopened.remove_unified_track(track.id).unwrap());
+        drop(reopened);
+        let _ = std::fs::remove_file(&path);
     }
 
     #[test]

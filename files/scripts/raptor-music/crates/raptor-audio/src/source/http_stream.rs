@@ -7,6 +7,7 @@
 //! reported as an I/O error so the player can retry through the complete
 //! download path.
 
+use crate::cancel::{CancelToken, CANCELLED_MESSAGE};
 use reqwest::blocking::{Client, Response};
 use reqwest::header::{CONTENT_RANGE, CONTENT_TYPE, RANGE};
 use std::io::{self, Read, Seek, SeekFrom};
@@ -27,6 +28,7 @@ const STREAM_CHUNK_BYTES: u64 = 1024 * 1024;
 /// consumed from its beginning. Seeking on such a response is disabled.
 pub struct HttpMediaSource {
     client: Client,
+    cancel: CancelToken,
     url: reqwest::Url,
     allowed_hosts: Vec<String>,
     max_bytes: u64,
@@ -41,10 +43,22 @@ struct StreamState {
 }
 
 impl HttpMediaSource {
-    pub fn new(url: &str, max_bytes: u64, allowed_hosts: &[&str]) -> Result<Self, String> {
+    fn lock_state(&self) -> io::Result<std::sync::MutexGuard<'_, StreamState>> {
+        self.state
+            .lock()
+            .map_err(|_| io::Error::other("audio stream lock poisoned"))
+    }
+
+    pub fn new(
+        url: &str,
+        max_bytes: u64,
+        allowed_hosts: &[&str],
+        cancel: CancelToken,
+    ) -> Result<Self, String> {
+        cancel.check()?;
         let parsed = validate_https_url(url, allowed_hosts)?;
-        let client = crate::public_http_client_builder()
-            .user_agent("RaptorMusic/0.2.19")
+        let client = crate::http::public_http_client_builder()
+            .user_agent(concat!("RaptorMusic/", env!("CARGO_PKG_VERSION")))
             .connect_timeout(Duration::from_secs(10))
             // Each request is at most one bounded range, so a stalled read
             // cannot hold the audio worker for the length of a podcast.
@@ -55,6 +69,7 @@ impl HttpMediaSource {
 
         // Ask for one byte. A 206 response tells us the exact total size; a
         // server that ignores Range answers 200 with the full Content-Length.
+        cancel.check()?;
         let probe = client
             .get(parsed.clone())
             .header(RANGE, "bytes=0-0")
@@ -77,6 +92,7 @@ impl HttpMediaSource {
                 }
                 return Ok(Self {
                     client,
+                    cancel,
                     url: final_url,
                     allowed_hosts: allowed_hosts.iter().map(|host| host.to_string()).collect(),
                     max_bytes,
@@ -124,6 +140,7 @@ impl HttpMediaSource {
         drop(probe);
         Ok(Self {
             client,
+            cancel,
             url: final_url,
             allowed_hosts: allowed_hosts.iter().map(|host| host.to_string()).collect(),
             max_bytes,
@@ -142,13 +159,13 @@ impl Read for HttpMediaSource {
         if buf.is_empty() {
             return Ok(0);
         }
-        let mut state = self
-            .state
-            .lock()
-            .map_err(|_| io::Error::new(io::ErrorKind::Other, "audio stream lock poisoned"))?;
+        let mut state = self.lock_state()?;
         let mut reopen_attempts = 0u8;
 
         loop {
+            if self.cancel.is_cancelled() {
+                return Err(io::Error::new(io::ErrorKind::Interrupted, CANCELLED_MESSAGE));
+            }
             if state.finished {
                 return Ok(0);
             }
@@ -165,6 +182,7 @@ impl Read for HttpMediaSource {
                     position,
                     state.len,
                     &allowed_hosts,
+                    &self.cancel,
                 ) {
                     Ok(response) => {
                         if state.len.is_none() {
@@ -250,10 +268,7 @@ impl Read for HttpMediaSource {
 
 impl Seek for HttpMediaSource {
     fn seek(&mut self, from: SeekFrom) -> io::Result<u64> {
-        let mut state = self
-            .state
-            .lock()
-            .map_err(|_| io::Error::new(io::ErrorKind::Other, "audio stream lock poisoned"))?;
+        let mut state = self.lock_state()?;
         let target = match from {
             SeekFrom::Start(position) => position as i128,
             SeekFrom::Current(delta) => state.position as i128 + delta as i128,
@@ -298,7 +313,11 @@ fn open_at(
     position: u64,
     len: Option<u64>,
     allowed_hosts: &[&str],
+    cancel: &CancelToken,
 ) -> io::Result<Response> {
+    if cancel.is_cancelled() {
+        return Err(io::Error::new(io::ErrorKind::Interrupted, CANCELLED_MESSAGE));
+    }
     let mut request = client.get(url.clone());
     if let Some(len) = len {
         let end = position

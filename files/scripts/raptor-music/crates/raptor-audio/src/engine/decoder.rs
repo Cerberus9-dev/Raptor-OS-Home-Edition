@@ -1,6 +1,7 @@
+use crate::cancel::{CancelToken, CANCELLED_MESSAGE};
 use std::fs::File;
 use std::path::Path;
-use symphonia::core::codecs::DecoderOptions;
+use symphonia::core::codecs::{DecoderOptions, CODEC_TYPE_NULL};
 use symphonia::core::errors::Error as SymphoniaError;
 use symphonia::core::formats::{FormatOptions, SeekMode, SeekTo};
 use symphonia::core::io::MediaSourceStream;
@@ -41,11 +42,15 @@ impl AudioDecoder {
         let track = format_reader
             .tracks()
             .iter()
-            .find(|t| t.codec_params.codec != syms_codecs_null())
+            .find(|t| t.codec_params.codec != CODEC_TYPE_NULL)
             .ok_or_else(|| "No supported audio tracks found".to_string())?;
 
         let duration_secs = track.codec_params.n_frames.and_then(|frames| {
-            track.codec_params.sample_rate.map(|sr| frames / sr as u64)
+            track
+                .codec_params
+                .sample_rate
+                .map(|sr| frames / sr as u64)
+                .filter(|seconds| *seconds > 0)
         });
 
         let mut title = path.file_stem().unwrap_or_default().to_string_lossy().to_string();
@@ -92,12 +97,14 @@ impl AudioDecoder {
         url: &str,
         extension: &str,
         allowed_hosts: &[&str],
+        cancel: &CancelToken,
     ) -> Result<Self, String> {
         const MAX_PROGRESSIVE_BYTES: u64 = 256 * 1024 * 1024;
-        let source = crate::stream::HttpMediaSource::new(
+        let source = crate::source::http_stream::HttpMediaSource::new(
             url,
             MAX_PROGRESSIVE_BYTES,
             allowed_hosts,
+            cancel.clone(),
         )?;
         let mss = MediaSourceStream::new(Box::new(source), Default::default());
         let extension = extension
@@ -121,14 +128,21 @@ impl AudioDecoder {
         let track = format_reader
             .tracks()
             .iter()
-            .find(|t| t.codec_params.codec != syms_codecs_null())
+            .find(|t| t.codec_params.codec != CODEC_TYPE_NULL)
             .ok_or_else(|| "No supported audio tracks found".to_string())?;
 
         let track_id = track.id;
         let sample_rate = track.codec_params.sample_rate.unwrap_or(44100);
         let channels = track.codec_params.channels.map(|c| c.count()).unwrap_or(2);
         let duration_secs = track.codec_params.n_frames.and_then(|frames| {
-            track.codec_params.sample_rate.map(|sr| frames / sr as u64)
+            track
+                .codec_params
+                .sample_rate
+                .map(|sr| frames / sr as u64)
+                // Some streams report a frame count of zero or an unknown
+                // length. A zero-second duration would make the UI show 0:00
+                // and make seek clamp every target to the start.
+                .filter(|seconds| *seconds > 0)
         });
 
         let decoder = symphonia::default::get_codecs()
@@ -196,6 +210,9 @@ impl AudioDecoder {
                     if err.kind() == std::io::ErrorKind::UnexpectedEof {
                         return Ok(None);
                     }
+                    if err.kind() == std::io::ErrorKind::Interrupted {
+                        return Err(CANCELLED_MESSAGE.to_string());
+                    }
                     return Err(format!("I/O Error during decode: {}", err));
                 }
                 Err(SymphoniaError::ResetRequired) => {
@@ -232,10 +249,6 @@ impl AudioDecoder {
             }
         }
     }
-}
-
-fn syms_codecs_null() -> symphonia::core::codecs::CodecType {
-    symphonia::core::codecs::CODEC_TYPE_NULL
 }
 
 #[cfg(test)]

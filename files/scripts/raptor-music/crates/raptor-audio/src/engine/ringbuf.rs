@@ -1,4 +1,4 @@
-use ringbuf::{HeapConsumer, HeapProducer, HeapRb};
+pub use ringbuf::{HeapConsumer, HeapProducer, HeapRb};
 
 pub fn make_spsc(capacity: usize) -> (HeapProducer<f32>, HeapConsumer<f32>) {
     let rb = HeapRb::<f32>::new(capacity);

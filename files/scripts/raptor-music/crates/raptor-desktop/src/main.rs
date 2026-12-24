@@ -8,6 +8,24 @@ mod ytmusic;
 mod local_artwork;
 mod search_text;
 
+/// A token needs a refresh when its receipt time is unknown or when it will
+/// expire within the next 60 seconds. Keeping this decision pure makes the
+/// expiry boundary testable without touching the OS credential store.
+fn token_refresh_required(saved_at_unix: u64, expires_in: u64, now_unix: u64) -> bool {
+    if saved_at_unix == 0 {
+        return true;
+    }
+    let expires_at = saved_at_unix.saturating_add(expires_in);
+    now_unix.saturating_add(60) >= expires_at
+}
+
+fn required_refresh_token(bundle: &token_store::StoredTokenBundle) -> Result<&str, String> {
+    bundle.tokens.refresh_token.as_deref()
+        .map(str::trim)
+        .filter(|token| !token.is_empty())
+        .ok_or_else(|| "The saved access token has expired; disconnect and reconnect this account".to_string())
+}
+
 fn refresh_provider_tokens_if_needed(
     provider: provider_auth::OAuthProvider,
     provider_key: &str,
@@ -16,13 +34,13 @@ fn refresh_provider_tokens_if_needed(
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap_or_default().as_secs();
-    let expires_at = bundle.saved_at_unix.saturating_add(bundle.tokens.expires_in);
-    if bundle.saved_at_unix > 0 && now.saturating_add(60) < expires_at {
+    if !token_refresh_required(bundle.saved_at_unix, bundle.tokens.expires_in, now) {
         return Ok(());
     }
-    let refresh_token = bundle.tokens.refresh_token.as_deref()
-        .ok_or_else(|| "The saved access token has expired; disconnect and reconnect this account".to_string())?;
+    let refresh_token = required_refresh_token(&bundle)?;
     let mut refreshed = provider_auth::refresh_access_token(provider, refresh_token)?;
+    // A provider may omit a replacement refresh token during rotation. Keep
+    // the previous one so a later refresh still has credentials to use.
     if refreshed.refresh_token.is_none() {
         refreshed.refresh_token = Some(refresh_token.to_owned());
     }
@@ -618,7 +636,16 @@ fn disconnect_provider(provider: &'static str, ui: slint::Weak<MainWindow>) {
 }
 
 #[derive(Clone, Debug)]
-struct AudiusArtist { id: String, name: String, handle: String, provider: String, external_url: Option<String>, artwork_url: Option<String> }
+struct AudiusArtist {
+    id: String,
+    name: String,
+    handle: String,
+    provider: String,
+    external_url: Option<String>,
+    artwork_url: Option<String>,
+    followers: Option<u64>,
+    track_count: Option<u64>,
+}
 
 #[derive(Clone, Debug)]
 struct AudiusCollection {
@@ -639,20 +666,228 @@ struct AudiusArtistProfile {
     follower_count: u64,
     track_count: u64,
     albums: Vec<AudiusCollection>,
-    tracks: Vec<Track>,
+    tracks: Vec<UnifiedTrack>,
+}
+
+impl From<CatalogArtist> for AudiusArtist {
+    fn from(artist: CatalogArtist) -> Self {
+        Self {
+            id: artist.id,
+            name: artist.name,
+            handle: artist.handle,
+            provider: artist.provider,
+            external_url: artist.external_url,
+            artwork_url: artist.artwork_url,
+            followers: artist.followers,
+            track_count: artist.track_count,
+        }
+    }
+}
+
+impl From<CatalogCollection> for AudiusCollection {
+    fn from(collection: CatalogCollection) -> Self {
+        Self {
+            id: collection.id,
+            title: collection.title,
+            creator: collection.creator,
+            kind: collection.kind,
+            provider: collection.provider,
+            external_url: collection.external_url,
+            artwork_url: collection.artwork_url,
+        }
+    }
+}
+
+impl From<ProviderArtistProfile> for AudiusArtistProfile {
+    fn from(profile: ProviderArtistProfile) -> Self {
+        Self {
+            name: profile.name,
+            handle: profile.handle,
+            bio: profile.bio,
+            follower_count: profile.follower_count,
+            track_count: profile.track_count,
+            albums: profile.albums.into_iter().map(Into::into).collect(),
+            tracks: profile.tracks,
+        }
+    }
 }
 
 use slint::Model;
+use raptor_audio::cancel::CancelToken;
+use raptor_audio::engine::AudioDecoder;
 use raptor_audio::player::AudioPlayer;
-use raptor_audio::adapters::{BandcampAdapter, SoundCloudAdapter, SpotifyAdapter, YouTubeAdapter};
-use raptor_audio::backend::AudioSource;
-use raptor_audio::decoder::AudioDecoder;
+use raptor_audio::providers::{
+    match_spotify_to_youtube, AudiusAdapter, BandcampAdapter, CatalogArtist, CatalogCollection,
+    PageCache, ProviderArtistProfile, ProviderSearchPage, SearchProvider, SearchRequest,
+    SearchSort, SoundCloudAdapter, SpotifyAdapter, YouTubeAdapter,
+};
 use raptor_library::{LibraryDatabase, Playlist, QueueEntry};
 use raptor_core::models::{Track, PlaybackSource, PlayerState, PlayerEvent, UnifiedTrack, PlaybackTarget, AudioSourceKind, PlaybackAccess, ProviderTrackRecord};
 use raptor_core::podcast::{parse_feed, parse_itunes_search, PodcastShow};
-use raptor_core::playback::{
-    decide_queue_advance, plan_queue_replacement, radio_append_positions, QueueAdvance,
-};
+use raptor_core::playback::{plan_queue_replacement, radio_append_positions};
+use raptor_core::queue::{QueueAction, QueueManager};
+
+const TRACK_PROVIDER_KEYS: [&str; 5] = ["spotify", "soundcloud", "youtube", "audius", "bandcamp"];
+const TRACK_PROVIDER_LABELS: [&str; 5] = ["Spotify", "SoundCloud", "YouTube", "Audius", "Bandcamp"];
+const TRACK_PROVIDER_PAGE_SIZES: [u32; 5] = [20, 20, 20, 100, 20];
+/// Total pages requested per provider, including the first page. These caps
+/// keep catalog search broad while bounding memory, network use, and the
+/// latency of a slow provider. Bandcamp's autocomplete has no continuation.
+const TRACK_PROVIDER_MAX_PAGES: [u32; 5] = [4, 4, 2, 3, 1];
+const MAX_CATALOG_TRACKS: usize = 500;
+const MAX_CATALOG_ARTISTS: usize = 80;
+const MAX_CATALOG_COLLECTIONS: usize = 80;
+const MAX_CATALOG_PODCASTS: usize = 25;
+const CATALOG_PAGE_CACHE_TTL: Duration = Duration::from_secs(180);
+const CATALOG_PAGE_CACHE_CAPACITY: usize = 48;
+
+/// One shared catalog runtime: adapters reuse their HTTP clients and provider
+/// sessions, and the page cache coalesces duplicate in-flight requests and
+/// keeps a bounded number of recent pages. Created once, on first search,
+/// off the UI thread.
+struct ProviderRuntime {
+    spotify: Result<SpotifyAdapter, String>,
+    soundcloud: Result<SoundCloudAdapter, String>,
+    bandcamp: Result<BandcampAdapter, String>,
+    youtube: YouTubeAdapter,
+    audius: Result<AudiusAdapter, String>,
+    pages: PageCache,
+}
+
+impl ProviderRuntime {
+    fn adapter(&self, key: &str) -> Result<&dyn SearchProvider, String> {
+        match key {
+            "spotify" => self.spotify.as_ref().map(|adapter| adapter as &dyn SearchProvider).map_err(Clone::clone),
+            "soundcloud" => self.soundcloud.as_ref().map(|adapter| adapter as &dyn SearchProvider).map_err(Clone::clone),
+            "bandcamp" => self.bandcamp.as_ref().map(|adapter| adapter as &dyn SearchProvider).map_err(Clone::clone),
+            "youtube" => Ok(&self.youtube as &dyn SearchProvider),
+            "audius" => self.audius.as_ref().map(|adapter| adapter as &dyn SearchProvider).map_err(Clone::clone),
+            other => Err(format!("Unknown music provider: {other}")),
+        }
+    }
+
+    fn load_page(
+        &self,
+        provider_index: usize,
+        query: &str,
+        sort: SearchSort,
+        offset: u32,
+        cancel: Option<&CancelToken>,
+    ) -> Result<ProviderSearchPage, String> {
+        let Some(key) = TRACK_PROVIDER_KEYS.get(provider_index) else {
+            return Err("Unknown music provider".into());
+        };
+        let limit = TRACK_PROVIDER_PAGE_SIZES[provider_index];
+        let cache_key = format!("{key}|{}|{offset}|{limit}|{}", sort.as_str(), query.trim());
+        let cancelled_message = raptor_audio::providers::CANCELLED_SEARCH_MESSAGE;
+        for attempt in 0..3 {
+            if cancel.is_some_and(CancelToken::is_cancelled) {
+                return Err(cancelled_message.to_string());
+            }
+            let result = self.pages.get_or_load(&cache_key, || {
+                let adapter = self.adapter(key)?;
+                let request = SearchRequest::new(query, offset, limit)
+                    .with_sort(sort)
+                    .with_cancel(cancel);
+                adapter.search_page(&request).map_err(|error| error.to_string())
+            });
+            match result {
+                Err(error)
+                    if error == cancelled_message
+                        && !cancel.is_some_and(CancelToken::is_cancelled)
+                        && attempt < 2 =>
+                {
+                    // A new search can join the single-flight request of a
+                    // just-cancelled search for the same query. Errors are not
+                    // cached, so retry once the old flight has left.
+                    std::thread::sleep(Duration::from_millis(25));
+                }
+                other => return other,
+            }
+        }
+        Err(cancelled_message.to_string())
+    }
+
+    fn load_collection(&self, collection: &AudiusCollection) -> Result<Vec<UnifiedTrack>, String> {
+        let catalog = CatalogCollection {
+            provider: collection.provider.clone(),
+            id: collection.id.clone(),
+            title: collection.title.clone(),
+            creator: collection.creator.clone(),
+            kind: collection.kind.clone(),
+            artwork_url: collection.artwork_url.clone(),
+            external_url: collection.external_url.clone(),
+            track_count: None,
+        };
+        let adapter = self.adapter(&collection.provider)?;
+        if !adapter.capabilities().collection_playback {
+            return Err(if collection.provider == "spotify" {
+                "Spotify albums and playlists are metadata only in Raptor Music; play a Spotify song to match its audio on YouTube".into()
+            } else {
+                format!(
+                    "{} albums and playlists are metadata only in Raptor Music",
+                    collection_provider_label(&collection.provider)
+                )
+            });
+        }
+        adapter.collection_tracks(&catalog).map_err(|error| error.to_string())
+    }
+
+    fn load_artist_profile(&self, artist: &AudiusArtist) -> Result<AudiusArtistProfile, String> {
+        let catalog = CatalogArtist {
+            provider: artist.provider.clone(),
+            id: artist.id.clone(),
+            name: artist.name.clone(),
+            handle: artist.handle.clone(),
+            artwork_url: artist.artwork_url.clone(),
+            external_url: artist.external_url.clone(),
+            followers: artist.followers,
+            track_count: artist.track_count,
+        };
+        let adapter = match artist.provider.as_str() {
+            "audius" => self.audius.as_ref().map(|a| a as &dyn SearchProvider).map_err(Clone::clone)?,
+            "soundcloud" => self.soundcloud.as_ref().map(|a| a as &dyn SearchProvider).map_err(Clone::clone)?,
+            "spotify" => self.spotify.as_ref().map(|a| a as &dyn SearchProvider).map_err(Clone::clone)?,
+            "bandcamp" => self.bandcamp.as_ref().map(|a| a as &dyn SearchProvider).map_err(Clone::clone)?,
+            other => return Err(format!("{other} artist profiles are not available inside Raptor Music")),
+        };
+        adapter.artist_profile(&catalog).map(Into::into).map_err(|error| error.to_string())
+    }
+
+    fn related_tracks(&self, seed: &UnifiedTrack, limit: usize) -> Result<Vec<UnifiedTrack>, String> {
+        let adapter = self.audius.as_ref().map_err(Clone::clone)?;
+        adapter.related_tracks(seed, limit).map_err(|error| error.to_string())
+    }
+}
+
+fn provider_runtime() -> &'static ProviderRuntime {
+    static RUNTIME: OnceLock<ProviderRuntime> = OnceLock::new();
+    RUNTIME.get_or_init(|| ProviderRuntime {
+        spotify: SpotifyAdapter::new().map_err(|error| error.to_string()),
+        soundcloud: SoundCloudAdapter::new().map_err(|error| error.to_string()),
+        bandcamp: BandcampAdapter::new().map_err(|error| error.to_string()),
+        youtube: YouTubeAdapter::new(),
+        audius: AudiusAdapter::new().map_err(|error| error.to_string()),
+        pages: PageCache::new(CATALOG_PAGE_CACHE_TTL, CATALOG_PAGE_CACHE_CAPACITY),
+    })
+}
+
+fn catalog_search_sort(sort_method: &str) -> SearchSort {
+    SearchSort::from_label(sort_method)
+}
+
+fn load_provider_page(
+    provider_index: usize,
+    query: &str,
+    sort: SearchSort,
+    offset: u32,
+    cancel: &CancelToken,
+) -> Result<ProviderSearchPage, String> {
+    if cancel.is_cancelled() {
+        return Err(raptor_audio::providers::CANCELLED_SEARCH_MESSAGE.to_string());
+    }
+    provider_runtime().load_page(provider_index, query, sort, offset, Some(cancel))
+}
 
 /// A monotonically increasing token for "the user wants this playback now".
 /// Natural EOF terminates the audio session before a radio refill can finish,
@@ -669,7 +904,7 @@ fn bump_playback_intent() -> u64 {
 fn current_playback_intent() -> u64 {
     PLAYBACK_INTENT.load(Ordering::Acquire)
 }
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::io::{Read, Write};
@@ -761,6 +996,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let manual_stopped = Arc::new(AtomicBool::new(false));
     let active_session_token: Arc<Mutex<Option<Uuid>>> = Arc::new(Mutex::new(None));
     let active_playing_queue_entry_id: Arc<Mutex<Option<Uuid>>> = Arc::new(Mutex::new(None));
+    // Queue rows that failed in this run. They are skipped by Next/Previous,
+    // natural advance, and failure recovery until a track actually starts.
+    let failed_queue_entries: Arc<Mutex<HashSet<Uuid>>> = Arc::new(Mutex::new(HashSet::new()));
     let last_seek_at: Arc<Mutex<Option<Instant>>> = Arc::new(Mutex::new(None));
     let online_tracks: Arc<Mutex<Vec<UnifiedTrack>>> = Arc::new(Mutex::new(Vec::new()));
     let online_artists: Arc<Mutex<Vec<AudiusArtist>>> = Arc::new(Mutex::new(Vec::new()));
@@ -768,6 +1006,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let online_podcasts: Arc<Mutex<Vec<PodcastShow>>> = Arc::new(Mutex::new(Vec::new()));
     let online_podcast_episodes: Arc<Mutex<Vec<UnifiedTrack>>> = Arc::new(Mutex::new(Vec::new()));
     let online_search_generation = Arc::new(AtomicU64::new(0));
+    // Cancelling this token stops obsolete searches between network stages
+    // and kills an obsolete yt-dlp search instead of waiting for its timeout.
+    let search_cancellation: Arc<Mutex<Option<CancelToken>>> = Arc::new(Mutex::new(None));
 
     {
         let db_lock = db.lock().unwrap();
@@ -1197,6 +1438,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let online_podcasts_for_search = Arc::clone(&online_podcasts);
     let online_podcast_episodes_for_search = Arc::clone(&online_podcast_episodes);
     let online_generation_for_search = Arc::clone(&online_search_generation);
+    let cancellation_for_search = Arc::clone(&search_cancellation);
     let ui_handle_search = ui.as_weak();
     ui.on_search_changed(move |query| {
         let ui = match ui_handle_search.upgrade() {
@@ -1205,6 +1447,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         };
         let query = query.to_string();
         let request_generation = online_generation_for_search.fetch_add(1, Ordering::AcqRel) + 1;
+        let cancel_token = CancelToken::new();
+        if let Some(previous) = cancellation_for_search.lock().unwrap().replace(cancel_token.clone()) {
+            previous.cancel();
+        }
 
 
 
@@ -1302,39 +1548,88 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             // Debounce typing and discard stale responses so a slower network
             // response can never overwrite results for a newer search.
             std::thread::sleep(Duration::from_millis(450));
-            if generation.load(Ordering::Acquire) != request_generation {
+            if generation.load(Ordering::Acquire) != request_generation || cancel_token.is_cancelled() {
                 return;
             }
-            // Run track and artist discovery concurrently: the slower endpoint
-            // must not add its full network timeout to the other result.
-            let artist_query = query_for_thread.clone();
-            let artist_sort_method = sort_method.clone();
-            let artist_worker = std::thread::spawn(move || search_audius_artists(&artist_query, &artist_sort_method));
-            let collection_query = query_for_thread.clone();
-            let collection_worker = std::thread::spawn(move || search_audius_collections(&collection_query));
+            // Every provider's first page now carries its own artist and
+            // collection entities, so there are no separate Audius entity
+            // workers duplicating those requests. Podcasts still run beside
+            // the track search because they come from another service.
             let podcast_query = query_for_thread.clone();
             let podcast_worker = std::thread::spawn(move || search_podcast_shows(&podcast_query));
-            let track_results = run_track_provider_searches(&query_for_thread, &sort_method);
-            let artist_result = artist_worker.join()
-                .unwrap_or_else(|_| Err("Artist search worker stopped unexpectedly".to_string()));
-            let TrackProviderResults { spotify: spotify_result, youtube: youtube_result, bandcamp: bandcamp_result, soundcloud: soundcloud_result, audius: audius_result } = track_results;
-            if generation.load(Ordering::Acquire) != request_generation {
+            // Publish a growing track list as each provider answers. One slow
+            // or failing provider must not hold the other catalogues back.
+            let mut progressive_tracks: Vec<UnifiedTrack> = Vec::new();
+            let mut on_provider_result = |provider_index: usize, result: &Result<ProviderSearchPage, String>| {
+                let Ok(page) = result else { return; };
+                if page.tracks.is_empty()
+                    || generation.load(Ordering::Acquire) != request_generation
+                    || cancel_token.is_cancelled()
+                {
+                    return;
+                }
+                let refined = refine_online_results(page.tracks.clone(), &query_for_thread, query_scope);
+                let mut accumulator = TrackAccumulator::new(std::mem::take(&mut progressive_tracks));
+                accumulator.extend(refined);
+                progressive_tracks = accumulator.tracks;
+                let early_tracks = progressive_tracks.clone();
+                let early_count = early_tracks.len();
+                let provider_label = TRACK_PROVIDER_LABELS[provider_index];
+                let ui_early = ui_weak.clone();
+                let generation_early = Arc::clone(&generation);
+                let online_tracks_early = Arc::clone(&online_tracks);
+                let _ = slint::invoke_from_event_loop(move || {
+                    if let Some(ui) = ui_early.upgrade() {
+                        if generation_early.load(Ordering::Acquire) == request_generation {
+                            *online_tracks_early.lock().unwrap() = early_tracks.clone();
+                            let early_rows = unified_tracks_to_slint(&early_tracks);
+                            ui.set_online_track_list(slint::ModelRc::new(slint::VecModel::from(early_rows)));
+                            ui.set_online_search_status(format!(
+                                "{early_count} songs · {provider_label} answered · loading more providers…"
+                            ).into());
+                        }
+                    }
+                });
+            };
+            let track_results = run_track_provider_searches_cancellable(
+                &query_for_thread,
+                &sort_method,
+                &cancel_token,
+                &mut on_provider_result,
+            );
+            if generation.load(Ordering::Acquire) != request_generation || cancel_token.is_cancelled() {
                 return;
             }
-
-            let (audius_tracks, audius_error) = split_result(audius_result);
-            let audius_count = audius_tracks.len();
-            let audius_unified: Vec<UnifiedTrack> = audius_tracks.iter()
-                .map(raptor_library::normalize_legacy_track)
-                .collect();
-            let (spotify_tracks, spotify_error) = split_result(spotify_result);
-            let spotify_count = spotify_tracks.len();
-            let (youtube_tracks, youtube_error) = split_result(youtube_result);
-            let youtube_count = youtube_tracks.len();
-            let (soundcloud_tracks, soundcloud_error) = split_result(soundcloud_result);
-            let soundcloud_count = soundcloud_tracks.len();
-            let (bandcamp_tracks, bandcamp_error) = split_result(bandcamp_result);
-            let bandcamp_count = bandcamp_tracks.len();
+            let TrackProviderResults { spotify: spotify_result, soundcloud: soundcloud_result, youtube: youtube_result, audius: audius_result, bandcamp: bandcamp_result } = track_results;
+            let (audius_page, audius_error) = split_page_result(audius_result);
+            let audius_count = audius_page.tracks.len();
+            let (spotify_page, spotify_error) = split_page_result(spotify_result);
+            let spotify_count = spotify_page.tracks.len();
+            let (youtube_page, youtube_error) = split_page_result(youtube_result);
+            let youtube_count = youtube_page.tracks.len();
+            let (soundcloud_page, soundcloud_error) = split_page_result(soundcloud_result);
+            let soundcloud_count = soundcloud_page.tracks.len();
+            let (bandcamp_page, bandcamp_error) = split_page_result(bandcamp_result);
+            let bandcamp_count = bandcamp_page.tracks.len();
+            let initial_next_offsets = [
+                spotify_page.next_offset,
+                soundcloud_page.next_offset,
+                youtube_page.next_offset,
+                audius_page.next_offset,
+                bandcamp_page.next_offset,
+            ];
+            let mut page_artists = Vec::new();
+            let mut page_collections = Vec::new();
+            for page in [&spotify_page, &soundcloud_page, &youtube_page, &audius_page, &bandcamp_page] {
+                let (artists, collections) = page_entities(page);
+                page_artists.extend(artists);
+                page_collections.extend(collections);
+            }
+            let audius_unified = audius_page.tracks;
+            let spotify_tracks = spotify_page.tracks;
+            let youtube_tracks = youtube_page.tracks;
+            let soundcloud_tracks = soundcloud_page.tracks;
+            let bandcamp_tracks = bandcamp_page.tracks;
             // Merge round-robin across providers so no single catalogue can
             // bury the rest: a mainstream hit, a SoundCloud upload, a
             // Bandcamp release and an Audius track sit side by side instead
@@ -1358,7 +1653,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             let mut broadened = false;
             if provider_fallback_allowed(tracks.is_empty(), &provider_errors) {
                 if let Some(fallback_query) = fallback_search_query(&query_for_thread) {
-                    let fallback = fallback_provider_tracks(&fallback_query, &sort_method);
+                    let fallback = fallback_provider_tracks(&fallback_query, &sort_method, &cancel_token);
                     if !fallback.is_empty() {
                         tracks = refine_online_results(fallback, &fallback_query, query_scope);
                         broadened = !tracks.is_empty();
@@ -1425,21 +1720,27 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                     });
                 });
             }
-            let collection_result = collection_worker.join()
-                .unwrap_or_else(|_| Err("Collection search worker stopped unexpectedly".to_string()));
-            let podcasts = podcast_worker.join().ok().and_then(|result| result.ok()).unwrap_or_default();
+            let mut podcasts = podcast_worker.join().ok().and_then(|result| result.ok()).unwrap_or_default();
+            podcasts.truncate(MAX_CATALOG_PODCASTS);
             let podcast_count = podcasts.len();
-            let mut collections = collection_result.unwrap_or_default();
-            let audius_collection_count = collections.len();
-            let artist_error = artist_result.is_err();
-            let mut artists = artist_result.unwrap_or_default();
-            let audius_artist_count = artists.len();
+            if generation.load(Ordering::Acquire) != request_generation || cancel_token.is_cancelled() {
+                return;
+            }
+            let mut artists = Vec::new();
+            merge_online_artists(&mut artists, page_artists);
+            let mut collections = Vec::new();
+            merge_online_collections(&mut collections, page_collections);
+            let artist_error = false;
+            let base_collection_count = collections.len();
+            let base_artist_count = artists.len();
             add_derived_albums(&mut collections, &tracks);
             add_derived_artists(&mut artists, &tracks);
+            collections.truncate(MAX_CATALOG_COLLECTIONS);
+            artists.truncate(MAX_CATALOG_ARTISTS);
             let collection_count = collections.len();
             let artist_count = artists.len();
-            let derived_album_count = collection_count.saturating_sub(audius_collection_count);
-            let derived_artist_count = artist_count.saturating_sub(audius_artist_count);
+            let derived_album_count = collection_count.saturating_sub(base_collection_count);
+            let derived_artist_count = artist_count.saturating_sub(base_artist_count);
             // Album and artist rows carry their own provider artwork. Cache it
             // before the final list is published, so those views no longer
             // show blank covers while tracks already have theirs.
@@ -1559,6 +1860,16 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 remember_recent_search(&db_lock, &history_query);
                 recent_searches(&db_lock)
             };
+            // Keep a snapshot for the incremental loader before the final
+            // publish closure takes ownership of the initial lists. The
+            // loader runs on this background worker and appends later pages
+            // while the UI stays responsive.
+            let ui_for_continuation = ui_weak.clone();
+            let generation_for_continuation = Arc::clone(&generation);
+            let continuation_tracks_seed = tracks.clone();
+            let continuation_artists_seed = artists.clone();
+            let continuation_collections_seed = collections.clone();
+            let continuation_next_offsets = initial_next_offsets;
             let _ = slint::invoke_from_event_loop(move || {
                 if let Some(ui) = ui_weak.upgrade() {
                     if generation.load(Ordering::Acquire) == request_generation {
@@ -1579,6 +1890,32 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                                 .collect::<Vec<slint::SharedString>>())));
                     }
                 }
+            });
+            // Load later provider pages automatically after the first page is
+            // already on screen. Each round fetches at most one page per
+            // provider, skips fields for stale searches, and stops at the
+            // documented per-provider page and total catalog bounds.
+            run_catalog_continuation(CatalogContinuation {
+                ui: ui_for_continuation,
+                generation: generation_for_continuation,
+                request_generation,
+                cancel: cancel_token,
+                query: query_for_thread,
+                sort: catalog_search_sort(&sort_method),
+                scope: query_scope,
+                tracks: continuation_tracks_seed,
+                artists: continuation_artists_seed,
+                collections: continuation_collections_seed,
+                shared_tracks: online_tracks,
+                shared_artists: online_artists,
+                shared_collections: online_collections,
+                counts: [spotify_count, soundcloud_count, youtube_count, audius_count, bandcamp_count],
+                errors: [spotify_error, soundcloud_error, youtube_error, audius_error, bandcamp_error],
+                next_offsets: continuation_next_offsets,
+                extra_pages: [1, 1, 1, 1, 1],
+                podcast_count,
+                broadened,
+                artist_results_error: artist_error,
             });
         });
     });
@@ -1766,18 +2103,21 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                     return;
                 }
             };
-            let tracks_for_ui = tracks.clone();
-            let normalized_tracks = tracks.iter().map(raptor_library::normalize_legacy_track).collect::<Vec<_>>();
+            let tracks_for_ui = tracks;
             let title = collection.title.clone();
-            let count = tracks.len();
+            let count = tracks_for_ui.len();
             let _ = slint::invoke_from_event_loop(move || {
                 if let Some(ui) = ui_weak.upgrade() {
                     if generation_state.load(Ordering::Acquire) == request_generation {
-                        *tracks_state.lock().unwrap() = normalized_tracks;
-                        let rows = tracks_to_slint(&tracks_for_ui);
+                        *tracks_state.lock().unwrap() = tracks_for_ui;
+                        let rows = unified_tracks_to_slint(&tracks_state.lock().unwrap());
                         ui.set_online_track_list(slint::ModelRc::new(slint::VecModel::from(rows)));
                         ui.set_selected_online_track_index(-1);
-                        ui.set_online_search_status(format!("{title} · {count} tracks").into());
+                        ui.set_online_search_status(if count == 0 {
+                            format!("{title} · no playable tracks available").into()
+                        } else {
+                            format!("{title} · {count} tracks").into()
+                        });
                     }
                 }
             });
@@ -1825,10 +2165,19 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             }
             return;
         }
-        if collection.provider != "audius" {
-            ui.set_player_state_label(
-                "This album does not expose in-app audio; open it and pick a song instead".into(),
-            );
+        let supports_collection_playback = provider_runtime()
+            .adapter(&collection.provider)
+            .map(|adapter| adapter.capabilities().collection_playback)
+            .unwrap_or(false);
+        if !supports_collection_playback {
+            ui.set_player_state_label(if collection.provider == "spotify" {
+                "Spotify albums and playlists are metadata only in Raptor Music; play a Spotify song to match its audio on YouTube".into()
+            } else {
+                format!(
+                    "{} albums and playlists are metadata only in Raptor Music",
+                    collection_provider_label(&collection.provider)
+                ).into()
+            });
             return;
         }
         let request_generation = generation_for_collection_play.fetch_add(1, Ordering::AcqRel) + 1;
@@ -1846,9 +2195,6 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             let title = collection.title.clone();
             match result {
                 Ok(tracks) => {
-                    let normalized = tracks.iter()
-                        .map(raptor_library::normalize_legacy_track)
-                        .collect::<Vec<_>>();
                     let _ = slint::invoke_from_event_loop(move || {
                         if let Some(ui) = ui_weak.upgrade() {
                             if generation_state.load(Ordering::Acquire) == request_generation
@@ -1858,7 +2204,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                                     &ui,
                                     &player,
                                     &db,
-                                    normalized,
+                                    tracks,
                                     &session,
                                     &active_entry,
                                 ) {
@@ -1948,11 +2294,50 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             return;
         }
 
-        if artist.provider != "audius" {
+        if artist.provider != "audius" && artist.provider != "soundcloud" {
+            // Spotify and Bandcamp expose catalog metadata here, not a full
+            // in-app artist profile. Show the matching rows already loaded and
+            // name the provider as metadata only instead of opening an
+            // external page.
+            let provider_label = match artist.provider.as_str() {
+                "spotify" => "Spotify",
+                "bandcamp" => "Bandcamp",
+                "youtube" => "YouTube",
+                _ => "This provider",
+            };
+            let filtered = tracks_state.lock().unwrap().iter()
+                .filter(|track| track.artists.iter().any(|name| {
+                    name.trim().eq_ignore_ascii_case(&artist.name)
+                }))
+                .cloned()
+                .collect::<Vec<_>>();
+            let mut albums = Vec::new();
+            add_derived_albums(&mut albums, &filtered);
+            *tracks_state.lock().unwrap() = filtered;
+            *collections_state.lock().unwrap() = albums.clone();
             if let Some(ui) = ui_handle_profile.upgrade() {
-                ui.set_artist_profile_bio("This artist does not expose an in-app catalog.".into());
-                ui.set_artist_profile_stats(String::new().into());
-                ui.set_artist_profile_status("Only Audius artists open inside Raptor Music.".into());
+                let rows = unified_tracks_to_slint(&tracks_state.lock().unwrap());
+                let album_rows = albums.iter().map(|album| TrackData {
+                    id: album.id.clone().into(),
+                    title: album.title.clone().into(),
+                    artist: album.creator.clone().into(),
+                    album: album.kind.clone().into(),
+                    duration: "Open".into(),
+                    has_cover: artwork_url_has_cover(album.artwork_url.as_deref()),
+                    initial: track_initial(&album.title).into(),
+                    cover: load_track_artwork(album.artwork_url.as_deref()),
+                }).collect::<Vec<_>>();
+                ui.set_artist_profile_bio(format!(
+                    "{provider_label} artist profiles are metadata only in Raptor Music. Showing tracks by this artist from the current search results."
+                ).into());
+                ui.set_artist_profile_stats(format!("{} tracks · {} albums", rows.len(), albums.len()).into());
+                ui.set_artist_profile_status(if rows.is_empty() {
+                    format!("{provider_label} metadata only · no other tracks by this artist in the current results")
+                } else {
+                    format!("{} tracks from these search results · {provider_label} metadata only", rows.len())
+                }.into());
+                ui.set_online_collection_list(slint::ModelRc::new(slint::VecModel::from(album_rows)));
+                ui.set_online_track_list(slint::ModelRc::new(slint::VecModel::from(rows)));
             }
             return;
         }
@@ -1964,7 +2349,6 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 Ok(profile) => {
                     let tracks_for_ui = profile.tracks.clone();
                     let albums_for_ui = profile.albums.clone();
-                    let normalized_tracks = tracks_for_ui.iter().map(raptor_library::normalize_legacy_track).collect::<Vec<_>>();
                     let album_count = albums_for_ui.len();
                     let bio = profile.bio.clone();
                     let stats = format!("{} tracks · {} followers · {} albums", profile.track_count, profile.follower_count, album_count);
@@ -1976,7 +2360,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                     let _ = slint::invoke_from_event_loop(move || {
                         if let Some(ui) = ui_weak.upgrade() {
                             if generation.load(Ordering::Acquire) == request_generation {
-                                *tracks_state.lock().unwrap() = normalized_tracks;
+                                *tracks_state.lock().unwrap() = tracks_for_ui.clone();
                                 *collections_state.lock().unwrap() = albums_for_ui.clone();
                                 ui.set_artist_profile_name(profile.name.into());
                                 ui.set_artist_profile_handle(format!("@{}", profile.handle).into());
@@ -1994,7 +2378,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                                     initial: track_initial(&album.title).into(),
                                     cover: load_track_artwork(album.artwork_url.as_deref()),
                                 }).collect::<Vec<_>>();
-                                let rows = tracks_to_slint(&tracks_for_ui);
+                                let rows = unified_tracks_to_slint(&tracks_for_ui);
                                 ui.set_online_collection_list(slint::ModelRc::new(slint::VecModel::from(album_rows)));
                                 ui.set_online_track_list(slint::ModelRc::new(slint::VecModel::from(rows)));
                             }
@@ -2300,6 +2684,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     });
 
     let db_for_next = Arc::clone(&db);
+    let failed_for_next = Arc::clone(&failed_queue_entries);
     let ui_handle_next = ui.as_weak();
     ui.on_next_clicked(move || {
         let ui = match ui_handle_next.upgrade() {
@@ -2315,14 +2700,17 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         } else {
             ui.get_selected_queue_index()
         };
-        let next = if base < 0 { 0 } else { base + 1 };
-        if (next as usize) < queue.len() {
-            ui.set_selected_queue_index(next);
+        let cursor = if base < 0 { None } else { Some(base as usize) };
+        let failed = failed_for_next.lock().map(|set| set.clone()).unwrap_or_default();
+        let mut manager = queue_manager_for(&queue, cursor, &failed);
+        if let Some(next) = manager.next_manual() {
+            ui.set_selected_queue_index(next as i32);
             ui.invoke_play_clicked();
         }
     });
 
     let db_for_previous = Arc::clone(&db);
+    let failed_for_previous = Arc::clone(&failed_queue_entries);
     let ui_handle_previous = ui.as_weak();
     ui.on_previous_clicked(move || {
         let ui = match ui_handle_previous.upgrade() {
@@ -2338,9 +2726,13 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         } else {
             ui.get_selected_queue_index()
         };
-        let previous = if base < 0 { return; } else { base - 1 };
-        if previous >= 0 {
-            ui.set_selected_queue_index(previous);
+        if base < 0 {
+            return;
+        }
+        let failed = failed_for_previous.lock().map(|set| set.clone()).unwrap_or_default();
+        let mut manager = queue_manager_for(&queue, Some(base as usize), &failed);
+        if let Some(previous) = manager.previous_manual() {
+            ui.set_selected_queue_index(previous as i32);
             ui.invoke_play_clicked();
         }
     });
@@ -2881,9 +3273,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         let (_, _, target_queue_entry_id, target_track) = {
             let db_lock = db_for_play.lock().unwrap();
             let queue_entries = db_lock.get_queue().unwrap_or_default();
-            // The queue resolves every row through UnifiedTrack. The CPAL
-            // engine remains behind a narrow compatibility conversion until
-            // the decoder/backend API is fully switched over.
+            // The queue resolves every row through UnifiedTrack before the
+            // row is handed to the playback engine.
             let all_tracks = db_lock.get_all_unified_tracks().unwrap_or_default();
 
             if direct_selection {
@@ -3212,9 +3603,13 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let manual_stopped_for_stop = Arc::clone(&manual_stopped);
     let session_token_for_stop = Arc::clone(&active_session_token);
     let active_entry_for_stop = Arc::clone(&active_playing_queue_entry_id);
+    let failed_for_stop = Arc::clone(&failed_queue_entries);
     ui.on_stop_clicked(move || {
         bump_playback_intent();
         manual_stopped_for_stop.store(true, Ordering::Release);
+        if let Ok(mut failed) = failed_for_stop.lock() {
+            failed.clear();
+        }
         let token = session_token_for_stop.lock().unwrap().take();
         *active_entry_for_stop.lock().unwrap() = None;
         if let Some(t) = token {
@@ -3237,6 +3632,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let discord_for_poll = Arc::clone(&discord_connection);
     let autoplay_for_poll = Arc::clone(&autoplay_setting);
     let radio_cache_for_poll = Arc::clone(&radio_cache);
+    let failed_for_poll = Arc::clone(&failed_queue_entries);
 
     std::thread::spawn(move || {
         let mut last_persisted_position = u64::MAX;
@@ -3266,6 +3662,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                         // including tracks launched from home shelves and song menus.
                         manual_stopped_for_poll.store(false, Ordering::Release);
                         *active_entry_for_poll.lock().unwrap() = Some(queue_entry_id);
+                        if let Ok(mut failed) = failed_for_poll.lock() {
+                            failed.clear();
+                        }
 
                         let (title, artist, qpos, cover_track, has_cover, next_source) = {
                             let db_l = db_for_poll.lock().unwrap();
@@ -3419,18 +3818,84 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                         // place made the next Play press try to pause or
                         // resume a session that no longer existed.
                         *session_token_for_poll.lock().unwrap() = None;
-                        *active_entry_for_poll.lock().unwrap() = None;
+                        let failed_entry = active_entry_for_poll.lock().unwrap().take();
                         loading_since = None;
                         clear_discord_presence(&mut discord_for_poll.lock().unwrap());
-                        let message = format!("Playback failed: {}", short_error(&error_message));
-                        let ui_weak = ui_handle_poll.clone();
-                        let _ = slint::invoke_from_event_loop(move || {
-                            if let Some(ui) = ui_weak.upgrade() {
-                                ui.set_player_state_label(message.into());
-                                ui.set_playing_queue_index(-1);
-                                ui.set_selected_queue_index(-1);
+                        // Remember the failed row and, during autoplay, move
+                        // on to the next playable row so one bad track cannot
+                        // freeze the queue. Failed rows are skipped until a
+                        // track actually starts or the listener clears them.
+                        let autoplay = autoplay_for_poll.load(Ordering::Acquire);
+                        let manual = manual_stopped_for_poll.load(Ordering::Acquire);
+                        let failed_snapshot = if let Ok(mut failed) = failed_for_poll.lock() {
+                            if let Some(failed_entry_id) = failed_entry {
+                                failed.insert(failed_entry_id);
                             }
-                        });
+                            failed.clone()
+                        } else {
+                            HashSet::new()
+                        };
+                        let mut auto_advanced = false;
+                        if autoplay && !manual {
+                            if let Some(failed_entry_id) = failed_entry {
+                                let (q_entries, a_tracks) = {
+                                    let db_l = db_for_poll.lock().unwrap();
+                                    (
+                                        db_l.get_queue().unwrap_or_default(),
+                                        db_l.get_all_unified_tracks().unwrap_or_default(),
+                                    )
+                                };
+                                let current_index = q_entries.iter()
+                                    .position(|entry| entry.queue_entry_id == failed_entry_id);
+                                if let Some(current_index) = current_index {
+                                    let mut manager = queue_manager_for(&q_entries, Some(current_index), &failed_snapshot);
+                                    if let QueueAction::Play(next_index) = manager.on_failed(current_index) {
+                                        if let Some(next_entry) = q_entries.get(next_index).cloned() {
+                                            if let Some(unified) = a_tracks.iter()
+                                                .find(|track| track.id == next_entry.track_id)
+                                                .cloned()
+                                            {
+                                                auto_advanced = true;
+                                                let intent = current_playback_intent();
+                                                let ui_weak = ui_handle_poll.clone();
+                                                let player = Arc::clone(&player_for_poll);
+                                                let db = Arc::clone(&db_for_poll);
+                                                let session = Arc::clone(&session_token_for_poll);
+                                                let active_entry = Arc::clone(&active_entry_for_poll);
+                                                let _ = slint::invoke_from_event_loop(move || {
+                                                    if let Some(ui) = ui_weak.upgrade() {
+                                                        if current_playback_intent() != intent {
+                                                            return;
+                                                        }
+                                                        play_track_now(
+                                                            &ui,
+                                                            &player,
+                                                            &db,
+                                                            unified,
+                                                            next_entry.queue_entry_id,
+                                                            Uuid::new_v4(),
+                                                            &session,
+                                                            &active_entry,
+                                                        );
+                                                    }
+                                                });
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        if !auto_advanced {
+                            let message = format!("Playback failed: {}", short_error(&error_message));
+                            let ui_weak = ui_handle_poll.clone();
+                            let _ = slint::invoke_from_event_loop(move || {
+                                if let Some(ui) = ui_weak.upgrade() {
+                                    ui.set_player_state_label(message.into());
+                                    ui.set_playing_queue_index(-1);
+                                    ui.set_selected_queue_index(-1);
+                                }
+                            });
+                        }
                     }
                     PlayerEvent::NaturalEof { session_token, queue_entry_id } => {
                         if Some(session_token) != *session_token_for_poll.lock().unwrap() { continue; }
@@ -3453,14 +3918,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                             let is_podcast = current_unified.as_ref()
                                 .map(is_podcast_track)
                                 .unwrap_or(false);
-                            match decide_queue_advance(
-                                q_entries.len(),
-                                current_index,
-                                autoplay,
-                                manual,
-                                is_podcast,
-                            ) {
-                                QueueAdvance::Next(next_index) => {
+                            let failed = failed_for_poll.lock().map(|set| set.clone()).unwrap_or_default();
+                            let mut manager = queue_manager_for(&q_entries, current_index, &failed);
+                            match manager.on_natural_end(is_podcast) {
+                                QueueAction::Play(next_index) => {
                                     if let Some(next_entry) = q_entries.get(next_index).cloned() {
                                         if let Some(unified) = a_tracks.iter()
                                             .find(|track| track.id == next_entry.track_id)
@@ -3495,7 +3956,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                                         }
                                     }
                                 }
-                                QueueAdvance::Radio => {
+                                QueueAction::Radio => {
                                     if let Some(seed) = current_unified.filter(|track| {
                                         !is_podcast_track(track) && !is_removed_catalogue(&track.source)
                                     }) {
@@ -3504,6 +3965,13 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                                         // re-checked after the fetch so a Stop or a different
                                         // song cannot be interrupted by a stale radio result.
                                         next_started = true;
+                                        let ui_weak_loading = ui_handle_poll.clone();
+                                        let _ = slint::invoke_from_event_loop(move || {
+                                            if let Some(ui) = ui_weak_loading.upgrade() {
+                                                ui.set_player_state_label("Loading".into());
+                                                ui.set_playing_queue_index(-1);
+                                            }
+                                        });
                                         let ui_weak = ui_handle_poll.clone();
                                         let player = Arc::clone(&player_for_adv);
                                         let db = Arc::clone(&db_for_poll);
@@ -3577,7 +4045,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                                         });
                                     }
                                 }
-                                QueueAdvance::Finished => {}
+                                QueueAction::Finished => {}
                             }
                         }
                         if !manual && !next_started {
@@ -3590,6 +4058,14 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                                 }
                             });
                         }
+                        // The engine emits SessionTerminated for this token
+                        // immediately after NaturalEof. The session has ended
+                        // here, so clear it now; otherwise that termination
+                        // event would queue a late "Idle" label update after
+                        // the next-track or finished update above and hide the
+                        // real state while the next track loads.
+                        *session_token_for_poll.lock().unwrap() = None;
+                        *active_entry_for_poll.lock().unwrap() = None;
                     }
                 }
             }
@@ -3963,205 +4439,21 @@ fn update_discord_from_database(
     });
 }
 
-fn audius_flag(value: &serde_json::Value, key: &str, default: bool) -> bool {
-    match value.get(key) {
-        Some(serde_json::Value::Bool(flag)) => *flag,
-        Some(serde_json::Value::String(flag)) => flag.eq_ignore_ascii_case("true"),
-        _ => default,
-    }
-}
-
-fn parse_audius_tracks(payload: &serde_json::Value) -> Result<Vec<Track>, String> {
-    let rows = payload
-        .get("data")
-        .and_then(serde_json::Value::as_array)
-        .ok_or_else(|| "Audius returned an unexpected search response".to_string())?;
-
-    let mut tracks = Vec::new();
-    for row in rows.iter().take(50) {
-        // Do not display hidden, unavailable, gated, or non-streamable items as
-        // playable results. The player repeats this provider check at playback.
-        if !audius_flag(row, "is_streamable", false)
-            || audius_flag(row, "is_unlisted", false)
-            || audius_flag(row, "is_stream_gated", false)
-            || !audius_flag(row, "is_available", true)
-            || audius_flag(row, "is_delete", false)
-        {
-            continue;
-        }
-
-        let Some(provider_track_id) = row.get("id").and_then(serde_json::Value::as_str) else {
-            continue;
-        };
-        if provider_track_id.is_empty()
-            || !provider_track_id.chars().all(|ch| ch.is_ascii_alphanumeric() || ch == '-' || ch == '_')
-        {
-            continue;
-        }
-        let Some(title) = row.get("title").and_then(serde_json::Value::as_str) else {
-            continue;
-        };
-        let artist = row
-            .get("user")
-            .and_then(|user| user.get("name"))
-            .and_then(serde_json::Value::as_str)
-            .unwrap_or("Unknown artist");
-        let album = row
-            .get("album")
-            .and_then(|album| album.get("title"))
-            .and_then(serde_json::Value::as_str)
-            .filter(|value| !value.trim().is_empty())
-            .map(str::to_string);
-        let duration = row
-            .get("duration")
-            .and_then(serde_json::Value::as_u64);
-
-        let stable_id = Uuid::new_v5(
-            &Uuid::NAMESPACE_URL,
-            format!("raptor-music:audius:{provider_track_id}").as_bytes(),
-        );
-        tracks.push(Track {
-            id: stable_id,
-            title: title.to_string(),
-            artist: artist.to_string(),
-            album,
-            duration_secs: duration,
-            source: PlaybackSource::RemoteStream {
-                provider_id: "audius".into(),
-                provider_track_id: provider_track_id.to_string(),
-            },
-        });
-    }
-    Ok(tracks)
-}
-
-fn normalized_sort_method(value: &str) -> &'static str {
-    match value {
-        "popular" => "popular",
-        "recent" => "recent",
-        "independent" => "relevant",
-        _ => "relevant",
-    }
-}
-
-fn parse_audius_collections(payload: &serde_json::Value) -> Result<Vec<AudiusCollection>, String> {
-    let data = payload.get("data")
-        .ok_or_else(|| "Audius returned an unexpected collection search response".to_string())?;
-    let mut collections = Vec::new();
-    for (key, kind) in [("albums", "Album"), ("playlists", "Playlist")] {
-        let Some(rows) = data.get(key).and_then(serde_json::Value::as_array) else { continue; };
-        for row in rows.iter().take(20) {
-            let Some(id) = row.get("id").and_then(serde_json::Value::as_str) else { continue; };
-            if id.is_empty() || !id.chars().all(|ch| ch.is_ascii_alphanumeric() || ch == '-' || ch == '_') { continue; }
-            if row.get("is_private").and_then(serde_json::Value::as_bool) == Some(true)
-                || row.get("is_delete").and_then(serde_json::Value::as_bool) == Some(true) { continue; }
-            let title = row.get("playlist_name").and_then(serde_json::Value::as_str)
-                .or_else(|| row.get("title").and_then(serde_json::Value::as_str))
-                .filter(|value| !value.trim().is_empty());
-            let Some(title) = title else { continue; };
-            let creator = row.get("user").and_then(|user| user.get("name"))
-                .and_then(serde_json::Value::as_str).unwrap_or("Unknown artist");
-            collections.push(AudiusCollection {
-                id: id.to_string(), title: title.to_string(), creator: creator.to_string(), kind: kind.to_string(),
-                provider: "audius".into(), external_url: None,
-                artwork_url: audius_artwork_url(row, "artwork"),
-            });
-        }
-    }
-    Ok(collections)
-}
-
-fn search_audius_collections(query: &str) -> Result<Vec<AudiusCollection>, String> {
-    let query = query.trim();
-    if query.is_empty() { return Ok(Vec::new()); }
-    let client = raptor_audio::public_http_client_builder()
-        .user_agent("RaptorMusic/0.2.18")
-        .connect_timeout(Duration::from_secs(8))
-        .timeout(Duration::from_secs(15))
-        .build().map_err(|error| format!("Could not initialize collection search: {error}"))?;
-    let response = client.get("https://api.audius.co/v1/search/autocomplete")
-        .query(&[("query", query), ("app_name", "RaptorMusic")])
-        .send().and_then(|response| response.error_for_status())
-        .map_err(|error| format!("Audius album and playlist search failed: {error}"))?;
-    let payload: serde_json::Value = response.json()
-        .map_err(|error| format!("Audius returned unreadable collection results: {error}"))?;
-    parse_audius_collections(&payload)
-}
-
-fn fetch_audius_collection_tracks(collection: &AudiusCollection) -> Result<Vec<Track>, String> {
-    if collection.id.is_empty()
-        || !collection.id.chars().all(|ch| ch.is_ascii_alphanumeric() || ch == '-' || ch == '_') {
-        return Err("Invalid album or playlist identifier".to_string());
-    }
-    let client = raptor_audio::public_http_client_builder()
-        .user_agent("RaptorMusic/0.2.18")
-        .connect_timeout(Duration::from_secs(8))
-        .timeout(Duration::from_secs(15))
-        .build().map_err(|error| format!("Could not initialize collection request: {error}"))?;
-    let response = client.get(format!("https://api.audius.co/v1/playlists/{}/tracks", collection.id))
-        .query(&[("app_name", "RaptorMusic")])
-        .send().and_then(|response| response.error_for_status())
-        .map_err(|error| format!("Could not load {}: {error}", collection.title))?;
-    let payload: serde_json::Value = response.json()
-        .map_err(|error| format!("Audius returned unreadable collection tracks: {error}"))?;
-    parse_audius_tracks(&payload)
-}
-
-fn parse_audius_artist_search_page(
-    payload: &serde_json::Value,
-    seen: &mut HashSet<String>,
-) -> Result<Vec<AudiusArtist>, String> {
-    let data = payload.get("data").and_then(serde_json::Value::as_array)
-        .ok_or_else(|| "Audius returned an unexpected artist search response".to_string())?;
-    let mut artists = Vec::new();
-    for entry in data {
-        let Some(id) = entry.get("id").and_then(serde_json::Value::as_str).map(str::to_string) else { continue; };
-        let Some(handle) = entry.get("handle").and_then(serde_json::Value::as_str).map(str::to_string) else { continue; };
-        let Some(name) = entry.get("name").and_then(serde_json::Value::as_str)
-            .filter(|name| !name.trim().is_empty())
-            .or_else(|| entry.get("handle").and_then(serde_json::Value::as_str)) else { continue; };
-        if id.is_empty() || !id.chars().all(|ch| ch.is_ascii_alphanumeric() || ch == '-' || ch == '_')
-            || handle.is_empty() || handle.contains('/') || !seen.insert(id.clone()) {
-            continue;
-        }
-        artists.push(AudiusArtist {
-            artwork_url: audius_artwork_url(entry, "profile_picture"),
-            id, name: name.to_string(), handle, provider: "audius".into(), external_url: None,
-        });
-    }
-    Ok(artists)
-}
-
 fn collection_provider_label(provider: &str) -> &'static str {
     match provider {
         "audius" => "Audius",
+        "soundcloud" => "SoundCloud",
+        "bandcamp" => "Bandcamp",
+        "spotify" => "Spotify metadata",
         "search" => "Search results",
         _ => "External catalog",
     }
 }
 
-/// Audius returns artwork as a size map; pick the best size that the
-/// downloader's CDN allowlist accepts. Missing or malformed artwork stays
-/// absent and the UI shows its music-note placeholder.
-fn audius_artwork_url(value: &serde_json::Value, field: &str) -> Option<String> {
-    let artwork = value.get(field)?;
-    for key in ["480x480", "1000x1000", "150x150", "small", "medium", "large"] {
-        let Some(candidate) = artwork.get(key).and_then(serde_json::Value::as_str) else { continue; };
-        let Ok(parsed) = reqwest::Url::parse(candidate) else { continue; };
-        if parsed.scheme() == "https"
-            && parsed.port_or_known_default() == Some(443)
-            && is_approved_track_artwork_host(parsed.host_str().unwrap_or_default())
-        {
-            return Some(candidate.to_string());
-        }
-    }
-    None
-}
-
-/// Albums and artists are not separate provider endpoints here. Reuse the
-/// already-merged search rows so the Albums and Artists filters cover Spotify,
-/// YouTube, SoundCloud, Bandcamp and Audius instead of only Audius. Clicking a
-/// derived row filters the current in-app results; nothing opens externally.
+/// Albums and artists are not separate provider endpoints for every provider.
+/// Reuse the already-merged search rows so the Albums and Artists filters cover
+/// Spotify, YouTube, SoundCloud, Bandcamp and Audius. Clicking a derived row
+/// filters the current in-app results; nothing opens externally.
 fn add_derived_albums(collections: &mut Vec<AudiusCollection>, tracks: &[UnifiedTrack]) {
     let mut seen = collections.iter()
         .map(|collection| {
@@ -4210,6 +4502,8 @@ fn add_derived_artists(artists: &mut Vec<AudiusArtist>, tracks: &[UnifiedTrack])
                 provider: "search".into(),
                 external_url: None,
                 artwork_url: unified_track_artwork_url(track),
+                followers: None,
+                track_count: None,
             });
             added += 1;
             if added >= 16 { break; }
@@ -4217,273 +4511,653 @@ fn add_derived_artists(artists: &mut Vec<AudiusArtist>, tracks: &[UnifiedTrack])
     }
 }
 
+fn split_page_result(
+    result: Result<ProviderSearchPage, String>,
+) -> (ProviderSearchPage, Option<String>) {
+    match result {
+        Ok(page) => (page, None),
+        Err(error) => (ProviderSearchPage::default(), Some(error)),
+    }
+}
+
+fn page_entities(page: &ProviderSearchPage) -> (Vec<AudiusArtist>, Vec<AudiusCollection>) {
+    let artists = page.artists.iter().cloned().map(Into::into).collect();
+    let mut collections = page.albums.iter().cloned().map(Into::into).collect::<Vec<_>>();
+    collections.extend(page.playlists.iter().cloned().map(Into::into));
+    (artists, collections)
+}
+
+fn artist_provider_rank(artist: &AudiusArtist) -> u8 {
+    let provider_rank = match artist.provider.as_str() {
+        "audius" => 4,
+        "soundcloud" => 3,
+        "bandcamp" => 2,
+        "spotify" => 1,
+        _ => 0,
+    };
+    // A same-named profile with a known playable catalogue should beat one
+    // that is known to be empty (for example an empty Audius artist versus a
+    // SoundCloud profile with tracks). Unknown counts sit in between, and
+    // derived search-only artists always rank below real provider rows.
+    let catalogue_rank = match artist.provider.as_str() {
+        "search" => 0,
+        _ => match artist.track_count {
+            Some(0) => 0,
+            Some(_) => 2,
+            None => 1,
+        },
+    };
+    catalogue_rank * 10 + provider_rank
+}
+
+fn collection_provider_rank(provider: &str) -> u8 {
+    match provider {
+        "audius" | "soundcloud" | "bandcamp" => 3,
+        "spotify" => 1,
+        _ => 0,
+    }
+}
+
+fn entity_key(value: &str) -> String {
+    value.trim().to_lowercase().split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+fn merge_online_artists(existing: &mut Vec<AudiusArtist>, incoming: Vec<AudiusArtist>) {
+    let mut merged: Vec<AudiusArtist> = Vec::new();
+    let mut positions: HashMap<String, usize> = HashMap::new();
+    for artist in existing.drain(..).chain(incoming) {
+        if artist.name.trim().is_empty() {
+            continue;
+        }
+        let key = entity_key(&artist.name);
+        if let Some(&index) = positions.get(&key) {
+            if artist_provider_rank(&artist) > artist_provider_rank(&merged[index]) {
+                merged[index] = artist;
+            }
+        } else if merged.len() < MAX_CATALOG_ARTISTS {
+            positions.insert(key, merged.len());
+            merged.push(artist);
+        }
+    }
+    *existing = merged;
+}
+
+fn merge_online_collections(existing: &mut Vec<AudiusCollection>, incoming: Vec<AudiusCollection>) {
+    let mut merged: Vec<AudiusCollection> = Vec::new();
+    let mut positions: HashMap<String, usize> = HashMap::new();
+    for collection in existing.drain(..).chain(incoming) {
+        if collection.title.trim().is_empty() {
+            continue;
+        }
+        let key = format!(
+            "{}\u{1f}{}",
+            entity_key(&collection.title),
+            entity_key(&collection.creator)
+        );
+        if let Some(&index) = positions.get(&key) {
+            if collection_provider_rank(&collection.provider)
+                > collection_provider_rank(&merged[index].provider)
+            {
+                merged[index] = collection;
+            }
+        } else if merged.len() < MAX_CATALOG_COLLECTIONS {
+            positions.insert(key, merged.len());
+            merged.push(collection);
+        }
+    }
+    *existing = merged;
+}
+
+/// Accumulates search rows page by page with a hard track cap. Equivalent
+/// tracks merge by ISRC or normalized title/artist/duration, and a playable
+/// copy replaces a metadata-only copy without moving the row.
+struct TrackAccumulator {
+    tracks: Vec<UnifiedTrack>,
+    by_key: HashMap<String, usize>,
+    by_isrc: HashMap<String, usize>,
+}
+
+impl TrackAccumulator {
+    fn new(tracks: Vec<UnifiedTrack>) -> Self {
+        let mut accumulator = Self {
+            tracks: Vec::with_capacity(tracks.len().min(MAX_CATALOG_TRACKS)),
+            by_key: HashMap::new(),
+            by_isrc: HashMap::new(),
+        };
+        accumulator.extend(tracks);
+        accumulator
+    }
+
+    fn extend(&mut self, tracks: Vec<UnifiedTrack>) {
+        for track in tracks {
+            self.push(track);
+        }
+    }
+
+    fn push(&mut self, track: UnifiedTrack) {
+        let key = dedup_key(&track);
+        let isrc = track
+            .isrc
+            .as_deref()
+            .map(|value| value.trim().to_ascii_lowercase())
+            .filter(|value| !value.is_empty());
+        let existing = self
+            .by_key
+            .get(&key)
+            .copied()
+            .or_else(|| isrc.as_ref().and_then(|value| self.by_isrc.get(value).copied()));
+        if let Some(index) = existing {
+            self.by_key.entry(key).or_insert(index);
+            let new_rank = playback_access_rank(track.access);
+            let old_rank = playback_access_rank(self.tracks[index].access);
+            if new_rank > old_rank {
+                self.tracks[index] = track;
+                if let Some(value) = self.tracks[index]
+                    .isrc
+                    .as_deref()
+                    .map(|value| value.trim().to_ascii_lowercase())
+                    .filter(|value| !value.is_empty())
+                {
+                    self.by_isrc.insert(value, index);
+                }
+            } else {
+                if self.tracks[index].artwork_url.is_none() && track.artwork_url.is_some() {
+                    self.tracks[index].artwork_url = track.artwork_url;
+                }
+                if self.tracks[index].album.is_none() && track.album.is_some() {
+                    self.tracks[index].album = track.album;
+                }
+            }
+            return;
+        }
+        if self.tracks.len() >= MAX_CATALOG_TRACKS {
+            return;
+        }
+        let index = self.tracks.len();
+        self.by_key.insert(key, index);
+        if let Some(value) = isrc {
+            self.by_isrc.insert(value, index);
+        }
+        self.tracks.push(track);
+    }
+}
+
+fn format_catalog_status(
+    totals: &[usize; 5],
+    errors: &[Option<String>; 5],
+    track_count: usize,
+    artist_count: usize,
+    collection_count: usize,
+    podcast_count: usize,
+    broadened: bool,
+    derived_albums: usize,
+    derived_artists: usize,
+    artist_results_error: bool,
+    loading_more: bool,
+) -> String {
+    let mut status = format!(
+        "{track_count} tracks · {artist_count} artists · {collection_count} albums and playlists · {podcast_count} podcasts"
+    );
+    if broadened {
+        status.push_str(" · broader punctuation match");
+    }
+    if derived_albums > 0 || derived_artists > 0 {
+        status.push_str(&format!(
+            " · {derived_albums} albums and {derived_artists} artists from these results"
+        ));
+    }
+    let providers = [
+        ("Spotify", " tracks", "Spotify search failed"),
+        ("SoundCloud", " tracks", "SoundCloud search failed"),
+        ("YouTube", " videos", "YouTube search failed"),
+        ("Audius", " tracks", "Audius search failed"),
+        ("Bandcamp", " tracks", "Bandcamp search failed"),
+    ];
+    for (index, (label, noun, error_prefix)) in providers.iter().enumerate() {
+        if totals[index] > 0 {
+            status.push_str(&format!(" · {} {label}{noun}", totals[index]));
+        } else if let Some(error) = &errors[index] {
+            status.push_str(&format!(" · {error_prefix}: {}", short_error(error)));
+        }
+    }
+    if track_count == 0 && artist_count == 0 && collection_count == 0 && podcast_count == 0 {
+        let problems = providers
+            .iter()
+            .enumerate()
+            .filter_map(|(index, (label, _, _))| {
+                errors[index]
+                    .as_ref()
+                    .map(|error| format!("{label} search failed ({})", short_error(error)))
+            })
+            .collect::<Vec<_>>();
+        if problems.is_empty() {
+            status = "No matching tracks, artists, albums, playlists or podcasts found".to_string();
+        } else {
+            status = format!("No matching tracks found · {}", problems.join(" · "));
+        }
+    }
+    if artist_results_error {
+        status.push_str(" · Some artist results are unavailable");
+    }
+    if loading_more {
+        status.push_str(" · loading more…");
+    }
+    status
+}
+
+#[allow(dead_code)]
+fn search_audius_collections(query: &str) -> Result<Vec<AudiusCollection>, String> {
+    let adapter = provider_runtime().audius.as_ref().map_err(Clone::clone)?;
+    adapter
+        .search_collections(query, None)
+        .map(|collections| collections.into_iter().map(Into::into).collect())
+        .map_err(|error| error.to_string())
+}
+
+fn fetch_audius_collection_tracks(collection: &AudiusCollection) -> Result<Vec<UnifiedTrack>, String> {
+    provider_runtime().load_collection(collection)
+}
+
+#[allow(dead_code)]
 fn search_audius_artists(query: &str, sort_method: &str) -> Result<Vec<AudiusArtist>, String> {
-    let query = query.trim();
-    if query.is_empty() { return Ok(Vec::new()); }
-    let client = raptor_audio::public_http_client_builder()
-        .user_agent("RaptorMusic/0.2.22")
-        .connect_timeout(Duration::from_secs(8))
-        .timeout(Duration::from_secs(15))
-        .build().map_err(|error| format!("Could not initialize artist search: {error}"))?;
+    let adapter = provider_runtime().audius.as_ref().map_err(Clone::clone)?;
+    let sort = catalog_search_sort(sort_method);
     let mut artists = Vec::new();
     let mut seen = HashSet::new();
-    for offset in [0_u32, 30, 60] {
-        let offset_value = offset.to_string();
-        let response = client.get("https://api.audius.co/v1/users/search")
-            .query(&[
-                ("query", query),
-                ("limit", "30"),
-                ("offset", offset_value.as_str()),
-                ("sort_method", normalized_sort_method(sort_method)),
-            ])
-            .send().and_then(|response| response.error_for_status());
-        let response = match response {
-            Ok(response) => response,
-            Err(error) if offset == 0 => return Err(format!("Audius artist search failed: {error}")),
-            // Preserve useful first-page results when a later catalog page is unavailable.
-            Err(_) => break,
-        };
-        let payload: serde_json::Value = match response.json() {
-            Ok(payload) => payload,
-            Err(error) if offset == 0 => return Err(format!("Audius returned unreadable artist results: {error}")),
-            Err(_) => break,
-        };
-        let page_count = match payload.get("data").and_then(serde_json::Value::as_array) {
-            Some(data) => data.len(),
-            None if offset == 0 => return Err("Audius returned an unexpected artist search response".into()),
-            None => break,
-        };
-        artists.extend(parse_audius_artist_search_page(&payload, &mut seen)?);
-        if page_count < 30 { break; }
+    for offset in [0_u32, 50] {
+        let page = adapter
+            .search_artists_page(query, offset, 50, sort, None)
+            .map_err(|error| error.to_string())?;
+        let page_len = page.artists.len();
+        for artist in page.artists {
+            if seen.insert(artist.id.clone()) {
+                artists.push(artist.into());
+            }
+            if artists.len() >= MAX_CATALOG_ARTISTS {
+                return Ok(artists);
+            }
+        }
+        if page_len < 50 {
+            break;
+        }
     }
     Ok(artists)
 }
 
-fn parse_audius_artist_albums(payload: &serde_json::Value, artist_name: &str) -> Result<Vec<AudiusCollection>, String> {
-    let rows = payload.get("data").and_then(serde_json::Value::as_array)
-        .ok_or_else(|| "Audius artist albums response had an unexpected shape".to_string())?;
-    let mut albums = Vec::new();
-    let mut seen = HashSet::new();
-    for row in rows {
-        let Some(id) = row.get("id").and_then(serde_json::Value::as_str) else { continue; };
-        if id.is_empty() || !id.chars().all(|ch| ch.is_ascii_alphanumeric() || ch == '-' || ch == '_') { continue; }
-        if !seen.insert(id.to_string()) { continue; }
-        let title = row.get("playlist_name").and_then(serde_json::Value::as_str)
-            .or_else(|| row.get("title").and_then(serde_json::Value::as_str))
-            .or_else(|| row.get("name").and_then(serde_json::Value::as_str))
-            .filter(|value| !value.trim().is_empty());
-        let Some(title) = title else { continue; };
-        let creator = row.get("user").and_then(|user| user.get("name"))
-            .and_then(serde_json::Value::as_str).filter(|value| !value.trim().is_empty())
-            .unwrap_or(artist_name);
-        albums.push(AudiusCollection {
-            id: id.to_string(), title: title.trim().to_string(), creator: creator.to_string(),
-            kind: "Album".into(), provider: "audius".into(), external_url: None,
-            artwork_url: audius_artwork_url(row, "artwork"),
+fn fetch_audius_artist_profile(artist: &AudiusArtist) -> Result<AudiusArtistProfile, String> {
+    provider_runtime().load_artist_profile(artist)
+}
+
+/// A later-page loader that runs after the first search page is on screen.
+/// It stops when the query changes, when the user starts another search, at
+/// each provider's page limit, or at the total catalog cap.
+struct CatalogContinuation {
+    ui: slint::Weak<MainWindow>,
+    generation: Arc<AtomicU64>,
+    request_generation: u64,
+    cancel: CancelToken,
+    query: String,
+    sort: SearchSort,
+    scope: SearchScope,
+    tracks: Vec<UnifiedTrack>,
+    artists: Vec<AudiusArtist>,
+    collections: Vec<AudiusCollection>,
+    shared_tracks: Arc<Mutex<Vec<UnifiedTrack>>>,
+    shared_artists: Arc<Mutex<Vec<AudiusArtist>>>,
+    shared_collections: Arc<Mutex<Vec<AudiusCollection>>>,
+    counts: [usize; 5],
+    errors: [Option<String>; 5],
+    next_offsets: [Option<u32>; 5],
+    extra_pages: [u32; 5],
+    podcast_count: usize,
+    broadened: bool,
+    artist_results_error: bool,
+}
+
+fn catalog_has_more(continuation: &CatalogContinuation) -> bool {
+    continuation.tracks.len() < MAX_CATALOG_TRACKS
+        && (0..TRACK_PROVIDER_KEYS.len()).any(|index| {
+            continuation.extra_pages[index] < TRACK_PROVIDER_MAX_PAGES[index]
+                && continuation.next_offsets[index].is_some()
+        })
+}
+
+fn continuation_derived_counts(
+    collections: &[AudiusCollection],
+    artists: &[AudiusArtist],
+) -> (usize, usize) {
+    (
+        collections.iter().filter(|item| item.provider == "search").count(),
+        artists.iter().filter(|artist| artist.provider == "search").count(),
+    )
+}
+
+fn publish_online_catalog(
+    ui: &slint::Weak<MainWindow>,
+    generation: &Arc<AtomicU64>,
+    request_generation: u64,
+    shared_tracks: &Arc<Mutex<Vec<UnifiedTrack>>>,
+    shared_artists: &Arc<Mutex<Vec<AudiusArtist>>>,
+    shared_collections: &Arc<Mutex<Vec<AudiusCollection>>>,
+    next_tracks: Vec<UnifiedTrack>,
+    next_artists: Vec<AudiusArtist>,
+    next_collections: Vec<AudiusCollection>,
+    status: String,
+) {
+    *shared_tracks.lock().unwrap() = next_tracks.clone();
+    *shared_artists.lock().unwrap() = next_artists.clone();
+    *shared_collections.lock().unwrap() = next_collections.clone();
+    let ui_weak = ui.clone();
+    let generation = Arc::clone(generation);
+    let _ = slint::invoke_from_event_loop(move || {
+        if let Some(ui) = ui_weak.upgrade() {
+            if generation.load(Ordering::Acquire) == request_generation {
+                let track_rows = unified_tracks_to_slint(&next_tracks);
+                let artist_rows = artist_track_rows(&next_artists);
+                let collection_rows = collection_track_rows(&next_collections);
+                ui.set_online_track_list(slint::ModelRc::new(slint::VecModel::from(track_rows)));
+                ui.set_online_artist_list(slint::ModelRc::new(slint::VecModel::from(artist_rows)));
+                ui.set_online_collection_list(slint::ModelRc::new(slint::VecModel::from(collection_rows)));
+                ui.set_online_search_status(status.into());
+            }
+        }
+    });
+}
+
+fn run_catalog_continuation(mut cont: CatalogContinuation) {
+    if !catalog_has_more(&cont) {
+        return;
+    }
+    let mut pending_artwork: Vec<String> = Vec::new();
+    loop {
+        if cont.generation.load(Ordering::Acquire) != cont.request_generation || cont.cancel.is_cancelled() {
+            return;
+        }
+        if !catalog_has_more(&cont) {
+            break;
+        }
+        let active = (0..TRACK_PROVIDER_KEYS.len())
+            .filter_map(|index| {
+                if cont.extra_pages[index] < TRACK_PROVIDER_MAX_PAGES[index] {
+                    cont.next_offsets[index].map(|offset| (index, offset))
+                } else {
+                    None
+                }
+            })
+            .collect::<Vec<_>>();
+        if active.is_empty() {
+            break;
+        }
+        {
+            let (derived_albums, derived_artists) =
+                continuation_derived_counts(&cont.collections, &cont.artists);
+            let status = format_catalog_status(
+                &cont.counts,
+                &cont.errors,
+                cont.tracks.len(),
+                cont.artists.len(),
+                cont.collections.len(),
+                cont.podcast_count,
+                cont.broadened,
+                derived_albums,
+                derived_artists,
+                cont.artist_results_error,
+                true,
+            );
+            let ui_weak = cont.ui.clone();
+            let generation = Arc::clone(&cont.generation);
+            let request_generation = cont.request_generation;
+            let _ = slint::invoke_from_event_loop(move || {
+                if let Some(ui) = ui_weak.upgrade() {
+                    if generation.load(Ordering::Acquire) == request_generation {
+                        ui.set_online_search_status(status.into());
+                    }
+                }
+            });
+        }
+        let mut handles = Vec::new();
+        for (index, offset) in active {
+            let query = cont.query.clone();
+            let cancel = cont.cancel.clone();
+            let sort = cont.sort;
+            handles.push((
+                index,
+                offset,
+                std::thread::spawn(move || load_provider_page(index, &query, sort, offset, &cancel)),
+            ));
+        }
+        let mut round_tracks = Vec::new();
+        let mut changed = false;
+        for (index, offset, handle) in handles {
+            let result = handle.join().unwrap_or_else(|_| {
+                Err(format!("{} search worker stopped unexpectedly", TRACK_PROVIDER_LABELS[index]))
+            });
+            if cont.generation.load(Ordering::Acquire) != cont.request_generation || cont.cancel.is_cancelled() {
+                return;
+            }
+            cont.extra_pages[index] = cont.extra_pages[index].saturating_add(1);
+            match result {
+                Ok(page) => {
+                    cont.counts[index] = cont.counts[index].saturating_add(page.tracks.len());
+                    cont.next_offsets[index] = page
+                        .next_offset
+                        .filter(|next| *next != offset && *next > offset);
+                    let (artists, collections) = page_entities(&page);
+                    if !artists.is_empty() || !collections.is_empty() {
+                        merge_online_artists(&mut cont.artists, artists);
+                        merge_online_collections(&mut cont.collections, collections);
+                        changed = true;
+                    }
+                    if !page.tracks.is_empty() {
+                        pending_artwork.extend(page.tracks.iter().filter_map(unified_track_artwork_url));
+                        round_tracks.extend(page.tracks);
+                        changed = true;
+                    }
+                }
+                Err(error) => {
+                    if cont.cancel.is_cancelled() {
+                        return;
+                    }
+                    cont.errors[index] = Some(error);
+                    cont.next_offsets[index] = None;
+                }
+            }
+        }
+        if !round_tracks.is_empty() {
+            let refined = refine_online_results(round_tracks, &cont.query, cont.scope);
+            let mut accumulator = TrackAccumulator::new(std::mem::take(&mut cont.tracks));
+            accumulator.extend(refined);
+            cont.tracks = accumulator.tracks;
+            add_derived_albums(&mut cont.collections, &cont.tracks);
+            add_derived_artists(&mut cont.artists, &cont.tracks);
+            cont.collections.truncate(MAX_CATALOG_COLLECTIONS);
+            cont.artists.truncate(MAX_CATALOG_ARTISTS);
+        }
+        if changed {
+            pending_artwork.extend(cont.artists.iter().filter_map(|artist| artist.artwork_url.clone()));
+            pending_artwork.extend(cont.collections.iter().filter_map(|item| item.artwork_url.clone()));
+            let remaining = prefetch_artwork_urls_until(
+                std::mem::take(&mut pending_artwork),
+                Some(Instant::now() + Duration::from_millis(700)),
+            );
+            pending_artwork = remaining;
+            if cont.generation.load(Ordering::Acquire) != cont.request_generation || cont.cancel.is_cancelled() {
+                return;
+            }
+            let (derived_albums, derived_artists) =
+                continuation_derived_counts(&cont.collections, &cont.artists);
+            let status = format_catalog_status(
+                &cont.counts,
+                &cont.errors,
+                cont.tracks.len(),
+                cont.artists.len(),
+                cont.collections.len(),
+                cont.podcast_count,
+                cont.broadened,
+                derived_albums,
+                derived_artists,
+                cont.artist_results_error,
+                catalog_has_more(&cont),
+            );
+            publish_online_catalog(
+                &cont.ui,
+                &cont.generation,
+                cont.request_generation,
+                &cont.shared_tracks,
+                &cont.shared_artists,
+                &cont.shared_collections,
+                cont.tracks.clone(),
+                cont.artists.clone(),
+                cont.collections.clone(),
+                status,
+            );
+        }
+    }
+    if cont.generation.load(Ordering::Acquire) != cont.request_generation || cont.cancel.is_cancelled() {
+        return;
+    }
+    pending_artwork.extend(cont.tracks.iter().filter_map(unified_track_artwork_url));
+    pending_artwork.extend(cont.artists.iter().filter_map(|artist| artist.artwork_url.clone()));
+    pending_artwork.extend(cont.collections.iter().filter_map(|item| item.artwork_url.clone()));
+    let remaining = prefetch_artwork_urls_until(
+        pending_artwork,
+        Some(Instant::now() + Duration::from_millis(800)),
+    );
+    let (derived_albums, derived_artists) =
+        continuation_derived_counts(&cont.collections, &cont.artists);
+    let status = format_catalog_status(
+        &cont.counts,
+        &cont.errors,
+        cont.tracks.len(),
+        cont.artists.len(),
+        cont.collections.len(),
+        cont.podcast_count,
+        cont.broadened,
+        derived_albums,
+        derived_artists,
+        cont.artist_results_error,
+        false,
+    );
+    if !remaining.is_empty() {
+        // Late covers for continuation rows must repaint the lists after they
+        // land; otherwise the final page stays on letter tiles until the next
+        // search. The generation guard drops the repaint if the user opened a
+        // collection or started a newer search in the meantime.
+        let ui = cont.ui.clone();
+        let generation = Arc::clone(&cont.generation);
+        let request_generation = cont.request_generation;
+        let shared_tracks = Arc::clone(&cont.shared_tracks);
+        let shared_artists = Arc::clone(&cont.shared_artists);
+        let shared_collections = Arc::clone(&cont.shared_collections);
+        let cancel = cont.cancel.clone();
+        let tracks_snapshot = cont.tracks.clone();
+        let artists_snapshot = cont.artists.clone();
+        let collections_snapshot = cont.collections.clone();
+        let status_after_art = status.clone();
+        std::thread::spawn(move || {
+            prefetch_artwork_urls(remaining);
+            if generation.load(Ordering::Acquire) != request_generation || cancel.is_cancelled() {
+                return;
+            }
+            publish_online_catalog(
+                &ui,
+                &generation,
+                request_generation,
+                &shared_tracks,
+                &shared_artists,
+                &shared_collections,
+                tracks_snapshot,
+                artists_snapshot,
+                collections_snapshot,
+                status_after_art,
+            );
         });
     }
-    Ok(albums)
-}
-
-fn fetch_audius_artist_profile(artist: &AudiusArtist) -> Result<AudiusArtistProfile, String> {
-    if artist.provider != "audius" {
-        return Err("This artist profile is hosted by an external music provider".into());
-    }
-    if artist.id.is_empty()
-        || !artist.id.chars().all(|ch| ch.is_ascii_alphanumeric() || ch == '-' || ch == '_')
-    {
-        return Err("Invalid artist identifier".to_string());
-    }
-
-    let client = raptor_audio::public_http_client_builder()
-        .user_agent("RaptorMusic/0.2.18")
-        .connect_timeout(Duration::from_secs(8))
-        .timeout(Duration::from_secs(15))
-        .build()
-        .map_err(|error| format!("Could not initialize artist profile request: {error}"))?;
-
-    let profile_response = client
-        .get(format!("https://api.audius.co/v1/users/{}", artist.id))
-        .send()
-        .and_then(|response| response.error_for_status())
-        .map_err(|error| format!("Artist profile request failed: {error}"))?;
-    let profile_payload: serde_json::Value = profile_response
-        .json()
-        .map_err(|error| format!("Artist profile response was unreadable: {error}"))?;
-    let data = profile_payload
-        .get("data")
-        .filter(|value| value.is_object())
-        .ok_or_else(|| "Artist profile response had an unexpected shape".to_string())?;
-
-    let name = data
-        .get("name")
-        .and_then(serde_json::Value::as_str)
-        .filter(|value| !value.trim().is_empty())
-        .unwrap_or(&artist.name)
-        .to_string();
-    let handle = data
-        .get("handle")
-        .and_then(serde_json::Value::as_str)
-        .filter(|value| !value.trim().is_empty())
-        .unwrap_or(&artist.handle)
-        .to_string();
-    let bio = data
-        .get("bio")
-        .and_then(serde_json::Value::as_str)
-        .unwrap_or("")
-        .to_string();
-    let follower_count = data
-        .get("follower_count")
-        .and_then(serde_json::Value::as_u64)
-        .unwrap_or(0);
-    let track_count = data
-        .get("track_count")
-        .and_then(serde_json::Value::as_u64)
-        .unwrap_or(0);
-
-    // Load the artist's album catalog separately from individual tracks.
-    let mut albums = Vec::new();
-    let mut seen_album_ids = HashSet::new();
-    for page in 0..4 {
-        let offset = (page * 50).to_string();
-        let response = client.get(format!("https://api.audius.co/v1/users/{}/albums", artist.id))
-            .query(&[("limit", "50"), ("offset", offset.as_str()), ("sort_method", "recent")])
-            .send().and_then(|response| response.error_for_status());
-        let response = match response {
-            Ok(response) => response,
-            Err(error) if page == 0 => return Err(format!("Artist albums request failed: {error}")),
-            Err(_) => break,
-        };
-        let payload: serde_json::Value = match response.json() {
-            Ok(payload) => payload,
-            Err(error) if page == 0 => return Err(format!("Artist albums response was unreadable: {error}")),
-            Err(_) => break,
-        };
-        let page_albums = match parse_audius_artist_albums(&payload, &name) {
-            Ok(albums) => albums,
-            Err(error) if page == 0 => return Err(error),
-            // Keep the earlier valid releases if a later catalog page is malformed.
-            Err(_) => break,
-        };
-        let page_len = page_albums.len();
-        for album in page_albums {
-            if seen_album_ids.insert(album.id.clone()) {
-                albums.push(album);
-            }
-        }
-        if page_len < 50 { break; }
-    }
-
-    // Load a bounded portion of the artist's public discography, not only
-    // the first 50 most-played uploads.
-    let mut tracks = Vec::new();
-    let mut seen_track_ids = HashSet::new();
-    for page in 0..6 {
-        let offset = (page * 50).to_string();
-        let response = client
-            .get(format!("https://api.audius.co/v1/users/{}/tracks", artist.id))
-            .query(&[
-                ("limit", "50"),
-                ("offset", offset.as_str()),
-                ("filter_tracks", "public"),
-                ("gate_condition", "ungated"),
-                ("sort", "date"),
-                ("sort_direction", "desc"),
-            ])
-            .send()
-            .and_then(|response| response.error_for_status());
-        let response = match response {
-            Ok(response) => response,
-            Err(error) if page == 0 => return Err(format!("Artist tracks request failed: {error}")),
-            Err(_) => break,
-        };
-        let tracks_payload: serde_json::Value = match response.json() {
-            Ok(payload) => payload,
-            Err(error) if page == 0 => return Err(format!("Artist tracks response was unreadable: {error}")),
-            Err(_) => break,
-        };
-        let page_tracks = match parse_audius_tracks(&tracks_payload) {
-            Ok(tracks) => tracks,
-            Err(error) if page == 0 => return Err(error),
-            // A later malformed page should not hide tracks already loaded.
-            Err(_) => break,
-        };
-        let page_len = page_tracks.len();
-        for track in page_tracks {
-            if seen_track_ids.insert(track.id.clone()) {
-                tracks.push(track);
-            }
-        }
-        if page_len < 50 { break; }
-    }
-    for track in &mut tracks {
-        if track.artist == "Unknown artist" {
-            track.artist = name.clone();
-        }
-    }
-
-    Ok(AudiusArtistProfile {
-        name,
-        handle,
-        bio,
-        follower_count,
-        track_count,
-        albums,
+    let CatalogContinuation {
+        ui,
+        generation,
+        request_generation,
+        shared_tracks,
+        shared_artists,
+        shared_collections,
         tracks,
-    })
+        artists,
+        collections,
+        ..
+    } = cont;
+    publish_online_catalog(
+        &ui,
+        &generation,
+        request_generation,
+        &shared_tracks,
+        &shared_artists,
+        &shared_collections,
+        tracks,
+        artists,
+        collections,
+        status,
+    );
 }
 
-fn merge_independent_discovery(relevant: Vec<Track>, recent: Vec<Track>) -> Vec<Track> {
-    let mut seen = HashSet::new();
-    let mut merged = Vec::with_capacity(relevant.len() + recent.len());
-    let mut relevant_index = 0;
-    let mut recent_index = 0;
-    let mut take_relevant = true;
-
-    while relevant_index < relevant.len() || recent_index < recent.len() {
-        let source = if take_relevant {
-            if relevant_index < relevant.len() {
-                let track = &relevant[relevant_index];
-                relevant_index += 1;
-                Some(track)
-            } else if recent_index < recent.len() {
-                let track = &recent[recent_index];
-                recent_index += 1;
-                Some(track)
-            } else {
-                None
-            }
-        } else if recent_index < recent.len() {
-            let track = &recent[recent_index];
-            recent_index += 1;
-            Some(track)
-        } else if relevant_index < relevant.len() {
-            let track = &relevant[relevant_index];
-            relevant_index += 1;
-            Some(track)
-        } else {
-            None
-        };
-
-        if let Some(track) = source {
-            if seen.insert(track.id) {
-                merged.push(track.clone());
-                take_relevant = !take_relevant;
-            }
+/// Runs the first page for every track provider in parallel. Each finished
+/// provider is reported through `on_result` at once so the UI can show partial
+/// results. Provider workers never panic into the caller: a stopped worker
+/// becomes an ordinary error so the other catalogues still publish.
+fn run_track_provider_searches_cancellable(
+    query: &str,
+    sort_method: &str,
+    cancel: &CancelToken,
+    mut on_result: impl FnMut(usize, &Result<ProviderSearchPage, String>),
+) -> TrackProviderResults {
+    let sort = catalog_search_sort(sort_method);
+    let query = query.to_string();
+    let (sender, receiver) = std::sync::mpsc::channel();
+    let mut handles = Vec::new();
+    for index in 0..TRACK_PROVIDER_KEYS.len() {
+        let worker_query = query.clone();
+        let worker_cancel = cancel.clone();
+        let worker_sender = sender.clone();
+        handles.push((
+            index,
+            std::thread::spawn(move || {
+                let result = load_provider_page(index, &worker_query, sort, 0, &worker_cancel);
+                let _ = worker_sender.send((index, result));
+            }),
+        ));
+    }
+    drop(sender);
+    let mut pages: Vec<Option<Result<ProviderSearchPage, String>>> =
+        (0..TRACK_PROVIDER_KEYS.len()).map(|_| None).collect();
+    for _ in 0..TRACK_PROVIDER_KEYS.len() {
+        let Ok((index, result)) = receiver.recv() else { break };
+        if index < pages.len() {
+            on_result(index, &result);
+            pages[index] = Some(result);
         }
     }
-    merged
-}
-
-/// Splits a provider search result into its tracks and its failure, if any.
-/// Failures are kept so the status line can name them instead of silently
-/// treating a broken provider as an empty catalogue.
-fn split_result<T>(result: Result<Vec<T>, String>) -> (Vec<T>, Option<String>) {
-    match result {
-        Ok(tracks) => (tracks, None),
-        Err(error) => (Vec::new(), Some(error)),
+    for (index, handle) in handles {
+        if handle.join().is_err() && pages.get(index).is_some_and(Option::is_none) {
+            pages[index] = Some(Err(format!(
+                "{} search worker stopped unexpectedly",
+                TRACK_PROVIDER_LABELS[index]
+            )));
+        }
+    }
+    let mut pages = pages.into_iter().map(|page| {
+        page.unwrap_or_else(|| Err("Search worker stopped unexpectedly".to_string()))
+    });
+    let mut next = |label: &str| {
+        pages.next().unwrap_or_else(|| Err(format!("{label} search worker stopped unexpectedly")))
+    };
+    TrackProviderResults {
+        spotify: next("Spotify"),
+        soundcloud: next("SoundCloud"),
+        youtube: next("YouTube"),
+        audius: next("Audius"),
+        bandcamp: next("Bandcamp"),
     }
 }
+
 
 /// Shortens a provider error for the status line.
 fn short_error(error: &str) -> String {
@@ -4714,52 +5388,11 @@ fn merge_provider_tracks(lists: Vec<Vec<UnifiedTrack>>) -> Vec<UnifiedTrack> {
 }
 
 struct TrackProviderResults {
-    spotify: Result<Vec<UnifiedTrack>, String>,
-    youtube: Result<Vec<UnifiedTrack>, String>,
-    bandcamp: Result<Vec<UnifiedTrack>, String>,
-    soundcloud: Result<Vec<UnifiedTrack>, String>,
-    audius: Result<Vec<Track>, String>,
-}
-
-/// Run all five track providers once and keep each result separate. The normal
-/// search path uses the errors and counts; the punctuation fallback only needs
-/// the merged rows, but both go through this same runner.
-fn run_track_provider_searches(query: &str, sort_method: &str) -> TrackProviderResults {
-    let spotify_query = query.to_string();
-    let spotify = std::thread::spawn(move || search_spotify_tracks(&spotify_query));
-    let youtube_query = query.to_string();
-    let youtube = std::thread::spawn(move || search_youtube_tracks(&youtube_query));
-    let bandcamp_query = query.to_string();
-    let bandcamp = std::thread::spawn(move || search_bandcamp_tracks(&bandcamp_query));
-    let soundcloud_query = query.to_string();
-    let soundcloud = std::thread::spawn(move || search_soundcloud_tracks(&soundcloud_query));
-    let audius_query = query.to_string();
-    let audius_sort = sort_method.to_string();
-    let audius = std::thread::spawn(move || {
-        if audius_sort == "independent" {
-            let recent_query = audius_query.clone();
-            let recent_worker = std::thread::spawn(move || search_audius_tracks(&recent_query, "recent"));
-            let relevant = search_audius_tracks(&audius_query, "relevant");
-            let recent = recent_worker.join()
-                .unwrap_or_else(|_| Err("Recent discovery worker stopped unexpectedly".to_string()));
-            match (relevant, recent) {
-                (Ok(relevant), Ok(recent)) => Ok(merge_independent_discovery(relevant, recent)),
-                (Ok(relevant), Err(_)) => Ok(relevant),
-                (Err(_), Ok(recent)) => Ok(recent),
-                (Err(error), Err(_)) => Err(error),
-            }
-        } else {
-            search_audius_tracks(&audius_query, &audius_sort)
-        }
-    });
-
-    TrackProviderResults {
-        spotify: spotify.join().unwrap_or_else(|_| Err("Spotify search worker stopped unexpectedly".to_string())),
-        youtube: youtube.join().unwrap_or_else(|_| Err("YouTube search worker stopped unexpectedly".to_string())),
-        bandcamp: bandcamp.join().unwrap_or_else(|_| Err("Bandcamp search worker stopped unexpectedly".to_string())),
-        soundcloud: soundcloud.join().unwrap_or_else(|_| Err("SoundCloud search worker stopped unexpectedly".to_string())),
-        audius: audius.join().unwrap_or_else(|_| Err("Audius search worker stopped unexpectedly".to_string())),
-    }
+    spotify: Result<ProviderSearchPage, String>,
+    soundcloud: Result<ProviderSearchPage, String>,
+    youtube: Result<ProviderSearchPage, String>,
+    audius: Result<ProviderSearchPage, String>,
+    bandcamp: Result<ProviderSearchPage, String>,
 }
 
 fn provider_fallback_allowed(tracks_empty: bool, errors: &[&Option<String>]) -> bool {
@@ -4784,77 +5417,21 @@ fn fallback_search_query(query: &str) -> Option<String> {
 /// A second, smaller provider pass for searches that only failed because the
 /// query contained punctuation. It runs only when the normal pass is empty,
 /// so a working query never pays for a duplicate network round.
-fn fallback_provider_tracks(query: &str, sort_method: &str) -> Vec<UnifiedTrack> {
-    let results = run_track_provider_searches(query, sort_method);
-    let spotify = results.spotify.unwrap_or_default();
-    let youtube = results.youtube.unwrap_or_default();
-    let bandcamp = results.bandcamp.unwrap_or_default();
-    let soundcloud = results.soundcloud.unwrap_or_default();
-    let audius = results.audius.unwrap_or_default()
-        .iter()
-        .map(raptor_library::normalize_legacy_track)
-        .collect::<Vec<_>>();
+fn fallback_provider_tracks(query: &str, sort_method: &str, cancel: &CancelToken) -> Vec<UnifiedTrack> {
+    let results = run_track_provider_searches_cancellable(query, sort_method, cancel, |_, _| {});
+    let spotify = results.spotify.map(|page| page.tracks).unwrap_or_default();
+    let youtube = results.youtube.map(|page| page.tracks).unwrap_or_default();
+    let bandcamp = results.bandcamp.map(|page| page.tracks).unwrap_or_default();
+    let soundcloud = results.soundcloud.map(|page| page.tracks).unwrap_or_default();
+    let audius = results.audius.map(|page| page.tracks).unwrap_or_default();
     merge_provider_tracks(vec![spotify, soundcloud, youtube, audius, bandcamp])
 }
 
-fn search_audius_tracks(query: &str, sort_method: &str) -> Result<Vec<Track>, String> {
-    let query = query.trim();
-    if query.is_empty() {
-        return Ok(Vec::new());
-    }
-
-    let client = raptor_audio::public_http_client_builder()
-        .user_agent("RaptorMusic/0.2.17")
-        .connect_timeout(Duration::from_secs(8))
-        .timeout(Duration::from_secs(15))
-        .build()
-        .map_err(|error| format!("Could not initialize online search: {error}"))?;
-
-    // One request returns up to 100 rows. Six sequential pages used to add
-    // up to six network timeouts to every single search, which made a broad
-    // query feel frozen; the first page is what a listener actually browses.
-    let mut tracks = Vec::new();
-    let mut seen_ids = HashSet::new();
-    for page in 0..1 {
-        let offset = (page * 100).to_string();
-        let response = client
-            .get("https://api.audius.co/v1/tracks/search")
-            .query(&[
-                ("query", query),
-                ("limit", "100"),
-                ("offset", offset.as_str()),
-                ("sort_method", normalized_sort_method(sort_method)),
-                ("app_name", "RaptorMusic"),
-            ])
-            .send()
-            .and_then(|response| response.error_for_status());
-        let response = match response {
-            Ok(response) => response,
-            Err(error) if page == 0 => return Err(format!("Audius search request failed: {error}")),
-            Err(_) => break,
-        };
-        let payload: serde_json::Value = match response.json() {
-            Ok(payload) => payload,
-            Err(error) if page == 0 => return Err(format!("Audius returned unreadable search results: {error}")),
-            Err(_) => break,
-        };
-        let page_tracks = match parse_audius_tracks(&payload) {
-            Ok(tracks) => tracks,
-            Err(error) if page == 0 => return Err(error),
-            // A malformed later page must not erase tracks from valid earlier pages.
-            Err(_) => break,
-        };
-        let page_len = page_tracks.len();
-        for track in page_tracks {
-            if seen_ids.insert(track.id.clone()) {
-                tracks.push(track);
-            }
-        }
-        if page_len < 100 {
-            break;
-        }
-    }
-    Ok(tracks)
+fn search_audius_tracks(query: &str, sort_method: &str) -> Result<Vec<UnifiedTrack>, String> {
+    let sort = catalog_search_sort(sort_method);
+    provider_runtime()
+        .load_page(3, query, sort, 0, None)
+        .map(|page| page.tracks)
 }
 
 #[cfg(test)]
@@ -4918,145 +5495,89 @@ mod discord_rpc_tests {
 }
 
 #[cfg(test)]
-mod audius_artist_album_tests {
+mod auth_refresh_tests {
     use super::*;
 
     #[test]
-    fn parses_and_deduplicates_audius_artist_albums() {
-        let payload = serde_json::json!({"data":[
-            {"id":"album-1","playlist_name":"First EP","user":{"name":"Indie Artist"}},
-            {"id":"album-1","playlist_name":"Duplicate EP","user":{"name":"Indie Artist"}},
-            {"id":"album-2","title":"Second Album"},
-            {"id":"bad id","title":"Invalid"}
-        ]});
-        let albums = parse_audius_artist_albums(&payload, "Fallback Artist").unwrap();
-        assert_eq!(albums.len(), 2);
-        assert_eq!(albums[0].title, "First EP");
-        assert_eq!(albums[0].creator, "Indie Artist");
-        assert_eq!(albums[0].provider, "audius");
-        assert_eq!(albums[1].title, "Second Album");
-        assert_eq!(albums[1].creator, "Fallback Artist");
+    fn token_refresh_happens_only_at_the_expiry_margin() {
+        assert!(!token_refresh_required(1_800_000_000, 3_600, 1_800_000_100));
+        assert!(!token_refresh_required(1_800_000_000, 3_600, 1_800_003_539));
+        assert!(token_refresh_required(1_800_000_000, 3_600, 1_800_003_540));
+        assert!(token_refresh_required(1_800_000_000, 3_600, 1_800_003_600));
+        assert!(token_refresh_required(0, 3_600, 1_800_000_000));
+        assert!(token_refresh_required(u64::MAX, 10, u64::MAX));
     }
 
-    #[test]
-    fn malformed_audius_artist_album_payload_is_not_an_empty_success() {
-        assert!(parse_audius_artist_albums(&serde_json::json!({"data":null}), "Artist").is_err());
-    }
-}
-
-#[cfg(test)]
-mod collection_provider_label_tests {
-    use super::*;
-
-    #[test]
-    fn collection_rows_name_the_actual_catalog_provider() {
-        assert_eq!(collection_provider_label("audius"), "Audius");
-        assert_eq!(collection_provider_label("search"), "Search results");
-        assert_eq!(collection_provider_label("unknown"), "External catalog");
-    }
-}
-
-#[cfg(test)]
-mod audius_artist_pagination_tests {
-    use super::*;
-
-    #[test]
-    fn audius_artist_pages_are_bounded_and_deduplicated_by_provider_id() {
-        let first = AudiusArtist { id: "artist-1".into(), name: "First".into(), handle: "first".into(), provider: "audius".into(), external_url: None, artwork_url: None };
-        let duplicate = AudiusArtist { id: "artist-1".into(), name: "First duplicate".into(), handle: "first".into(), provider: "audius".into(), external_url: None, artwork_url: None };
-        let second = AudiusArtist { id: "artist-2".into(), name: "Second".into(), handle: "second".into(), provider: "audius".into(), external_url: None, artwork_url: None };
-        let mut seen = HashSet::new();
-        let merged = [first, duplicate, second].into_iter()
-            .filter(|artist| seen.insert(artist.id.clone()))
-            .collect::<Vec<_>>();
-        assert_eq!(merged.len(), 2);
-        assert_eq!(merged[0].name, "First");
-        assert_eq!(merged[1].name, "Second");
-    }
-}
-
-#[cfg(test)]
-mod search_artwork_tests {
-    use super::*;
-
-    #[test]
-    fn audius_artwork_uses_the_first_https_allowlisted_size() {
-        let row = serde_json::json!({
-            "artwork": {
-                "150x150": "http://insecure.audiususercontent.com/a.jpg",
-                "480x480": "https://audius-content-1.audiususercontent.com/b.jpg",
-                "1000x1000": "https://evil.invalid/c.jpg"
-            }
-        });
-        assert_eq!(
-            audius_artwork_url(&row, "artwork").as_deref(),
-            Some("https://audius-content-1.audiususercontent.com/b.jpg")
-        );
-        assert!(audius_artwork_url(&serde_json::json!({}), "artwork").is_none());
-        assert!(audius_artwork_url(&serde_json::json!({
-            "artwork": {"480x480": "https://evil.invalid/c.jpg"}
-        }), "artwork").is_none());
-    }
-
-}
-
-#[cfg(test)]
-mod independent_discovery_tests {
-    use super::*;
-
-    fn track(id: u128, title: &str) -> Track {
-        Track {
-            id: Uuid::from_u128(id),
-            title: title.into(),
-            artist: "Independent artist".into(),
-            album: None,
-            duration_secs: Some(120),
-            source: PlaybackSource::RemoteStream {
-                provider_id: "audius".into(),
-                provider_track_id: format!("track-{id}"),
+    fn bundle(refresh_token: Option<&str>) -> token_store::StoredTokenBundle {
+        token_store::StoredTokenBundle {
+            saved_at_unix: 1_800_000_000,
+            tokens: provider_auth::OAuthTokenResponse {
+                access_token: "access".into(),
+                token_type: "Bearer".into(),
+                expires_in: 3_600,
+                refresh_token: refresh_token.map(str::to_string),
+                scope: None,
+                id_token: None,
             },
         }
     }
 
     #[test]
-    fn independent_discovery_interleaves_and_deduplicates_sources() {
-        let relevant = vec![track(1, "Relevant A"), track(2, "Shared"), track(3, "Relevant B")];
-        let recent = vec![track(4, "Recent A"), track(2, "Shared"), track(5, "Recent B")];
-        let merged = merge_independent_discovery(relevant, recent);
-        assert_eq!(merged.iter().map(|item| item.id.as_u128()).collect::<Vec<_>>(),
-            vec![1, 4, 2, 5, 3]);
+    fn refresh_requires_a_non_empty_refresh_token_with_a_clear_error() {
+        assert_eq!(required_refresh_token(&bundle(Some(" refresh-token "))).unwrap(), "refresh-token");
+        for missing in [None, Some(""), Some("   ")] {
+            let error = required_refresh_token(&bundle(missing)).unwrap_err();
+            assert!(error.contains("disconnect and reconnect"));
+        }
     }
 }
 
 #[cfg(test)]
-mod merged_provider_search_tests {
+mod catalog_continuation_tests {
     use super::*;
-    use raptor_core::models::{AudioSourceKind, PlaybackAccess, PlaybackTarget, ProviderTrackRecord};
 
-    fn unified(
-        source: AudioSourceKind,
-        title: &str,
-        artist: &str,
-        access: PlaybackAccess,
-        duration_secs: Option<u64>,
-        isrc: Option<&str>,
-    ) -> UnifiedTrack {
+    fn artist(provider: &str, name: &str) -> AudiusArtist {
+        AudiusArtist {
+            id: format!("{provider}-{name}"),
+            name: name.into(),
+            handle: name.to_lowercase(),
+            provider: provider.into(),
+            external_url: None,
+            artwork_url: None,
+            followers: None,
+            track_count: None,
+        }
+    }
+
+    fn collection(provider: &str, title: &str, creator: &str) -> AudiusCollection {
+        AudiusCollection {
+            id: format!("{provider}-{title}"),
+            title: title.into(),
+            creator: creator.into(),
+            kind: "Album".into(),
+            provider: provider.into(),
+            external_url: None,
+            artwork_url: None,
+        }
+    }
+
+    fn track(source: AudioSourceKind, title: &str, access: PlaybackAccess, isrc: Option<&str>) -> UnifiedTrack {
         UnifiedTrack::from_provider(
             ProviderTrackRecord {
                 source,
-                source_track_id: format!("{}-{}", title.to_lowercase(), artist.to_lowercase()),
-                title: title.to_string(),
-                artists: vec![artist.to_string()],
+                source_track_id: title.to_lowercase(),
+                title: title.into(),
+                artists: vec!["Artist".into()],
                 album: None,
                 artwork_url: None,
-                duration_secs,
+                duration_secs: Some(180),
                 isrc: isrc.map(str::to_string),
             },
             access,
             match access {
                 PlaybackAccess::DirectStream => PlaybackTarget::Native(PlaybackSource::RemoteStream {
                     provider_id: "test".into(),
-                    provider_track_id: "test".into(),
+                    provider_track_id: title.to_lowercase(),
                 }),
                 PlaybackAccess::ExternalHandoff => PlaybackTarget::ExternalHandoff {
                     url: "https://open.spotify.com/track/test".into(),
@@ -5067,275 +5588,136 @@ mod merged_provider_search_tests {
     }
 
     #[test]
-    fn merge_interleaves_providers_instead_of_stacking_one_catalogue() {
-        let spotify = vec![
-            unified(AudioSourceKind::Spotify, "Big Hit", "Famous Artist", PlaybackAccess::ExternalHandoff, Some(200), None),
-            unified(AudioSourceKind::Spotify, "Big Hit 2", "Famous Artist", PlaybackAccess::ExternalHandoff, Some(210), None),
-        ];
-        let soundcloud = vec![
-            unified(AudioSourceKind::SoundCloud, "KATAMARI", "femtanyl", PlaybackAccess::DirectStream, Some(121), None),
-        ];
-        let bandcamp = vec![
-            unified(AudioSourceKind::Bandcamp, "Tiny Release", "Bedroom Artist", PlaybackAccess::EmbeddedPlayer, Some(180), None),
-        ];
-        let merged = merge_provider_tracks(vec![spotify, soundcloud, bandcamp]);
-        assert_eq!(merged.len(), 4);
-        assert_eq!(merged[0].title, "Big Hit");
-        assert_eq!(merged[1].title, "KATAMARI");
-        assert_eq!(merged[2].title, "Tiny Release");
-        assert_eq!(merged[3].title, "Big Hit 2");
+    fn collection_rows_name_the_actual_catalog_provider() {
+        assert_eq!(collection_provider_label("audius"), "Audius");
+        assert_eq!(collection_provider_label("soundcloud"), "SoundCloud");
+        assert_eq!(collection_provider_label("bandcamp"), "Bandcamp");
+        assert_eq!(collection_provider_label("spotify"), "Spotify metadata");
+        assert_eq!(collection_provider_label("search"), "Search results");
+        assert_eq!(collection_provider_label("unknown"), "External catalog");
     }
 
     #[test]
-    fn merge_collapses_the_same_track_and_keeps_the_best_playing_copy() {
-        let spotify = vec![
-            unified(AudioSourceKind::Spotify, "KATAMARI", "Femtanyl", PlaybackAccess::ExternalHandoff, Some(121), None),
-        ];
-        let soundcloud = vec![
-            unified(AudioSourceKind::SoundCloud, "katamari", "femtanyl", PlaybackAccess::DirectStream, Some(121), None),
-        ];
-        let bandcamp = vec![
-            unified(AudioSourceKind::Bandcamp, "Only On Bandcamp", "Bedroom Artist", PlaybackAccess::EmbeddedPlayer, Some(180), None),
-        ];
-        let merged = merge_provider_tracks(vec![spotify, soundcloud, bandcamp]);
-        assert_eq!(merged.len(), 2);
-        let katamari = merged.iter().find(|track| track.title.eq_ignore_ascii_case("katamari")).unwrap();
-        assert_eq!(katamari.source, AudioSourceKind::SoundCloud);
-        assert_eq!(katamari.access, PlaybackAccess::DirectStream);
-        assert!(merged.iter().any(|track| track.title == "Only On Bandcamp"));
+    fn split_page_result_keeps_errors_without_inventing_rows() {
+        let (page, error) = split_page_result(Err("provider failed".into()));
+        assert!(page.tracks.is_empty());
+        assert_eq!(error.as_deref(), Some("provider failed"));
+        let (page, error) = split_page_result(Ok(ProviderSearchPage::default()));
+        assert!(page.tracks.is_empty());
+        assert!(error.is_none());
     }
 
     #[test]
-    fn merge_matches_by_isrc_even_when_titles_differ() {
-        let first = vec![
-            unified(AudioSourceKind::Spotify, "KATAMARI", "femtanyl", PlaybackAccess::ExternalHandoff, Some(121), Some("USABC2600001")),
-        ];
-        let second = vec![
-            unified(AudioSourceKind::SoundCloud, "KATAMARI (Single)", "femtanyl", PlaybackAccess::DirectStream, Some(121), Some("usabc2600001")),
-        ];
-        let merged = merge_provider_tracks(vec![first, second]);
-        assert_eq!(merged.len(), 1);
-        assert_eq!(merged[0].access, PlaybackAccess::DirectStream);
+    fn entity_merge_deduplicates_and_prefers_real_providers_over_derived_rows() {
+        let mut artists = vec![artist("search", "Daft Punk"), artist("spotify", "Daft Punk")];
+        merge_online_artists(&mut artists, vec![artist("audius", "daft punk"), artist("spotify", "Daft Punk")]);
+        assert_eq!(artists.len(), 1);
+        assert_eq!(artists[0].provider, "audius");
+
+        let mut collections = vec![collection("search", "Discovery", "Daft Punk")];
+        merge_online_collections(
+            &mut collections,
+            vec![collection("bandcamp", "Discovery", "Daft Punk"), collection("bandcamp", "Homework", "Daft Punk")],
+        );
+        assert_eq!(collections.len(), 2);
+        assert_eq!(collections[0].provider, "bandcamp");
+        assert_eq!(collections[0].title, "Discovery");
+        assert_eq!(collections[1].title, "Homework");
     }
 
     #[test]
-    fn merge_keeps_different_versions_of_the_same_song() {
-        let first = vec![
-            unified(AudioSourceKind::Spotify, "KATAMARI", "femtanyl", PlaybackAccess::ExternalHandoff, Some(121), None),
-        ];
-        let second = vec![
-            unified(AudioSourceKind::SoundCloud, "KATAMARI", "femtanyl", PlaybackAccess::DirectStream, Some(240), None),
-        ];
-        let merged = merge_provider_tracks(vec![first, second]);
-        assert_eq!(merged.len(), 2);
+    fn artist_merge_prefers_a_profile_with_tracks_and_keeps_its_counts() {
+        let mut empty_audius = artist("audius", "Daft Punk");
+        empty_audius.track_count = Some(0);
+        let mut active_soundcloud = artist("soundcloud", "Daft Punk");
+        active_soundcloud.track_count = Some(216);
+        active_soundcloud.followers = Some(142062);
+        let mut artists = vec![empty_audius];
+        merge_online_artists(&mut artists, vec![active_soundcloud]);
+        assert_eq!(artists.len(), 1);
+        assert_eq!(artists[0].provider, "soundcloud");
+        assert_eq!(artists[0].track_count, Some(216));
+        assert_eq!(artists[0].followers, Some(142062));
+
+        let catalog: AudiusArtist = CatalogArtist {
+            provider: "soundcloud".into(),
+            id: "7".into(),
+            name: "Daft Punk".into(),
+            handle: "daftpunk".into(),
+            artwork_url: None,
+            external_url: None,
+            followers: Some(142062),
+            track_count: Some(216),
+        }.into();
+        assert_eq!(catalog.followers, Some(142062));
+        assert_eq!(catalog.track_count, Some(216));
     }
 
     #[test]
-    fn short_error_keeps_short_messages_and_trims_long_ones() {
-        assert_eq!(short_error("Spotify search failed"), "Spotify search failed");
-        let long = "x".repeat(200);
-        assert_eq!(short_error(&long).chars().count(), 200);
-        let longer = "x".repeat(300);
-        assert_eq!(short_error(&longer).chars().count(), 198);
-        assert!(short_error(&longer).ends_with('…'));
+    fn track_accumulator_deduplicates_and_replaces_metadata_only_with_playable_copy() {
+        let spotify = track(AudioSourceKind::Spotify, "One More Time", PlaybackAccess::ExternalHandoff, None);
+        let soundcloud = track(AudioSourceKind::SoundCloud, "one more time", PlaybackAccess::DirectStream, None);
+        let duplicate = track(AudioSourceKind::SoundCloud, "one more time", PlaybackAccess::DirectStream, None);
+        let different_version = track(AudioSourceKind::SoundCloud, "One More Time", PlaybackAccess::DirectStream, None);
+        let mut different_version = different_version;
+        different_version.duration_secs = Some(240);
+
+        let mut accumulator = TrackAccumulator::new(vec![spotify]);
+        accumulator.extend(vec![soundcloud, duplicate, different_version]);
+        assert_eq!(accumulator.tracks.len(), 2);
+        assert_eq!(accumulator.tracks[0].source, AudioSourceKind::SoundCloud);
+        assert_eq!(accumulator.tracks[0].access, PlaybackAccess::DirectStream);
+        assert_eq!(accumulator.tracks[1].duration_secs, Some(240));
+    }
+
+    #[test]
+    fn track_accumulator_matches_isrc_across_providers_and_keeps_the_cap() {
+        let first = track(AudioSourceKind::Spotify, "Different Title", PlaybackAccess::ExternalHandoff, Some("USABC2600001"));
+        let second = track(AudioSourceKind::SoundCloud, "Other Title", PlaybackAccess::DirectStream, Some("usabc2600001"));
+        let mut accumulator = TrackAccumulator::new(vec![first]);
+        accumulator.extend(vec![second]);
+        assert_eq!(accumulator.tracks.len(), 1);
+        assert_eq!(accumulator.tracks[0].source, AudioSourceKind::SoundCloud);
+    }
+
+    #[test]
+    fn status_names_counts_failures_and_loading_suffix() {
+        let status = format_catalog_status(
+            &[20, 0, 5, 100, 10],
+            &[None, Some("SoundCloud search request failed".into()), None, None, None],
+            100,
+            4,
+            7,
+            1,
+            false,
+            2,
+            1,
+            false,
+            true,
+        );
+        assert!(status.contains("100 tracks"));
+        assert!(status.contains("20 Spotify tracks"));
+        assert!(status.contains("SoundCloud search failed"));
+        assert!(status.contains("2 albums and 1 artists from these results"));
+        assert!(status.ends_with("loading more…"));
+        let final_status = format_catalog_status(
+            &[0, 0, 0, 0, 0],
+            &[Some("Spotify search request failed".into()), None, None, None, None],
+            0,
+            0,
+            0,
+            0,
+            false,
+            0,
+            0,
+            false,
+            false,
+        );
+        assert!(final_status.contains("No matching tracks found"));
+        assert!(final_status.contains("Spotify search failed"));
     }
 }
 
-#[cfg(test)]
-mod playback_watchdog_tests {
-    use super::*;
-
-    #[test]
-    fn a_loading_session_is_failed_only_after_a_bounded_wait() {
-        // An ordinary remote load is allowed to take its time.
-        assert_eq!(
-            stalled_session_reason(PlayerState::Loading, Duration::from_secs(5)),
-            None
-        );
-        assert_eq!(
-            stalled_session_reason(PlayerState::Loading, SESSION_FAILSAFE - Duration::from_secs(1)),
-            None
-        );
-        // Just past the engine's own load deadline the interface stops waiting
-        // even if no event ever arrived.
-        assert!(stalled_session_reason(
-            PlayerState::Loading,
-            SESSION_FAILSAFE + Duration::from_secs(1)
-        )
-        .is_some());
-        // A worker that never even records Loading is caught sooner, but not
-        // while a Spotify match search is still allowed to run.
-        assert_eq!(
-            stalled_session_reason(PlayerState::Idle, Duration::from_secs(21)),
-            None
-        );
-        assert!(stalled_session_reason(PlayerState::Idle, Duration::from_secs(46)).is_some());
-        // Playing and paused sessions are never treated as stalled, no matter
-        // how long the track has been open.
-        assert_eq!(
-            stalled_session_reason(PlayerState::Playing, Duration::from_secs(46)),
-            None
-        );
-        assert_eq!(
-            stalled_session_reason(PlayerState::Paused, Duration::from_secs(46)),
-            None
-        );
-        assert_eq!(
-            stalled_session_reason(PlayerState::Playing, SESSION_FAILSAFE + Duration::from_secs(1)),
-            None
-        );
-        assert_eq!(
-            stalled_session_reason(PlayerState::Paused, SESSION_FAILSAFE + Duration::from_secs(1)),
-            None
-        );
-        // Only a session that is still loading at that point is failed.
-        assert!(stalled_session_reason(
-            PlayerState::Loading,
-            SESSION_FAILSAFE + Duration::from_secs(1)
-        )
-        .is_some());
-    }
-}
-
-#[cfg(test)]
-mod audius_collection_search_tests {
-    use super::*;
-
-    #[test]
-    fn parses_album_and_playlist_results_without_private_items() {
-        let payload = serde_json::json!({"data":{
-            "albums":[
-                {"id":"album_1","playlist_name":"Independent EP","user":{"name":"Small Artist"},"is_private":false},
-                {"id":"album_2","playlist_name":"Hidden","is_private":true}
-            ],
-            "playlists":[
-                {"id":"playlist_1","playlist_name":"Deep Cuts","user":{"name":"Curator"},"is_delete":false}
-            ]
-        }});
-        let items = parse_audius_collections(&payload).expect("valid autocomplete payload");
-        assert_eq!(items.len(), 2);
-        assert_eq!(items[0].kind, "Album");
-        assert_eq!(items[0].creator, "Small Artist");
-        assert_eq!(items[1].kind, "Playlist");
-    }
-
-    #[test]
-    fn malformed_collection_payload_is_not_an_empty_success() {
-        assert!(parse_audius_collections(&serde_json::json!({"oops": []})).is_err());
-    }
-}
-
-#[cfg(test)]
-mod audius_artist_search_tests {
-    use super::*;
-
-    #[test]
-    fn artist_search_page_filters_invalid_rows_and_deduplicates_across_pages() {
-        let mut seen = HashSet::new();
-        let first = serde_json::json!({"data":[
-            {"id":"artist-1","name":"femtanyl","handle":"femtanyl"},
-            {"id":"artist-1","name":"Duplicate","handle":"duplicate"},
-            {"id":"bad/id","name":"Invalid","handle":"invalid"},
-            {"id":"artist-2","name":"","handle":"artist_two"}
-        ]});
-        let second = serde_json::json!({"data":[
-            {"id":"artist-1","name":"femtanyl duplicate","handle":"femtanyl"},
-            {"id":"artist-3","name":"New Artist","handle":"new_artist"}
-        ]});
-        let mut artists = parse_audius_artist_search_page(&first, &mut seen).unwrap();
-        artists.extend(parse_audius_artist_search_page(&second, &mut seen).unwrap());
-        assert_eq!(artists.len(), 3);
-        assert_eq!(artists[0].name, "femtanyl");
-        assert_eq!(artists[1].name, "artist_two");
-        assert_eq!(artists[2].name, "New Artist");
-    }
-
-    #[test]
-    fn artist_search_page_rejects_unexpected_response_shape() {
-        let error = parse_audius_artist_search_page(&serde_json::json!({"results": []}), &mut HashSet::new())
-            .expect_err("unexpected provider shape must not appear as empty success");
-        assert!(error.contains("unexpected artist search response"));
-    }
-}
-
-#[cfg(test)]
-mod audius_search_tests {
-    use super::*;
-
-    #[test]
-    fn online_search_keeps_only_public_streamable_tracks() {
-        let payload = serde_json::json!({
-            "data": [
-                {
-                    "id": "track_public_01",
-                    "title": "Example Song",
-                    "user": { "name": "Example Artist" },
-                    "album": { "title": "Example Album" },
-                    "genre": "Electronic",
-                    "duration": 187,
-                    "is_streamable": true,
-                    "is_unlisted": false,
-                    "is_stream_gated": false,
-                    "is_available": true,
-                    "is_delete": false
-                },
-                {
-                    "id": "track_hidden_02",
-                    "title": "Hidden Song",
-                    "is_streamable": true,
-                    "is_unlisted": true
-                },
-                {
-                    "id": "track_gated_03",
-                    "title": "Gated Song",
-                    "is_streamable": true,
-                    "is_stream_gated": true
-                },
-                {
-                    "id": "track_unavailable_04",
-                    "title": "Unavailable Song",
-                    "is_streamable": true,
-                    "is_available": false
-                },
-                {
-                    "id": "track_nonstreamable_05",
-                    "title": "Non-streamable Song",
-                    "is_streamable": false
-                },
-                {
-                    "id": "invalid/id",
-                    "title": "Invalid Identifier",
-                    "is_streamable": true
-                }
-            ]
-        });
-
-        let tracks = parse_audius_tracks(&payload).expect("valid provider response");
-        assert_eq!(tracks.len(), 1);
-        let track = &tracks[0];
-        assert_eq!(track.title, "Example Song");
-        assert_eq!(track.artist, "Example Artist");
-        assert_eq!(track.album.as_deref(), Some("Example Album"));
-        assert_eq!(track.duration_secs, Some(187));
-        assert_eq!(
-            track.source,
-            PlaybackSource::RemoteStream {
-                provider_id: "audius".into(),
-                provider_track_id: "track_public_01".into(),
-            }
-        );
-
-        let repeated = parse_audius_tracks(&payload).expect("same provider response");
-        assert_eq!(track.id, repeated[0].id, "online IDs must remain stable across searches");
-    }
-
-    #[test]
-    fn unexpected_online_search_shape_is_reported() {
-        let error = parse_audius_tracks(&serde_json::json!({"results": []}))
-            .expect_err("unexpected API shape must not look like an empty successful search");
-        assert!(error.contains("unexpected search response"));
-    }
-}
 
 /// Play a home-shelf track by appending it to the queue first, so skipping and
 /// the persistent queue continue to work exactly as they do from search.
@@ -5369,6 +5751,64 @@ fn play_from_home(
         active_session_token,
         active_entry,
     );
+}
+
+/// Build the queue manager view over the saved queue rows and apply the
+/// failed-row set. Next, Previous, natural advance and failure recovery all
+/// use this so they agree on which rows are playable.
+fn queue_manager_for(
+    queue: &[QueueEntry],
+    cursor: Option<usize>,
+    failed: &HashSet<Uuid>,
+) -> QueueManager {
+    let mut manager = QueueManager::new(queue.len(), cursor);
+    for (index, entry) in queue.iter().enumerate() {
+        if failed.contains(&entry.queue_entry_id) {
+            manager.mark_failed(index);
+        }
+    }
+    manager
+}
+
+#[cfg(test)]
+mod queue_manager_for_tests {
+    use super::*;
+
+    fn entry(position: i32) -> QueueEntry {
+        QueueEntry {
+            queue_entry_id: Uuid::new_v4(),
+            track_id: Uuid::new_v4(),
+            position,
+        }
+    }
+
+    #[test]
+    fn failed_rows_are_skipped_by_next_previous_natural_advance_and_recovery() {
+        let queue = vec![entry(0), entry(1), entry(2)];
+        let failed = HashSet::from([queue[1].queue_entry_id]);
+
+        let mut manager = queue_manager_for(&queue, Some(0), &failed);
+        assert_eq!(manager.next_manual(), Some(2));
+        assert_eq!(manager.previous_manual(), Some(0));
+        let mut manager = queue_manager_for(&queue, Some(0), &failed);
+        assert_eq!(manager.previous_manual(), None);
+
+        let mut manager = queue_manager_for(&queue, Some(2), &failed);
+        assert_eq!(manager.previous_manual(), Some(0));
+
+        let mut manager = queue_manager_for(&queue, Some(0), &failed);
+        assert_eq!(manager.on_natural_end(false), QueueAction::Play(2));
+
+        let mut manager = queue_manager_for(&queue, Some(1), &failed);
+        assert_eq!(manager.on_failed(1), QueueAction::Play(2));
+
+        let all_failed = queue.iter().map(|entry| entry.queue_entry_id).collect();
+        let mut manager = queue_manager_for(&queue, Some(0), &all_failed);
+        // A failed end row still lets a music queue ask for a radio refill;
+        // a podcast queue simply finishes.
+        assert_eq!(manager.on_natural_end(false), QueueAction::Radio);
+        assert_eq!(manager.on_natural_end(true), QueueAction::Finished);
+    }
 }
 
 fn is_podcast_track(track: &UnifiedTrack) -> bool {
@@ -5653,11 +6093,6 @@ fn play_spotify_track_with_youtube_audio(
     active_entry: Arc<Mutex<Option<Uuid>>>,
 ) {
     let player = Arc::clone(player);
-    let query = if artists.trim().is_empty() {
-        title.clone()
-    } else {
-        format!("{artists} {title}")
-    };
     let ui_for_status = ui_weak.clone();
     let _ = slint::invoke_from_event_loop(move || {
         if let Some(ui) = ui_for_status.upgrade() {
@@ -5665,9 +6100,9 @@ fn play_spotify_track_with_youtube_audio(
         }
     });
     std::thread::spawn(move || {
-        let found = YouTubeAdapter::search_best_match(&query);
+        let found = match_spotify_to_youtube(&title, &artists);
         let (play_result, failure) = match found {
-            Ok(Some(video_id)) => {
+            Ok(Some(source)) => {
                 // Hold the active-session lock across the check and the Play
                 // command. A tap on another row takes the same lock, so it
                 // either wins before this check (and this stale lookup exits)
@@ -5679,10 +6114,7 @@ fn play_spotify_track_with_youtube_audio(
                     return;
                 }
                 let result = player.play(
-                    PlaybackSource::RemoteStream {
-                        provider_id: "youtube".into(),
-                        provider_track_id: video_id,
-                    },
+                    source,
                     track_id,
                     queue_entry_id,
                     session_token,
@@ -5752,36 +6184,44 @@ fn unified_track_to_legacy_track(track: UnifiedTrack) -> Track {
 /// Spotify metadata search needs no account and no developer app: the
 /// adapter mints the same anonymous token the official web player uses for
 /// a logged-out visitor and reads its public search.
+#[allow(dead_code)]
 fn search_spotify_tracks(query: &str) -> Result<Vec<UnifiedTrack>, String> {
-    let adapter = SpotifyAdapter::new().map_err(|error| error.to_string())?;
-    adapter.search(query).map_err(|error| error.to_string())
+    provider_runtime()
+        .load_page(0, query, SearchSort::Relevant, 0, None)
+        .map(|page| page.tracks)
 }
 
 /// YouTube search needs no API key: the adapter asks yt-dlp for the same
 /// public search results a browser would see.
 fn search_youtube_tracks(query: &str) -> Result<Vec<UnifiedTrack>, String> {
-    let adapter = YouTubeAdapter::new();
-    adapter.search(query).map_err(|error| error.to_string())
+    provider_runtime()
+        .load_page(2, query, SearchSort::Relevant, 0, None)
+        .map(|page| page.tracks)
 }
 
+#[allow(dead_code)]
 fn search_bandcamp_tracks(query: &str) -> Result<Vec<UnifiedTrack>, String> {
-    let adapter = BandcampAdapter::new().map_err(|error| error.to_string())?;
-    adapter.search(query).map_err(|error| error.to_string())
+    provider_runtime()
+        .load_page(4, query, SearchSort::Relevant, 0, None)
+        .map(|page| page.tracks)
 }
 
 /// SoundCloud search needs no account: the adapter reads the public client
 /// id out of SoundCloud's own web player and uses its public search API.
+#[allow(dead_code)]
 fn search_soundcloud_tracks(query: &str) -> Result<Vec<UnifiedTrack>, String> {
-    let adapter = SoundCloudAdapter::new().map_err(|error| error.to_string())?;
-    adapter.search(query).map_err(|error| error.to_string())
+    provider_runtime()
+        .load_page(1, query, SearchSort::Relevant, 0, None)
+        .map(|page| page.tracks)
 }
 
-/// Build a radio queue from a seed track. YouTube is the primary source
-/// because every result is playable in the native player; Audius is the
-/// fallback when YouTube returns nothing. Tracks already in the library are
-/// skipped, so a long session keeps discovering new rows. If the catalogue is
-/// exhausted, a final small pass allows repeats instead of stopping, matching
-/// the endless radio behaviour of a streaming service.
+/// Build a radio queue from a seed track. Audius seeds use Audius related
+/// tracks first. YouTube is the primary general source because every result
+/// is playable in the native player; Audius search is the fallback when
+/// YouTube returns nothing. Tracks already in the library are skipped, so a
+/// long session keeps discovering new rows. If the catalogue is exhausted, a
+/// final small pass allows repeats instead of stopping, matching the endless
+/// radio behaviour of a streaming service.
 fn radio_tracks_for_seed(seed: &UnifiedTrack, db: &Arc<Mutex<LibraryDatabase>>) -> Vec<UnifiedTrack> {
     let existing = db.lock().unwrap().get_all_unified_tracks().unwrap_or_default()
         .into_iter()
@@ -5795,17 +6235,28 @@ fn radio_tracks_for_seed(seed: &UnifiedTrack, db: &Arc<Mutex<LibraryDatabase>>) 
     }
     queries.push(seed.title.clone());
     let mut seen = existing;
+    seen.insert(seed.id);
     let mut result = Vec::new();
+    if seed.source == AudioSourceKind::Audius {
+        if let Ok(related) = provider_runtime().related_tracks(seed, 10) {
+            for candidate in related {
+                if !seen.insert(candidate.id) {
+                    continue;
+                }
+                result.push(candidate);
+                if result.len() >= 10 {
+                    return result;
+                }
+            }
+        }
+    }
     for query in &queries {
         let candidates = match search_youtube_tracks(query) {
             Ok(tracks) if !tracks.is_empty() => tracks,
-            _ => search_audius_tracks(query, "relevant").unwrap_or_default()
-                .iter()
-                .map(raptor_library::normalize_legacy_track)
-                .collect::<Vec<_>>(),
+            _ => search_audius_tracks(query, "relevant").unwrap_or_default(),
         };
         for candidate in candidates {
-            if candidate.id == seed.id || !seen.insert(candidate.id) {
+            if !seen.insert(candidate.id) {
                 continue;
             }
             result.push(candidate);
@@ -6370,10 +6821,10 @@ fn artist_track_rows(artists: &[AudiusArtist]) -> Vec<TrackData> {
         id: artist.id.clone().into(),
         title: artist.name.clone().into(),
         artist: format!("@{}", artist.handle).into(),
-        album: if artist.provider == "audius" {
-            "Audius artist profile".into()
-        } else {
-            "Artist in these search results".into()
+        album: match artist.provider.as_str() {
+            "audius" => "Audius artist profile".into(),
+            "soundcloud" => "SoundCloud artist profile".into(),
+            _ => "Artist in these search results".into(),
         },
         duration: "Open".into(),
         has_cover: artwork_url_has_cover(artist.artwork_url.as_deref()),
@@ -6556,10 +7007,6 @@ fn is_approved_track_artwork_host(host: &str) -> bool {
         || host.ends_with(".coverartarchive.org")
         || host == "archive.org"
         || host.ends_with(".archive.org")
-}
-
-fn cache_track_artwork(url: &str) -> Result<(), String> {
-    cache_track_artwork_with_timeout(url, Duration::from_secs(6))
 }
 
 fn cache_track_artwork_with_timeout(url: &str, timeout: Duration) -> Result<(), String> {

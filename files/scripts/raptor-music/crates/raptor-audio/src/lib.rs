@@ -1,10 +1,17 @@
-pub mod ringbuf;
-pub mod resample;
-pub mod channel;
-pub mod decoder;
+//! Raptor Music audio backend.
+//!
+//! Layers, from top to bottom:
+//! - [`providers`]: search, metadata, and source resolution (never playback).
+//! - [`source`]: local files, direct HTTP streams, and resolved online audio.
+//! - [`engine`]: decoding, processing, bounded buffering, output, and state.
+//! - [`player`]: the facade the desktop integration calls.
+
+pub mod cancel;
+pub mod engine;
+pub mod error;
 pub mod http;
-pub use http::public_http_client_builder;
-pub mod stream;
 pub mod player;
-pub mod backend;
-pub mod adapters;
+pub mod providers;
+pub mod source;
+
+pub use http::public_http_client_builder;

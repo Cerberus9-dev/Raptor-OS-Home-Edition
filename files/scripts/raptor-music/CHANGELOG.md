@@ -5,6 +5,20 @@
 I fixed playback, brought the search box back on screen, and made profile
 imports sign into your real services.
 
+I replaced the audio backend with four separate layers: providers for search
+and metadata, sources for local files and online audio, a playback engine for
+decoding, output, buffering and state, and a queue manager for ordering and
+failed-track handling. The engine keeps a short bounded buffer in memory,
+opens a fresh output stream for each play or seek, and reports Playing only
+after real audio frames reach the output device. Loading always ends in
+playback or a clear error, and an output-device failure is reported without
+stopping the engine. YouTube tries direct range streaming first and falls back
+to a complete yt-dlp download when the CDN rejects the URL; SoundCloud uses
+yt-dlp for HLS tracks, while Audius and Bandcamp stream directly from their
+public media hosts. Next, Previous, natural queue advance and playback-failure
+recovery now use the queue manager, so a failed track is skipped instead of
+freezing the queue. The desktop UI is unchanged.
+
 Playback was still stuck because YouTube changed its media URLs: the address
 yt-dlp extracts now returns 403 to every other program, and nearly every saved
 song is matched to YouTube audio. The player no longer fetches that address —

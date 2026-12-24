@@ -1,19 +1,25 @@
 //! Small wrapper around the `yt-dlp` command-line tool.
 //!
-//! yt-dlp is how Raptor Music searches YouTube and turns a YouTube or
-//! SoundCloud page into a plain audio URL the native player can download.
-//! Nothing here talks to Google's or SoundCloud's developer APIs and no key
-//! is involved anywhere; yt-dlp reads the same public pages a browser would.
-//! The binary ships with the Raptor OS image (see `recipes/recipe.yml`).
+//! yt-dlp is how Raptor Music searches YouTube and resolves YouTube,
+//! SoundCloud and Bandcamp pages into audio. The binary ships with the
+//! Raptor OS image (see `recipes/recipe.yml`).
 //!
-//! Every call runs on a worker thread, never on the UI thread, and is
-//! bounded by a timeout so a stuck download helper cannot hang a search.
+//! Every call runs on a worker thread, never on the UI thread. Each process
+//! is bounded by a timeout and by the caller's cancellation token so a stuck
+//! helper cannot hang a search or keep downloading after the listener has
+//! moved to another track.
 
+use crate::cancel::{CancelToken, CANCELLED_MESSAGE};
 use serde_json::Value;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
+
+/// Formats the bundled Symphonia build can decode. Opus/WebM is left out on
+/// purpose: selecting it would produce a file the native decoder cannot play.
+const DECODABLE_AUDIO_FORMAT: &str =
+    "bestaudio[ext=m4a]/bestaudio[ext=mp3]/bestaudio[acodec=aac]/bestaudio[acodec=mp3]/bestaudio[acodec=flac]/bestaudio[acodec=vorbis]";
 
 /// A single video hit from a `ytsearch` query.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -26,8 +32,8 @@ pub struct YtSearchHit {
 
 /// The private YouTube Music session written by the desktop sign-in window.
 /// Keeping the path rule here means every yt-dlp call (search, direct audio,
-/// HLS downloads) automatically uses the connected account. A missing or
-/// empty file changes nothing and keeps the old signed-out behavior.
+/// downloads) automatically uses the connected account. A missing or empty
+/// file changes nothing and keeps the old signed-out behavior.
 fn saved_youtube_cookie_file() -> Option<PathBuf> {
     let base = std::env::var_os("XDG_DATA_HOME")
         .map(PathBuf::from)
@@ -96,7 +102,6 @@ const MIN_YTDLP_VERSION: &str = "2026.11.23";
 
 /// Finds the best available yt-dlp binary: user-installed locations first
 /// (which may carry a newer release than the distro package), then PATH.
-/// Returns the path to use, falling back to "yt-dlp" on PATH.
 fn resolve_ytdlp_binary() -> String {
     let home = std::env::var("HOME").unwrap_or_default();
     let candidates = [
@@ -125,13 +130,9 @@ fn parse_ytdlp_version(version: &str) -> Option<(u32, u32, u32)> {
 }
 
 /// Returns a warning message when the yt-dlp binary is older than the minimum
-/// version needed for YouTube's current player. Returns None when the binary
-/// is new enough or its version cannot be read.
+/// version needed for YouTube's current player.
 fn ytdlp_version_warning(binary: &str) -> Option<String> {
-    let output = Command::new(binary)
-        .arg("--version")
-        .output()
-        .ok()?;
+    let output = Command::new(binary).arg("--version").output().ok()?;
     if !output.status.success() {
         return None;
     }
@@ -157,7 +158,7 @@ fn ytdlp_version_warning(binary: &str) -> Option<String> {
 fn ytdlp_version_check() {
     static WARNED: std::sync::OnceLock<()> = std::sync::OnceLock::new();
     if WARNED.set(()).is_err() {
-        return; // already checked this session
+        return;
     }
     let binary = resolve_ytdlp_binary();
     if let Some(warning) = ytdlp_version_warning(&binary) {
@@ -165,15 +166,21 @@ fn ytdlp_version_check() {
     }
 }
 
-/// Runs yt-dlp with the given arguments and returns its standard output
-/// and error output. The process is killed if it runs longer than the timeout.
-fn run_ytdlp_raw(args: &[&str], timeout: Duration) -> Result<(bool, String, String), String> {
+/// Runs yt-dlp with the given arguments and returns success, standard output
+/// and error output. The process is killed if it runs longer than the timeout
+/// or the cancellation token is triggered.
+fn run_ytdlp_raw(
+    args: &[&str],
+    timeout: Duration,
+    cancel: &CancelToken,
+) -> Result<(bool, String, String), String> {
     ytdlp_version_check();
+    cancel.check()?;
     // Fedora's yt-dlp package does not ship yt-dlp-ejs, and since the
     // 2025.11 YouTube changes a JavaScript runtime is required for full
     // format support. Node is packaged, so point yt-dlp at it and let it
     // fetch the EJS solver component when the local package lacks it.
-    match run_ytdlp_once(args, timeout, true)? {
+    match run_ytdlp_once(args, timeout, cancel, true)? {
         (false, _stdout, stderr)
             if stderr.contains("unrecognized arguments")
                 || stderr.contains("no such option")
@@ -181,7 +188,7 @@ fn run_ytdlp_raw(args: &[&str], timeout: Duration) -> Result<(bool, String, Stri
         {
             // Keep working on an older distro yt-dlp that predates these
             // flags instead of failing every search.
-            run_ytdlp_once(args, timeout, false)
+            run_ytdlp_once(args, timeout, cancel, false)
         }
         other => Ok(other),
     }
@@ -190,6 +197,7 @@ fn run_ytdlp_raw(args: &[&str], timeout: Duration) -> Result<(bool, String, Stri
 fn run_ytdlp_once(
     args: &[&str],
     timeout: Duration,
+    cancel: &CancelToken,
     modern_flags: bool,
 ) -> Result<(bool, String, String), String> {
     let binary = resolve_ytdlp_binary();
@@ -209,14 +217,18 @@ fn run_ytdlp_once(
         .stderr(Stdio::piped())
         .spawn()
         .map_err(|error| ytdlp_missing(&error))?;
-    collect_process_output(child, timeout)
+    collect_process_output(child, timeout, cancel)
 }
 
 /// Waits for a child process while draining both output pipes on worker
 /// threads. Reading only after the child exits deadlocks as soon as yt-dlp
-/// writes more than one pipe buffer (search JSON, download progress), which
-/// made otherwise valid tracks time out instead of playing.
-fn collect_process_output(mut child: Child, timeout: Duration) -> Result<(bool, String, String), String> {
+/// writes more than one pipe buffer (search JSON, download progress).
+/// Cancellation and the timeout both kill the child immediately.
+fn collect_process_output(
+    mut child: Child,
+    timeout: Duration,
+    cancel: &CancelToken,
+) -> Result<(bool, String, String), String> {
     let stdout_reader = child.stdout.take().map(|mut pipe| {
         std::thread::spawn(move || {
             let mut buffer = String::new();
@@ -234,21 +246,33 @@ fn collect_process_output(mut child: Child, timeout: Duration) -> Result<(bool, 
 
     let started = Instant::now();
     let status = loop {
-        match child.try_wait().map_err(|error| format!("Could not watch yt-dlp: {error}"))? {
+        match child
+            .try_wait()
+            .map_err(|error| format!("Could not watch yt-dlp: {error}"))?
+        {
             Some(status) => break status,
             None => {
-                if started.elapsed() > timeout {
+                let stopped_reason = if cancel.is_cancelled() {
+                    Some(CANCELLED_MESSAGE)
+                } else if started.elapsed() > timeout {
+                    Some("yt-dlp took too long and was stopped")
+                } else {
+                    None
+                };
+                if let Some(reason) = stopped_reason {
                     let _ = child.kill();
                     let _ = child.wait();
-                    if let Some(reader) = stdout_reader {
-                        let _ = reader.join();
-                    }
-                    if let Some(reader) = stderr_reader {
-                        let _ = reader.join();
-                    }
-                    return Err("yt-dlp took too long and was stopped".into());
+                    // Do not wait for the pipe readers here. A shell or helper
+                    // process started by yt-dlp can inherit the pipes and keep
+                    // them open after the direct child is killed; waiting on
+                    // the readers would delay cancellation until that process
+                    // exits. Dropping the handles detaches the readers, which
+                    // end on their own when the pipes close.
+                    drop(stdout_reader);
+                    drop(stderr_reader);
+                    return Err(reason.to_string());
                 }
-                std::thread::sleep(Duration::from_millis(50));
+                std::thread::sleep(Duration::from_millis(25));
             }
         }
     };
@@ -262,49 +286,56 @@ fn collect_process_output(mut child: Child, timeout: Duration) -> Result<(bool, 
     Ok((status.success(), stdout, stderr))
 }
 
+fn short_ytdlp_error(stderr: &str) -> String {
+    let detail = stderr
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty())
+        .take(5)
+        .collect::<Vec<_>>()
+        .join(" | ")
+        .chars()
+        .take(500)
+        .collect::<String>();
+    if detail.is_empty() {
+        "yt-dlp failed without an error message".into()
+    } else {
+        detail
+    }
+}
+
 /// Runs yt-dlp with the given arguments and returns its standard output.
-fn run_ytdlp(args: &[&str], timeout: Duration) -> Result<String, String> {
-    let (success, stdout, stderr) = run_ytdlp_raw(args, timeout)?;
+fn run_ytdlp(args: &[&str], timeout: Duration, cancel: &CancelToken) -> Result<String, String> {
+    let (success, stdout, stderr) = run_ytdlp_raw(args, timeout, cancel)?;
     if !success {
-        let detail = stderr.lines().map(str::trim)
-            .filter(|line| !line.is_empty())
-            .take(5)
-            .collect::<Vec<_>>()
-            .join(" | ")
-            .chars()
-            .take(500)
-            .collect::<String>();
-        if detail.is_empty() {
-            return Err("yt-dlp failed without an error message".into());
-        }
-        return Err(format!("yt-dlp failed: {detail}"));
+        return Err(format!("yt-dlp failed: {}", short_ytdlp_error(&stderr)));
     }
     Ok(stdout)
 }
 
 /// Lets yt-dlp itself save the audio behind a page to `output_template`.
-/// Used for every track whose audio cannot be fetched directly: YouTube
-/// rejects its own extracted CDN URLs for third-party HTTP clients, and
+/// Used when a track cannot be played through a direct stream: YouTube
+/// sometimes rejects its own extracted CDN URLs for third-party clients, and
 /// HLS playlists need yt-dlp to fetch and remux their segments.
 ///
 /// The caller passes a template such as `.../audio.%(ext)s` and gets back the
 /// file yt-dlp actually wrote. `--force-overwrites` is required: without it
-/// yt-dlp treats an existing (even empty) destination as "already downloaded",
-/// exits successfully and writes nothing, which left playback with an empty
-/// audio file. The destination may still be reused because yt-dlp deletes it
-/// first, but a fresh template is preferred.
-pub fn download_to_file(page_url: &str, output_template: &std::path::Path) -> Result<PathBuf, String> {
+/// yt-dlp treats an existing destination as "already downloaded", exits
+/// successfully and writes nothing. The destination is always a fresh
+/// temporary directory.
+pub fn download_to_file(
+    page_url: &str,
+    output_template: &Path,
+    cancel: &CancelToken,
+) -> Result<PathBuf, String> {
     let template = output_template.to_string_lossy().into_owned();
     let (success, stdout, stderr) = run_ytdlp_raw(
         &[
             "--force-overwrites",
             "--print",
             "after_move:filepath",
-            // Only codecs the bundled Symphonia build can decode: AAC (m4a),
-            // MP3, FLAC and Vorbis. A plain `bestaudio` can select Opus, which
-            // this player cannot decode at all.
             "-f",
-            "bestaudio[ext=m4a]/bestaudio[ext=mp3]/bestaudio[acodec=aac]/bestaudio[acodec=mp3]/bestaudio[acodec=flac]/bestaudio[acodec=vorbis]",
+            DECODABLE_AUDIO_FORMAT,
             // Never let a multi-hour stream fill the cache directory.
             "--max-filesize",
             "512M",
@@ -315,22 +346,14 @@ pub fn download_to_file(page_url: &str, output_template: &std::path::Path) -> Re
             "15",
             "-o",
             &template,
+            "--",
             page_url,
         ],
         Duration::from_secs(180),
+        cancel,
     )?;
     if !success {
-        let detail = stderr.lines().map(str::trim)
-            .filter(|line| !line.is_empty())
-            .take(5)
-            .collect::<Vec<_>>()
-            .join(" | ")
-            .chars()
-            .take(500)
-            .collect::<String>();
-        if detail.is_empty() {
-            return Err("yt-dlp failed without an error message".into());
-        }
+        let detail = short_ytdlp_error(&stderr);
         if detail.contains("ffmpeg") {
             return Err("yt-dlp needs ffmpeg to save this track. It ships with the Raptor OS image — update the image and try again.".into());
         }
@@ -345,9 +368,9 @@ pub fn download_to_file(page_url: &str, output_template: &std::path::Path) -> Re
 }
 
 /// Find the file yt-dlp wrote. `--print after_move:filepath` gives the exact
-/// path after any remux; if an older yt-dlp stays quiet, the only playable
-/// file left in the directory is used instead. Temporary yt-dlp files
-/// (`.part`, `.ytdl`, `.temp`) are never treated as audio.
+/// path after any remux; if an older yt-dlp stays quiet, the playable file
+/// left in the directory is used instead. Temporary yt-dlp files (`.part`,
+/// `.ytdl`, `.temp`) are never treated as audio.
 fn locate_downloaded_file(stdout: &str, directory: &Path) -> Option<PathBuf> {
     let printed = stdout
         .lines()
@@ -378,18 +401,47 @@ fn locate_downloaded_file(stdout: &str, directory: &Path) -> Option<PathBuf> {
 fn valid_video_id(id: &str) -> bool {
     !id.is_empty()
         && id.len() <= 64
-        && id.bytes().all(|byte| byte.is_ascii_alphanumeric() || byte == b'-' || byte == b'_')
+        && id
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-' || byte == b'_')
 }
 
 /// Searches YouTube for videos matching `query` and returns up to `limit`
 /// hits in the order YouTube ranked them.
 pub fn search_video_ids(query: &str, limit: usize) -> Result<Vec<YtSearchHit>, String> {
+    search_video_ids_page(query, 0, limit.clamp(1, 50) as u32, None)
+}
+
+/// Returns one page of YouTube search hits. yt-dlp's search prefix always
+/// starts at rank 1, so a later page asks for `offset + limit` entries and
+/// skips the rows already returned. The desktop bounds the number of pages
+/// it requests so this skip cost stays small. The optional cancellation
+/// token stops yt-dlp when the user has already typed a newer query.
+pub fn search_video_ids_page(
+    query: &str,
+    offset: u32,
+    limit: u32,
+    cancel: Option<&CancelToken>,
+) -> Result<Vec<YtSearchHit>, String> {
     let query = query.trim();
     if query.is_empty() {
         return Ok(Vec::new());
     }
-    let limit = limit.clamp(1, 50);
-    let target = format!("ytsearch{limit}:{query}");
+    if cancel.is_some_and(CancelToken::is_cancelled) {
+        return Err(CANCELLED_MESSAGE.to_string());
+    }
+    let offset = offset as usize;
+    let limit = (limit as usize).clamp(1, 20);
+    let requested = offset.saturating_add(limit).clamp(1, 60);
+    let target = format!("ytsearch{requested}:{query}");
+    let owned_cancel;
+    let cancel = match cancel {
+        Some(cancel) => cancel,
+        None => {
+            owned_cancel = CancelToken::new();
+            &owned_cancel
+        }
+    };
     let stdout = run_ytdlp(
         &[
             "--dump-json",
@@ -401,9 +453,8 @@ pub fn search_video_ids(query: &str, limit: usize) -> Result<Vec<YtSearchHit>, S
             &target,
         ],
         // Search is interactive: 20 seconds is already a long time to wait.
-        // The old 60-second cap could leave the whole Search view stuck on
-        // "Searching…" when YouTube was slow or unreachable.
         Duration::from_secs(20),
+        cancel,
     )?;
     let mut hits = Vec::new();
     for line in stdout.lines() {
@@ -415,22 +466,30 @@ pub fn search_video_ids(query: &str, limit: usize) -> Result<Vec<YtSearchHit>, S
             Ok(value) => value,
             Err(_) => continue,
         };
-        let Some(id) = value.get("id").and_then(Value::as_str).filter(|id| valid_video_id(id))
+        let Some(id) = value
+            .get("id")
+            .and_then(Value::as_str)
+            .filter(|id| valid_video_id(id))
         else {
             continue;
         };
-        let Some(title) = value.get("title").and_then(Value::as_str)
+        let Some(title) = value
+            .get("title")
+            .and_then(Value::as_str)
             .map(str::trim)
             .filter(|title| !title.is_empty())
         else {
             continue;
         };
-        let uploader = value.get("uploader")
+        let uploader = value
+            .get("uploader")
             .or_else(|| value.get("channel"))
             .and_then(Value::as_str)
             .unwrap_or("Unknown channel")
             .to_owned();
-        let duration_secs = value.get("duration").and_then(Value::as_f64)
+        let duration_secs = value
+            .get("duration")
+            .and_then(Value::as_f64)
             .filter(|seconds| *seconds >= 0.0)
             .map(|seconds| seconds as u64);
         hits.push(YtSearchHit {
@@ -440,28 +499,31 @@ pub fn search_video_ids(query: &str, limit: usize) -> Result<Vec<YtSearchHit>, S
             duration_secs,
         });
     }
-    Ok(hits)
+    Ok(hits.into_iter().skip(offset).take(limit).collect())
 }
 
 /// Asks yt-dlp for the direct audio URL behind a public video or track page.
 /// The returned URL is only a media address; callers must check its host
-/// before downloading anything from it. AAC (m4a) is preferred over Opus,
-/// since the native decoder handles it everywhere.
-pub fn best_audio_url(page_url: &str) -> Result<String, String> {
+/// before fetching anything from it.
+pub fn best_audio_url(page_url: &str, cancel: &CancelToken) -> Result<String, String> {
     let stdout = run_ytdlp(
         &[
             "--get-url",
             "-f",
-            "bestaudio[ext=m4a]/bestaudio[ext=mp3]/bestaudio/best",
+            DECODABLE_AUDIO_FORMAT,
             "--no-playlist",
             "--no-warnings",
             "--socket-timeout",
             "15",
+            "--",
             page_url,
         ],
         Duration::from_secs(60),
+        cancel,
     )?;
-    stdout.lines().map(str::trim)
+    stdout
+        .lines()
+        .map(str::trim)
         .find(|line| line.starts_with("https://"))
         .map(str::to_owned)
         .ok_or_else(|| "yt-dlp did not return an audio URL for this track".to_string())
@@ -481,10 +543,15 @@ pub fn check_direct_audio_host(url: &str, allowed_host_suffixes: &[&str]) -> Res
         return Err("The audio URL yt-dlp returned is not a plain HTTPS media URL".into());
     }
     let host = parsed.host_str().unwrap_or_default().to_ascii_lowercase();
-    if allowed_host_suffixes.iter().any(|suffix| host == *suffix || host.ends_with(&format!(".{suffix}"))) {
+    if allowed_host_suffixes
+        .iter()
+        .any(|suffix| host == *suffix || host.ends_with(&format!(".{suffix}")))
+    {
         Ok(())
     } else {
-        Err(format!("The audio URL points at an unexpected host: {host}"))
+        Err(format!(
+            "The audio URL points at an unexpected host: {host}"
+        ))
     }
 }
 
@@ -528,8 +595,21 @@ mod tests {
         let mut hits = Vec::new();
         for line in stdout.lines() {
             let value: Value = serde_json::from_str(line).unwrap();
-            let Some(id) = value.get("id").and_then(Value::as_str).filter(|id| valid_video_id(id)) else { continue };
-            let Some(title) = value.get("title").and_then(Value::as_str).map(str::trim).filter(|t| !t.is_empty()) else { continue };
+            let Some(id) = value
+                .get("id")
+                .and_then(Value::as_str)
+                .filter(|id| valid_video_id(id))
+            else {
+                continue;
+            };
+            let Some(title) = value
+                .get("title")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|t| !t.is_empty())
+            else {
+                continue;
+            };
             hits.push((id.to_owned(), title.to_owned()));
         }
         assert_eq!(hits.len(), 2);
@@ -560,13 +640,10 @@ mod tests {
         std::fs::write(dir.join("audio.m4a.part"), b"partial").unwrap();
         std::fs::write(dir.join("audio.m4a.ytdl"), b"metadata").unwrap();
 
-        // The explicit path printed by --print wins.
         assert_eq!(
             locate_downloaded_file(&format!("{}\n", audio.display()), &dir),
             Some(audio.clone())
         );
-        // A quiet old yt-dlp still resolves to the real audio file, never a
-        // leftover .part/.ytdl file.
         let fallback = locate_downloaded_file("", &dir).unwrap();
         assert_eq!(fallback.file_name().unwrap(), "audio.m4a");
 
@@ -586,10 +663,38 @@ mod tests {
             .stderr(Stdio::piped())
             .spawn()
             .expect("test shell starts");
-        let (success, stdout, _) = collect_process_output(child, Duration::from_secs(10))
-            .expect("large output is collected");
+        let (success, stdout, _) =
+            collect_process_output(child, Duration::from_secs(10), &CancelToken::new())
+                .expect("large output is collected");
         assert!(success);
         assert!(stdout.len() > 100_000, "collected {} bytes", stdout.len());
+    }
+
+    #[test]
+    fn a_cancelled_process_is_killed_immediately() {
+        let child = Command::new("sh")
+            .arg("-c")
+            .arg("sleep 30")
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .expect("test shell starts");
+        let cancel = CancelToken::new();
+        let canceller = cancel.clone();
+        let started = Instant::now();
+        let handle = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(80));
+            canceller.cancel();
+        });
+        let result = collect_process_output(child, Duration::from_secs(20), &cancel);
+        let _ = handle.join();
+        assert_eq!(result.unwrap_err(), CANCELLED_MESSAGE);
+        assert!(
+            started.elapsed() < Duration::from_secs(2),
+            "cancellation waited {:?}",
+            started.elapsed()
+        );
     }
 
     #[test]
@@ -597,13 +702,25 @@ mod tests {
         assert!(check_direct_audio_host(
             "https://rr1---sn-abc123.googlevideo.com/videoplayback?expire=1",
             &["googlevideo.com"]
-        ).is_ok());
+        )
+        .is_ok());
         assert!(check_direct_audio_host(
             "https://cf-media.sndcdn.com/media/123.mp3",
             &["sndcdn.com"]
-        ).is_ok());
-        assert!(check_direct_audio_host("https://example.com/track.mp3", &["googlevideo.com"]).is_err());
-        assert!(check_direct_audio_host("http://rr1.googlevideo.com/videoplayback", &["googlevideo.com"]).is_err());
-        assert!(check_direct_audio_host("https://googlevideo.com.evil.example/track", &["googlevideo.com"]).is_err());
+        )
+        .is_ok());
+        assert!(
+            check_direct_audio_host("https://example.com/track.mp3", &["googlevideo.com"]).is_err()
+        );
+        assert!(check_direct_audio_host(
+            "http://rr1.googlevideo.com/videoplayback",
+            &["googlevideo.com"]
+        )
+        .is_err());
+        assert!(check_direct_audio_host(
+            "https://googlevideo.com.evil.example/track",
+            &["googlevideo.com"]
+        )
+        .is_err());
     }
 }

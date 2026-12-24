@@ -3,11 +3,15 @@ use raptor_core::models::{
     AudioSourceKind, PlaybackAccess, PlaybackTarget, ProviderTrackRecord, UnifiedTrack,
 };
 use serde_json::{json, Value};
-use std::sync::Mutex;
+use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use uuid::Uuid;
 
-use crate::backend::{AudioSource, PlaybackError, ResolvedPlayback};
+use crate::error::PlaybackError;
+use crate::providers::{
+    CatalogArtist, CatalogCollection, ProviderCapabilities, ProviderSearchPage, SearchProvider,
+    SearchRequest,
+};
 
 /// Spotify's own public web-player client. The official web player signs in
 /// with this client id and no secret, using PKCE; the anonymous token mint
@@ -46,18 +50,35 @@ struct AnonymousSession {
     expires_at_unix: u64,
 }
 
+static SHARED_SESSION: OnceLock<Mutex<Option<AnonymousSession>>> = OnceLock::new();
+static SESSION_MINT_LOCK: OnceLock<Mutex<()>> = OnceLock::new();
+static DEVICE_ID: OnceLock<String> = OnceLock::new();
+
+fn shared_session_slot() -> &'static Mutex<Option<AnonymousSession>> {
+    SHARED_SESSION.get_or_init(|| Mutex::new(None))
+}
+
+fn session_mint_lock() -> &'static Mutex<()> {
+    SESSION_MINT_LOCK.get_or_init(|| Mutex::new(()))
+}
+
+fn device_id() -> &'static str {
+    DEVICE_ID.get_or_init(|| Uuid::new_v4().simple().to_string())
+}
+
 /// Spotify Web API adapter, keyless.
 ///
 /// Metadata comes from Spotify's own web-player search (Pathfinder), using
 /// an anonymous access token minted the same way the official web player
 /// mints one for a logged-out visitor: a client token, then a TOTP-signed
-/// token request. Audio never comes from Spotify — a Spotify result is
-/// metadata only, and the desktop plays it through YouTube first, the way
-/// Spotube does.
+/// token request. The anonymous session is shared by every search worker and
+/// reused until shortly before expiry, so a new search does not mint another
+/// token and simultaneous workers never mint duplicates. Tracks, artists,
+/// albums, and playlists are metadata only: a Spotify result never claims
+/// native playback, and the desktop plays a Spotify track through its
+/// YouTube audio match, the way Spotube does.
 pub struct SpotifyAdapter {
     client: Client,
-    device_id: String,
-    session: Mutex<Option<AnonymousSession>>,
 }
 
 impl SpotifyAdapter {
@@ -67,11 +88,7 @@ impl SpotifyAdapter {
             .user_agent(concat!("RaptorMusic/", env!("CARGO_PKG_VERSION")))
             .build()
             .map_err(|error| PlaybackError::SourceResolution(error.to_string()))?;
-        Ok(Self {
-            client,
-            device_id: Uuid::new_v4().simple().to_string(),
-            session: Mutex::new(None),
-        })
+        Ok(Self { client })
     }
 
     fn now_unix() -> u64 {
@@ -88,7 +105,7 @@ impl SpotifyAdapter {
                     "device_model": "unknown",
                     "os": "windows",
                     "os_version": "NT 10.0",
-                    "device_id": self.device_id,
+                    "device_id": device_id(),
                     "device_type": "computer"
                 }
             }
@@ -167,38 +184,48 @@ impl SpotifyAdapter {
         Err(PlaybackError::SourceResolution(last_error))
     }
 
+    /// Returns a valid shared anonymous session. The mint lock is held only
+    /// when a token really has to be requested, and the cache is checked
+    /// again inside the lock so two simultaneous searches share one mint.
     fn session(&self) -> Result<AnonymousSession, PlaybackError> {
-        {
-            let cached = self.session.lock().unwrap().clone();
-            if let Some(session) = cached {
-                if Self::now_unix().saturating_add(120) < session.expires_at_unix {
-                    return Ok(session);
-                }
+        let cached = shared_session_slot().lock().unwrap().clone();
+        if let Some(session) = cached {
+            if Self::now_unix().saturating_add(120) < session.expires_at_unix {
+                return Ok(session);
+            }
+        }
+        let _mint_guard = session_mint_lock().lock().unwrap();
+        let cached = shared_session_slot().lock().unwrap().clone();
+        if let Some(session) = cached {
+            if Self::now_unix().saturating_add(120) < session.expires_at_unix {
+                return Ok(session);
             }
         }
         let client_token = self.mint_client_token()?;
         let (access_token, expires_at_unix) = self.mint_access_token(&client_token)?;
         let session = AnonymousSession { access_token, client_token, expires_at_unix };
-        *self.session.lock().unwrap() = Some(session.clone());
+        *shared_session_slot().lock().unwrap() = Some(session.clone());
         Ok(session)
     }
 
     fn forget_session(&self) {
-        *self.session.lock().unwrap() = None;
+        *shared_session_slot().lock().unwrap() = None;
     }
 
-    /// Runs one Pathfinder search. Returns `Ok(None)` when the persisted
+    /// Runs one Pathfinder search page. Returns `Ok(None)` when the persisted
     /// query hash is stale, so the caller can try the next hash.
     fn pathfinder_search(
         &self,
         session: &AnonymousSession,
         query: &str,
+        offset: u32,
+        limit: u32,
         hash: &str,
     ) -> Result<Option<Value>, PlaybackError> {
         let variables = json!({
             "searchTerm": query,
-            "offset": 0,
-            "limit": 20,
+            "offset": offset,
+            "limit": limit,
             "numberOfTopResults": 1,
             "includeAudiobooks": false
         });
@@ -250,16 +277,14 @@ impl SpotifyAdapter {
     fn parse_track(data: &Value) -> Option<UnifiedTrack> {
         let uri = data.get("uri")?.as_str()?;
         let id = uri.strip_prefix("spotify:track:")?;
-        if id.is_empty()
-            || !id.bytes().all(|byte| byte.is_ascii_alphanumeric())
-        {
+        if id.is_empty() || !id.bytes().all(|byte| byte.is_ascii_alphanumeric()) {
             return None;
         }
         let title = data.get("name")?.as_str()?.trim();
         if title.is_empty() {
             return None;
         }
-        let artists = data.pointer("/artists/items").and_then(Value::as_array)
+        let artists = data.get("artists").and_then(|artists| artists.get("items")).and_then(Value::as_array)
             .map(|items| {
                 items.iter()
                     .filter_map(|artist| artist.pointer("/profile/name").and_then(Value::as_str))
@@ -271,18 +296,7 @@ impl SpotifyAdapter {
         let album = data.pointer("/albumOfTrack/name").and_then(Value::as_str)
             .filter(|name| !name.trim().is_empty())
             .map(str::to_owned);
-        let artwork_url = data.pointer("/albumOfTrack/coverArt/sources")
-            .and_then(Value::as_array)
-            .and_then(|sources| {
-                sources.iter()
-                    .filter_map(|source| {
-                        let url = source.get("url")?.as_str()?;
-                        let width = source.get("width").and_then(Value::as_u64).unwrap_or(0);
-                        Some((width, url))
-                    })
-                    .max_by_key(|(width, _)| *width)
-                    .map(|(_, url)| url.to_owned())
-            });
+        let artwork_url = largest_image_url(data.pointer("/albumOfTrack/coverArt/sources"));
         let duration_secs = data.pointer("/duration/totalMilliseconds")
             .and_then(Value::as_u64)
             .map(|ms| ms / 1_000);
@@ -305,35 +319,207 @@ impl SpotifyAdapter {
         ))
     }
 
-    fn parse_search_payload(payload: &Value) -> Result<Vec<UnifiedTrack>, PlaybackError> {
-        let items = payload.pointer("/data/searchV2/tracksV2/items")
-            .and_then(Value::as_array)
+    fn parse_album(data: &Value) -> Option<CatalogCollection> {
+        let uri = data.get("uri")?.as_str()?;
+        let id = uri.strip_prefix("spotify:album:")?;
+        if id.is_empty() || !id.bytes().all(|byte| byte.is_ascii_alphanumeric()) {
+            return None;
+        }
+        let title = data.get("name")?.as_str()?.trim();
+        if title.is_empty() {
+            return None;
+        }
+        let creator = data.pointer("/artists/items").and_then(Value::as_array)
+            .map(|items| {
+                items.iter()
+                    .filter_map(|artist| artist.pointer("/profile/name").and_then(Value::as_str))
+                    .map(str::trim)
+                    .filter(|name| !name.is_empty())
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            })
+            .filter(|creator| !creator.is_empty())
+            .unwrap_or_else(|| "Unknown artist".to_string());
+        let artwork_url = largest_image_url(data.pointer("/coverArt/sources"))
+            .or_else(|| largest_image_url(data.pointer("/visualIdentity/squareCoverImage/sources")));
+        Some(CatalogCollection {
+            provider: "spotify".into(),
+            id: id.to_owned(),
+            title: title.to_owned(),
+            creator,
+            kind: "Album".into(),
+            artwork_url,
+            external_url: Some(format!("https://open.spotify.com/album/{id}")),
+            track_count: data.pointer("/tracks/totalCount").and_then(Value::as_u64),
+        })
+    }
+
+    fn parse_artist(data: &Value) -> Option<CatalogArtist> {
+        let uri = data.get("uri")?.as_str()?;
+        let id = uri.strip_prefix("spotify:artist:")?;
+        if id.is_empty() || !id.bytes().all(|byte| byte.is_ascii_alphanumeric()) {
+            return None;
+        }
+        let name = data.pointer("/profile/name")?.as_str()?.trim();
+        if name.is_empty() {
+            return None;
+        }
+        let artwork_url = largest_image_url(data.pointer("/visuals/avatarImage/sources"))
+            .or_else(|| largest_image_url(data.pointer("/visualIdentity/squareCoverImage/sources")))
+            .or_else(|| largest_image_url(data.pointer("/avatar/sources")));
+        Some(CatalogArtist {
+            provider: "spotify".into(),
+            id: id.to_owned(),
+            name: name.to_owned(),
+            handle: name.to_lowercase().replace(' ', "-"),
+            artwork_url,
+            external_url: Some(format!("https://open.spotify.com/artist/{id}")),
+            followers: data.pointer("/stats/followers").and_then(Value::as_u64),
+            track_count: None,
+        })
+    }
+
+    fn parse_playlist(data: &Value) -> Option<CatalogCollection> {
+        let uri = data.get("uri")?.as_str()?;
+        let id = uri.strip_prefix("spotify:playlist:")?;
+        if id.is_empty() || !id.bytes().all(|byte| byte.is_ascii_alphanumeric()) {
+            return None;
+        }
+        let title = data.get("name")?.as_str()?.trim();
+        if title.is_empty() {
+            return None;
+        }
+        let creator = data.pointer("/ownerV2/data/name").and_then(Value::as_str)
+            .or_else(|| data.pointer("/ownerV2/data/username").and_then(Value::as_str))
+            .map(str::trim)
+            .filter(|name| !name.is_empty())
+            .unwrap_or("Spotify")
+            .to_owned();
+        let artwork_url = largest_image_url(data.pointer("/images/items/0/sources"))
+            .or_else(|| largest_image_url(data.pointer("/visualIdentity/squareCoverImage/sources")));
+        Some(CatalogCollection {
+            provider: "spotify".into(),
+            id: id.to_owned(),
+            title: title.to_owned(),
+            creator,
+            kind: "Playlist".into(),
+            artwork_url,
+            external_url: Some(format!("https://open.spotify.com/playlist/{id}")),
+            track_count: None,
+        })
+    }
+
+    fn parse_search_page(
+        payload: &Value,
+        offset: u32,
+        limit: u32,
+    ) -> Result<ProviderSearchPage, PlaybackError> {
+        let search = payload.pointer("/data/searchV2").ok_or_else(|| {
+            PlaybackError::SourceResolution("Spotify search response did not contain results".into())
+        })?;
+        let track_items = search.pointer("/tracksV2/items").and_then(Value::as_array)
             .ok_or_else(|| PlaybackError::SourceResolution(
                 "Spotify search response did not contain tracks".into()
             ))?;
-        Ok(items.iter()
-            .filter_map(|item| item.get("item").and_then(|item| item.get("data")))
+        let tracks = track_items.iter()
+            .filter_map(|item| item.pointer("/item/data").or_else(|| item.get("data")))
             .filter_map(Self::parse_track)
-            .collect())
+            .collect::<Vec<_>>();
+
+        let section = |name: &str| -> &[Value] {
+            search.get(name)
+                .and_then(|value| value.get("items"))
+                .and_then(Value::as_array)
+                .map(Vec::as_slice)
+                .unwrap_or(&[])
+        };
+        let album_items = section("albumsV2");
+        let artist_items = section("artists");
+        let playlist_items = section("playlists");
+        let albums = album_items.iter()
+            .filter_map(|item| item.get("data").or_else(|| item.pointer("/item/data")))
+            .filter_map(Self::parse_album)
+            .collect::<Vec<_>>();
+        let artists = artist_items.iter()
+            .filter_map(|item| item.get("data").or_else(|| item.pointer("/item/data")))
+            .filter_map(Self::parse_artist)
+            .collect::<Vec<_>>();
+        let playlists = playlist_items.iter()
+            .filter_map(|item| item.get("data").or_else(|| item.pointer("/item/data")))
+            .filter_map(Self::parse_playlist)
+            .collect::<Vec<_>>();
+
+        let limit = limit.max(1) as usize;
+        let any_full = track_items.len() >= limit
+            || album_items.len() >= limit
+            || artist_items.len() >= limit
+            || playlist_items.len() >= limit;
+        Ok(ProviderSearchPage {
+            tracks,
+            artists,
+            albums,
+            playlists,
+            next_offset: any_full.then(|| offset.saturating_add(limit as u32)),
+        })
+    }
+
+    #[cfg(test)]
+    fn parse_search_payload(payload: &Value) -> Result<Vec<UnifiedTrack>, PlaybackError> {
+        Self::parse_search_page(payload, 0, 20).map(|page| page.tracks)
     }
 }
 
-impl AudioSource for SpotifyAdapter {
-    fn source_kind(&self) -> AudioSourceKind { AudioSourceKind::Spotify }
+fn largest_image_url(sources: Option<&Value>) -> Option<String> {
+    let sources = sources?.as_array()?;
+    sources.iter()
+        .filter_map(|source| {
+            let url = source.get("url")?.as_str()?;
+            if !url.starts_with("https://") {
+                return None;
+            }
+            let width = source.get("width").and_then(Value::as_u64).unwrap_or(0);
+            let height = source.get("height").and_then(Value::as_u64).unwrap_or(0);
+            Some((width.max(height), url))
+        })
+        .max_by_key(|(size, _)| *size)
+        .map(|(_, url)| url.to_owned())
+}
 
-    fn search(&self, query: &str) -> Result<Vec<UnifiedTrack>, PlaybackError> {
-        let query = query.trim();
-        if query.is_empty() {
-            return Ok(Vec::new());
+impl SearchProvider for SpotifyAdapter {
+    fn source_kind(&self) -> AudioSourceKind {
+        AudioSourceKind::Spotify
+    }
+
+    fn capabilities(&self) -> ProviderCapabilities {
+        ProviderCapabilities {
+            tracks: true,
+            artists: true,
+            albums: true,
+            playlists: true,
+            metadata: true,
+            artwork: true,
+            native_playback: false,
+            collection_playback: false,
+            recommendations: false,
         }
+    }
+
+    fn search_page(&self, request: &SearchRequest<'_>) -> Result<ProviderSearchPage, PlaybackError> {
+        request.check_cancelled()?;
+        let query = request.query.trim();
+        if query.is_empty() {
+            return Ok(ProviderSearchPage::default());
+        }
+        let limit = request.limit.clamp(1, 50);
+        let offset = request.offset;
         // One retry with a fresh session covers a token that expired
         // between the cache check and the search request.
         for attempt in 0..2 {
             let session = self.session()?;
             let mut unauthorized = false;
             for hash in SEARCH_HASHES {
-                match self.pathfinder_search(&session, query, hash) {
-                    Ok(Some(payload)) => return Self::parse_search_payload(&payload),
+                match self.pathfinder_search(&session, query, offset, limit, hash) {
+                    Ok(Some(payload)) => return Self::parse_search_page(&payload, offset, limit),
                     Ok(None) => continue,
                     Err(error) if error.to_string().contains("session expired") => {
                         unauthorized = true;
@@ -355,21 +541,11 @@ impl AudioSource for SpotifyAdapter {
         ))
     }
 
-    fn resolve(&self, track: &UnifiedTrack) -> Result<ResolvedPlayback, PlaybackError> {
-        if track.source != AudioSourceKind::Spotify {
-            return Err(PlaybackError::SourceResolution("Spotify adapter received a non-Spotify track".into()));
-        }
-        let url = match &track.target {
-            PlaybackTarget::ExternalHandoff { url } => url.clone(),
-            _ => format!("https://open.spotify.com/track/{}", track.source_track_id),
-        };
-        Ok(ResolvedPlayback {
-            uri: url,
-            access: PlaybackAccess::ExternalHandoff,
-            engine_source: raptor_core::models::PlaybackSource::Unknown {
-                raw_type: "spotify-official-handoff".into(),
-            },
-        })
+    fn collection_tracks(&self, collection: &CatalogCollection) -> Result<Vec<UnifiedTrack>, PlaybackError> {
+        let _ = collection;
+        Err(PlaybackError::SourceResolution(
+            "Spotify albums and playlists are metadata only in Raptor Music; play a Spotify song to match its audio on YouTube".into(),
+        ))
     }
 }
 
@@ -543,10 +719,63 @@ mod tests {
                     "duration": {"totalMilliseconds": 90000}
                 }}},
                 {"item": {"data": {"uri": "spotify:episode:bad", "name": "Not a track"}}}
-            ]}}}
+            ]}, "albumsV2": {"items": []}}}
         })).expect("valid Pathfinder response");
         assert_eq!(tracks.len(), 1);
         assert_eq!(tracks[0].title, "ALL THE TIME");
+    }
+
+    #[test]
+    fn spotify_page_parses_artists_albums_playlists_and_reports_continuation() {
+        let payload = serde_json::json!({
+            "data": {"searchV2": {
+                "tracksV2": {"items": [
+                    {"item": {"data": {"uri": "spotify:track:track1", "name": "One", "artists": {"items": [{"profile": {"name": "Artist"}}]}}}},
+                    {"item": {"data": {"uri": "spotify:track:track2", "name": "Two", "artists": {"items": [{"profile": {"name": "Artist"}}]}}}}
+                ]},
+                "albumsV2": {"items": [
+                    {"data": {"uri": "spotify:album:album1", "name": "Discovery", "artists": {"items": [{"profile": {"name": "Daft Punk"}}]},
+                        "coverArt": {"sources": [{"url": "https://i.scdn.co/image/cover", "width": 640, "height": 640}]}}}
+                ]},
+                "artists": {"items": [
+                    {"data": {"uri": "spotify:artist:artist1", "profile": {"name": "Daft Punk"},
+                        "visuals": {"avatarImage": {"sources": [{"url": "https://i.scdn.co/image/avatar", "width": 640, "height": 640}]}}}}
+                ]},
+                "playlists": {"items": [
+                    {"data": {"uri": "spotify:playlist:playlist1", "name": "Mix", "ownerV2": {"data": {"name": "Curator"}},
+                        "images": {"items": [{"sources": [{"url": "https://mosaic.scdn.co/640/cover", "width": 640, "height": 640}]}]}}}
+                ]}
+            }}
+        });
+        let page = SpotifyAdapter::parse_search_page(&payload, 0, 2).expect("valid page");
+        assert_eq!(page.tracks.len(), 2);
+        assert_eq!(page.next_offset, Some(2));
+        assert_eq!(page.albums.len(), 1);
+        assert_eq!(page.albums[0].kind, "Album");
+        assert_eq!(page.albums[0].creator, "Daft Punk");
+        assert_eq!(page.albums[0].external_url.as_deref(), Some("https://open.spotify.com/album/album1"));
+        assert_eq!(page.artists.len(), 1);
+        assert_eq!(page.artists[0].name, "Daft Punk");
+        assert_eq!(page.artists[0].artwork_url.as_deref(), Some("https://i.scdn.co/image/avatar"));
+        assert_eq!(page.playlists.len(), 1);
+        assert_eq!(page.playlists[0].kind, "Playlist");
+        assert_eq!(page.playlists[0].creator, "Curator");
+        assert_eq!(page.playlists[0].artwork_url.as_deref(), Some("https://mosaic.scdn.co/640/cover"));
+
+        let final_page = SpotifyAdapter::parse_search_page(&payload, 2, 3).expect("valid page");
+        assert_eq!(final_page.next_offset, None);
+    }
+
+    #[test]
+    fn spotify_capabilities_keep_metadata_search_separate_from_native_playback() {
+        let adapter = SpotifyAdapter {
+            client: Client::new(),
+        };
+        let capabilities = adapter.capabilities();
+        assert!(capabilities.tracks && capabilities.artists && capabilities.albums && capabilities.playlists);
+        assert!(!capabilities.native_playback);
+        assert!(!capabilities.collection_playback);
+        assert_eq!(adapter.source_kind(), AudioSourceKind::Spotify);
     }
 
     #[test]

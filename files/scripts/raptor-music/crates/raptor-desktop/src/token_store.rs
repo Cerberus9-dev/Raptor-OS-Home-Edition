@@ -59,11 +59,6 @@ pub fn load_token_bundle(provider: &str) -> Result<StoredTokenBundle, String> {
     Ok(StoredTokenBundle { saved_at_unix: 0, tokens })
 }
 
-/// Loads only the provider token response.
-pub fn load_tokens(provider: &str) -> Result<OAuthTokenResponse, String> {
-    Ok(load_token_bundle(provider)?.tokens)
-}
-
 /// Removes the provider's saved credentials (disconnect operation).
 pub fn remove_tokens(provider: &str) -> Result<(), String> {
     provider_entry(provider)?
