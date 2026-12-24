@@ -61,7 +61,7 @@ pub fn download_track_to_offline(source: &PlaybackSource) -> Result<PathBuf, Str
         return Ok(path);
     }
     let cancel = CancelToken::new();
-    let file = crate::source::resolver::download_to_temp(source, &cancel)?;
+    let file = crate::source::download_to_temp(source, &cancel)?;
     let size = std::fs::metadata(file.path()).map(|info| info.len()).unwrap_or(0);
     if size == 0 {
         return Err("The download produced an empty file".into());
@@ -311,6 +311,10 @@ impl Drop for AudioPlayer {
 mod skip_and_offline_tests {
     use super::*;
 
+    /// These tests change the process-wide XDG_DATA_HOME variable, so they
+    /// must not overlap each other under parallel test threads.
+    static XDG_DATA_HOME_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
     #[test]
     fn default_skip_interval_is_fifteen_seconds() {
         assert_eq!(DEFAULT_SKIP_INTERVAL_SECS, 15.0);
@@ -349,6 +353,7 @@ mod skip_and_offline_tests {
 
     #[test]
     fn offline_source_is_none_until_a_download_exists() {
+        let _guard = XDG_DATA_HOME_LOCK.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
         let temp = tempfile::tempdir().unwrap();
         let previous_xdg = std::env::var_os("XDG_DATA_HOME");
         std::env::set_var("XDG_DATA_HOME", temp.path());
@@ -368,6 +373,7 @@ mod skip_and_offline_tests {
 
     #[test]
     fn offline_source_wraps_a_finished_download_as_a_local_file() {
+        let _guard = XDG_DATA_HOME_LOCK.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
         let temp = tempfile::tempdir().unwrap();
         let previous_xdg = std::env::var_os("XDG_DATA_HOME");
         std::env::set_var("XDG_DATA_HOME", temp.path());

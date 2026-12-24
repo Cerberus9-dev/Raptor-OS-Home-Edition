@@ -2742,23 +2742,16 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             return;
         }
         let position = player_for_previous.get_position_secs();
-        match decide_previous(queue.len(), Some(base as usize), position as f64, 3.0) {
-            // Within the restart window (or first row): replay the current
-            // track from the start.
-            Some(PreviousAction::RestartCurrent) => {
-                ui.set_selected_queue_index(playing.max(0) as i32);
-                ui.invoke_play_clicked();
-            }
-            // Otherwise step back, skipping rows that failed in this run.
-            Some(PreviousAction::PlayPrevious(_)) => {
-                let failed = failed_for_previous.lock().map(|set| set.clone()).unwrap_or_default();
-                let mut manager = queue_manager_for(&queue, Some(base as usize), &failed);
-                if let Some(previous) = manager.previous_manual() {
-                    ui.set_selected_queue_index(previous as i32);
-                    ui.invoke_play_clicked();
-                }
-            }
-            None => {}
+        let failed = failed_for_previous.lock().map(|set| set.clone()).unwrap_or_default();
+        if let Some(target) = previous_queue_target(
+            &queue,
+            base as usize,
+            position as f64,
+            3.0,
+            &failed,
+        ) {
+            ui.set_selected_queue_index(target as i32);
+            ui.invoke_play_clicked();
         }
     });
 
@@ -5803,6 +5796,30 @@ fn queue_manager_for(
     manager
 }
 
+/// Pick the row the Previous button should play. The effective row is the
+/// playing row, or the selected row when nothing is playing. A failed row is
+/// never restarted; Previous steps back to the prior playable row instead.
+fn previous_queue_target(
+    queue: &[QueueEntry],
+    base: usize,
+    position_secs: f64,
+    restart_window_secs: f64,
+    failed: &HashSet<Uuid>,
+) -> Option<usize> {
+    if base >= queue.len() {
+        return None;
+    }
+    let mut manager = queue_manager_for(queue, Some(base), failed);
+    if failed.contains(&queue[base].queue_entry_id) {
+        return manager.previous_manual();
+    }
+    match decide_previous(queue.len(), Some(base), position_secs, restart_window_secs) {
+        Some(PreviousAction::RestartCurrent) => Some(base),
+        Some(PreviousAction::PlayPrevious(_)) => manager.previous_manual(),
+        None => None,
+    }
+}
+
 #[cfg(test)]
 mod queue_manager_for_tests {
     use super::*;
@@ -5841,6 +5858,26 @@ mod queue_manager_for_tests {
         // a podcast queue simply finishes.
         assert_eq!(manager.on_natural_end(false), QueueAction::Radio);
         assert_eq!(manager.on_natural_end(true), QueueAction::Finished);
+    }
+
+    #[test]
+    fn previous_on_selected_row_when_nothing_plays_does_not_jump_to_row_zero() {
+        let queue = vec![entry(0), entry(1), entry(2), entry(3)];
+        let failed = HashSet::new();
+        assert_eq!(previous_queue_target(&queue, 3, 0.0, 3.0, &failed), Some(3));
+        assert_eq!(previous_queue_target(&queue, 3, 9.0, 3.0, &failed), Some(2));
+    }
+
+    #[test]
+    fn previous_skips_failed_rows_and_never_restarts_a_failed_current_row() {
+        let queue = vec![entry(0), entry(1), entry(2)];
+        let failed = HashSet::from([queue[2].queue_entry_id]);
+        assert_eq!(previous_queue_target(&queue, 2, 0.0, 3.0, &failed), Some(1));
+
+        let all_failed = queue.iter().map(|entry| entry.queue_entry_id).collect();
+        assert_eq!(previous_queue_target(&queue, 0, 0.0, 3.0, &all_failed), None);
+        assert_eq!(previous_queue_target(&queue, 2, 0.0, 3.0, &all_failed), None);
+        assert_eq!(previous_queue_target(&queue, 5, 0.0, 3.0, &all_failed), None);
     }
 }
 
