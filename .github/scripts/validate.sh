@@ -709,7 +709,7 @@ rm -f "$ostree_script_tmp" "$ostree_config_tmp"
 assert_contains .github/workflows/build-images.yml 'name: Build and test Raptor Music'
 assert_contains .github/workflows/build-images.yml 'pattern: raptor-*-payload'
 assert_contains .github/workflows/build-images.yml 'Verify the payload job succeeded'
-assert_contains .github/workflows/build-images.yml 'A shared Raptor app payload job did not succeed'
+assert_contains .github/workflows/build-images.yml 'The shared Raptor app payload job did not succeed'
 assert_contains .github/workflows/build-images.yml 'cancel-in-progress: true'
 assert_contains .github/workflows/build-images.yml 'timeout-minutes: 75'
 assert_contains .github/workflows/build-images.yml 'cargo build --release --workspace --manifest-path files/scripts/raptor-music/Cargo.toml'
@@ -1572,7 +1572,6 @@ assert_contains files/scripts/raptor-music/install.sh 'RAPTOR_MUSIC_PAYLOAD_MISS
 assert_contains .github/workflows/build-images.yml 'git add -f -- files/staging'
 assert_contains .github/workflows/build-images.yml 'Verify the apps inside the published image'
 assert_contains .github/workflows/build-images.yml '/usr/bin/raptor-music'
-assert_contains .github/workflows/build-images.yml 'npm ci'
 echo "All custom Raptor app release contracts passed."
 
 
