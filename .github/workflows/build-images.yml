@@ -49,8 +49,6 @@ jobs:
         uses: actions/checkout@v7
         with:
           ref: ${{ github.sha }}
-          # validate.sh checks files inside the Shroudly submodule.
-          submodules: recursive
 
       - name: Validate scripts for manual dispatch
         if: github.event_name == 'workflow_dispatch'
@@ -110,9 +108,6 @@ jobs:
         uses: actions/checkout@v7
         with:
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
-          # Raptor Music only needs this repository; the Shroudly submodule is
-          # built in its own job.
-          submodules: false
 
       # The Cargo target directory is only a compile cache. It never replaces
       # the build or the tests: every run compiles the current source and runs
@@ -181,186 +176,10 @@ jobs:
           compression-level: 6
           retention-days: 1
 
-  prepare-shroudly:
-    needs: check-latest-push
-    if: ${{ needs.check-latest-push.outputs.should_build == 'true' }}
-    name: Build and stage Raptor Shroudly
-    runs-on: ubuntu-latest
-    # A cold Electron build is the slowest case; the build is never skipped,
-    # so this must fit a full npm ci, both engines, the UI build and the tests.
-    timeout-minutes: 50
-    permissions:
-      contents: read
-    steps:
-      - name: Checkout
-        uses: actions/checkout@v7
-        with:
-          ref: ${{ github.event.pull_request.head.sha || github.sha }}
-          submodules: recursive
-
-      - name: Record the upstream Shroudly revision
-        run: |
-          echo "Upstream Shroudly revision: $(git -C files/scripts/shroudly-raptor/upstream rev-parse HEAD)"
-
-      # Verify the patch against the checked-out upstream revision before the
-      # build. A stale patch fails loudly; no saved output can hide it.
-      - name: Check the Raptor patch applies
-        working-directory: files/scripts/shroudly-raptor/upstream
-        run: git apply --check "$GITHUB_WORKSPACE/files/scripts/shroudly-raptor/raptor-shroudly.patch"
-
-      # The app is rebuilt and tested on every run. Only the Electron binaries
-      # and the Next.js build cache are reused; a saved unpacked app is never
-      # used in place of building the current source.
-      - name: Cache Electron downloads
-        uses: actions/cache@v4
-        with:
-          path: |
-            ~/.cache/electron
-            ~/.cache/electron-builder
-          key: electron-builder-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('files/scripts/shroudly-raptor/upstream/package-lock.json') }}
-          restore-keys: electron-builder-${{ runner.os }}-${{ runner.arch }}-
-
-      - name: Cache the Next.js build cache
-        uses: actions/cache@v4
-        with:
-          path: files/scripts/shroudly-raptor/upstream/.next/cache
-          key: shroudly-next-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('files/scripts/shroudly-raptor/upstream/package-lock.json') }}
-          restore-keys: shroudly-next-${{ runner.os }}-${{ runner.arch }}-
-
-      - name: Set up Node.js for upstream Shroudly
-        uses: actions/setup-node@v7
-        with:
-          node-version: 22
-          cache: npm
-          cache-dependency-path: files/scripts/shroudly-raptor/upstream/package-lock.json
-
-      - name: Build original Shroudly desktop app
-        working-directory: files/scripts/shroudly-raptor/upstream
-        env:
-          NEXT_TELEMETRY_DISABLED: 1
-        run: |
-          set -euo pipefail
-          # Raptor port: apply the Raptor patch (footer credit, Advanced
-          # engine build, game-UDP decoys) to the pristine upstream checkout.
-          # The patch lives in the Raptor repo; upstream itself stays clean.
-          git apply "$GITHUB_WORKSPACE/files/scripts/shroudly-raptor/raptor-shroudly.patch"
-          grep -q 'Ported and updated for compatibility by Cerberus-9dev' app/page.js
-          npm ci
-          npm run build:core
-          # Upstream's own dist:all builds both engines; Raptor used to build
-          # only the main one, so Advanced mode was dead (its binary was never
-          # in the image). Build it too.
-          npm run build:core:advanced
-          npm run check:translations
-          npm run build
-          npm run test:net
-          npx electron-builder --linux dir --x64 --publish never
-
-      - name: Stage Raptor Shroudly payload
-        working-directory: files/scripts/shroudly-raptor/upstream
-        run: |
-          set -euo pipefail
-          APP_DIR="$PWD/dist/linux-unpacked"
-          APP_BIN="$(find "$APP_DIR" -maxdepth 1 -type f -executable -printf '%f\n' | grep -i -x 'shroudly' | head -n1 || true)"
-          if [[ -z "$APP_BIN" ]]; then
-            echo "::error::Could not find the original Shroudly Electron executable in dist/linux-unpacked."
-            find "$APP_DIR" -maxdepth 1 -type f -printf '%f\n' | sort
-            exit 1
-          fi
-
-          STAGE="$GITHUB_WORKSPACE/files/staging"
-          rm -rf "$STAGE/raptor-shroudly-app" "$STAGE/raptor-shroudly-app.tar.gz"
-          install -d "$STAGE"
-          # Ship only the tarball. The unpacked tree is large, and the installer
-          # already prefers the tarball; not uploading both halves the artifact
-          # size and the BlueBuild build context.
-          tar -C "$APP_DIR" -czf "$STAGE/raptor-shroudly-app.tar.gz" .
-
-          {
-            echo '#!/usr/bin/env bash'
-            echo 'set -euo pipefail'
-            echo "exec /usr/lib/raptor-shroudly/${APP_BIN} \"\$@\""
-          } > "$STAGE/raptor-shroudly"
-          chmod 0755 "$STAGE/raptor-shroudly"
-
-          install -Dm0644 public/icon.png "$STAGE/raptor-shroudly-icon.png"
-          install -Dm0644 LICENSE "$STAGE/raptor-shroudly-license"
-
-          {
-            echo "Raptor Shroudly"
-            echo "---------------"
-            echo "This package is the Raptor OS edition of Shroudly."
-            echo ""
-            echo "Functional core (engine, UI, techniques):"
-            echo " Shroudly - https://github.com/umutxyp/Shroudly"
-            echo " Licensed under the MIT License (see LICENSE in this package)."
-            echo ""
-            echo "Raptor OS packaging, branding, desktop integration and"
-            echo "game-mode work:"
-            echo " Cerberus9-dev / Raptor OS"
-            echo " https://github.com/Cerberus9-dev/Raptor-OS-Home-Edition"
-            echo ""
-            echo "The original Shroudly project is preserved and credited. Raptor"
-            echo "does not claim authorship of the upstream engine or techniques."
-          } > "$STAGE/raptor-shroudly-notice"
-
-          # Polkit policy for the Raptor Shroudly action. Upstream Shroudly
-          # enhances its advanced engine through plain pkexec
-          # (org.freedesktop.policykit.exec), so this file is staged because
-          # the Raptor installer requires it; it does not change the prompt
-          # upstream shows.
-          {
-            echo '<?xml version="1.0" encoding="UTF-8"?>'
-            echo '<!DOCTYPE policyconfig PUBLIC "-//freedesktop//DTD PolicyKit Policy Configuration 1.0//EN" "http://www.freedesktop.org/standards/PolicyKit/1/policyconfig.dtd">'
-            echo '<policyconfig>'
-            echo '  <action id="me.codeshare.shroudly.pkexec">'
-            echo '    <description>Run the Raptor Shroudly advanced engine</description>'
-            echo '    <message>Authentication is required to run the Raptor Shroudly advanced engine</message>'
-            echo '    <defaults>'
-            echo '      <allow_any>auth_admin</allow_any>'
-            echo '      <allow_inactive>auth_admin</allow_inactive>'
-            echo '      <allow_active>auth_admin</allow_active>'
-            echo '    </defaults>'
-            echo '  </action>'
-            echo '</policyconfig>'
-          } > "$STAGE/raptor-shroudly-policy"
-
-          test -x "$STAGE/raptor-shroudly"
-          test -s "$STAGE/raptor-shroudly-app.tar.gz"
-          # The tarball is what the image installs; check its contents rather
-          # than a second unpacked copy of the app. List once and grep the
-          # file: `tar | grep -q` can SIGPIPE tar and fail under pipefail.
-          TAR_LIST="$RUNNER_TEMP/shroudly-tar-list.txt"
-          tar -tzf "$STAGE/raptor-shroudly-app.tar.gz" > "$TAR_LIST"
-          grep -qx './resources/app.asar' "$TAR_LIST"
-          # Advanced engine: without this binary Advanced mode reports
-          # 'not_built' and its packet handling never runs.
-          grep -q 'resources/app.asar.unpacked/electron/tools/core/linux-x64/shroudly-core-adv$' "$TAR_LIST"
-          test -s "$STAGE/raptor-shroudly-icon.png"
-          test -s "$STAGE/raptor-shroudly-license"
-          test -s "$STAGE/raptor-shroudly-policy"
-          test -s "$STAGE/raptor-shroudly-notice"
-          echo "Staged Shroudly payload successfully"
-
-      - name: Upload Raptor Shroudly payload
-        uses: actions/upload-artifact@v4
-        with:
-          name: raptor-shroudly-payload
-          path: |
-            files/staging/raptor-shroudly
-            files/staging/raptor-shroudly-app.tar.gz
-            files/staging/raptor-shroudly-icon.png
-            files/staging/raptor-shroudly-license
-            files/staging/raptor-shroudly-policy
-            files/staging/raptor-shroudly-notice
-          if-no-files-found: error
-          # The tarball is already compressed; recompressing it wastes time.
-          compression-level: 0
-          retention-days: 1
 
   # Kept as a single, stable check name: the old combined job was one green
-  # check on PRs, and this aggregator preserves that while the two real jobs
-  # run in parallel. It runs with !cancelled() because GitHub reports a job
+  # check on PRs, and this aggregator preserves that while the payload job
+  # runs on its own. It runs with !cancelled() because GitHub reports a job
   # skipped by a failed dependency as Success to branch protection; this job
   # has to fail itself in that case.
   prepare-apps:
@@ -368,17 +187,15 @@ jobs:
     needs:
       - check-latest-push
       - prepare-music
-      - prepare-shroudly
     if: ${{ !cancelled() }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
-      - name: Verify both payload jobs succeeded
+      - name: Verify the payload job succeeded
         env:
           PREFLIGHT_RESULT: ${{ needs.check-latest-push.result }}
           SHOULD_BUILD: ${{ needs.check-latest-push.outputs.should_build }}
           MUSIC_RESULT: ${{ needs.prepare-music.result }}
-          SHROUDLY_RESULT: ${{ needs.prepare-shroudly.result }}
         run: |
           set -euo pipefail
           if [[ "$PREFLIGHT_RESULT" != "success" ]]; then
@@ -389,11 +206,11 @@ jobs:
             echo "This push is superseded; the payload builds were intentionally skipped."
             exit 0
           fi
-          if [[ "$MUSIC_RESULT" != "success" || "$SHROUDLY_RESULT" != "success" ]]; then
-            echo "::error::A shared Raptor app payload job did not succeed (Music: $MUSIC_RESULT, Shroudly: $SHROUDLY_RESULT)."
+          if [[ "$MUSIC_RESULT" != "success" ]]; then
+            echo "::error::The shared Raptor app payload job did not succeed (Music: $MUSIC_RESULT)."
             exit 1
           fi
-          echo "Raptor Music and Raptor Shroudly payloads are ready."
+          echo "The Raptor Music payload is ready."
 
   build:
     needs:
@@ -425,10 +242,6 @@ jobs:
         uses: actions/checkout@v7
         with:
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
-          # The image installs Raptor Shroudly from the staged tarball, not
-          # from the submodule checkout, so the build does not need to clone
-          # the upstream tree again for each matrix entry.
-          submodules: false
 
       - name: Download shared Raptor app payloads
         uses: actions/download-artifact@v4
@@ -449,34 +262,16 @@ jobs:
         run: |
           set -euo pipefail
           # actions/upload-artifact@v4 stores file contents only and restores
-          # every file as 0644, so the two staged executables lose their exec
-          # bit between the prepare job and this one. Restore the modes the
-          # installers require before checking them. (The Electron app itself
-          # ships as a tar.gz, which keeps its internal modes, so it needs no
-          # chmod here.)
-          chmod 0755 files/staging/raptor-music files/staging/raptor-shroudly
+          # every file as 0644, so the staged executable loses its exec
+          # bit between the prepare job and this one. Restore the mode the
+          # installer requires before checking it.
+          chmod 0755 files/staging/raptor-music
           test -x files/staging/raptor-music
-          test -x files/staging/raptor-shroudly
-          test -s files/staging/raptor-shroudly-app.tar.gz
-          TAR_LIST="$RUNNER_TEMP/shroudly-tar-list.txt"
-          tar -tzf files/staging/raptor-shroudly-app.tar.gz > "$TAR_LIST"
-          grep -qx './resources/app.asar' "$TAR_LIST"
-          grep -q 'resources/app.asar.unpacked/electron/tools/core/linux-x64/shroudly-core-adv$' "$TAR_LIST"
-          test -s files/staging/raptor-shroudly-icon.png
-          test -s files/staging/raptor-shroudly-license
-          test -s files/staging/raptor-shroudly-policy
-          test -s files/staging/raptor-shroudly-notice
 
           git add -f -- files/staging
           git ls-files --error-unmatch \
-            files/staging/raptor-music \
-            files/staging/raptor-shroudly \
-            files/staging/raptor-shroudly-app.tar.gz \
-            files/staging/raptor-shroudly-icon.png \
-            files/staging/raptor-shroudly-license \
-            files/staging/raptor-shroudly-policy \
-            files/staging/raptor-shroudly-notice >/dev/null
-          echo "Verified both custom Raptor app binaries and added them to the BlueBuild context."
+            files/staging/raptor-music >/dev/null
+          echo "Verified the custom Raptor app binary and added it to the BlueBuild context."
 
           git -c user.name="github-actions[bot]" \
             -c user.email="41898282+github-actions[bot]@users.noreply.github.com" \
@@ -693,7 +488,7 @@ jobs:
               print(f"Image size is within the {budget_gb:.0f} GB budget.")
           PYEOF
 
-      - name: Verify both apps inside the published image
+      - name: Verify the apps inside the published image
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GH_ACTOR: ${{ github.actor }}
@@ -776,21 +571,17 @@ jobs:
               /usr/bin/raptor-proton-launch-installed \
               /usr/bin/raptor-proton-prefix-manager \
               /usr/bin/raptor-proton-prefix-open \
-              /usr/bin/raptor-music \
-              /usr/bin/raptor-shroudly; do
+              /usr/bin/raptor-music; do
               check_file x "$path"
             done
 
             for path in \
-              /usr/lib/raptor-shroudly/resources/app.asar \
-              /usr/lib/raptor-shroudly/resources/app.asar.unpacked/electron/tools/core/linux-x64/shroudly-core-adv \
               /usr/share/applications/raptor-cortex.desktop \
               /usr/share/applications/io.github.cerberus9dev.RaptorUpdate.desktop \
               /usr/share/applications/io.github.cerberus9dev.RaptorTasks.desktop \
               /usr/share/applications/raptor-wallpaper.desktop \
               /usr/share/applications/raptor-cheatsheet.desktop \
               /usr/share/applications/raptor-music.desktop \
-              /usr/share/applications/raptor-shroudly.desktop \
               /usr/share/applications/raptor-wine-manager.desktop \
               /usr/share/applications/raptor-proton-manager.desktop \
               /usr/share/applications/raptor-proton-prefix-manager.desktop \
@@ -808,7 +599,6 @@ jobs:
               /usr/share/applications/raptor-wallpaper.desktop \
               /usr/share/applications/raptor-cheatsheet.desktop \
               /usr/share/applications/raptor-music.desktop \
-              /usr/share/applications/raptor-shroudly.desktop \
               /usr/share/applications/raptor-wine-manager.desktop \
               /usr/share/applications/raptor-proton-manager.desktop \
               /usr/share/applications/raptor-proton-prefix-manager.desktop; do
