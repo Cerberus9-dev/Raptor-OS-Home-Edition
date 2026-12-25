@@ -35,7 +35,7 @@ while IFS= read -r line; do
         if [[ "$line" =~ ^[[:space:]]*-[[:space:]]*type:[[:space:]]*systemd ]]; then
             break
         fi
-        if [[ "$line" =~ -[[:space:]]*(raptor-|shroudly-) ]]; then
+        if [[ "$line" =~ -[[:space:]]*(raptor-) ]]; then
             script_name=$(echo "$line" | sed 's/.*- //')
             if [[ ! -f "files/scripts/$script_name" ]]; then
                 echo "FAIL: $recipe_file references missing script: $script_name"
@@ -327,8 +327,7 @@ for app in \
     raptor-tasks \
     raptor-gaming-devices \
     raptor-hardware-fixes \
-    raptor-music \
-    shroudly-raptor; do
+    raptor-music; do
     assert_contains recipes/recipe.yml "- $app/install.sh"
     assert_contains recipes/recipe-xfce.yml "- $app/install.sh"
 done
@@ -705,26 +704,18 @@ grep -Fxq 'IdleExitTimeout=60' "$ostree_config_tmp"
 grep -Fxq '[Experimental]' "$ostree_config_tmp"
 grep -Fxq 'Feature=true' "$ostree_config_tmp"
 rm -f "$ostree_script_tmp" "$ostree_config_tmp"
-# The two shared app payloads build in parallel jobs and are fetched as two
-# small artifacts; the combined job name stays as the single PR check.
+# The shared app payload builds in its own job and is fetched as a small
+# artifact; the combined job name stays as the single PR check.
 assert_contains .github/workflows/build-images.yml 'name: Build and test Raptor Music'
-assert_contains .github/workflows/build-images.yml 'name: Build and stage Raptor Shroudly'
 assert_contains .github/workflows/build-images.yml 'pattern: raptor-*-payload'
-assert_contains .github/workflows/build-images.yml 'Verify both payload jobs succeeded'
-assert_contains .github/workflows/build-images.yml 'A shared Raptor app payload job did not succeed'
-python3 - <<'PY'
-from pathlib import Path
-text = Path(".github/workflows/build-images.yml").read_text()
-step = text.split("Checkout for manual dispatch validation", 1)[1].split("- name:", 1)[0]
-assert "submodules: recursive" in step, "manual-dispatch validation needs the Shroudly submodule"
-PY
+assert_contains .github/workflows/build-images.yml 'Verify the payload job succeeded'
+assert_contains .github/workflows/build-images.yml 'The shared Raptor app payload job did not succeed'
 assert_contains .github/workflows/build-images.yml 'cancel-in-progress: true'
 assert_contains .github/workflows/build-images.yml 'timeout-minutes: 75'
 assert_contains .github/workflows/build-images.yml 'cargo build --release --workspace --manifest-path files/scripts/raptor-music/Cargo.toml'
 assert_contains .github/workflows/build-images.yml 'cargo test --workspace --manifest-path files/scripts/raptor-music/Cargo.toml'
 assert_contains .github/workflows/build-images.yml 'test -x files/staging/raptor-music'
-assert_contains .github/workflows/build-images.yml 'test -x files/staging/raptor-shroudly'
-assert_contains .github/workflows/build-images.yml 'Verify both apps inside the published image'
+assert_contains .github/workflows/build-images.yml 'Verify the apps inside the published image'
 assert_not_contains .github/workflows/build-images.yml 'validation only: built Raptor Music without staging it into the image.'
 # A cached app is not proof that the current source was built. The build and
 # the tests must run on every image build; only compile and download caches
@@ -732,12 +723,9 @@ assert_not_contains .github/workflows/build-images.yml 'validation only: built R
 assert_not_contains .github/workflows/build-images.yml 'cache-hit'
 assert_not_contains .github/workflows/build-images.yml 'actions/cache/restore@v4'
 assert_not_contains .github/workflows/build-images.yml 'actions/cache/save@v4'
-assert_contains .github/workflows/build-images.yml 'npm run check:translations'
-assert_contains .github/workflows/build-images.yml 'npm run test:net'
-assert_contains .github/workflows/build-images.yml 'npm run build:core:advanced'
-# The published image check covers every shared Raptor app, not only the two
-# compiled payloads, plus the Raptor OS category and the desktop-specific port.
-for app in raptor-cortex raptor-update raptor-tasks raptor-wallpaper raptor-cheatsheet raptor-wine raptor-wine-proton raptor-proton-open raptor-music raptor-shroudly; do
+# The published image check covers every shared Raptor app, not only the
+# compiled payload, plus the Raptor OS category and the desktop-specific port.
+for app in raptor-cortex raptor-update raptor-tasks raptor-wallpaper raptor-cheatsheet raptor-wine raptor-wine-proton raptor-proton-open raptor-music; do
     assert_contains .github/workflows/build-images.yml "/usr/bin/$app"
 done
 assert_contains .github/workflows/build-images.yml 'MISSING_RAPTOR_CATEGORY'
@@ -962,8 +950,7 @@ assert_not_contains "$iso_helper" "EFI_VENDOR"
 assert_not_contains "$iso_helper" "LUKS and loop devices are refused"
 assert_not_contains "$iso_helper" "@VARIANT@"
 assert_not_contains "$iso_helper" "second disk"
-# The image build must restore the modes that upload-artifact drops.
-assert_contains .github/workflows/build-images.yml "chmod 0755 files/staging/raptor-music files/staging/raptor-shroudly"
+# The image build must restore the mode that upload-artifact drops.
 assert_contains README.md "raptor-os-xfce-edition.iso"
 assert_contains README.md "built from Fedora 45's netinst"
 assert_contains README.md "image embedded"
@@ -1542,138 +1529,6 @@ assert_contains files/system_files/raptor-browser-choice.sh 'Floorp'
 assert_contains files/system_files/raptor-browser-choice.sh 'Waterfox'
 assert_not_contains files/system_files/raptor-browser-choice.sh 'Helium'
 
-# The image build applies this patch to the pinned upstream checkout. Check it
-# here too, so a corrupt or stale patch fails the fast quality gate instead of
-# a long image build.
-echo "=== Checking the Raptor Shroudly patch applies ==="
-if ! git -C files/scripts/shroudly-raptor/upstream apply --check \
-    "$PWD/files/scripts/shroudly-raptor/raptor-shroudly.patch"; then
-    echo "FAIL: raptor-shroudly.patch does not apply to the pinned upstream revision"
-    exit 1
-fi
-echo "OK: raptor-shroudly.patch"
-
-echo "=== Checking original Shroudly desktop integration ==="
-assert_contains .github/workflows/build-images.yml 'submodules: recursive'
-assert_contains .github/workflows/build-images.yml 'Build original Shroudly desktop app'
-assert_contains .github/workflows/build-images.yml 'npm ci'
-assert_contains .github/workflows/build-images.yml 'npm run build:core'
-assert_contains .github/workflows/build-images.yml 'npm run check:translations'
-assert_contains .github/workflows/build-images.yml 'npm run test:net'
-assert_contains .github/workflows/build-images.yml 'npx electron-builder --linux dir --x64 --publish never'
-assert_contains .github/workflows/build-images.yml "grep -qx './resources/app.asar'"
-assert_contains .github/workflows/build-images.yml 'Verify both apps inside the published image'
-assert_contains .github/workflows/build-images.yml '/usr/bin/raptor-shroudly'
-assert_contains files/scripts/shroudly-raptor/upstream/app/page.js 'export default function Home()'
-assert_contains files/scripts/shroudly-raptor/upstream/app/globals.css '--bg:            #0b0f17;'
-assert_contains files/scripts/shroudly-raptor/install.sh '/usr/lib/raptor-shroudly'
-assert_contains files/scripts/shroudly-raptor/install.sh 'Name=Raptor Shroudly'
-# Display-only rename (2026-12-01): the visible name is Raptor Shroudly, but
-# the internal Electron identity must not move, renaming productName/appId
-# would orphan existing users' settings in ~/.config/Shroudly.
-assert_contains files/scripts/shroudly-raptor/upstream/package.json '"productName": "Shroudly"'
-assert_contains files/scripts/shroudly-raptor/upstream/package.json '"appId": "me.codeshare.shroudly"'
-assert_contains files/scripts/shroudly-raptor/install.sh 'me.codeshare.shroudly.policy'
-# Raptor Shroudly port: the patch, the Advanced engine build, and the ported-version README
-assert_contains .github/workflows/build-images.yml 'raptor-shroudly.patch'
-assert_contains .github/workflows/build-images.yml 'npm run build:core:advanced'
-assert_contains .github/workflows/build-images.yml 'shroudly-core-adv'
-assert_contains files/scripts/shroudly-raptor/raptor-shroudly.patch 'Ported and updated for compatibility by Cerberus-9dev'
-assert_contains files/scripts/shroudly-raptor/raptor-shroudly.patch 'Raptor: other UDP on the queued ports'
-assert_contains files/scripts/shroudly-raptor/raptor-shroudly.patch '49152:65535'
-assert_contains files/scripts/shroudly-raptor/install.sh 'shroudly-core-adv'
-assert_contains README.md 'ported version of upstream Shroudly'
-assert_contains README.md 'updated for compatibility by Cerberus'
-# Raptor Shroudly UDP-only engine (2026-12-01): Games and apps mode runs the
-# packet engine for UDP only, so strict-UDP games get decoys without Advanced
-# mode. The engine installs no TCP rules in this mode.
-assert_contains files/scripts/shroudly-raptor/raptor-shroudly.patch '--udp-only'
-assert_contains files/scripts/shroudly-raptor/raptor-shroudly.patch 'udp_only'
-assert_contains files/scripts/shroudly-raptor/raptor-shroudly.patch 'startUdpOnly'
-assert_contains files/scripts/shroudly-raptor/raptor-shroudly.patch 'startAppUdpEngine'
-assert_contains files/scripts/shroudly-raptor/raptor-shroudly.patch 'full Advanced: it is a superset of UDP-only'
-assert_contains files/scripts/shroudly-raptor/raptor-shroudly.patch 'Games and apps mode queues the whole game-port range'
-assert_contains files/scripts/shroudly-raptor/raptor-shroudly.patch 'native game clients'
-# Raptor Shroudly game UDP through the proxy (2026-12-03): the packet engine is
-# given the same --upstream-file the ordinary engine uses and carries game UDP
-# through it with a SOCKS5 UDP association (core/src/udprelay.h), injecting the
-# replies as if the game server had sent them.
-assert_contains files/scripts/shroudly-raptor/raptor-shroudly.patch 'udprelay'
-assert_contains files/scripts/shroudly-raptor/raptor-shroudly.patch 'udprelay_send'
-assert_contains files/scripts/shroudly-raptor/raptor-shroudly.patch 'udp_build_reply'
-assert_contains files/scripts/shroudly-raptor/raptor-shroudly.patch 'udp_relayed'
-assert_contains files/scripts/shroudly-raptor/raptor-shroudly.patch 'udp_proxy'
-assert_contains files/scripts/shroudly-raptor/raptor-shroudly.patch 'upstreamFile'
-assert_contains files/scripts/shroudly-raptor/raptor-shroudly.patch 'Game UDP is going through your proxy'
-assert_contains files/scripts/shroudly-raptor/raptor-shroudly.patch 'the proxy does not speak SOCKS5'
-assert_contains files/scripts/shroudly-raptor/raptor-shroudly.patch 'udp_unavailable'
-# Raptor Shroudly proxy hint and UDP check (2026-12-03): when Advanced mode runs
-# on a network that already had a proxy, the window says to use Games and apps
-# for Roblox, and Settings can ask that proxy whether it carries game UDP at all
-# with --udp-check (a SOCKS5 UDP association and one test datagram).
-assert_contains files/scripts/shroudly-raptor/raptor-shroudly.patch '--udp-check'
-assert_contains files/scripts/shroudly-raptor/raptor-shroudly.patch 'udprelay_probe'
-assert_contains files/scripts/shroudly-raptor/raptor-shroudly.patch 'networkProxyRobloxTitle'
-assert_contains files/scripts/shroudly-raptor/raptor-shroudly.patch 'gameUdpCheck'
-assert_contains files/scripts/shroudly-raptor/raptor-shroudly.patch 'no proxy is set (or the one set is not running)'
-assert_contains files/scripts/shroudly-raptor/raptor-shroudly.patch 'advanced:gameUdp'
-assert_contains files/scripts/shroudly-raptor/raptor-shroudly.patch 'gameUdpInfo'
-assert_contains files/scripts/shroudly-raptor/raptor-shroudly.patch 'gameUdpLiveOk'
-assert_contains files/scripts/shroudly-raptor/raptor-shroudly.patch 'relayCheckResult'
-# Raptor Shroudly local proxy (2026-12-04): a proxy on this computer (DCPS,
-# ByeDPI, Clash) is chained when it answers and is not Shroudly's own, so the
-# Roblox advice and the game-UDP check work there too; nothing loops into the
-# engine, the PAC server, the program proxy or the Discord relay.
-assert_contains files/scripts/shroudly-raptor/raptor-shroudly.patch 'onThisComputer'
-assert_contains files/scripts/shroudly-raptor/raptor-shroudly.patch 'The proxy on this computer'
-assert_contains files/scripts/shroudly-raptor/raptor-shroudly.patch 'network-local-down'
-assert_contains files/scripts/shroudly-raptor/raptor-shroudly.patch 'ownPorts'
-assert_contains files/scripts/shroudly-raptor/raptor-shroudly.patch '_isOurPac'
-assert_contains files/scripts/shroudly-raptor/raptor-shroudly.patch 'http://127.0.0.1:1084'
-assert_contains files/scripts/shroudly-raptor/raptor-shroudly.patch 'network-local-unknown'
-assert_contains files/scripts/shroudly-raptor/raptor-shroudly.patch '_isLegacySocks'
-assert_contains files/scripts/shroudly-raptor/raptor-shroudly.patch '10808'
-# Raptor Shroudly school Wi-Fi (2026-12-06): a network that names an HTTP
-# proxy but blocks UDP cannot carry Roblox's game traffic. Game UDP to 443 is
-# carried when it is RakNet rather than QUIC, the SOCKS5 reply port is compared
-# in network order, and the check adds an honest plain-UDP verdict so a proxy
-# that refuses UDP is not mistaken for the only problem.
-assert_contains files/scripts/shroudly-raptor/raptor-shroudly.patch 'probe_direct_udp'
-assert_contains files/scripts/shroudly-raptor/raptor-shroudly.patch 'udprelay_probe_once'
-assert_contains files/scripts/shroudly-raptor/raptor-shroudly.patch 'udp_is_quic_payload'
-assert_contains files/scripts/shroudly-raptor/raptor-shroudly.patch 'UDPR_GAME443'
-assert_contains files/scripts/shroudly-raptor/raptor-shroudly.patch 'UDP_U32_GAME443'
-assert_contains files/scripts/shroudly-raptor/raptor-shroudly.patch 'UDP_NFT_GAME443'
-assert_contains files/scripts/shroudly-raptor/raptor-shroudly.patch 'UDPR_ACK443'
-assert_contains files/scripts/shroudly-raptor/raptor-shroudly.patch 'UDP_U32_ACK443'
-assert_contains files/scripts/shroudly-raptor/raptor-shroudly.patch 'UDP_NFT_ACK443'
-assert_contains files/scripts/shroudly-raptor/raptor-shroudly.patch 'udp_is_quic_payload'
-assert_contains files/scripts/shroudly-raptor/raptor-shroudly.patch 'directUdpNote'
-assert_contains files/scripts/shroudly-raptor/raptor-shroudly.patch 'a plain DNS query to a public resolver got an answer'
-assert_contains files/scripts/shroudly-raptor/raptor-shroudly.patch 'Check game UDP also says whether this network lets plain UDP out'
-# Raptor Shroudly no-proxy UDP check (2026-12-09): with no proxy set, or one
-# that is not running, the same check still answers the one question left.
-# whether this network lets a plain UDP datagram out, so DCPS blocking UDP is
-# visible without a proxy.
-assert_contains files/scripts/shroudly-raptor/raptor-shroudly.patch 'udprelay_probe_network'
-assert_contains files/scripts/shroudly-raptor/raptor-shroudly.patch 'UDP_PROBE_NETWORK'
-assert_contains files/scripts/shroudly-raptor/raptor-shroudly.patch 'looks like it blocks plain UDP'
-# Raptor Shroudly Tor conflict (2026-12-07): the last way out (Tor) is off
-# until the user turns it on, and Shroudly's own Tor is never counted as
-# another bypass tool. Before this, one site that needed Tor made every later
-# start log "Also running: Tor" and told the user to quit the Tor that
-# Shroudly had started itself.
-assert_contains files/scripts/shroudly-raptor/raptor-shroudly.patch "if (c.name === 'Tor' && own > 0 && !otherTor(out, own)) continue;"
-assert_contains files/scripts/shroudly-raptor/raptor-shroudly.patch 'ownTor: this._ownTor()'
-assert_contains files/scripts/shroudly-raptor/raptor-shroudly.patch "torLastResort', false) !== true"
-assert_contains files/scripts/shroudly-raptor/raptor-shroudly.patch 'checked={settings.torLastResort === true}'
-assert_contains files/scripts/shroudly-raptor/raptor-shroudly.patch 'The last way out (Tor) is off in Settings'
-assert_contains files/scripts/shroudly-raptor/raptor-shroudly.patch 'onSiteBlocked(host, torOff)'
-assert_contains files/scripts/shroudly-raptor/raptor-shroudly.patch 'tr().lastResort'
-assert_contains files/scripts/shroudly-raptor/raptor-shroudly.patch 'is not used while a proxy or your own server carries the site'
-assert_contains files/scripts/shroudly-raptor/raptor-shroudly.patch 'off until the user turns it on): Tor'
-assert_contains files/scripts/shroudly-raptor/raptor-shroudly.patch 'torrc-defaults-none'
-assert_contains files/scripts/shroudly-raptor/raptor-shroudly.patch 'ownTorFromArgs'
 assert_contains files/scripts/raptor-cortex/install.sh 'gamemode-desktop-start'
 assert_contains files/scripts/raptor-cortex/install.sh 'gamemode-desktop-end'
 assert_contains files/scripts/raptor-hardware-fixes/install.sh 'Raptor Proton'
@@ -1715,13 +1570,8 @@ rm -rf "$wine_tmp"
 
 assert_contains files/scripts/raptor-music/install.sh 'RAPTOR_MUSIC_PAYLOAD_MISSING'
 assert_contains .github/workflows/build-images.yml 'git add -f -- files/staging'
-assert_contains .github/workflows/build-images.yml 'Verify both apps inside the published image'
+assert_contains .github/workflows/build-images.yml 'Verify the apps inside the published image'
 assert_contains .github/workflows/build-images.yml '/usr/bin/raptor-music'
-assert_contains .github/workflows/build-images.yml '/usr/bin/raptor-shroudly'
-assert_contains .github/workflows/build-images.yml 'npm ci'
-assert_not_contains .github/workflows/build-images.yml 'files/staging/shroudly-app'
-assert_contains files/scripts/shroudly-raptor/install.sh 'Name=Raptor Shroudly'
-assert_not_contains files/scripts/shroudly-raptor/install.sh 'systemctl enable'
 echo "All custom Raptor app release contracts passed."
 
 
@@ -2399,9 +2249,7 @@ assert_contains .github/workflows/build-images.yml 'IMAGE_TAG="${GITHUB_SHA:0:7}
 assert_contains .github/workflows/build-images.yml 'BlueBuild publishes the short commit-SHA tag for push,'
 assert_not_contains .github/workflows/build-images.yml 'IMAGE_TAG="${REF_TAG}-$IMAGE_VERSION_SUFFIX"'
 assert_contains files/scripts/raptor-music/install.sh 'if [[ ! -x "$SRC_BIN" && -x "/tmp/files/staging/raptor-music" ]]; then'
-assert_contains files/scripts/shroudly-raptor/install.sh 'STAGE_DIR="/tmp/files/staging"'
 assert_contains files/scripts/raptor-music/install.sh 'STAGE_DIR="/tmp/files/staging"'
-assert_contains files/scripts/shroudly-raptor/install.sh 'STAGED_APP="$STAGE_DIR/raptor-shroudly-app"'
 echo "Image tagging and payload staging contracts passed."
 
 echo "=== Checking boot-time GPU detection safety ==="
@@ -2946,11 +2794,8 @@ assert_contains .github/workflows/build-images.yml "recipe: recipe-xfce.yml"
 assert_contains .github/workflows/build-images.yml "image: raptor-os-xfce"
 assert_contains .github/workflows/build-images.yml 'cargo build --release --workspace --manifest-path files/scripts/raptor-music/Cargo.toml'
 assert_contains .github/workflows/build-images.yml 'cargo test --workspace --manifest-path files/scripts/raptor-music/Cargo.toml'
-assert_contains .github/workflows/build-images.yml "Build original Shroudly desktop app"
-assert_contains .github/workflows/build-images.yml "npm run test:net"
-assert_contains .github/workflows/build-images.yml "Verify both apps inside the published image"
+assert_contains .github/workflows/build-images.yml "Verify the apps inside the published image"
 assert_contains .github/workflows/build-images.yml "/usr/bin/raptor-music"
-assert_contains .github/workflows/build-images.yml "/usr/bin/raptor-shroudly"
 # The split image builds and the one-time cosign bootstrap are gone.
 test ! -e .github/workflows/build.yml
 test ! -e .github/workflows/build-plasma.yml

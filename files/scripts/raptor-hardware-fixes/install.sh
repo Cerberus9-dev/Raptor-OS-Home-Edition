@@ -58,10 +58,6 @@ THE RAPTOR OS APP SUITE
 
 • Raptor Music, manage and play your local music library and playlists.
 
-• Shroudly, the upstream network-privacy app, packaged for Raptor OS.
-  It can help work around deep-packet-inspection (DPI) blocking. Some features
-  change proxy or network settings; review its prompts before enabling them.
-
 • Raptor Wine, run Windows applications with the familiar Wine setup.
 
 • Raptor Proton, optional Proton-powered compatibility for Windows games.

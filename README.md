@@ -36,9 +36,6 @@ Naming:
 - Desktop file: `raptor-<name>.desktop`
 - Install script: `files/scripts/<name>/install.sh`
 
-#### Shroudly
-
-Raptor Shroudly is a **ported version of upstream Shroudly**, updated for compatibility by Cerberus. My changes are a patch applied at build time. See [Raptor Shroudly](#raptor-shroudly) for the credit, the packaging and what the two modes do.
 
 ### Rolling back
 
@@ -106,7 +103,7 @@ Bazzite's legacy proprietary driver covers Pascal, Maxwell and Volta, and its mo
 
 Kepler cards stop at Vulkan 1.2. Modern Proton, DXVK 2.x and VKD3D-Proton need Vulkan 1.3, so they do not run on Kepler. Native Linux and OpenGL games, older Proton with DXVK 1.10, and Wine through OpenGL do run. The 470 driver needs X11, and Plasma 6.8 no longer ships an X11 session, which is why the 470 driver lives on the Xfce image. On the Plasma image Kepler cards use Nouveau, which handles the desktop and light games but is slow for 3D because it cannot reclock.
 
-Raptor OS (Xfce) uses Xfce on X11 instead of Plasma on Wayland. It ships Thunar, the Xfce terminal, Mousepad and Ristretto instead of the KDE apps, and it does not include the Plasma-only Raptor HUD shell. Every shared Raptor app carries over: Cortex, Wallpaper, Update Manager, Tasks, Cheatsheet, Music and Shroudly, plus Raptor Wine and Raptor Proton. The Wine and Proton right-click entries run from Thunar instead of Dolphin, and both menu entries join the Raptor OS category. The battery and AC defaults, the GameMode compositor toggle, the window behaviour, the RaptorOS-GTK theme and the Raptor OS menu category also carry over. GNOME Disks replaces KDE Partition Manager. The Wallpaper app sets the Xfce backdrop through xfconf, and the lock-screen button works.
+Raptor OS (Xfce) uses Xfce on X11 instead of Plasma on Wayland. It ships Thunar, the Xfce terminal, Mousepad and Ristretto instead of the KDE apps, and it does not include the Plasma-only Raptor HUD shell. Every shared Raptor app carries over: Cortex, Wallpaper, Update Manager, Tasks, Cheatsheet and Music, plus Raptor Wine and Raptor Proton. The Wine and Proton right-click entries run from Thunar instead of Dolphin, and both menu entries join the Raptor OS category. The battery and AC defaults, the GameMode compositor toggle, the window behaviour, the RaptorOS-GTK theme and the Raptor OS menu category also carry over. GNOME Disks replaces KDE Partition Manager. The Wallpaper app sets the Xfce backdrop through xfconf, and the lock-screen button works.
 
 Raptor is x86-64 only, so ARM Chromebooks are unsupported. Bazzite's gaming baseline is a quad-core 2 GHz CPU and 8 GB RAM, and the Plasma image keeps that 8 GB minimum. The Xfce image lowers the memory floor to 4 GB while keeping the same i3-class x86-64-v2 CPU floor, with the tuning above. Gaming at 4 GB is not promised; 8 GB remains the practical floor for modern games. Compatible x86-64 Chromebooks still need UEFI, a supported Wi-Fi device and Vulkan 1.3 graphics. Support is model-specific and not guaranteed, and Vulkan support alone does not mean games will run well.
 
@@ -203,7 +200,7 @@ A one-time **Welcome to Raptor OS Home** dialog comes before the browser, chat-c
 | **Gaming** | ProtonUp-Qt, Steam (from the Bazzite base) |
 | **Media** | mpv (lightweight playback) |
 | **System** | htop, KDE Partition Manager, Plasma System Monitor, Gwenview, KCalc, Fastfetch, p7zip |
-| **Raptor Apps** | Raptor Cortex, Raptor Wallpaper, Raptor Update Manager, Raptor Tasks, Raptor Music, **Raptor Shroudly**, **Raptor Wine** and **Raptor Proton**: grouped under their own **Raptor OS** category in the app menu on both Plasma and Xfce |
+| **Raptor Apps** | Raptor Cortex, Raptor Wallpaper, Raptor Update Manager, Raptor Tasks, Raptor Music, **Raptor Wine** and **Raptor Proton**: grouped under their own **Raptor OS** category in the app menu on both Plasma and Xfce |
 
 | **Overlays** | MangoHud (green palette, Shift+F12), Gamemode |
 
@@ -282,11 +279,6 @@ The first-boot chooser offers the official Discord client, Vesktop, Equibop and 
 
 [Meowcord](https://github.com/meowcorded/meowcord) is listed as an alternative too, but it's **not a desktop Discord client**. It's a self-hosted, federated Discord-like service, and its maintainers call it very early alpha. It needs hosting and a server instance, so Raptor doesn't pretend it's something you can install from the first-boot list. You can try or self-host it separately.
 
-## Raptor Shroudly
-
-Raptor Shroudly is a ported version of Shroudly, updated for compatibility by Cerberus. The upstream Electron app by **umutxyp / Codeshare Technology Ltd** is the engine and the UI. It comes from the pinned submodule, and the original project keeps the credit. My changes are a patch applied at build time: the footer credit, the Advanced engine build, and game UDP handling. The packaged Electron payload ships in the image, and the build verifies it. I don't claim upstream's work as mine.
-
-It routes the traffic of the apps it supports through the Shroudly engine. Games and apps mode covers Roblox (through Sober) and other Flatpak programs. On Linux it runs the packet engine for UDP only, so games and voice get decoy handling while normal web traffic stays on the proxy. Advanced mode adds packet-layer handling for game UDP.
 
 ---
 

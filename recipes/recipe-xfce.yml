@@ -128,8 +128,8 @@ modules:
       - source: ../files/system_files/10-raptor-timeouts.conf
         destination: /etc/systemd/user.conf.d/10-raptor-timeouts.conf
       # ── Build-staged Raptor application payloads ─────────────────────
-      # The image build compiles and stages Raptor Music and custom Raptor Shroudly for every image.
-      # Local builds without those generated payloads safely skip their installers.
+      # The image build compiles and stages Raptor Music for every image.
+      # Local builds without that generated payload safely skip its installer.
       - source: ../files/staging
         destination: /tmp/raptor-staging
 
@@ -387,7 +387,6 @@ modules:
       - raptor-hardware-fixes/install.sh
       - raptor-music/install.sh
       - raptor-desktop-switch/install.sh
-      - shroudly-raptor/install.sh
 
   # ── Systemd units ───────────────────────────────────────────────────────────
   - type: systemd
