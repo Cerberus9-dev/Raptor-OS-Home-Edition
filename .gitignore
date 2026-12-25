@@ -1,8 +1,6 @@
 # Rust build output
 files/scripts/raptor-music/target/
 files/scripts/raptor-music/**/target/
-files/scripts/shroudly-raptor/target/
-files/scripts/shroudly-raptor/**/target/
 
 # Binaries staged before the image build
 /files/staging/*
