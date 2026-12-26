@@ -476,6 +476,10 @@ impl Engine {
         if session.ready && !session.started_emitted {
             if played > 0 && !paused {
                 session.started_emitted = true;
+                eprintln!(
+                    "Raptor Music [audio]: playback started gen={} played_frames={}",
+                    session.generation, played
+                );
                 self.set_state(PlayerState::Playing);
                 self.emit(PlayerEvent::SessionStarted {
                     session_token: session.token,
@@ -500,6 +504,12 @@ impl Engine {
 
         // Every loading operation terminates with success or a clear error.
         if !session.ready && !paused && session.loading_since.elapsed() > LOAD_TIMEOUT {
+            eprintln!(
+                "Raptor Music [audio]: LOAD TIMEOUT gen={} ready={} played={}",
+                session.generation,
+                session.ready,
+                session.played.load(Ordering::Relaxed)
+            );
             self.fail_with(
                 session,
                 "This track took too long to resolve. Check your connection or try another source."
@@ -552,6 +562,10 @@ impl Engine {
                 session.duration = duration_secs;
                 session.resolved = Some(resolved);
                 session.recovering = false;
+                eprintln!(
+                    "Raptor Music [audio]: worker Ready gen={} duration={:?}",
+                    session.generation, duration_secs
+                );
                 if let Ok(mut duration) = self.duration_secs.lock() {
                     *duration = duration_secs;
                 }
@@ -564,10 +578,22 @@ impl Engine {
                         samples,
                         offset: 0,
                     });
+                    if !session.started_emitted {
+                        eprintln!(
+                            "Raptor Music [audio]: chunk buffered gen={} samples={}",
+                            session.generation,
+                            samples.len()
+                        );
+                    }
                 }
                 self.session = Some(session);
             }
             WorkerEvent::Eof => {
+                eprintln!(
+                    "Raptor Music [audio]: worker Eof gen={} playing={}",
+                    session.generation,
+                    session.played.load(Ordering::Relaxed)
+                );
                 session.eof = true;
                 self.session = Some(session);
             }
@@ -656,6 +682,10 @@ impl Engine {
         let cancel = CancelToken::new();
         session.generation = generation;
         session.cancel = cancel.clone();
+        eprintln!(
+            "Raptor Music [audio]: session start gen={} position={}s force_download={}",
+            generation, position, force_download
+        );
         let (resolved, source) = if force_download {
             (None, Some(session.source.clone()))
         } else if let Some(resolved) = session.resolved.clone() {
@@ -679,6 +709,7 @@ impl Engine {
 
     /// Ends a session that has already been taken out of `self.session`.
     fn fail_with(&mut self, session: Session, message: String) {
+        eprintln!("Raptor Music [audio]: session FAILED gen={} token={}: {}", session.generation, session.token, message);
         session.cancel.cancel();
         let token = session.token;
         drop(session.output);

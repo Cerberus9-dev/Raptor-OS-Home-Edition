@@ -73,6 +73,7 @@ impl OutputFactory for CpalOutputFactory {
             "No audio output device is available. Connect speakers or headphones and try again."
                 .to_string()
         })?;
+        eprintln!("Raptor Music [audio]: opening output device");
         let supported = device.default_output_config().map_err(|error| {
             format!("The audio output device could not be opened: {error}")
         })?;
@@ -131,9 +132,14 @@ impl OutputFactory for CpalOutputFactory {
             }
         }
         .map_err(|error| format!("Could not open the audio output stream: {error}"))?;
+        eprintln!(
+            "Raptor Music [audio]: output format {} Hz / {} channels",
+            format.sample_rate, format.channels
+        );
         stream
             .play()
             .map_err(|error| format!("Could not start the audio output stream: {error}"))?;
+        eprintln!("Raptor Music [audio]: output stream playing");
         Ok(OpenedOutput {
             output: Box::new(CpalOutput {
                 _stream: stream,

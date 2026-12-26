@@ -113,6 +113,10 @@ fn run_worker(job: &WorkerJob) -> bool {
 
     // 1. Resolve the source (or reuse one from a seek).
     let mut force_download = job.force_download;
+    eprintln!(
+        "Raptor Music [audio]: worker resolve start gen={} force_download={}",
+        job.generation, job.force_download
+    );
     let mut resolved = match job.resolved.clone() {
         Some(resolved) => resolved,
         None => {
@@ -125,8 +129,16 @@ fn run_worker(job: &WorkerJob) -> bool {
                 resolve_source(&source, &job.cancel)
             };
             match result {
-                Ok(resolved) => resolved,
+                Ok(resolved) => {
+                    eprintln!(
+                        "Raptor Music [audio]: worker resolved gen={} -> {}",
+                        job.generation,
+                        resolved.description()
+                    );
+                    resolved
+                }
                 Err(error) => {
+                    eprintln!("Raptor Music [audio]: worker resolve FAILED gen={}: {error}", job.generation);
                     if job.cancel.is_cancelled() {
                         return true;
                     }
@@ -200,6 +212,13 @@ fn run_worker(job: &WorkerJob) -> bool {
     let using_stream = resolved.is_http();
     let mut decoder = opened.decoder;
     let duration_secs = decoder.duration_secs();
+    eprintln!(
+        "Raptor Music [audio]: decoder opened gen={} rate={} channels={} duration={:?}",
+        job.generation,
+        decoder.sample_rate(),
+        decoder.channels(),
+        duration_secs
+    );
     let decoder_rate = decoder.sample_rate();
     let decoder_channels = decoder.channels();
     let mut processor = match OutputProcessor::new(
@@ -228,6 +247,7 @@ fn run_worker(job: &WorkerJob) -> bool {
     }
 
     // 3. Decode packets into bounded, output-ready chunks.
+    let mut chunks_sent = 0u64;
     loop {
         if job.cancel.is_cancelled() {
             return true;
@@ -235,15 +255,30 @@ fn run_worker(job: &WorkerJob) -> bool {
         match decoder.next_packet_samples() {
             Ok(Some(samples)) => match processor.process(&samples) {
                 Ok(chunk) => {
-                    if !chunk.is_empty()
-                        && tx
+                    if !chunk.is_empty() {
+                        chunks_sent += 1;
+                        if chunks_sent == 1 {
+                            eprintln!(
+                                "Raptor Music [audio]: first chunk ready gen={} samples={}",
+                                job.generation,
+                                chunk.len()
+                            );
+                        }
+                        if tx
                             .send(envelope(generation, WorkerEvent::Chunk(chunk)))
                             .is_err()
-                    {
-                        return true;
+                        {
+                            return true;
+                        }
                     }
                 }
-                Err(error) => return failed(error),
+                Err(error) => {
+                    eprintln!(
+                        "Raptor Music [audio]: processor error gen={}: {error}",
+                        job.generation
+                    );
+                    return failed(error);
+                }
             },
             Ok(None) => {
                 if let Ok(tail) = processor.flush() {
@@ -251,6 +286,10 @@ fn run_worker(job: &WorkerJob) -> bool {
                         let _ = tx.send(envelope(generation, WorkerEvent::Chunk(tail)));
                     }
                 }
+                eprintln!(
+                    "Raptor Music [audio]: worker EOF gen={} chunks_sent={}",
+                    job.generation, chunks_sent
+                );
                 send(WorkerEvent::Eof);
                 return true;
             }
@@ -259,8 +298,16 @@ fn run_worker(job: &WorkerJob) -> bool {
                     return true;
                 }
                 if using_stream {
+                    eprintln!(
+                        "Raptor Music [audio]: stream failed mid-read gen={}: {error}",
+                        job.generation
+                    );
                     send(WorkerEvent::StreamFailed { message: error });
                 } else {
+                    eprintln!(
+                        "Raptor Music [audio]: decode error gen={}: {error}",
+                        job.generation
+                    );
                     send(WorkerEvent::Failed {
                         message: format!("Audio decode error: {error}"),
                     });
