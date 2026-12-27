@@ -1,0 +1,9 @@
+# Raptor OS: keep Input Remapper's login autoload from running by default.
+# The optional daemon (input-remapper.service) is masked too. Users who remap
+# controllers can re-enable the daemon and remove this override.
+[Desktop Entry]
+Type=Application
+Name=input-remapper-autoload
+Exec=bash -c "input-remapper-control --command stop-all && input-remapper-control --command autoload"
+Hidden=true
+NoDisplay=true
