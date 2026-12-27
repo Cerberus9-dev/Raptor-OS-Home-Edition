@@ -144,6 +144,8 @@ modules:
         destination: /etc/xdg/autostart/org.kde.kunifiedpush-distributor.desktop
       - source: ../files/system_files/baloo-no-autostart.desktop
         destination: /etc/xdg/autostart/baloo_file.desktop
+      - source: ../files/system_files/inputremapper-no-autostart.desktop
+        destination: /etc/xdg/autostart/input-remapper-autoload.desktop
       - source: ../files/system_files/raptor-idle-cleanup.desktop
         destination: /etc/xdg/autostart/raptor-idle-cleanup.desktop
       - source: ../files/system_files/raptor-idle-cleanup.sh
@@ -351,6 +353,10 @@ modules:
         # run by hand, but mask its timer and the dnf metadata timer.
         - uupd.timer
         - dnf-makecache.timer
+        # Input Remapper is an optional controller-mapping daemon. It starts
+        # at boot even with no presets; its login autoload is hidden too.
+        # Unmask and enable it if you use Input Remapper.
+        - input-remapper.service
         # DrKonqi is permanently masked at the crash-processor level
         # (2026-12-01, gaming): masking the template blocks every instance
         # systemd-coredump would spawn, so no crash popup interrupts a game.
@@ -375,6 +381,9 @@ modules:
         #   systemctl --user unmask kde-baloo.service kde-baloo-idle-monitor.service
         - kde-baloo.service
         - kde-baloo-idle-monitor.service
+        # Akonadi is D-Bus activated and no PIM apps ship in the base; mask its
+        # real user unit so no address-book or calendar request can start it.
+        - akonadi_control.service
         # KDE Connect is only needed if the user pairs an Android phone. The
         # staged autostart file has Hidden=true; mask both the generated XDG
         # autostart unit and the D-Bus user unit as well, so it stays off
