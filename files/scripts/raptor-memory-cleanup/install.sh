@@ -101,6 +101,33 @@ rm -f /etc/skel/.config/autostart/steam.desktop \
 chmod 0755 /usr/lib/raptor/waydroid-memory-guard \
            /usr/lib/raptor/raptor-idle-cleanup.sh
 
+# Write the Hidden=true overrides here, not in the files module: package
+# removals (for example KDE Connect on Xfce) run after the files module and
+# can delete an overridden package file. Running last guarantees they exist.
+write_hidden_autostart() {
+    local dest="$1" name="$2" exec_line="$3"
+    mkdir -p "${dest%/*}"
+    cat > "$dest" <<EOF
+# Raptor OS: keep this background daemon from auto-starting.
+[Desktop Entry]
+Type=Application
+Name=$name
+Exec=$exec_line
+Hidden=true
+NoDisplay=true
+EOF
+    chmod 0644 "$dest"
+}
+
+write_hidden_autostart /etc/xdg/autostart/baloo_file.desktop \
+    'Baloo File Daemon' '/usr/libexec/kf6/baloo_file'
+write_hidden_autostart /etc/xdg/autostart/org.kde.kunifiedpush-distributor.desktop \
+    'UnifiedPush Distributor' 'kunifiedpush-distributor'
+write_hidden_autostart /etc/xdg/autostart/org.kde.kdeconnect.daemon.desktop \
+    'KDE Connect' '/usr/bin/kdeconnectd'
+write_hidden_autostart /etc/xdg/autostart/input-remapper-autoload.desktop \
+    'input-remapper-autoload' 'bash -c "input-remapper-control --command stop-all && input-remapper-control --command autoload"'
+
 fail=0
 
 check_mask() {
