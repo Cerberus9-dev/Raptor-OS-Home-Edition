@@ -909,6 +909,9 @@ import json
 import uuid
 import re
 
+sys.path.insert(0, "/usr/lib/raptor")
+from raptor_privilege import run_privileged_wait
+
 CORTEX_CONFIG  = "/etc/raptor/cortex-suspend.conf"
 HELPER         = "/usr/lib/raptor/cortex-helper"
 MODE_STATE_FILE = os.path.expanduser("~/.config/raptor-cortex-mode")
@@ -1930,6 +1933,16 @@ def find_new_process_after_launch(exclude_pids: set, hint_exclude_names=("steam"
     return best_pid  # may be None, or a low-confidence guess
 
 
+# ── Optional backup permissions (owned by /usr/lib/raptor/backup-helper) ──────
+BACKUP_HELPER = "/usr/lib/raptor/backup-helper"
+BACKUP_CATEGORY_LABELS = {
+    "steam_games": "Steam game backups",
+    "steam_config": "Steam saves and settings",
+    "apps": "Application backups",
+    "system": "System image backups",
+}
+
+
 def load_persistent_settings():
     """Load persistent Cortex settings from ~/.config/raptor-cortex-settings.json."""
     defaults = {
@@ -2100,6 +2113,7 @@ class RaptorCortexWindow(Adw.ApplicationWindow):
         graphics_content = add_page("graphics", "Graphics")
         games_content = add_page("games", "Games")
         memory_content = add_page("optimize", "Optimize")
+        storage_content = add_page("storage", "Storage")
         settings_content = add_page("settings", "Settings")
 
         self.mode_banner = Adw.Banner()
@@ -2592,6 +2606,385 @@ class RaptorCortexWindow(Adw.ApplicationWindow):
 
         self.spinner = Gtk.Spinner()
         btn_box.append(self.spinner)
+
+        self._build_storage_page(storage_content)
+        self._view_stack.connect("notify::visible-child", self._on_view_switched)
+
+    # ── Storage & optional backup handlers ─────────────────────────────────────
+
+    def _build_storage_page(self, page):
+        """Build the Storage page: optional backup switches, usage, and Backup Manager."""
+        self._storage_status = {}
+        self._storage_status_busy = False
+        self._storage_reload_queued = False
+        self._storage_status_generation = 0
+        self._storage_switch_guard = False
+        self._storage_pending = set()
+        self._steam_repair_running = False
+        self._backup_switches = {}
+        self._storage_usage_rows = {}
+        self._backup_base_subtitles = {
+            "steam_games": "Optional. Lets Backup Manager copy selected Steam games.",
+            "steam_config": "Optional. Lets Backup Manager copy Steam saves and configuration.",
+            "apps": "Optional. Lets Backup Manager copy selected application data.",
+            "system": "Optional. Keeps the previous system image after a successful update.",
+        }
+
+        backup_group = Adw.PreferencesGroup()
+        backup_group.set_title("Optional backups")
+        backup_group.set_description(
+            "Every backup type is off by default. Turn on only the types you want; "
+            "nothing is backed up until you choose items and start a backup in Backup Manager.")
+        page.append(backup_group)
+
+        for key in ("steam_games", "steam_config", "apps", "system"):
+            row = Adw.SwitchRow()
+            row.set_title(BACKUP_CATEGORY_LABELS[key])
+            row.set_subtitle(self._backup_base_subtitles[key])
+            row.connect("notify::active", self._on_backup_switch_toggled, key)
+            backup_group.add(row)
+            self._backup_switches[key] = row
+
+        storage_group = Adw.PreferencesGroup()
+        storage_group.set_title("Backup storage")
+        storage_group.set_description(
+            "Space used on each backup destination. Backups stay until you delete them in Backup Manager.")
+        page.append(storage_group)
+
+        self.storage_total_row = Adw.ActionRow()
+        self.storage_total_row.set_title("Total backup storage")
+        self.storage_total_row.set_subtitle("Checking backup folders...")
+        self.storage_refresh_btn = Gtk.Button.new_from_icon_name("view-refresh-symbolic")
+        self.storage_refresh_btn.add_css_class("flat")
+        self.storage_refresh_btn.set_tooltip_text("Refresh backup sizes")
+        self.storage_refresh_btn.set_valign(Gtk.Align.CENTER)
+        self.storage_refresh_btn.connect(
+            "clicked", lambda _button: self._load_storage_status_async(force=True))
+        self.storage_total_row.add_suffix(self.storage_refresh_btn)
+        storage_group.add(self.storage_total_row)
+
+        for key in ("steam_games", "steam_config", "apps", "system"):
+            row = Adw.ActionRow()
+            row.set_title(BACKUP_CATEGORY_LABELS[key])
+            row.set_subtitle("Off")
+            self._storage_usage_rows[key] = row
+            storage_group.add(row)
+
+        manage_group = Adw.PreferencesGroup()
+        manage_group.set_title("Backup Manager")
+        manage_group.set_description(
+            "Pick games and apps to include, choose backup folders, set how many system images "
+            "to keep, and restore or delete backups.")
+        page.append(manage_group)
+        open_row = Adw.ActionRow()
+        open_row.set_title("Backup Manager")
+        open_row.set_subtitle("All backup types stay optional; no backup runs by itself.")
+        open_button = Gtk.Button(label="Open Backup Manager")
+        open_button.add_css_class("pill")
+        open_button.set_valign(Gtk.Align.CENTER)
+        open_button.connect("clicked", self._on_open_backup_manager)
+        open_row.add_suffix(open_button)
+        manage_group.add(open_row)
+
+        tools_group = Adw.PreferencesGroup()
+        tools_group.set_title("Storage tools")
+        tools_group.set_description(
+            "Helpers that clean broken download data without touching installed games or saves.")
+        page.append(tools_group)
+        repair_row = Adw.ActionRow()
+        repair_row.set_title("Repair Steam downloads")
+        repair_row.set_subtitle(
+            "Close Steam first. Removes old download overrides, partial download files "
+            "and stale DNS entries, so Steam can fetch them again.")
+        repair_button = Gtk.Button(label="Repair")
+        repair_button.add_css_class("pill")
+        repair_button.set_valign(Gtk.Align.CENTER)
+        repair_button.connect("clicked", self._on_repair_steam_clicked)
+        repair_row.add_suffix(repair_button)
+        tools_group.add(repair_row)
+
+        self._load_storage_status_async()
+
+    def _on_view_switched(self, stack, _pspec):
+        try:
+            active = stack.get_visible_child_name()
+        except Exception:
+            return
+        if active != "storage":
+            return
+        self._load_storage_status_async(force=True)
+
+    def _load_storage_status_async(self, force=False):
+        """Read backup sizes and permissions from backup-helper off the UI thread."""
+        if self._storage_status_busy:
+            if force:
+                self._storage_reload_queued = True
+            return
+        self._storage_status_busy = True
+        self._storage_reload_queued = False
+        try:
+            self.storage_refresh_btn.set_sensitive(False)
+        except Exception:
+            pass
+        if not self._storage_status:
+            self.storage_total_row.set_subtitle("Checking backup folders...")
+        generation = self._storage_status_generation
+
+        def worker():
+            data = None
+            error = ""
+            try:
+                proc = subprocess.run(
+                    [BACKUP_HELPER, "status"], capture_output=True, text=True, timeout=60)
+                if proc.returncode == 0 and (proc.stdout or "").strip():
+                    parsed = json.loads(proc.stdout)
+                    if isinstance(parsed, dict):
+                        data = parsed
+                    else:
+                        error = "Backup status returned an unexpected answer."
+                else:
+                    error = ((proc.stderr or proc.stdout or "").strip()
+                             or f"Backup status failed with exit code {proc.returncode}.")
+            except Exception as exc:
+                error = str(exc)
+            GLib.idle_add(self._finish_storage_status, data, error, generation)
+
+        threading.Thread(target=worker, daemon=True).start()
+
+    def _finish_storage_status(self, data, error, generation):
+        self._storage_status_busy = False
+        if getattr(self, "_destroyed", False):
+            return False
+        try:
+            self.storage_refresh_btn.set_sensitive(True)
+        except Exception:
+            pass
+        if generation != self._storage_status_generation:
+            self._storage_reload_queued = True
+        elif error or not isinstance(data, dict):
+            self.storage_total_row.set_subtitle("Could not read backup folders")
+            self._show_toast(f"Backup status: {error or 'unavailable'}")
+        else:
+            self._apply_storage_status(data)
+        if self._storage_reload_queued:
+            self._storage_reload_queued = False
+            self._load_storage_status_async(force=True)
+        return False
+
+    def _refresh_storage_total(self):
+        data = self._storage_status
+        enabled_count = sum(
+            1 for key in BACKUP_CATEGORY_LABELS
+            if isinstance(data.get(key), dict) and data[key].get("enabled"))
+        total = str(data.get("total_bytes_text") or "0 B")
+        self.storage_total_row.set_subtitle(
+            f"{total} used · {enabled_count} of 4 backup types turned on")
+
+    def _apply_storage_status(self, data):
+        self._storage_status = data
+        self._refresh_storage_total()
+        self._storage_switch_guard = True
+        try:
+            for key, row in self._backup_switches.items():
+                if key in self._storage_pending:
+                    continue
+                section = data.get(key)
+                row.set_active(
+                    bool(section.get("enabled", False)) if isinstance(section, dict) else False)
+        finally:
+            self._storage_switch_guard = False
+        for key in BACKUP_CATEGORY_LABELS:
+            self._apply_usage_row(key)
+        self._refresh_storage_subtitles()
+
+    def _apply_usage_row(self, key):
+        section = self._storage_status.get(key)
+        if not isinstance(section, dict):
+            section = {}
+        row = self._storage_usage_rows.get(key)
+        if row is None:
+            return
+        backups = section.get("backups")
+        count = len(backups) if isinstance(backups, list) else 0
+        parts = [f"{count} {'backup' if count == 1 else 'backups'}",
+                 str(section.get("bytes_text") or "0 B")]
+        destination = str(section.get("destination") or "")
+        if destination:
+            parts.append(destination)
+            if section.get("destination_exists") is False:
+                parts.append("folder not created yet")
+        row.set_subtitle(" · ".join(parts))
+
+    def _refresh_storage_subtitles(self):
+        for key, row in self._backup_switches.items():
+            section = self._storage_status.get(key)
+            if not isinstance(section, dict):
+                section = {}
+            backups = section.get("backups")
+            count = len(backups) if isinstance(backups, list) else 0
+            size = str(section.get("bytes_text") or "0 B")
+            enabled = bool(section.get("enabled", False))
+            row.set_subtitle(
+                f"{self._backup_base_subtitles[key]} {'On' if enabled else 'Off'} · "
+                f"{count} saved · {size}.")
+
+    def _on_backup_switch_toggled(self, row, _pspec, key):
+        if self._storage_switch_guard:
+            return
+        enabled = bool(row.get_active())
+        if key in self._storage_pending:
+            self._storage_switch_guard = True
+            try:
+                row.set_active(not enabled)
+            finally:
+                self._storage_switch_guard = False
+            return
+        self._storage_pending.add(key)
+        row.set_sensitive(False)
+
+        def worker():
+            if key == "system":
+                ok, detail = self._run_backup_helper_privileged(
+                    ["set-system-config", "--enabled", "on" if enabled else "off"])
+            else:
+                ok, detail = False, ""
+                try:
+                    proc = subprocess.run(
+                        [BACKUP_HELPER, "set-user-permission", key,
+                         "--enabled", "on" if enabled else "off"],
+                        capture_output=True, text=True, timeout=60)
+                    if proc.returncode == 0:
+                        ok = True
+                    else:
+                        detail = ((proc.stderr or proc.stdout or "").strip()
+                                  or f"Backup helper failed with exit code {proc.returncode}.")
+                except Exception as exc:
+                    detail = str(exc)
+            GLib.idle_add(self._finish_backup_switch, key, enabled, ok, detail)
+
+        threading.Thread(target=worker, daemon=True).start()
+
+    def _run_backup_helper_privileged(self, args):
+        """Run a system backup-helper command with the shared sudo/pkexec launcher."""
+        return run_privileged_wait(BACKUP_HELPER, args)
+
+    def _finish_backup_switch(self, key, enabled, ok, detail):
+        self._storage_pending.discard(key)
+        if getattr(self, "_destroyed", False):
+            return False
+        row = self._backup_switches.get(key)
+        if row is not None:
+            row.set_sensitive(True)
+            if not ok:
+                self._storage_switch_guard = True
+                try:
+                    row.set_active(not enabled)
+                finally:
+                    self._storage_switch_guard = False
+        if ok:
+            section = self._storage_status.get(key)
+            if not isinstance(section, dict):
+                section = {}
+                self._storage_status[key] = section
+            section["enabled"] = enabled
+            self._storage_status_generation += 1
+            label = BACKUP_CATEGORY_LABELS[key]
+            if key == "system":
+                if enabled:
+                    self._show_toast("System image backups turned on after the next successful update.")
+                else:
+                    self._show_toast("System image backups turned off. Existing backups were kept.")
+            elif enabled:
+                self._show_toast(f"{label} turned on. Open Backup Manager to choose what to back up.")
+            else:
+                self._show_toast(f"{label} turned off. Existing backups were kept.")
+            self._apply_usage_row(key)
+            self._refresh_storage_subtitles()
+            self._refresh_storage_total()
+            self._load_storage_status_async(force=True)
+        else:
+            lowered = (detail or "").lower()
+            detail_text = (detail or "").strip()
+            if "dismissed" in lowered or "not authorized" in lowered or detail_text in ("126", "exit 126"):
+                detail = "Permission was cancelled."
+            label = "system backup setting" if key == "system" else f"{BACKUP_CATEGORY_LABELS[key].lower()} setting"
+            self._show_toast(f"Could not save the {label}: {detail or 'permission denied'}")
+        return False
+
+    def _on_repair_steam_clicked(self, _button=None):
+        if self._steam_repair_running:
+            self._show_toast("Steam repair is already running.")
+            return
+        try:
+            dialog = Adw.AlertDialog(
+                heading="Repair Steam downloads?",
+                body=("Close Steam completely first. Raptor OS will remove old download "
+                      "overrides, partial download files and stale DNS entries. Installed "
+                      "games and saves stay. You may need to start the download again."))
+            dialog.add_response("cancel", "Cancel")
+            dialog.add_response("repair", "Repair downloads")
+            dialog.set_response_appearance("repair", Adw.ResponseAppearance.SUGGESTED)
+            dialog.set_default_response("cancel")
+            dialog.set_close_response("cancel")
+            dialog.connect("response", self._on_repair_steam_response)
+            dialog.present(self)
+        except Exception as exc:
+            self._show_toast(f"Could not open the Steam repair dialog: {exc}")
+
+    def _on_repair_steam_response(self, _dialog, response):
+        if response != "repair" or self._steam_repair_running:
+            return
+        self._steam_repair_running = True
+        self._show_toast("Checking Steam and repairing downloads...")
+
+        def worker():
+            ok = False
+            detail = ""
+            try:
+                proc = subprocess.run(
+                    ["/usr/lib/raptor/steam-config-repair", "--repair-downloads"],
+                    capture_output=True, text=True, timeout=120)
+                output = ((proc.stdout or "") + "\n" + (proc.stderr or "")).strip()
+                if proc.returncode == 0:
+                    ok = True
+                    detail = output
+                elif proc.returncode == 2:
+                    detail = output or "Close Steam completely, then try again."
+                else:
+                    detail = output or f"Steam repair failed with exit code {proc.returncode}."
+            except Exception as exc:
+                detail = str(exc)
+            GLib.idle_add(self._finish_steam_repair, ok, detail)
+
+        threading.Thread(target=worker, daemon=True).start()
+
+    def _finish_steam_repair(self, ok, detail):
+        self._steam_repair_running = False
+        if getattr(self, "_destroyed", False):
+            return False
+        fallback = ("Start Steam and resume the download." if ok
+                    else "Close Steam completely, then try again.")
+        try:
+            dialog = Adw.AlertDialog(
+                heading="Steam downloads repaired" if ok else "Steam downloads were not repaired",
+                body=detail or fallback)
+            dialog.add_response("ok", "OK")
+            dialog.set_default_response("ok")
+            dialog.set_close_response("ok")
+            dialog.present(self)
+        except Exception:
+            self._show_toast(detail or fallback)
+        return False
+
+    def _on_open_backup_manager(self, _button=None):
+        launcher = "/usr/bin/raptor-update-launcher"
+        command = [launcher if os.path.exists(launcher) else "/usr/bin/raptor-update", "--backups"]
+        try:
+            subprocess.Popen(
+                command, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL, start_new_session=True)
+        except OSError as exc:
+            self._show_toast(f"Could not open Backup Manager: {exc}")
 
     # ── Quick Action handlers ──────────────────────────────────────────────────
 

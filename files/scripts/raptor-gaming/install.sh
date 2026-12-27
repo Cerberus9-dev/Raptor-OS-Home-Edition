@@ -891,6 +891,169 @@ Cache=yes
 DNSStubListener=yes
 RESOLVED
 
+# ── Legacy Steam download override repair ────────────────────────────────────
+# Older Raptor OS images copied a steam_dev.cfg into every new home that
+# disabled HTTP/2 and forced extra download connections. Current Steam clients
+# can get stuck on "No internet connection" while downloading with those
+# overrides, even though the store and friends list still load. Remove the
+# template and clean those exact keys from existing homes at every login,
+# keeping every other line the user or Steam added.
+rm -f /etc/skel/.steam/steam/steam_dev.cfg
+cat <<'STEAMREPAIR' > /usr/lib/raptor/steam-config-repair
+#!/usr/bin/env bash
+# Repair Steam downloads without touching installed games or saves.
+# Default mode (run at login): remove only the legacy steam_dev.cfg overrides
+# that old Raptor OS images wrote. --repair-downloads (run from Cortex after
+# Steam is closed): also clear partial download data and cached web download
+# state, refresh DNS, and let Steam fetch fresh data.
+set -u
+
+legacy_keys='^(@nClientDownloadEnableHTTP2PlatformLinux[[:space:]]+0|@fDownloadRateImprovementToAddAnotherConnection[[:space:]]+1\.0|@cMaxFileSystemWriteBufferSizeBytes[[:space:]]+4194304|@bEnableShaderPreCaching[[:space:]]+1)[[:space:]]*$'
+mode="${1:-}"
+changed=0
+declare -A seen=()
+
+repair_one() {
+  local file="$1"
+  [[ -f "$file" ]] || return 0
+  local real
+  real="$(readlink -f -- "$file" 2>/dev/null || printf '%s' "$file")"
+  [[ -z "${seen[$real]:-}" ]] || return 0
+  seen[$real]=1
+  grep -q -E "$legacy_keys" "$file" 2>/dev/null || return 0
+  local cleaned
+  cleaned="$(mktemp "${TMPDIR:-/tmp}/raptor-steam-cfg.XXXXXX")" || return 0
+  grep -v -E "$legacy_keys" "$file" > "$cleaned" 2>/dev/null || true
+  if grep -q -v -E '^[[:space:]]*(#|$)' "$cleaned" 2>/dev/null; then
+    if cat "$cleaned" > "$file" 2>/dev/null; then
+      changed=1
+    fi
+  else
+    if rm -f -- "$file" 2>/dev/null; then
+      changed=1
+    fi
+  fi
+  rm -f -- "$cleaned" 2>/dev/null || true
+}
+
+steam_is_running() {
+  local pidfile pid
+  for pidfile in \
+    "$HOME/.steam/steam.pid" \
+    "$HOME/.steam/steam/steam.pid" \
+    "$HOME/.local/share/Steam/steam.pid" \
+    "$HOME/.var/app/com.valvesoftware.Steam/data/Steam/steam.pid" \
+    "$HOME/.var/app/com.valvesoftware.Steam/.local/share/Steam/steam.pid"; do
+    [[ -r "$pidfile" ]] || continue
+    read -r pid < "$pidfile" 2>/dev/null || continue
+    if [[ "$pid" =~ ^[0-9]+$ ]] && kill -0 "$pid" 2>/dev/null; then
+      return 0
+    fi
+  done
+  if command -v pgrep >/dev/null 2>&1; then
+    pgrep -x steam >/dev/null 2>&1 && return 0
+    pgrep -x steamwebhelper >/dev/null 2>&1 && return 0
+    pgrep -f 'com\.valvesoftware\.Steam' >/dev/null 2>&1 && return 0
+  fi
+  return 1
+}
+
+declare -A steam_libraries=()
+
+add_library_root() {
+  local root="$1" real
+  [[ -d "$root/steamapps" ]] || return 0
+  real="$(readlink -f -- "$root" 2>/dev/null || printf '%s' "$root")"
+  [[ -n "$real" ]] || return 0
+  steam_libraries["$real"]=1
+}
+
+read_library_folders() {
+  local vdf="$1" path
+  [[ -f "$vdf" ]] || return 0
+  while IFS= read -r path; do
+    [[ -n "$path" ]] && add_library_root "$path"
+  done < <(sed -n 's/^[[:space:]]*"path"[[:space:]]*"\(.*\)"[[:space:]]*$/\1/p' "$vdf" 2>/dev/null)
+}
+
+clear_steam_download_cache() {
+  local roots=(
+    "$HOME/.local/share/Steam"
+    "$HOME/.steam/steam"
+    "$HOME/.steam/root"
+    "$HOME/.var/app/com.valvesoftware.Steam/.local/share/Steam"
+    "$HOME/.var/app/com.valvesoftware.Steam/data/Steam"
+    "$HOME/.var/app/com.valvesoftware.Steam/config/Steam"
+  )
+  local root library dir cleared=0
+  for root in "${roots[@]}"; do
+    add_library_root "$root"
+  done
+  for root in "${roots[@]}"; do
+    read_library_folders "$root/steamapps/libraryfolders.vdf"
+    read_library_folders "$root/config/libraryfolders.vdf"
+  done
+  for library in "${!steam_libraries[@]}"; do
+    for dir in "$library/steamapps/downloading" "$library/steamapps/temp" "$library/appcache/httpcache"; do
+      [[ -d "$dir" && ! -L "$dir" ]] || continue
+      if [[ -n "$(find "$dir" -mindepth 1 -maxdepth 1 -print -quit 2>/dev/null)" ]]; then
+        find "$dir" -mindepth 1 -maxdepth 1 -exec rm -rf -- {} + 2>/dev/null || true
+        cleared=$((cleared + 1))
+      fi
+    done
+  done
+  printf '%s\n' "$cleared"
+}
+
+if [[ "$mode" == "--repair-downloads" ]] && steam_is_running; then
+  echo "Close Steam completely, then run the repair again." >&2
+  exit 2
+fi
+
+repair_one "$HOME/.steam/steam/steam_dev.cfg"
+repair_one "$HOME/.steam/root/steam_dev.cfg"
+repair_one "$HOME/.local/share/Steam/steam_dev.cfg"
+repair_one "$HOME/.var/app/com.valvesoftware.Steam/.local/share/Steam/steam_dev.cfg"
+repair_one "$HOME/.var/app/com.valvesoftware.Steam/data/Steam/steam_dev.cfg"
+repair_one "$HOME/.var/app/com.valvesoftware.Steam/config/Steam/steam_dev.cfg"
+
+if [[ "$mode" == "--repair-downloads" ]]; then
+  cleared="$(clear_steam_download_cache)"
+  if command -v resolvectl >/dev/null 2>&1; then
+    resolvectl flush-caches >/dev/null 2>&1 || true
+  fi
+  if (( changed )); then
+    echo "Removed old Steam download overrides and cleared $cleared cache folder(s). Start Steam and resume the download."
+  else
+    echo "Cleared $cleared cache folder(s) and refreshed DNS. Start Steam and resume the download."
+  fi
+  exit 0
+fi
+
+if (( changed )); then
+  # A stale DNS cache can keep Steam pointed at an old CDN edge.
+  if command -v resolvectl >/dev/null 2>&1; then
+    resolvectl flush-caches >/dev/null 2>&1 || true
+  fi
+  echo "Raptor OS removed legacy Steam download overrides. Restart Steam and resume the download."
+fi
+exit 0
+STEAMREPAIR
+chmod 0755 /usr/lib/raptor/steam-config-repair
+cat <<'STEAMUNIT' > /usr/lib/systemd/user/raptor-steam-config-repair.service
+[Unit]
+Description=Remove legacy Raptor OS Steam download overrides
+
+[Service]
+Type=oneshot
+ExecStart=/usr/lib/raptor/steam-config-repair
+
+[Install]
+WantedBy=default.target
+STEAMUNIT
+chmod 0644 /usr/lib/systemd/user/raptor-steam-config-repair.service
+systemctl --global enable raptor-steam-config-repair.service 2>/dev/null || true
+
 # ── Self-check ────────────────────────────────────────────────────────────────
 # A malformed heredoc here can install a truncated trim/restore script, and the
 # feature then silently does nothing with an empty build log. Verify each
@@ -899,6 +1062,8 @@ RAPTOR_EXPECTED_PAYLOAD="
 /usr/bin/raptor-trim-background.sh
 /usr/bin/raptor-restore-background.sh
 /usr/bin/raptor-zram-teardown.sh
+/usr/lib/raptor/steam-config-repair
+/usr/lib/systemd/user/raptor-steam-config-repair.service
 "
 raptor_missing=""
 for raptor_f in $RAPTOR_EXPECTED_PAYLOAD; do
@@ -915,7 +1080,8 @@ for raptor_shell in \
     /usr/bin/brave-optimized \
     /usr/bin/raptor-trim-background.sh \
     /usr/bin/raptor-restore-background.sh \
-    /usr/bin/raptor-zram-teardown.sh; do
+    /usr/bin/raptor-zram-teardown.sh \
+    /usr/lib/raptor/steam-config-repair; do
     if ! bash -n "$raptor_shell"; then
         echo "GAMING_SHELL_SYNTAX_ERROR:$raptor_shell" >&2
         exit 1

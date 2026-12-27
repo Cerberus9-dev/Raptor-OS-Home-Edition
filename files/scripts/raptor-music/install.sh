@@ -4,9 +4,12 @@ set -euo pipefail
 # Ensure a yt-dlp new enough for YouTube's current player (2026-11-23+). The
 # distro package can lag; Raptor Music resolves yt-dlp preferring
 # /usr/local/bin/yt-dlp over /usr/bin, so upgrade it there during the image
-# build. Fatal on purpose: a silent old yt-dlp would leave YouTube playback
-# broken while the build still passed.
-python3 -m pip install --upgrade --break-system-packages yt-dlp
+# build. Install yt-dlp-ejs in the same environment too: without the local
+# solver yt-dlp must download it from GitHub on every extraction, and when
+# that fetch fails YouTube has no playable formats. Fatal on purpose: a
+# silent old yt-dlp would leave YouTube playback broken while the build still
+# passed.
+python3 -m pip install --upgrade --break-system-packages "yt-dlp[default]" yt-dlp-ejs
 
 # Raptor Music: install the desktop binary built and staged for every image build.
 # The binary is built from ../../raptor-music and staged into files/staging/
