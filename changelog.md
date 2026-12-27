@@ -2,7 +2,7 @@
 
 ## [v3.0.0] - 2026-11-12
 
-v3.0.0 is the release where the Raptor apps got a full fix round. Music search works again, Wallpaper and Update Manager open, Cortex shows your fans, the crash popup is off, and Raptor Shroudly's Games and apps mode handles game UDP. Bluetooth reconnects faster after you open the lid, and the image picked up the first-run setup and the new Xfce edition.
+v3.0.0 is the release where the Raptor apps got a full fix round. Music search works again, Wallpaper and Update Manager open, Cortex shows your fans, the crash popup is off, and the network-privacy app's Games and apps mode handles game UDP. Bluetooth reconnects faster after you open the lid, and the image picked up the first-run setup and the new Xfce edition.
 
 ### Highlights
 - Music search works now, no accounts or API keys, Spotify, YouTube, SoundCloud, Audius, and Bandcamp in one search.
@@ -10,9 +10,10 @@ v3.0.0 is the release where the Raptor apps got a full fix round. Music search w
 - Cortex finally shows your fans, and the boost buttons all run the same one-tap boost.
 - Update Manager opens again, asks before updating, and gives you 30 seconds to cancel a reboot.
 - The crash popup is properly off.
-- Shroudly is now Raptor Shroudly, and Games and apps mode handles game UDP so Roblox works better.
+- The network-privacy app got its Raptor name, and Games and apps mode handles game UDP so Roblox works better.
 - Tasks has undo for deletes and shows newest first.
 - Bluetooth reconnects faster after you open the lid.
+- The network-privacy app moved to its own repository and no longer ships in the image, so the image build no longer compiles it.
 
 ### Raptor Cortex
 - Fans are easier to find now. The Fans row now sits on Overview, next to the CPU temperature, after leaving the Graphics page, and Cortex looks harder before giving up: after hwmon and nvidia-smi it also checks thermal cooling devices, the ThinkPad fan file, and `sensors`, which ships in the image now. A cooling-device level is shown as a level, never dressed up as an RPM, and a "Processor" cooling device isn't reported as a fan; that's CPU throttling, not a fan. When nothing turns up, the empty message says what was actually checked and which tools are missing instead of just saying no sensor was found. Still read-only throughout: Cortex doesn't touch fan speeds or curves.
@@ -53,8 +54,8 @@ v3.0.0 is the release where the Raptor apps got a full fix round. Music search w
 ### DrKonqi
 - The crash popup is properly off now. The old way of disabling it never actually worked, it wrote a config file Plasma ignores and masked a service that doesn't exist. The image now masks the real crash handler service instead, and the dead code is gone. Crash reports are still collected in the background; only the popup is gone.
 
-### Raptor Shroudly
-- The app now calls itself Raptor Shroudly everywhere you can see it, window title, tray, menus, and the app launcher. Nothing under the hood moved: your settings, the updater, and the original credits and design are all untouched, because this is a port and it should stay honest about that.
+### Network-privacy app
+- The app now carries its Raptor name everywhere you can see it, window title, tray, menus, and the app launcher. Nothing under the hood moved: your settings, the updater, and the original credits and design are all untouched, because this is a port and it should stay honest about that.
 - Games and apps mode now runs the packet engine for UDP only on Linux, so Roblox and voice chat get the decoy handling they need while regular web traffic stays on the proxy. Advanced mode still takes over the whole connection when you turn it on, and only one engine ever runs at a time.
 
 ### Raptor Tasks
@@ -93,7 +94,7 @@ v3.0.0 is the release where the Raptor apps got a full fix round. Music search w
 - The right-click Wine entries work on Xfce now, as Thunar custom actions, right-click a .exe or .msi and pick Run with Raptor Wine or Run with Raptor Proton, same as on Plasma. The battery and AC defaults from the gaming setup carry over as xfce4-power-manager settings (screen blanking, lid actions, and hibernating on a critical battery). GameMode now switches the xfwm4 compositor off while a game runs and restores it after, where it used to do nothing on Xfce.
 - Windows feel like Windows on the Xfce image too. The same windowing defaults from the Plasma image are ported over as xfwm4 settings: the app menu on the left of the title bar with minimize, maximize, and close on the right, edge and window snapping, dragging to a screen edge to tile or maximize, click to focus, and double-clicking a title bar to maximize. Files and folders open on a double-click in Thunar, same as on Plasma.
 - A few things still don't carry over, and they can't: the Raptor HUD shell itself is Plasma-only, its plasmoid files still land but sit inert, and the KWin-only pieces (the DrKonqi mask, Flight Deck, Dolphin stability) have no Xfce equivalent to port to.
-- Both images build in one run now, each through its own recipe and tag, `raptor-os` for Plasma and `raptor-os-xfce` for Xfce, with the same checks: the apps build and pass their tests, the image size is reported, and both apps are verified inside the published image. The installer ISO build produces both variants in one run, `raptor-os-home-edition.iso` for Plasma and `raptor-os-xfce-edition.iso` for Xfce, each with its own checksum and pinned image digest.
+- Both images build in one run now, each through its own recipe and tag, `raptor-os` for Plasma and `raptor-os-xfce` for Xfce, with the same checks: the apps build and pass their tests, the image size is reported, and the apps are verified inside the published image. The installer ISO build produces both variants in one run, `raptor-os-home-edition.iso` for Plasma and `raptor-os-xfce-edition.iso` for Xfce, each with its own checksum and pinned image digest.
 
 ### Raptor Music
 
@@ -108,7 +109,7 @@ v3.0.0 is the release where the Raptor apps got a full fix round. Music search w
 ### Desktop and system
 
 - There's an optional Raptor Flight Deck panel layout for KDE Plasma 6.
-- Packaged the custom Raptor Shroudly application with its own launcher, desktop entry, and icon. Its current dashboard detects supported local apps; network routing and traffic steering are not implemented.
+- Packaged the custom network-privacy application with its own launcher, desktop entry, and icon. Its current dashboard detects supported local apps; network routing and traffic steering are not implemented.
 - A one-time Raptor OS welcome dialog comes up before the browser, chat-client and optional-app setup.
 - Kept ordinary Windows applications on standard Wine and added the optional UMU/Proton launch path for games. Added launch logs, MSI handling, and Protontricks application registration.
 - Consolidated suspend/resume recovery for touchpad, Wi-Fi, Bluetooth, and mute LEDs. Recovery respects devices and radios you intentionally disabled.
@@ -158,7 +159,7 @@ v3.0.0 is the release where the Raptor apps got a full fix round. Music search w
 ### Image build and app-payload verification fixes
 
 - Corrected post-build verification to use BlueBuild's actual version-suffixed image tags. The previous verifier attempted a change tag without the version suffix and `latest`, while the build published version-suffixed change tags and branch-version tags, causing a false-negative after a successful image build.
-- Raptor Music and Shroudly installers now fall back to the source-files bind mount when the temporary staging destination is not visible to a later script module. This addresses a real build log where both installers skipped despite the image build having built and staged their payloads.
+- The Raptor Music and network-privacy installers now fall back to the source-files bind mount when the temporary staging destination is not visible to a later script module. This addresses a real build log where both installers skipped despite the image build having built and staged their payloads.
 - Tag derivation and both payload fallback paths have regression assertions.
 
 ### GPU compatibility and resource safety
@@ -283,9 +284,9 @@ v3.0.0 is the release where the Raptor apps got a full fix round. Music search w
 
 ### Build reliability and persistent app integration
 
-- Raptor Music and the Raptor Shroudly desktop app are built and staged during every image build. Their installers verify the actual staged payload and safely skip only when a local build intentionally omits build-generated staging files.
+- Raptor Music and the network-privacy desktop app are built and staged during every image build. Their installers verify the actual staged payload and safely skip only when a local build intentionally omits build-generated staging files.
 - The image build verifies both applications inside the resulting GHCR image instead of relying on a one-time marker or a first-build-only integration lock.
-- Static validation and build-file linting now run before expensive Shroudly and Raptor Music dependency builds, so shell, embedded-Python, and repository-contract failures surface earlier.
+- Static validation and build-file linting now run before expensive network-privacy and Raptor Music dependency builds, so shell, embedded-Python, and repository-contract failures surface earlier.
 - After image verification, the build reports the OCI virtual size, largest image layers, and installed filesystem usage. These figures give future builds a baseline for comparison before dependencies are removed.
 - The image build remains the update-image path: it pushes the OCI image to GHCR and does not create GitHub Releases or downloadable artifacts. ISO creation remains separate.
 
@@ -349,7 +350,7 @@ v3.0.0 is the release where the Raptor apps got a full fix round. Music search w
 
 - **Raptor Music playlist integrity:** playlist creation and renaming now reject blank names at the library API (not only in the desktop UI), and a transactional reorder method moves entries without losing their IDs or changing other tracks' relative order. Added regression tests for both cases.
 
-- **Retired Raptor Shroudly prototype: false-success listener removed:** the app no longer opens a listener that acknowledged CONNECT without an upstream tunnel. Proxy launch now returns an explicit unsupported error, and documentation/installer comments state that the prototype is disabled.
+- **Retired network-privacy prototype: false-success listener removed:** the app no longer opens a listener that acknowledged CONNECT without an upstream tunnel. Proxy launch now returns an explicit unsupported error, and documentation/installer comments state that the prototype is disabled.
 
 - **Bluetooth recovery watchdog:** health checks now query the controller state without starting a discovery scan, avoiding unsolicited device discovery and leaving your scan state untouched.
 
@@ -405,16 +406,16 @@ v3.0.0 is the release where the Raptor apps got a full fix round. Music search w
   source revision; it does not mask an underlying compile or image-build error.
 
 
-- **Shroudly was presented as a working DPI-bypass proxy despite having no
+- **The network-privacy app was presented as a working DPI-bypass proxy despite having no
   upstream forwarding.** The daemon only acknowledged `CONNECT` and returned
   `501` for ordinary requests; its dashboard values were placeholders. The
   README and app metadata now disclose that it is an incomplete prototype,
   not a usable proxy. Functional proxy forwarding and the original desktop UI
   remain outstanding; no managed-network bypass behavior is being added.
 
-- **Retired Raptor Shroudly prototype: advanced-mode cleanup could erase the entire host firewall.**
+- **Retired network-privacy prototype: advanced-mode cleanup could erase the entire host firewall.**
   Its cleanup path called `nft flush ruleset`, which removes rules owned by
-  firewalld, containers, VPNs, and other applications, not just Shroudly.
+  firewalld, containers, VPNs, and other applications, not just the app itself.
   Packet mode now reports itself as unimplemented and performs no nftables
   changes until an isolated, app-owned table and scoped cleanup are implemented.
 
