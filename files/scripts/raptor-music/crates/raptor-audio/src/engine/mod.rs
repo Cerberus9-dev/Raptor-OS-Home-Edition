@@ -574,6 +574,7 @@ impl Engine {
             WorkerEvent::Chunk(samples) => {
                 if session.ready && !session.eof && !samples.is_empty() && session.pending.is_none()
                 {
+                    let sample_count = samples.len();
                     session.pending = Some(PendingChunk {
                         samples,
                         offset: 0,
@@ -581,8 +582,7 @@ impl Engine {
                     if !session.started_emitted {
                         eprintln!(
                             "Raptor Music [audio]: chunk buffered gen={} samples={}",
-                            session.generation,
-                            samples.len()
+                            session.generation, sample_count
                         );
                     }
                 }
