@@ -2922,14 +2922,7 @@ for _recipe in recipes/recipe.yml recipes/recipe-xfce.yml; do
     assert_contains "$_recipe" "/etc/systemd/system/waydroid-container.service.d/99-raptor-memory.conf"
     assert_contains "$_recipe" "../files/system_files/raptor-waydroid-memory-guard"
     assert_contains "$_recipe" "/usr/lib/raptor/waydroid-memory-guard"
-    assert_contains "$_recipe" "../files/system_files/kunifiedpush-no-autostart.desktop"
-    assert_contains "$_recipe" "/etc/xdg/autostart/org.kde.kunifiedpush-distributor.desktop"
-    assert_contains "$_recipe" "../files/system_files/baloo-no-autostart.desktop"
-    assert_contains "$_recipe" "/etc/xdg/autostart/baloo_file.desktop"
-    assert_contains "$_recipe" "../files/system_files/kdeconnect-no-autostart.desktop"
-    assert_contains "$_recipe" "/etc/xdg/autostart/org.kde.kdeconnect.daemon.desktop"
-    assert_contains "$_recipe" "../files/system_files/inputremapper-no-autostart.desktop"
-    assert_contains "$_recipe" "/etc/xdg/autostart/input-remapper-autoload.desktop"
+    assert_not_contains "$_recipe" "no-autostart.desktop"
     assert_contains "$_recipe" "../files/system_files/raptor-idle-cleanup.desktop"
     assert_contains "$_recipe" "/etc/xdg/autostart/raptor-idle-cleanup.desktop"
     assert_contains "$_recipe" "../files/system_files/raptor-idle-cleanup.sh"
@@ -2977,11 +2970,13 @@ assert_contains "$wd_test/lxc/config_raptor_memory" "lxc.cgroup2.memory.high = 9
 assert_contains "$wd_test/lxc/config_raptor_memory" "lxc.cgroup2.memory.max = 1996800000"
 test "$(grep -Fc "lxc.include = $wd_test/lxc/config_raptor_memory" "$wd_test/lxc/config")" -eq 1
 rm -rf "$wd_test"
-# Autostart cuts: hidden desktop overrides, skel removal and one-time cleanup.
-assert_contains files/system_files/kdeconnect-no-autostart.desktop "Hidden=true"
-assert_contains files/system_files/baloo-no-autostart.desktop "Hidden=true"
-assert_contains files/system_files/kunifiedpush-no-autostart.desktop "Hidden=true"
-assert_contains files/system_files/inputremapper-no-autostart.desktop "Hidden=true"
+# Autostart cuts: hidden overrides are written by the last build script, so
+# package removals cannot delete them; plus skel removal and one-time cleanup.
+assert_contains files/scripts/raptor-memory-cleanup/install.sh "/etc/xdg/autostart/baloo_file.desktop"
+assert_contains files/scripts/raptor-memory-cleanup/install.sh "/etc/xdg/autostart/org.kde.kunifiedpush-distributor.desktop"
+assert_contains files/scripts/raptor-memory-cleanup/install.sh "/etc/xdg/autostart/org.kde.kdeconnect.daemon.desktop"
+assert_contains files/scripts/raptor-memory-cleanup/install.sh "/etc/xdg/autostart/input-remapper-autoload.desktop"
+assert_contains files/scripts/raptor-memory-cleanup/install.sh "Hidden=true"
 assert_contains files/system_files/99-raptor-ksm.conf "plasmalogin"
 test -f files/system_files/raptor-idle-cleanup.sh
 bash -n files/system_files/raptor-idle-cleanup.sh
