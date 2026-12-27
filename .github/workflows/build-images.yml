@@ -776,12 +776,14 @@ jobs:
               /usr/bin/raptor-proton-launch-installed \
               /usr/bin/raptor-proton-prefix-manager \
               /usr/bin/raptor-proton-prefix-open \
+              /usr/bin/raptor-proton-tools \
               /usr/bin/raptor-music \
               /usr/bin/raptor-shroudly; do
               check_file x "$path"
             done
 
             for path in \
+              /usr/lib/raptor/raptor_privilege.py \
               /usr/lib/raptor-shroudly/resources/app.asar \
               /usr/lib/raptor-shroudly/resources/app.asar.unpacked/electron/tools/core/linux-x64/shroudly-core-adv \
               /usr/share/applications/raptor-cortex.desktop \
@@ -793,7 +795,7 @@ jobs:
               /usr/share/applications/raptor-shroudly.desktop \
               /usr/share/applications/raptor-wine-manager.desktop \
               /usr/share/applications/raptor-proton-manager.desktop \
-              /usr/share/applications/raptor-proton-prefix-manager.desktop \
+              /usr/share/applications/raptor-proton-tools.desktop \
               /usr/share/desktop-directories/raptor-os.directory \
               /etc/xdg/menus/applications-merged/raptor-os.menu; do
               check_file s "$path"
@@ -811,7 +813,7 @@ jobs:
               /usr/share/applications/raptor-shroudly.desktop \
               /usr/share/applications/raptor-wine-manager.desktop \
               /usr/share/applications/raptor-proton-manager.desktop \
-              /usr/share/applications/raptor-proton-prefix-manager.desktop; do
+              /usr/share/applications/raptor-proton-tools.desktop; do
               grep -q "^Categories=.*X-RaptorOS" "$path" \
                 || { echo "MISSING_RAPTOR_CATEGORY: $path" >&2; exit 1; }
               echo "VERIFIED Raptor OS category: $path"

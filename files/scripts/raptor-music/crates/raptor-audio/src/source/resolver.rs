@@ -138,7 +138,7 @@ fn resolve_remote(
     cancel: &CancelToken,
 ) -> Result<ResolvedAudio, String> {
     match provider_id {
-        "youtube" => resolve_youtube(provider_track_id, cancel),
+        "youtube" => resolve_youtube(provider_track_id, source, cancel),
         "soundcloud" => resolve_soundcloud(provider_track_id, source, cancel),
         "bandcamp" => resolve_bandcamp(provider_track_id, source, cancel),
         "audius" => resolve_audius(provider_track_id, cancel),
@@ -162,23 +162,24 @@ fn valid_audius_id(id: &str) -> bool {
             .all(|ch| ch.is_ascii_alphanumeric() || ch == '-' || ch == '_')
 }
 
-/// Resolves a YouTube video id to its direct audio URL. The player streams
-/// from that URL when it accepts ranges; the playback engine falls back to a
-/// complete yt-dlp download if the URL is rejected.
-fn resolve_youtube(video_id: &str, cancel: &CancelToken) -> Result<ResolvedAudio, String> {
+/// Resolves a YouTube video id by letting yt-dlp fetch and save the audio.
+///
+/// YouTube's googlevideo URLs are bound to the yt-dlp request that produced
+/// them and reject plain HTTP range requests from the player with HTTP 403.
+/// Asking yt-dlp for a direct URL only to fall back to a complete download
+/// doubled the startup time and could leave the track unplayable, so the
+/// source goes straight to the download path. Prefetched tracks still play
+/// from the local cache without invoking yt-dlp at all.
+fn resolve_youtube(
+    video_id: &str,
+    source: &PlaybackSource,
+    cancel: &CancelToken,
+) -> Result<ResolvedAudio, String> {
     if !valid_youtube_id(video_id) {
         return Err("YouTube returned an invalid video ID".into());
     }
-    let page_url = format!("https://www.youtube.com/watch?v={video_id}");
-    let url = ytdlp::best_audio_url(&page_url, cancel)
-        .map_err(|error| format!("YouTube audio is unavailable: {error}"))?;
-    ytdlp::check_direct_audio_host(&url, &["googlevideo.com"])
-        .map_err(|error| format!("YouTube audio is unavailable: {error}"))?;
-    Ok(ResolvedAudio::HttpStream {
-        url,
-        extension: "m4a",
-        allowed_hosts: &["googlevideo.com"],
-    })
+    fallback_download(source, cancel)
+        .map_err(|error| format!("YouTube audio is unavailable: {error}"))
 }
 
 fn validate_soundcloud_link(permalink_url: &str) -> Result<(), String> {

@@ -82,6 +82,32 @@ assert_not_contains() {
 
 echo "=== Checking power-profile and Cortex contracts ==="
 assert_contains recipes/recipe.yml "- power-profiles-daemon.service"
+# Cortex Storage page: optional backup switches, storage use, and Backup Manager.
+assert_contains files/scripts/raptor-cortex/install.sh 'storage_content = add_page("storage", "Storage")'
+assert_contains files/scripts/raptor-cortex/install.sh 'def _build_storage_page'
+assert_contains files/scripts/raptor-cortex/install.sh 'def _on_backup_switch_toggled'
+assert_contains files/scripts/raptor-cortex/install.sh 'def _finish_backup_switch'
+assert_contains files/scripts/raptor-cortex/install.sh '"set-user-permission"'
+assert_contains files/scripts/raptor-cortex/install.sh 'from raptor_privilege import run_privileged_wait'
+assert_contains files/scripts/raptor-cortex/install.sh 'run_privileged_wait(BACKUP_HELPER, args)'
+assert_not_contains files/scripts/raptor-cortex/install.sh 'launchers.append'
+assert_contains files/scripts/raptor-cortex/install.sh '_storage_status_generation'
+assert_contains files/scripts/raptor-cortex/install.sh 'total_bytes_text'
+assert_contains files/scripts/raptor-cortex/install.sh 'bytes_text'
+assert_not_contains files/scripts/raptor-cortex/install.sh 'def read_backup_permissions'
+assert_not_contains files/scripts/raptor-cortex/install.sh 'def write_backup_permission'
+assert_not_contains files/scripts/raptor-cortex/install.sh 'BACKUP_SETTINGS_FILE'
+assert_not_contains files/scripts/raptor-cortex/install.sh 'format_storage_size'
+assert_not_contains files/scripts/raptor-cortex/install.sh '_on_system_backup_switch'
+assert_not_contains files/scripts/raptor-cortex/install.sh 'backup_steam_games_enabled'
+assert_not_contains files/scripts/raptor-cortex/install.sh 'backup_steam_config_enabled'
+assert_not_contains files/scripts/raptor-cortex/install.sh 'backup_apps_enabled'
+assert_contains files/scripts/raptor-cortex/install.sh 'set-system-config'
+assert_contains files/scripts/raptor-cortex/install.sh 'raptor-update", "--backups"'
+assert_contains files/scripts/raptor-cortex/install.sh 'def _on_repair_steam_clicked'
+assert_contains files/scripts/raptor-cortex/install.sh 'def _finish_steam_repair'
+assert_contains files/scripts/raptor-cortex/install.sh '"--repair-downloads"'
+assert_not_contains files/scripts/raptor-cortex/install.sh 'pkexec", "--action'
 assert_contains files/scripts/raptor-cortex/install.sh "def _sync_external_power_mode"
 assert_contains files/scripts/raptor-cortex/install.sh "def _do_one_click_boost"
 assert_contains files/scripts/raptor-cortex/install.sh "ACTUAL_PROFILE"
@@ -198,7 +224,10 @@ RAPTOR_APP_CATALOG="$PWD/files/system_files/raptor-app-catalog.sh" \
     || { echo "FAIL: preinstall manifest generation (flatpak/rpm ids)"; rm -rf "$pi_test"; exit 1; }
 rm -rf "$pi_test"
 echo "Pre-install app picker contracts passed."
-assert_contains files/scripts/raptor-wine/install.sh "exec wine"
+# All wrappers launch through the single detector-backed entry point, so
+# native and Flatpak Wine both work.
+assert_contains files/scripts/raptor-wine/install.sh 'exec /usr/bin/raptor-wine-bin'
+assert_contains files/scripts/raptor-wine/install.sh 'exec "$RAPTOR_WINE_BIN" "$@"'
 assert_contains files/scripts/raptor-wine/install.sh 'umu-run "${launch_command[@]}"'
 assert_contains files/scripts/raptor-wine/install.sh 'umu-run ""'
 assert_contains files/scripts/raptor-wine/install.sh 'target="$1"'
@@ -211,12 +240,26 @@ assert_contains files/scripts/raptor-wine/install.sh 'raptor-wine-proton program
 # Visible app-menu entries launch a file picker; hidden desktop handlers own MIME opens.
 assert_contains files/scripts/raptor-wine/install.sh 'Exec=raptor-wine-manager'
 assert_contains files/scripts/raptor-wine/install.sh 'Exec=raptor-proton-manager'
-assert_contains files/scripts/raptor-wine/install.sh 'Exec=raptor-proton-prefix-manager'
+assert_contains files/scripts/raptor-wine/install.sh 'Exec=raptor-proton-tools'
 assert_contains files/scripts/raptor-wine/install.sh 'Exec=raptor-wine-open %f'
 assert_contains files/scripts/raptor-wine/install.sh 'Exec=raptor-proton-open %f'
 assert_contains files/scripts/raptor-wine/install.sh 'protontricks-launch --appid'
 assert_contains files/scripts/raptor-wine/install.sh 'raptor-proton-prefix-open'
+assert_contains files/scripts/raptor-wine/install.sh 'raptor-proton-tools --add'
+assert_contains files/scripts/raptor-wine/install.sh 'Name=Raptor Proton Tools'
+assert_not_contains files/scripts/raptor-wine/install.sh 'Comment=Launch Raptor Proton tools (prefixes)'
 assert_contains files/scripts/raptor-wine/install.sh 'raptor-wine-associations'
+# One Wine detector: Flatpak's list output starts with the display name, so a
+# leading application-ID match never worked. Native WineHQ /opt/wine-* builds
+# and Flatpak Wine must both be found.
+assert_contains files/scripts/raptor-wine/install.sh '. /usr/lib/raptor/wine-common.sh'
+assert_contains files/scripts/raptor-wine/install.sh 'flatpak info org.winehq.Wine'
+assert_contains files/scripts/raptor-wine/install.sh '/opt/wine*/bin/wine'
+assert_not_contains files/scripts/raptor-wine/install.sh 'flatpak list --app'
+# Launch diagnostics must use the same detector as every wrapper and the doctor.
+assert_contains files/scripts/raptor-wine/install.sh 'flatpak run org.winehq.Wine --version'
+assert_not_contains files/scripts/raptor-wine/install.sh 'command -v wine 2>/dev/null || echo MISSING'
+assert_contains files/scripts/raptor-wine/install.sh 'def remove_wrappers_for'
 assert_contains files/scripts/raptor-wine/install.sh 'NoDisplay=true'
 assert_contains files/scripts/raptor-wine/install.sh "zenity"
 assert_not_contains files/scripts/raptor-wine/install.sh "wineboot -u"
@@ -230,30 +273,11 @@ assert_contains files/scripts/raptor-wine/install.sh 'export UMU_LOG="${UMU_LOG:
 assert_contains files/scripts/raptor-wine/install.sh "Raptor compatibility launch diagnostics"
 assert_contains files/scripts/raptor-wine/install.sh 'log="$state_dir/${mode}-${stamp}-$$.log"'
 
-# Prefix tool: safe non-destructive inspect/backup/restore/migrate. Verify it
-# installs, passes its self-test, and refuses to overwrite / destroys data.
-pt_tmp="$(mktemp --suffix=.sh)"
-awk "/^cat <<'PREFIXTOOL' > \/usr\/bin\/raptor-proton-prefix-tool\$/ { inside=1; next } /^PREFIXTOOL\$/ && inside { exit } inside { print }" files/scripts/raptor-wine/install.sh > "$pt_tmp"
-test -s "$pt_tmp"
-bash -n "$pt_tmp"
-PATH="/usr/bin:/bin:/usr/local/bin:$PATH" bash "$pt_tmp" self-test >/dev/null 2>&1 \
-  || { echo "FAIL: raptor-proton-prefix-tool self-test failed"; exit 1; }
-# backup refuses to overwrite an existing destination
-pt_store="$(mktemp -d)"
-mkdir -p "$pt_store/p/drive_c"; : > "$pt_store/p/system.reg"; : > "$pt_store/p/user.reg"
-install -m 0755 "$pt_tmp" "$pt_store/tool"
-bash "$pt_store/tool" backup "$pt_store/p" "$pt_store/bak" >/dev/null 2>&1
-if bash "$pt_store/tool" backup "$pt_store/p" "$pt_store/bak" >/dev/null 2>&1; then
-  echo "FAIL: prefix tool backup overwrote an existing destination"; exit 1
-fi
-# restore moves the current prefix aside rather than deleting it
-mkdir -p "$pt_store/r/drive_c"; : > "$pt_store/r/system.reg"; : > "$pt_store/r/user.reg"
-echo keep > "$pt_store/r/drive_c/marker"
-bash "$pt_store/tool" restore "$pt_store/bak" "$pt_store/r" >/dev/null 2>&1
-test ! -e "$pt_store/r/drive_c/marker" || { echo "FAIL: prefix restore did not replace target"; exit 1; }
-ls -d "$pt_store"/r.pre-restore-* >/dev/null 2>&1 || { echo "FAIL: prefix restore did not keep the old prefix aside"; exit 1; }
-rm -rf "$pt_store" "$pt_tmp"
-echo "Raptor Proton prefix tool contracts passed."
+# The old raptor-proton-prefix-tool helper was never wired into the image;
+# keep it removed so no dead prefix tooling returns.
+assert_not_contains files/scripts/raptor-wine/install.sh 'raptor-proton-prefix-tool'
+assert_not_contains files/scripts/raptor-wine/install.sh 'PREFIXTOOL'
+assert_contains files/scripts/raptor-wine/install.sh 'raptor-proton-prefix-manager'
 
 # Flatpak display sockets: system-wide Wayland + X11 (XWayland) for Flatpak apps
 # (Prism Launcher / Sober / MissionCenter / Nook fix). Must be a system
@@ -331,7 +355,8 @@ assert_contains files/system_files/flatpak-display-sockets.sh 'flatpak-system-he
 assert_contains files/system_files/flatpak-display-sockets.sh 'flatpak-system-setup.service'
 assert_contains files/scripts/raptor-wine/install.sh 'chmod 600 "$log"'
 assert_not_contains files/scripts/raptor-wine/install.sh '${stamp}-$.log"'
-assert_contains files/scripts/raptor-wine/install.sh "wine --version"
+assert_contains files/scripts/raptor-wine/install.sh '"$RAPTOR_WINE_BIN" --version'
+assert_contains files/scripts/raptor-wine/install.sh 'flatpak run org.winehq.Wine --version'
 assert_contains files/scripts/raptor-wine/install.sh "umu-run --version"
 assert_contains files/scripts/raptor-wine/install.sh "stat -Lc 'Permissions: %A (%a)  Size: %s bytes'"
 
@@ -392,6 +417,17 @@ assert_contains files/scripts/raptor-music/crates/raptor-audio/src/engine/output
 assert_contains files/scripts/raptor-music/crates/raptor-audio/src/engine/mod.rs 'raptor-playback-engine'
 assert_contains files/scripts/raptor-music/crates/raptor-audio/src/source/resolver.rs 'MAX_STREAM_BYTES'
 assert_contains files/scripts/raptor-music/crates/raptor-audio/src/source/resolver.rs '64 * 1024'
+# YouTube audio always goes through yt-dlp: direct googlevideo range requests
+# were unreliable (HTTP 403) and left Raptor Music silent. The yt-dlp install
+# includes yt-dlp-ejs locally so YouTube extraction does not fetch it at play time.
+assert_contains files/scripts/raptor-music/crates/raptor-audio/src/source/resolver.rs 'YouTube audio is unavailable'
+assert_contains files/scripts/raptor-music/install.sh 'yt-dlp-ejs'
+if awk '/^fn resolve_youtube\(/,/^}/' files/scripts/raptor-music/crates/raptor-audio/src/source/resolver.rs | grep -q -E 'best_audio_url|HttpStream'; then
+    echo "FAIL: YouTube resolution must not use direct googlevideo streams" >&2
+    exit 1
+fi
+assert_contains files/scripts/raptor-music/crates/raptor-audio/src/engine/channel.rs '(2, 8) =>'
+assert_contains files/scripts/raptor-music/crates/raptor-audio/src/engine/channel.rs 'stereo_to_seven_one_plays_on_eight_channel_outputs'
 assert_not_contains files/scripts/raptor-music/crates/raptor-audio/Cargo.toml 'rodio'
 
 echo "=== Checking Raptor Music provider authorization contracts ==="
@@ -527,6 +563,78 @@ assert_contains files/scripts/raptor-update/install.sh "def _repair_broken_repos
 assert_contains files/scripts/raptor-update/install.sh "__repo_error__"
 assert_contains files/scripts/raptor-update/install.sh "PROTECTED_RE="
 assert_contains files/scripts/raptor-update/install.sh "RAPTOR_YUM_REPOS_DIR"
+
+echo "=== Checking optional Backup Manager contracts ==="
+test -f files/scripts/raptor-update/backup-helper.py
+python3 -c 'import ast, sys; ast.parse(open(sys.argv[1], encoding="utf-8").read())' files/scripts/raptor-update/backup-helper.py
+assert_contains files/scripts/raptor-update/backup-helper.py 'FORMAT_VERSION = 1'
+assert_contains files/scripts/raptor-update/backup-helper.py '"kind": "ostree-pinned-deployment"'
+assert_contains files/scripts/raptor-update/backup-helper.py 'ostree admin pin'
+assert_contains files/scripts/raptor-update/backup-helper.py '"enabled": False'
+assert_contains files/scripts/raptor-update/backup-helper.py 'def _write_user_settings'
+assert_contains files/scripts/raptor-update/backup-helper.py 'fcntl.flock'
+assert_contains files/scripts/raptor-update/backup-helper.py '"set-user-permission"'
+assert_contains files/scripts/raptor-update/backup-helper.py '"set-user-destination"'
+assert_contains files/scripts/raptor-update/backup-helper.py '"update-user-settings"'
+assert_contains files/scripts/raptor-update/backup-helper.py '"total_bytes_text"'
+assert_contains files/scripts/raptor-update/backup-helper.py '"show_whats_new_on_boot": True'
+for shared_recipe in recipes/recipe.yml recipes/recipe-xfce.yml; do
+    assert_contains "$shared_recipe" '../files/scripts/raptor-update/raptor_privilege.py'
+    assert_contains "$shared_recipe" 'destination: /usr/lib/raptor/raptor_privilege.py'
+done
+assert_contains files/scripts/raptor-update/install.sh 'BACKUP_HELPER         = "/usr/lib/raptor/backup-helper"'
+assert_contains files/scripts/raptor-update/install.sh 'io.github.cerberus9dev.raptorupdate.backup'
+assert_contains files/scripts/raptor-update/install.sh 'NOPASSWD: /usr/lib/raptor/backup-helper'
+assert_contains files/scripts/raptor-update/install.sh 'run_system_image_backup'
+assert_contains files/scripts/raptor-update/install.sh '/usr/lib/raptor/backup-helper system-backup --reason update --confirm'
+assert_contains files/scripts/raptor-update/install.sh 'if ! /usr/lib/raptor/backup-helper system-backup'
+assert_contains files/scripts/raptor-update/install.sh 'self.backup_btn = Gtk.Button(label="Backup Manager")'
+assert_contains files/scripts/raptor-update/install.sh 'self.switch_image_btn = Gtk.Button(label="Switch Image")'
+assert_contains files/scripts/raptor-update/install.sh 'btn_box.append(backup_slot)'
+assert_not_contains files/scripts/raptor-update/install.sh 'btn_box.append(self.desktop_switch_btn)'
+assert_contains files/scripts/raptor-update/install.sh 'GLib.timeout_add(2000, self._backup_path_poll_tick)'
+assert_contains files/scripts/raptor-update/install.sh 'def _apply_backup_path_state'
+assert_contains files/scripts/raptor-update/install.sh 'def _confirm_system_switch'
+assert_contains files/scripts/raptor-update/install.sh 'def _cancel_backup_operation'
+assert_contains files/scripts/raptor-update/install.sh 'def _backup_helper_write'
+assert_contains files/scripts/raptor-update/install.sh 'def _backup_helper_write_async'
+assert_contains files/scripts/raptor-update/install.sh 'def _save_backup_selection'
+assert_contains files/scripts/raptor-update/install.sh '"set-user-permission"'
+assert_contains files/scripts/raptor-update/install.sh '"set-user-destination"'
+assert_contains files/scripts/raptor-update/install.sh '"update-user-settings"'
+assert_contains files/scripts/raptor-update/install.sh '["user-settings"]'
+assert_not_contains files/scripts/raptor-update/install.sh '"backup_steam_games_enabled"'
+assert_not_contains files/scripts/raptor-update/install.sh '"backup_apps_enabled"'
+assert_not_contains files/scripts/raptor-update/install.sh 'SETTINGS_FILE'
+assert_not_contains files/scripts/raptor-update/install.sh 'def read_settings('
+assert_not_contains files/scripts/raptor-update/install.sh 'def write_settings('
+assert_contains files/scripts/raptor-update/install.sh 'from raptor_privilege import run_privileged_stream'
+assert_contains files/scripts/raptor-update/install.sh 'run_privileged_stream(helper_path, args)'
+assert_not_contains files/scripts/raptor-update/install.sh 'action_id'
+# `raptor-update --backups` opens Backup Manager directly (Cortex Storage button).
+assert_contains files/scripts/raptor-update/install.sh 'from gi.repository import Gtk, Adw, GLib, Gio'
+assert_contains files/scripts/raptor-update/install.sh 'flags=Gio.ApplicationFlags.HANDLES_COMMAND_LINE'
+assert_contains files/scripts/raptor-update/install.sh 'self.connect("command-line", self.on_command_line)'
+assert_contains files/scripts/raptor-update/install.sh 'self._pending_backups = "--backups" in arguments'
+assert_contains files/scripts/raptor-update/install.sh 'def _open_pending_backups'
+# pkexec has no --action option; the policy maps each helper path to its action.
+assert_contains files/scripts/raptor-update/install.sh 'org.freedesktop.policykit.exec.path">/usr/lib/raptor/backup-helper'
+test -f files/scripts/raptor-update/raptor_privilege.py
+python3 -c 'import ast, sys; ast.parse(open(sys.argv[1], encoding="utf-8").read())' files/scripts/raptor-update/raptor_privilege.py
+assert_contains files/scripts/raptor-update/raptor_privilege.py '["pkexec", helper_path]'
+assert_contains files/scripts/raptor-update/raptor_privilege.py 'def run_privileged_wait'
+assert_not_contains files/scripts/raptor-update/raptor_privilege.py '--action'
+assert_not_contains files/scripts/raptor-update/install.sh '["--action", action_id]'
+for backup_recipe in recipes/recipe.yml recipes/recipe-xfce.yml; do
+    assert_contains "$backup_recipe" '../files/scripts/raptor-update/backup-helper.py'
+    assert_contains "$backup_recipe" 'destination: /usr/lib/raptor/backup-helper'
+done
+test -f .github/scripts/test-backup-helper.py
+python3 .github/scripts/test-backup-helper.py
+test -f .github/scripts/test-backup-gui-smoke.py
+python3 .github/scripts/test-backup-gui-smoke.py
+test -f .github/scripts/test-cortex-storage-smoke.py
+python3 .github/scripts/test-cortex-storage-smoke.py
 
 # The system update helper must run the terminal command directly. Exercise the
 # embedded helper with a fake rpm-ostree: a no-op must exit 77 so the GUI skips
@@ -1731,10 +1839,16 @@ for embedded in "$wine_tmp"/*.sh; do
   test -s "$embedded"
   bash -n "$embedded"
 done
-awk "/^python3 - .*<<'PY'$/ { inside=1; next } /^PY$/ && inside { exit } inside { print }" files/scripts/raptor-wine/install.sh > "$wine_tmp/desktop-writer.py"
-test -s "$wine_tmp/desktop-writer.py"
-python3 -m py_compile "$wine_tmp/desktop-writer.py"
+awk "/^cat <<'WINECOMMON' > \\/usr\\/lib\\/raptor\\/wine-common\\.sh$/ { inside=1; next } /^WINECOMMON$/ && inside { exit } inside { print }" files/scripts/raptor-wine/install.sh > "$wine_tmp/wine-common.sh"
+test -s "$wine_tmp/wine-common.sh"
+bash -n "$wine_tmp/wine-common.sh"
+awk "/^cat <<'PROTONTOOLS' > \\/usr\\/bin\\/raptor-proton-tools$/ { inside=1; next } /^PROTONTOOLS$/ && inside { exit } inside { print }" files/scripts/raptor-wine/install.sh > "$wine_tmp/proton-tools.py"
+test -s "$wine_tmp/proton-tools.py"
+python3 -m py_compile "$wine_tmp/proton-tools.py"
+python3 "$wine_tmp/proton-tools.py" --self-test
 rm -rf "$wine_tmp"
+test -f .github/scripts/test-proton-tools-gui-smoke.py
+python3 .github/scripts/test-proton-tools-gui-smoke.py
 
 assert_contains files/scripts/raptor-music/install.sh 'RAPTOR_MUSIC_PAYLOAD_MISSING'
 assert_contains .github/workflows/build-images.yml 'git add -f -- files/staging'
@@ -2374,12 +2488,10 @@ rm -f "$namecheck_tmp" "$update_nc_tmp" "$tasks_nc_tmp" "$wallpaper_nc_tmp"
 echo "Embedded app Python name-resolution checks passed."
 assert_contains files/scripts/raptor-update/install.sh 'cat << '\''EOF'\'' > /usr/lib/raptor/rollback-helper'
 assert_contains files/scripts/raptor-update/install.sh 'rpm-ostree rollback'
-assert_contains files/scripts/raptor-update/install.sh 'ROLLBACK_ACTION'
 assert_contains files/scripts/raptor-update/install.sh 'io.github.cerberus9dev.raptorupdate.rollback'
 assert_contains files/scripts/raptor-update/install.sh '/usr/lib/raptor/rollback-helper'
 assert_contains files/scripts/raptor-update/install.sh 'cat << '\''EOF'\'' > /usr/lib/raptor/desktop-switch-helper'
 assert_contains files/scripts/raptor-update/install.sh 'DESKTOP_SWITCH_HELPER'
-assert_contains files/scripts/raptor-update/install.sh 'DESKTOP_SWITCH_ACTION'
 assert_contains files/scripts/raptor-update/install.sh 'io.github.cerberus9dev.raptorupdate.desktop-switch'
 assert_contains files/scripts/raptor-update/install.sh '/usr/lib/raptor/desktop-switch-helper'
 assert_contains files/scripts/raptor-update/install.sh 'raptor-desktop-switch backup'
@@ -2561,10 +2673,79 @@ rm -rf "$wifi_test_dir"
 echo "Wi-Fi power-management contracts passed."
 
 echo "=== Checking conservative gaming defaults ==="
-assert_not_contains files/scripts/raptor-gaming/install.sh '@bEnableShaderPreCaching'
-assert_not_contains files/scripts/raptor-gaming/install.sh '@nClientDownloadEnableHTTP2PlatformLinux'
-assert_not_contains files/scripts/raptor-gaming/install.sh '@fDownloadRateImprovementToAddAnotherConnection'
-assert_not_contains files/scripts/raptor-gaming/install.sh '@cMaxFileSystemWriteBufferSizeBytes'
+# Old Raptor images copied a steam_dev.cfg that disabled HTTP/2 and forced
+# download tweaks; it left Steam downloads stuck on "No internet connection".
+# The installer must not recreate it, and its repair helper removes only those
+# exact legacy keys from existing homes while keeping user settings.
+assert_not_contains files/scripts/raptor-gaming/install.sh '> /etc/skel/.steam/steam/steam_dev.cfg'
+assert_contains files/scripts/raptor-gaming/install.sh 'rm -f /etc/skel/.steam/steam/steam_dev.cfg'
+assert_contains files/scripts/raptor-gaming/install.sh "cat <<'STEAMREPAIR' > /usr/lib/raptor/steam-config-repair"
+assert_contains files/scripts/raptor-gaming/install.sh 'ExecStart=/usr/lib/raptor/steam-config-repair'
+assert_contains files/scripts/raptor-gaming/install.sh 'WantedBy=default.target'
+assert_contains files/scripts/raptor-gaming/install.sh 'resolvectl flush-caches'
+assert_contains files/scripts/raptor-gaming/install.sh 'systemctl --global enable raptor-steam-config-repair.service'
+steam_repair_tmp="$(mktemp --suffix=.sh)"
+awk "/^cat <<'STEAMREPAIR' > \\/usr\\/lib\\/raptor\\/steam-config-repair$/ { inside=1; next } /^STEAMREPAIR$/ && inside { exit } inside { print }" files/scripts/raptor-gaming/install.sh > "$steam_repair_tmp"
+test -s "$steam_repair_tmp"
+bash -n "$steam_repair_tmp"
+steam_test_home="$(mktemp -d)"
+mkdir -p "$steam_test_home/.steam/steam" "$steam_test_home/.var/app/com.valvesoftware.Steam/data/Steam"
+printf '@nClientDownloadEnableHTTP2PlatformLinux 0\n@fDownloadRateImprovementToAddAnotherConnection 1.0\n@cMaxFileSystemWriteBufferSizeBytes 4194304\n@bEnableShaderPreCaching 1\n' > "$steam_test_home/.steam/steam/steam_dev.cfg"
+printf '@bEnableShaderPreCaching 1\n@bKeepThis 9\n' > "$steam_test_home/.var/app/com.valvesoftware.Steam/data/Steam/steam_dev.cfg"
+HOME="$steam_test_home" bash "$steam_repair_tmp" >/dev/null
+test ! -e "$steam_test_home/.steam/steam/steam_dev.cfg"
+grep -Fxq '@bKeepThis 9' "$steam_test_home/.var/app/com.valvesoftware.Steam/data/Steam/steam_dev.cfg"
+if grep -q '@bEnableShaderPreCaching' "$steam_test_home/.var/app/com.valvesoftware.Steam/data/Steam/steam_dev.cfg"; then
+    echo "FAIL: Steam repair left a legacy override behind" >&2
+    exit 1
+fi
+# --repair-downloads clears partial download data and web cache for native,
+# Flatpak and extra library folders, but leaves installed games and saves.
+mkdir -p "$steam_test_home/.local/share/Steam/steamapps/downloading/123" \
+    "$steam_test_home/.local/share/Steam/steamapps/temp" \
+    "$steam_test_home/.local/share/Steam/appcache/httpcache" \
+    "$steam_test_home/.local/share/Steam/steamapps/common/My Game" \
+    "$steam_test_home/.local/share/Steam/userdata/123/remote" \
+    "$steam_test_home/ExtraLibrary/steamapps/downloading/456" \
+    "$steam_test_home/ExtraLibrary/steamapps/common/Other"
+printf '"libraryfolders"\n{\n\t"0"\n\t{\n\t\t"path"\t\t"%s"\n\t}\n}\n' "$steam_test_home/ExtraLibrary" > "$steam_test_home/.local/share/Steam/steamapps/libraryfolders.vdf"
+printf 'partial' > "$steam_test_home/.local/share/Steam/steamapps/downloading/123/part.tmp"
+printf 'chunk' > "$steam_test_home/.local/share/Steam/steamapps/temp/chunk.tmp"
+printf 'web' > "$steam_test_home/.local/share/Steam/appcache/httpcache/cache.bin"
+printf 'game' > "$steam_test_home/.local/share/Steam/steamapps/common/My Game/game.bin"
+printf 'save' > "$steam_test_home/.local/share/Steam/userdata/123/remote/save.sav"
+printf 'partial' > "$steam_test_home/ExtraLibrary/steamapps/downloading/456/part.tmp"
+printf 'game' > "$steam_test_home/ExtraLibrary/steamapps/common/Other/other.bin"
+steam_repair_out="$(HOME="$steam_test_home" bash "$steam_repair_tmp" --repair-downloads)"
+grep -Fqi 'cleared 4 cache folder(s)' <<<"$steam_repair_out"
+for empty_dir in \
+    "$steam_test_home/.local/share/Steam/steamapps/downloading" \
+    "$steam_test_home/.local/share/Steam/steamapps/temp" \
+    "$steam_test_home/.local/share/Steam/appcache/httpcache" \
+    "$steam_test_home/ExtraLibrary/steamapps/downloading"; do
+    if [[ -n "$(find "$empty_dir" -mindepth 1 -print -quit)" ]]; then
+        echo "FAIL: Steam download cache was not cleared in $empty_dir" >&2
+        exit 1
+    fi
+done
+test -f "$steam_test_home/.local/share/Steam/steamapps/common/My Game/game.bin"
+test -f "$steam_test_home/.local/share/Steam/userdata/123/remote/save.sav"
+test -f "$steam_test_home/ExtraLibrary/steamapps/common/Other/other.bin"
+# Steam open: repair refuses (exit 2) and changes nothing.
+mkdir -p "$steam_test_home/ExtraLibrary/steamapps/downloading/456"
+printf 'partial' > "$steam_test_home/ExtraLibrary/steamapps/downloading/456/part.tmp"
+printf '%s\n' "$$" > "$steam_test_home/.local/share/Steam/steam.pid"
+set +e
+HOME="$steam_test_home" bash "$steam_repair_tmp" --repair-downloads >/dev/null 2>&1
+steam_open_rc=$?
+set -e
+if [[ "$steam_open_rc" -ne 2 ]]; then
+    echo "FAIL: Steam repair must refuse while Steam is open (got $steam_open_rc)" >&2
+    exit 1
+fi
+test -f "$steam_test_home/ExtraLibrary/steamapps/downloading/456/part.tmp"
+rm -rf "$steam_test_home" "$steam_repair_tmp"
+echo "Steam override and download-cache repair passed."
 assert_not_contains files/scripts/raptor-gaming/install.sh 'apply_gpu_optimisations=accept-responsibility'
 assert_not_contains files/scripts/raptor-gaming/install.sh 'amd_performance_level=high'
 assert_not_contains files/scripts/raptor-gaming/install.sh 'nv_powermizer_mode=1'
@@ -2912,8 +3093,10 @@ assert_contains files/system_files/raptor-app-catalog.sh "rpm:gparted"
 # Wallpaper sets the backdrop on Xfce through xfconf now.
 assert_contains files/scripts/raptor-wallpaper-manager/install.sh "xfconf-query"
 assert_contains files/scripts/raptor-wallpaper-manager/install.sh "xfce4-desktop"
-# The prefix manager falls back to zenity instead of hard-requiring kdialog.
-assert_contains files/scripts/raptor-wine/install.sh "DIALOG=zenity"
+# The prefix manager is now the unified GTK Raptor Proton Tools app, so it no
+# longer needs kdialog. Installer registration still uses zenity when present.
+assert_contains files/scripts/raptor-wine/install.sh 'exec /usr/bin/raptor-proton-tools "$@"'
+assert_contains files/scripts/raptor-wine/install.sh 'command -v zenity >/dev/null 2>&1 || exit 0'
 assert_not_contains files/scripts/raptor-wine/install.sh "KDialog is required"
 # The HUD theme and menu category ship on Xfce via the theme installer.
 assert_contains files/scripts/raptor-xfce-theme/install.sh "RaptorOS-GTK"

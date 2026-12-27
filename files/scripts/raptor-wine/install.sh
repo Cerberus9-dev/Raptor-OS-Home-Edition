@@ -9,35 +9,78 @@ set -euo pipefail
 # Wine may not be in the base image any more, it can come from the firstboot
 # App Picker instead. The wrappers below check for Wine when they run and
 # tell the user how to install it, so only warn here and keep building.
-_wine_found=0
-for c in wine wine64 wine-stable wine8 wine-core; do
-  if command -v "$c" >/dev/null 2>&1; then _wine_found=1; break; fi
-done
-for c in /usr/bin/wine /usr/bin/wine64 /usr/bin/wine-stable /usr/bin/wine8 \
-         /usr/bin/wine-core /usr/games/wine "$HOME/.local/bin/wine" \
-         /opt/wine/bin/wine; do
-  [[ -x "$c" ]] && { _wine_found=1; break; }
-done
-if command -v flatpak >/dev/null 2>&1 && flatpak list --app 2>/dev/null | grep -q '^org.winehq.Wine'; then
-  _wine_found=1
-fi
-if [[ $_wine_found -eq 0 ]]; then
+mkdir -p /usr/lib/raptor
+cat <<'WINECOMMON' > /usr/lib/raptor/wine-common.sh
+# Shared Wine discovery for Raptor Wine tools. There is one detector so the
+# manager, doctor, launcher and Raptor Wine never disagree about whether Wine
+# is installed.
+raptor_find_wine() {
+  local c
+  # Native Wine on PATH.
+  for c in wine wine64 wine-stable wine8 wine-core wine64-8 wine64-unstable; do
+    if command -v "$c" >/dev/null 2>&1; then
+      RAPTOR_WINE_KIND="native"
+      RAPTOR_WINE_BIN="$(command -v "$c")"
+      return 0
+    fi
+  done
+  # Native Wine at common filesystem locations, including the versioned
+  # prefixes used by WineHQ packages and /usr/lib64/wine.
+  for c in /usr/bin/wine /usr/bin/wine64 /usr/bin/wine-stable /usr/bin/wine8 \
+           /usr/bin/wine-core /usr/games/wine "${HOME:-}/.local/bin/wine" \
+           /opt/wine/bin/wine /opt/wine-stable/bin/wine /opt/wine-staging/bin/wine \
+           /opt/wine-devel/bin/wine /usr/lib/wine/wine /usr/lib64/wine/wine \
+           /usr/lib64/wine/wine64; do
+    if [[ -n "$c" && -x "$c" ]]; then
+      RAPTOR_WINE_KIND="native"
+      RAPTOR_WINE_BIN="$c"
+      return 0
+    fi
+  done
+  # Any other WineHQ side-by-side directory, for example /opt/wine-10.0.
+  for c in /opt/wine*/bin/wine; do
+    if [[ -x "$c" ]]; then
+      RAPTOR_WINE_KIND="native"
+      RAPTOR_WINE_BIN="$c"
+      return 0
+    fi
+  done
+  # Flatpak Wine. `flatpak list` prints the display name first, so matching
+  # the application ID at the start of the line always failed. Ask Flatpak
+  # about the application ID directly instead.
+  if command -v flatpak >/dev/null 2>&1 && flatpak info org.winehq.Wine >/dev/null 2>&1; then
+    RAPTOR_WINE_KIND="flatpak"
+    RAPTOR_WINE_BIN="flatpak"
+    return 0
+  fi
+  return 1
+}
+
+# Wrappers call this when they only need to know yes/no and the single entry
+# point that every Raptor Wine tool uses.
+raptor_wine_bin() {
+  raptor_find_wine || return 1
+  printf '/usr/bin/raptor-wine-bin'
+}
+WINECOMMON
+chmod 0644 /usr/lib/raptor/wine-common.sh
+
+. /usr/lib/raptor/wine-common.sh
+if ! raptor_find_wine; then
   echo "RAPTOR_WINE_WARNING: Wine is not installed in this image; the Raptor Wine wrappers will ask the user to install it from the App Picker." >&2
 fi
 cat <<'WINEBIN' > /usr/bin/raptor-wine-bin
 #!/usr/bin/env bash
 set -euo pipefail
-# Single wine entry point used by all Raptor Wine wrappers. Resolves to a
-# native wine on PATH if present, otherwise falls back to Flatpak's
-# org.winehq.Wine so a Flatpak-installed wine works transparently.
-if command -v wine >/dev/null 2>&1; then
-  exec wine "$@"
-elif command -v wine64 >/dev/null 2>&1; then
-  exec wine64 "$@"
-elif command -v wine-stable >/dev/null 2>&1; then
-  exec wine-stable "$@"
-elif command -v flatpak >/dev/null 2>&1 && flatpak list --app 2>/dev/null | grep -q '^org.winehq.Wine'; then
-  exec flatpak run org.winehq.Wine "$@"
+# Single wine entry point used by all Raptor Wine wrappers. The shared
+# detector resolves native wine (including WineHQ's /opt/wine-* builds) and
+# Flatpak's org.winehq.Wine so an installed wine is never reported missing.
+. /usr/lib/raptor/wine-common.sh
+if raptor_find_wine; then
+  if [[ "$RAPTOR_WINE_KIND" == "flatpak" ]]; then
+    exec flatpak run org.winehq.Wine "$@"
+  fi
+  exec "$RAPTOR_WINE_BIN" "$@"
 fi
 echo "Raptor Wine: no Wine installation found (native wine or Flatpak org.winehq.Wine)." >&2
 exit 1
@@ -51,26 +94,7 @@ set -euo pipefail
 # Resolve a usable Wine binary. Falls back from `wine` to wine64 / wine-stable
 # and a few common install locations, so an installed Wine that isn't first on
 # PATH (or is named wine64/wine-stable) isn't misreported as "not installed".
-raptor_wine_bin() {
-  local c
-  # Native wine on PATH.
-  for c in wine wine64 wine-stable wine8 wine-core wine64-8 wine64-unstable; do
-    if command -v "$c" >/dev/null 2>&1; then printf '/usr/bin/raptor-wine-bin'; return 0; fi
-  done
-  # Native wine at a filesystem location.
-  for c in /usr/bin/wine /usr/bin/wine64 /usr/bin/wine-stable /usr/bin/wine8 \
-           /usr/bin/wine-core /usr/games/wine "$HOME/.local/bin/wine" \
-           /usr/lib/wine/wine /opt/wine/bin/wine; do
-    [[ -x "$c" ]] && { printf '/usr/bin/raptor-wine-bin'; return 0; }
-  done
-  # Flatpak wine: no native binary, but the raptor-wine-bin wrapper dispatches
-  # to `flatpak run org.winehq.Wine` so it works transparently.
-  if command -v flatpak >/dev/null 2>&1 && flatpak list --app 2>/dev/null | grep -q '^org.winehq.Wine'; then
-    printf '/usr/bin/raptor-wine-bin'
-    return 0
-  fi
-  return 1
-}
+. /usr/lib/raptor/wine-common.sh
 
 # Wine may come from the App Picker, so it may not be in this image yet.
 # Try a best-effort auto-install (Flatpak, works without reboot on atomic
@@ -89,7 +113,7 @@ ensure_wine_installed() {
 
 if ! ensure_wine_installed; then
   echo "Raptor Wine: Wine isn't installed." >&2
-  echo "Checked: wine, wine64, wine-stable, wine8, wine-core in PATH and /usr/bin, /usr/games, ~/.local/bin, /opt/wine/bin." >&2
+  echo "Checked: wine, wine64, wine-stable, wine8, wine-core in PATH, /usr/bin, /usr/games, ~/.local/bin, /opt/wine*/bin, /usr/lib*/wine and Flatpak org.winehq.Wine." >&2
   echo "Install Wine from the Raptor App Picker, or enable Flatpak and try again." >&2
   exit 1
 fi
@@ -565,7 +589,7 @@ else
   done < <(comm -z -13 "$mode" <(find "$prefix/drive_c" -type f -iname '*.exe' -size +128k \
       ! -path "$prefix/drive_c/windows/*" -print0 2>/dev/null | sort -z))
   (("${#rows[@]}" > 0)) || exit 0
-  exe="$(zenity --list --title="Raptor Proton, Add to launcher" \
+  exe="$(zenity --list --title="Raptor Proton Tools, Add app" \
     --text="Choose the application installed by the program you just ran." \
     --column="Application" --column="Executable" --hide-column=2 --print-column=2 \
     "${rows[@]}" 2>/dev/null)" || exit 0
@@ -574,61 +598,18 @@ fi
 
 default_name="$(basename "$exe")"
 default_name="${default_name%.[eE][xX][eE]}"
-app_name="$(zenity --entry --title="Raptor Proton, Application name" \
-  --text="Name to show in the application menu:" --entry-text="$default_name" 2>/dev/null)" || exit 0
+app_name="$(zenity --entry --title="Raptor Proton Tools" \
+  --text="Name to show in Raptor Proton Tools:" --entry-text="$default_name" 2>/dev/null)" || exit 0
 [[ -n "$app_name" ]] || exit 0
 
-category="$(zenity --list --radiolist --title="Raptor Proton, Application category" \
-  --text="Choose where this application belongs in the menu." \
-  --column="" --column="Menu section" TRUE "Game" FALSE "Utility" 2>/dev/null)" || exit 0
-[[ "$category" == "Game" || "$category" == "Utility" ]] || exit 0
-
-python3 - "$app_name" "$prefix" "$exe" "$category" <<'PY'
-import hashlib
-import os
-import re
-import sys
-
-directory, name, prefix, executable, category = sys.argv[1:]
-def key_escape(value):
-    return value.replace("\\", "\\\\").replace("\n", "\\n").replace("\r", "")
-def exec_quote(value):
-    value = value.replace("\\", "\\\\").replace('"', '\\"')
-    value = value.replace("$", "\\$")
-    value = value.replace("%", "%%")
-    return '"' + value + '"'
-
-# Expose the prefix app as a TOOL: a CLI wrapper in ~/.local/bin plus one
-# shared "Raptor Proton Tools" launcher, instead of an application-menu entry.
-slug = re.sub(r"[^A-Za-z0-9._-]+", "-", name).strip("-") or "application"
-tool_bin = os.path.expanduser("~/.local/bin/raptor-proton-" + slug[:48])
-os.makedirs(os.path.dirname(tool_bin), exist_ok=True)
-with open(tool_bin, "w", encoding="utf-8") as stream:
-    stream.write("#!/bin/bash\n"
-                 "# Raptor Proton tool: launch " + executable + " from the " + prefix + " prefix.\n"
-                 "exec /usr/bin/raptor-proton-launch-installed " + exec_quote(prefix) + " "
-                 + exec_quote(executable) + " \\$@\n")
-os.chmod(tool_bin, 0o755)
-tools_entry = os.path.expanduser("~/.local/share/applications/raptor-proton-tools.desktop")
-os.makedirs(os.path.dirname(tools_entry), exist_ok=True)
-with open(tools_entry, "w", encoding="utf-8") as stream:
-    stream.write("[Desktop Entry]\n"
-                 "Type=Application\n"
-                 "Version=1.1\n"
-                 "Name=Raptor Proton Tools\n"
-                 "Comment=Launch Raptor Proton tools (prefixes)\n"
-                 "Exec=/usr/bin/raptor-proton-manager\n"
-                 "Icon=applications-system\n"
-                 "Terminal=false\n"
-                 "Categories=X-RaptorOS;Utility;\n")
-print(tool_bin)
-PY
-# Refresh the application cache in the background rather than blocking the installer.
-if command -v kbuildsycoca6 >/dev/null 2>&1; then
-  kbuildsycoca6 --noincremental >/dev/null 2>&1 &
+if /usr/bin/raptor-proton-tools --add "$prefix" "$exe" "$app_name" >/dev/null 2>&1; then
+  command -v notify-send >/dev/null 2>&1 && notify-send --app-name="Raptor Proton" \
+    "Added to Raptor Proton Tools" "$app_name is ready in Raptor Proton Tools."
+else
+  command -v notify-send >/dev/null 2>&1 && notify-send --app-name="Raptor Proton" \
+    "Could not add the app" "Raptor Proton Tools could not save $app_name."
+  exit 1
 fi
-command -v notify-send >/dev/null 2>&1 && notify-send --app-name="Raptor Proton" \
-  "Added tool" "$app_name is now available as a Proton tool (in ~/.local/bin)."
 REGISTER
 chmod 0755 /usr/bin/raptor-proton-register-apps
 
@@ -703,8 +684,18 @@ fi
     if command -v stat >/dev/null 2>&1; then stat -Lc 'Permissions: %A (%a)  Size: %s bytes' -- "$target" 2>&1; fi
     printf '\n--- Compatibility runtime ---\n'
     if [[ "$mode" == "wine" ]]; then
-      printf 'Wine binary: %s\n' "$(command -v wine 2>/dev/null || echo MISSING)"
-      wine --version 2>&1 || true
+      . /usr/lib/raptor/wine-common.sh
+      if raptor_find_wine; then
+        if [[ "$RAPTOR_WINE_KIND" == "flatpak" ]]; then
+          printf 'Wine binary: Flatpak org.winehq.Wine\n'
+          flatpak run org.winehq.Wine --version 2>&1 || true
+        else
+          printf 'Wine binary: %s\n' "$RAPTOR_WINE_BIN"
+          "$RAPTOR_WINE_BIN" --version 2>&1 || true
+        fi
+      else
+        printf 'Wine binary: MISSING\n'
+      fi
       printf 'WINEPREFIX: %s\n' "${WINEPREFIX:-$HOME/.wine}"
     else
       printf 'UMU binary: %s\n' "$(command -v umu-run 2>/dev/null || echo MISSING)"
@@ -783,22 +774,7 @@ cat <<'DOCTOR' > /usr/bin/raptor-wine-doctor
 #!/usr/bin/env bash
 set -euo pipefail
 
-raptor_wine_bin() {
-  local c
-  for c in wine wine64 wine-stable wine8 wine-core wine64-8 wine64-unstable; do
-    if command -v "$c" >/dev/null 2>&1; then printf '/usr/bin/raptor-wine-bin'; return 0; fi
-  done
-  for c in /usr/bin/wine /usr/bin/wine64 /usr/bin/wine-stable /usr/bin/wine8 \
-           /usr/bin/wine-core /usr/games/wine "$HOME/.local/bin/wine" \
-           /usr/lib/wine/wine /opt/wine/bin/wine; do
-    [[ -x "$c" ]] && { printf '/usr/bin/raptor-wine-bin'; return 0; }
-  done
-  if command -v flatpak >/dev/null 2>&1 && flatpak list --app 2>/dev/null | grep -q '^org.winehq.Wine'; then
-    printf '/usr/bin/raptor-wine-bin'
-    return 0
-  fi
-  return 1
-}
+. /usr/lib/raptor/wine-common.sh
 
 # Raptor Wine / Proton diagnostics. This is read-only: it never creates a
 # prefix, installs a dependency, changes a DLL override or writes to a game
@@ -948,22 +924,7 @@ cat <<'WINEMANAGER' > /usr/bin/raptor-wine-manager
 #!/usr/bin/env bash
 set -euo pipefail
 
-raptor_wine_bin() {
-  local c
-  for c in wine wine64 wine-stable wine8 wine-core wine64-8 wine64-unstable; do
-    if command -v "$c" >/dev/null 2>&1; then printf '/usr/bin/raptor-wine-bin'; return 0; fi
-  done
-  for c in /usr/bin/wine /usr/bin/wine64 /usr/bin/wine-stable /usr/bin/wine8 \
-           /usr/bin/wine-core /usr/games/wine "$HOME/.local/bin/wine" \
-           /usr/lib/wine/wine /opt/wine/bin/wine; do
-    [[ -x "$c" ]] && { printf '/usr/bin/raptor-wine-bin'; return 0; }
-  done
-  if command -v flatpak >/dev/null 2>&1 && flatpak list --app 2>/dev/null | grep -q '^org.winehq.Wine'; then
-    printf '/usr/bin/raptor-wine-bin'
-    return 0
-  fi
-  return 1
-}
+. /usr/lib/raptor/wine-common.sh
 
 ensure_wine_installed() {
   if raptor_wine_bin >/dev/null 2>&1; then return 0; fi
@@ -1044,48 +1005,60 @@ cat <<'PROTONMANAGER' > /usr/bin/raptor-proton-manager
 set -euo pipefail
 prefix="${WINEPREFIX:-$HOME/Games/umu/${RAPTOR_WINE_GAME_ID:-${GAMEID:-umu-default}}}"
 
-# UMU comes with the Wine picker entry now, so it may not be here yet.
-if ! command -v umu-run >/dev/null 2>&1; then
-  if command -v kdialog >/dev/null 2>&1; then
-    kdialog --error "UMU (the Proton runner) isn't installed yet. Open the Raptor App Picker and install Wine, then try again."
-  elif command -v zenity >/dev/null 2>&1; then
-    zenity --error --title="Raptor Proton" --text="UMU (the Proton runner) isn't installed yet. Open the Raptor App Picker and install Wine, then try again."
-  else
-    echo "Raptor Proton: UMU (the Proton runner) isn't installed yet. Open the Raptor App Picker and install Wine, then try again." >&2
-  fi
-  exit 1
+# The old per-user "Raptor Proton Tools" launcher shadowed the system entry and
+# pointed at this generic menu, which refused to open without UMU. Remove the
+# stale copy so the real Raptor Proton Tools launcher is used from now on.
+stale_tools_entry="$HOME/.local/share/applications/raptor-proton-tools.desktop"
+if [[ -f "$stale_tools_entry" ]] && grep -qE '^Exec=/usr/bin/raptor-proton-(manager|prefix-manager)$' "$stale_tools_entry" 2>/dev/null; then
+  rm -f "$stale_tools_entry"
+  command -v update-desktop-database >/dev/null 2>&1 && update-desktop-database "$(dirname "$stale_tools_entry")" >/dev/null 2>&1 || true
 fi
 
+# UMU is only needed to launch or install a new program with Proton. Opening
+# Raptor Proton Tools must work without it: it only manages existing prefixes.
 if command -v kdialog >/dev/null 2>&1; then
   action="$(kdialog --title="Raptor Proton" --menu="Choose an action" \
+    tools "Raptor Proton Tools (apps in Steam prefixes)" \
     launch "Launch a Windows app or game" \
     install "Install a Windows application" \
-    register "Add an installed app to the menu" \
-    prefixes "Manage Steam / Proton prefixes" \
+    register "Add the installed app to Raptor Proton Tools" \
     doctor "Run diagnostics")" || exit 0
 else
   action="$(zenity --list --radiolist --title="Raptor Proton" \
     --text="Choose what you want to do." \
-    --column="" --column="Action" TRUE "Launch" FALSE "Install" \
-    FALSE "Add installed app" FALSE "Manage Steam / Proton prefixes" \
+    --column="" --column="Action" TRUE "Raptor Proton Tools" \
+    FALSE "Launch a Windows app or game" FALSE "Install a Windows application" \
+    FALSE "Add the installed app to Raptor Proton Tools" \
     FALSE "Run diagnostics" 2>/dev/null)" || exit 0
   case "$action" in
-    Launch) action="launch" ;;
-    Install) action="install" ;;
-    "Add installed app") action="register" ;;
-    "Manage Steam / Proton prefixes") action="prefixes" ;;
+    "Raptor Proton Tools") action="tools" ;;
+    "Launch a Windows app or game") action="launch" ;;
+    "Install a Windows application") action="install" ;;
+    "Add the installed app to Raptor Proton Tools") action="register" ;;
     "Run diagnostics") action="doctor" ;;
     *) exit 0 ;;
   esac
 fi
 
 case "$action" in
+  tools) exec /usr/bin/raptor-proton-tools ;;
   register) exec /usr/bin/raptor-proton-register-apps "$prefix" --manual ;;
-  prefixes) exec /usr/bin/raptor-proton-prefix-manager ;;
   doctor) exec /usr/bin/raptor-wine-doctor --gui ;;
   launch|install) ;;
   *) exit 0 ;;
 esac
+
+if ! command -v umu-run >/dev/null 2>&1; then
+  message="UMU (the Proton runner) isn't installed yet. Install the Wine bundle from the Raptor App Picker to launch or install new apps. Raptor Proton Tools and Raptor Wine still work without it."
+  if command -v kdialog >/dev/null 2>&1; then
+    kdialog --error "$message"
+  elif command -v zenity >/dev/null 2>&1; then
+    zenity --error --title="Raptor Proton" --text="$message"
+  else
+    echo "Raptor Proton: $message" >&2
+  fi
+  exit 1
+fi
 
 if command -v kdialog >/dev/null 2>&1; then
   file="$(kdialog --title="Raptor Proton" --getopenfilename "$HOME" \
@@ -1106,352 +1079,1049 @@ PROTONMANAGER
 cat <<'PREFIX' > /usr/bin/raptor-proton-prefix-manager
 #!/usr/bin/env bash
 set -euo pipefail
-# Dialog backend: kdialog on Plasma, zenity elsewhere (Xfce). The Wine and
-# Proton managers already use this pattern; the prefix manager used to
-# hard-require kdialog and always exited 1 on a non-KDE desktop.
-if command -v kdialog >/dev/null 2>&1; then
-  DIALOG=kdialog
-elif command -v zenity >/dev/null 2>&1; then
-  DIALOG=zenity
-else
-  echo 'Raptor Proton: no graphical dialog (kdialog or zenity) is available.' >&2
-  exit 1
-fi
-dlg_error() {
-  if [[ "$DIALOG" == kdialog ]]; then kdialog --error "$1";
-  else zenity --error --title="Raptor Proton" --text="$1"; fi
-}
-dlg_msg() {
-  if [[ "$DIALOG" == kdialog ]]; then kdialog --msgbox "$1";
-  else zenity --info --title="Raptor Proton" --text="$1"; fi
-}
-dlg_pick() {
-  local prompt="$1"; shift
-  if [[ "$DIALOG" == kdialog ]]; then
-    kdialog --combobox "$prompt" "$@" --title 'Raptor Proton, choose prefix'
-  else
-    local args=()
-    for item in "$@"; do args+=(FALSE "$item"); done
-    zenity --list --radiolist --title="Raptor Proton, choose prefix" \
-      --text="$prompt" --column="" --column="Prefix" "${args[@]}" 2>/dev/null
-  fi
-}
-dlg_file() {
-  if [[ "$DIALOG" == kdialog ]]; then
-    kdialog --getopenfilename "$1" 'Windows programs (*.exe)' --title 'Choose installed program'
-  else
-    zenity --file-selection --title="Raptor Proton, Choose installed program" \
-      --filename="$1/" --file-filter="Windows programs | *.exe" 2>/dev/null
-  fi
-}
-dlg_name() {
-  if [[ "$DIALOG" == kdialog ]]; then
-    kdialog --inputbox "$1" "$2"
-  else
-    zenity --entry --title="Raptor Proton" --text="$1" --entry-text="$2" 2>/dev/null
-  fi
-}
-command -v protontricks-launch >/dev/null 2>&1 || { dlg_error 'Protontricks launcher is not installed.'; exit 1; }
-declare -a ids=()
-declare -A roots=()
-# Native Steam, the legacy ~/.steam symlink, and the official Flatpak. The
-# Flatpak keeps compatdata under its own ~/.var/app tree, which the old
-# two-path scan never looked at.
-for root in \
-  "$HOME/.steam/steam/steamapps/compatdata" \
-  "$HOME/.local/share/Steam/steamapps/compatdata" \
-  "$HOME/.var/app/com.valvesoftware.Steam/.local/share/Steam/steamapps/compatdata" \
-  "$HOME/.var/app/com.valvesoftware.Steam/data/Steam/steamapps/compatdata"; do
-  [[ -d "$root" ]] || continue
-  for prefix in "$root"/*/pfx; do
-    [[ -d "$prefix" ]] || continue
-    id="$(basename "$(dirname "$prefix")")"
-    if [[ -z "${roots[$id]:-}" ]]; then ids+=("$id"); roots[$id]="$prefix"; fi
-  done
-done
-((${#ids[@]} > 0)) || { dlg_msg 'No Steam/Proton prefixes were found.'; exit 0; }
-choice="$(dlg_pick 'Choose the Steam/Proton prefix:' "${ids[@]}")" || exit 0
-[[ -n "$choice" ]] || exit 0
-prefix="${roots[$choice]}"
-exe="$(dlg_file "$prefix/drive_c")" || exit 0
-[[ -n "$exe" && -f "$exe" ]] || exit 0
-name="$(dlg_name 'Name shown for the tool:' "$(basename "$exe" .exe)")" || exit 0
-[[ -n "$name" ]] || exit 0
-safe="$(printf '%s' "$name" | tr -cd '[:alnum:] _.-' | sed 's/[[:space:]]\+/-/g')"
-safe="${safe:-app}"
-# Prefixes are exposed as TOOLS (CLI wrappers in ~/.local/bin plus one
-# "Raptor Proton Tools" launcher), not as application-menu entries, so they
-# don't clutter the app list the way ordinary apps do.
-tools_dir="$HOME/.local/bin"
-mkdir -p "$tools_dir"
-tool_bin="$tools_dir/raptor-proton-${safe}"
-cat > "$tool_bin" <<TOOL_EOF
-#!/bin/bash
-# Raptor Proton tool: launch "$exe" from the $choice prefix.
-exec /usr/bin/raptor-proton-prefix-open "$choice" "$(printf '%q' "$exe")" "\$@"
-TOOL_EOF
-chmod 0755 "$tool_bin"
-tool_entry="${XDG_DATA_HOME:-$HOME/.local/share}/applications/raptor-proton-tools.desktop"
-mkdir -p "$(dirname "$tool_entry")"
-cat > "$tool_entry" <<ENTRY
-[Desktop Entry]
-Type=Application
-Version=1.1
-Name=Raptor Proton Tools
-Comment=Launch Raptor Proton tools (prefixes)
-Exec=/usr/bin/raptor-proton-manager
-Icon=applications-system
-Terminal=false
-Categories=X-RaptorOS;Utility;
-ENTRY
-command -v update-desktop-database >/dev/null 2>&1 && update-desktop-database "$(dirname "$tool_entry")" >/dev/null 2>&1 || true
-command -v kbuildsycoca6 >/dev/null 2>&1 && kbuildsycoca6 --noincremental >/dev/null 2>&1 || true
-hash -r 2>/dev/null || true
-dlg_msg "Added tool '$name' (run as 'raptor-proton-${safe}').";
+# Kept for older menu entries and scripts that call this path. The real
+# manager is Raptor Proton Tools, which shows prefixes by game name.
+exec /usr/bin/raptor-proton-tools "$@"
 PREFIX
 cat <<'PREFIXOPEN' > /usr/bin/raptor-proton-prefix-open
 #!/usr/bin/env bash
 set -euo pipefail
-[[ $# -ge 2 ]] || { echo 'Usage: raptor-proton-prefix-open STEAM_APP_ID executable.exe [args...]' >&2; exit 2; }
-appid="$1"; shift
-[[ "$appid" =~ ^[0-9]+$ ]] || { echo 'Invalid Steam app ID.' >&2; exit 2; }
-exec protontricks-launch --appid "$appid" "$@"
-PREFIXOPEN
-chmod 0755 /usr/bin/raptor-proton-prefix-manager /usr/bin/raptor-proton-prefix-open
-# ── Prefix tool: safe, non-destructive prefix inspect/backup/restore/migrate ──
-# Never silently deletes or overwrites a prefix: backups go to a new destination
-# (refusing to overwrite) and restores move the current prefix aside first.
-cat <<'PREFIXTOOL' > /usr/bin/raptor-proton-prefix-tool
-#!/usr/bin/env bash
-# Raptor Proton prefix tool: safe, non-destructive prefix inspection,
-# backup/restore, and migration staging. Never silently deletes or overwrites
-# a prefix: backups are written to a new destination (refusing to overwrite),
-# and restores move the current prefix aside first.
-set -euo pipefail
-
-PROG="$(basename -- "$0")"
-log()  { printf '%s\n' "$*" >&2; }
-die()  { printf '%s: %s\n' "$PROG" "$*" >&2; exit 1; }
-
-# A healthy prefix has a fake C: drive and a Wine registry. Read-only.
-prefix_validate() {
-  local prefix="${1:-}"
-  [[ -n "$prefix" ]] || return 2
-  [[ -d "$prefix" ]] || { log "not a directory: $prefix"; return 3; }
-  local problems=()
-  [[ -d "$prefix/drive_c" ]] || problems+=("no drive_c")
-  [[ -f "$prefix/system.reg" ]] || problems+=("no system.reg")
-  [[ -f "$prefix/user.reg" ]] || problems+=("no user.reg")
-  if (( ${#problems[@]} )); then
-    log "incomplete prefix $prefix: ${problems[*]}"
-    return 1
-  fi
-  log "healthy prefix: $prefix"
-  return 0
+# Launch an app in a Steam/Proton or UMU prefix. Accepts either a Steam app ID
+# (old tool wrappers) or a prefix directory (Raptor Proton Tools).
+[[ $# -ge 2 ]] || { echo 'Usage: raptor-proton-prefix-open PREFIX_OR_STEAM_APP_ID executable.exe [args...]' >&2; exit 2; }
+target="$1"; exe="$2"; shift 2
+[[ -f "$exe" ]] || {
+  command -v notify-send >/dev/null 2>&1 && notify-send --app-name="Raptor Proton" \
+    "Application not found" "The selected Windows program no longer exists."
+  exit 2
 }
-
-# Is anything currently using the prefix? (a wineserver for it or a live process)
-prefix_in_use() {
-  local prefix="${1:-}"
-  # A running wineserver bound to this prefix is the main signal.
-  if pgrep -f "wineserver.*${prefix}" >/dev/null 2>&1; then return 0; fi
-  if pgrep -f "WINEPREFIX=${prefix}" >/dev/null 2>&1; then return 0; fi
-  return 1
-}
-
-# List prefixes: Steam Proton compatdata and Raptor umu prefixes.
-prefix_list() {
-  local roots=(
-    "$HOME/.steam/steam/steamapps/compatdata"
-    "$HOME/.local/share/Steam/steamapps/compatdata"
-    "$HOME/.var/app/com.valvesoftware.Steam/.local/share/Steam/steamapps/compatdata"
-    "$HOME/Games/umu"
-  )
-  local root p found=0
-  for root in "${roots[@]}"; do
-    [[ -d "$root" ]] || continue
-    for p in "$root"/*/pfx; do
-      [[ -d "$p" ]] || continue
-      printf '%s\t%s\n' "$(basename "$(dirname "$p")")" "$p"
-      found=1
-    done
-    # umu prefixes are the game dirs themselves (contain drive_c)
-    for p in "$root"/*/; do
-      [[ -d "$p/drive_c" ]] || continue
-      [[ "$p" == */pfx ]] && continue
-      printf '%s\t%s\n' "$(basename "$p")" "$p"
-      found=1
-    done
+prefix=""
+appid=""
+if [[ -d "$target" && -d "$target/drive_c" ]]; then
+  prefix="$target"
+elif [[ "$target" =~ ^[0-9]+$ ]]; then
+  appid="$target"
+  for root in "$HOME/.steam/steam/steamapps/compatdata" \
+              "$HOME/.local/share/Steam/steamapps/compatdata" \
+              "$HOME/.var/app/com.valvesoftware.Steam/.local/share/Steam/steamapps/compatdata" \
+              "$HOME/.var/app/com.valvesoftware.Steam/data/Steam/steamapps/compatdata"; do
+    if [[ -d "$root/$appid/pfx/drive_c" ]]; then
+      prefix="$root/$appid/pfx"
+      break
+    fi
   done
-  (( found )) || { log "no prefixes found"; return 1; }
-  return 0
-}
+else
+  echo "Raptor Proton: prefix not found: $target" >&2
+  exit 2
+fi
+[[ -n "$prefix" ]] || { echo "Raptor Proton: Steam prefix $target was not found." >&2; exit 2; }
+if [[ -z "$appid" && "$prefix" == */compatdata/*/pfx ]]; then
+  appid="$(basename "$(dirname "$prefix")")"
+fi
+# Steam's Proton prefix is run with protontricks-launch when it is available.
+if [[ -n "$appid" && "$appid" =~ ^[0-9]+$ ]] && command -v protontricks-launch >/dev/null 2>&1; then
+  exec protontricks-launch --appid "$appid" "$exe" "$@"
+fi
+# Fall back to UMU/Proton, then to native Wine, using the existing prefix so
+# the app still opens when protontricks is missing.
+if command -v umu-run >/dev/null 2>&1; then
+  exec /usr/bin/raptor-proton-launch-installed "$prefix" "$exe" "$@"
+fi
+if /usr/bin/raptor-wine-bin --version >/dev/null 2>&1; then
+  export WINEPREFIX="$prefix"
+  exec /usr/bin/raptor-wine "$exe" "$@"
+fi
+echo "Raptor Proton: neither protontricks-launch, UMU nor Wine is available to launch this app." >&2
+exit 1
+PREFIXOPEN
+cat <<'PROTONTOOLS' > /usr/bin/raptor-proton-tools
+#!/usr/bin/env python3
+"""Raptor Proton Tools: manage apps that live in Steam/Proton prefixes."""
 
-# Backup a prefix to a NEW destination. Refuses to overwrite an existing
-# destination and refuses to run while the prefix is in use. Never deletes source.
-prefix_backup() {
-  local prefix="${1:-}" dest="${2:-}"
-  [[ -n "$prefix" && -n "$dest" ]] || { log "usage: backup <prefix> <dest>"; return 2; }
-  prefix_validate "$prefix" >/dev/null 2>&1 || die "refusing to backup an invalid prefix: $prefix"
-  prefix_in_use "$prefix" && die "prefix $prefix is in use; close it before backing up"
-  [[ -e "$dest" ]] && die "destination already exists (refusing to overwrite): $dest"
-  mkdir -p -- "$(dirname -- "$dest")" || die "cannot create parent of $dest"
-  # cp -a preserves everything; write to dest directly (dest was checked absent).
-  cp -a -- "$prefix" "$dest" || die "backup failed"
-  log "backed up $prefix -> $dest"
-}
+import json
+import os
+import re
+import shlex
+import subprocess
+import sys
+from pathlib import Path
 
-# Restore a backup into a target prefix. Moves the current prefix aside (never
-# deletes it) and copies the backup back. Refuses if target doesn't exist or
-# backup is missing/invalid.
-prefix_restore() {
-  local backup="${1:-}" target="${2:-}"
-  [[ -n "$backup" && -n "$target" ]] || { log "usage: restore <backup> <target>"; return 2; }
-  [[ -d "$backup" ]] || die "backup not found: $backup"
-  prefix_validate "$backup" >/dev/null 2>&1 || die "backup is not a valid prefix: $backup"
-  [[ -d "$target" ]] || die "target prefix does not exist: $target (create it first)"
-  prefix_in_use "$target" && die "target $target is in use; close it before restoring"
-  local aside="${target}.pre-restore-$(date +%Y%m%d-%H%M%S)"
-  mv -- "$target" "$aside" || die "could not move current prefix aside: $target"
-  if cp -a -- "$backup" "$target"; then
-    log "restored $backup -> $target (previous prefix kept at $aside)"
+LAUNCHER = "/usr/bin/raptor-proton-prefix-open"
+VDF_PATH_RE = re.compile(r'"path"\s+"((?:[^"\\]|\\.)*)"')
+MANIFEST_NAME_RE = re.compile(r'"name"\s+"((?:[^"\\]|\\.)*)"')
+MANIFEST_APPID_RE = re.compile(r'"appid"\s+"(\d+)"')
+SKIP_DIRS = {
+    "windows", "programdata", "$recycle.bin", "system volume information",
+    "temp", "tmp", "cache", "cache2", "caches", "gpucache", "code cache",
+    "crashdumps", "crashpad", "logs", "microsoft", "packages",
+    "connecteddevicesplatform", "commondownloads", "shadercache",
+}
+SKIP_EXE = re.compile(
+    r"(unins|uninstall|setup|install|update|updater|vcredist|dxsetup|redist|"
+    r"crash|helper|repair|report|telemetry)",
+    re.IGNORECASE,
+)
+
+
+def home_dir():
+    return Path(os.path.expanduser("~"))
+
+
+def data_dir():
+    return Path(os.environ.get("XDG_DATA_HOME") or str(home_dir() / ".local" / "share"))
+
+
+def state_dir():
+    return Path(os.environ.get("XDG_STATE_HOME") or str(home_dir() / ".local" / "state"))
+
+
+def tools_file():
+    return data_dir() / "raptor" / "proton-tools.json"
+
+
+def bin_dir():
+    return home_dir() / ".local" / "bin"
+
+
+def same_path(first, second):
+    try:
+        return os.path.realpath(os.path.expanduser(str(first))) == os.path.realpath(
+            os.path.expanduser(str(second))
+        )
+    except OSError:
+        return str(first) == str(second)
+
+
+def pretty_name(filename):
+    stem = Path(str(filename)).stem
+    stem = re.sub(r"[-_.]+", " ", stem).strip()
+    if stem and stem == stem.lower():
+        stem = " ".join(word.capitalize() for word in stem.split())
+    return stem or "app"
+
+
+def slugify(name):
+    base = re.sub(r"[^a-z0-9]+", "-", str(name).lower()).strip("-")[:40].strip("-")
+    return base or "app"
+
+
+def unique_slug(base, tools):
+    existing = {tool.get("slug") for tool in tools}
+    slug = base
+    number = 2
+    while slug in existing:
+        suffix = f"-{number}"
+        slug = base[: 40 - len(suffix)].rstrip("-") + suffix
+        number += 1
+    return slug
+
+
+def unescape_vdf(value):
+    return value.replace("\\\\", "\\").replace('\\"', '"')
+
+
+def steam_roots():
+    home = home_dir()
+    candidates = [
+        home / ".steam" / "steam",
+        home / ".steam" / "root",
+        home / ".local" / "share" / "Steam",
+        home / ".var" / "app" / "com.valvesoftware.Steam" / ".local" / "share" / "Steam",
+        home / ".var" / "app" / "com.valvesoftware.Steam" / "data" / "Steam",
+    ]
+    roots = []
+    seen = set()
+    for path in candidates:
+        key = os.path.realpath(str(path))
+        if path.is_dir() and key not in seen:
+            seen.add(key)
+            roots.append(path)
+    return roots
+
+
+def steam_libraries(root):
+    libraries = []
+    seen = set()
+
+    def add(path):
+        key = os.path.realpath(str(path))
+        if path.is_dir() and key not in seen:
+            seen.add(key)
+            libraries.append(path)
+
+    add(root)
+    vdf = root / "steamapps" / "libraryfolders.vdf"
+    try:
+        text = vdf.read_text(encoding="utf-8", errors="ignore")
+    except OSError:
+        text = ""
+    for raw in VDF_PATH_RE.findall(text):
+        add(Path(unescape_vdf(raw)))
+    return libraries
+
+
+def app_manifest_names():
+    names = {}
+    for root in steam_roots():
+        for library in steam_libraries(root):
+            steamapps = library / "steamapps"
+            try:
+                manifests = sorted(steamapps.glob("appmanifest_*.acf"))
+            except OSError:
+                continue
+            for manifest in manifests:
+                try:
+                    text = manifest.read_text(encoding="utf-8", errors="ignore")
+                except OSError:
+                    continue
+                name_match = MANIFEST_NAME_RE.search(text)
+                if name_match is None:
+                    continue
+                appid_match = MANIFEST_APPID_RE.search(text)
+                appid = appid_match.group(1) if appid_match else manifest.stem.rsplit("_", 1)[-1]
+                name = unescape_vdf(name_match.group(1)).strip()
+                if name:
+                    names.setdefault(appid, name)
+    return names
+
+
+def discover_prefixes():
+    names = app_manifest_names()
+    prefixes = []
+    seen = set()
+
+    def add(entry):
+        key = os.path.realpath(str(entry))
+        if key in seen:
+            return False
+        seen.add(key)
+        return True
+
+    for root in steam_roots():
+        for library in steam_libraries(root):
+            compat = library / "steamapps" / "compatdata"
+            if not compat.is_dir():
+                continue
+            try:
+                entries = sorted(compat.iterdir())
+            except OSError:
+                continue
+            for entry in entries:
+                prefix = entry / "pfx"
+                if not entry.name.isdigit() or not (prefix / "drive_c").is_dir():
+                    continue
+                if not add(prefix):
+                    continue
+                prefixes.append({
+                    "name": names.get(entry.name) or f"Steam app {entry.name}",
+                    "prefix": str(prefix),
+                    "appid": entry.name,
+                    "kind": "Steam",
+                })
+
+    umu_root = home_dir() / "Games" / "umu"
+    if umu_root.is_dir():
+        try:
+            entries = sorted(umu_root.iterdir())
+        except OSError:
+            entries = []
+        for entry in entries:
+            if not (entry / "drive_c").is_dir() or not add(entry):
+                continue
+            if entry.name == "umu-default":
+                label = "UMU default"
+            else:
+                label = entry.name.replace("-", " ").replace("_", " ").strip() or entry.name
+            prefixes.append({
+                "name": label,
+                "prefix": str(entry),
+                "appid": "",
+                "kind": "UMU",
+            })
+
+    prefixes.sort(key=lambda item: (item["name"].lower(), item["appid"]))
+    return prefixes
+
+
+def find_apps(prefix, limit=40):
+    root = Path(prefix) / "drive_c"
+    if not root.is_dir():
+        return []
+    found = []
+    seen = set()
+    for current, dirs, files in os.walk(root):
+        dirs[:] = sorted(name for name in dirs if name.lower() not in SKIP_DIRS)
+        current_path = Path(current)
+        try:
+            depth = len(current_path.relative_to(root).parts)
+        except ValueError:
+            continue
+        if depth > 9:
+            dirs[:] = []
+        for name in sorted(files):
+            if not name.lower().endswith(".exe"):
+                continue
+            if SKIP_EXE.search(Path(name).stem):
+                continue
+            path = current_path / name
+            try:
+                if path.stat().st_size < 64 * 1024:
+                    continue
+            except OSError:
+                continue
+            key = os.path.realpath(str(path))
+            if key in seen:
+                continue
+            seen.add(key)
+            found.append((pretty_name(name), str(path)))
+    found.sort(key=lambda item: (item[0].lower(), item[1].lower()))
+    return found[:limit]
+
+
+def load_tools(import_legacy=True):
+    path = tools_file()
+    if import_legacy and not path.exists():
+        import_legacy_tools()
+    tools = []
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return tools
+    if isinstance(data, dict):
+        data = data.get("tools", [])
+    if not isinstance(data, list):
+        return tools
+    for item in data:
+        if not isinstance(item, dict):
+            continue
+        name = " ".join(str(item.get("name") or "").split())
+        prefix = str(item.get("prefix") or "").strip()
+        exe = str(item.get("exe") or "").strip()
+        if not name or not prefix or not exe:
+            continue
+        slug = re.sub(r"[^a-z0-9-]+", "-", str(item.get("slug") or slugify(name)).lower()).strip("-")
+        tools.append({
+            "name": name,
+            "prefix": prefix,
+            "exe": exe,
+            "slug": slug or slugify(name),
+        })
+    return tools
+
+
+def save_tools(tools):
+    path = tools_file()
+    path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+    temporary = path.with_name(f"{path.name}.tmp-{os.getpid()}")
+    payload = json.dumps({"version": 1, "tools": tools}, indent=2) + "\n"
+    temporary.write_text(payload, encoding="utf-8")
+    os.chmod(temporary, 0o600)
+    os.replace(temporary, path)
+
+
+def write_wrapper(entry):
+    bin_dir().mkdir(parents=True, exist_ok=True)
+    wrapper = bin_dir() / f"raptor-proton-{entry['slug']}"
+    body = (
+        "#!/bin/bash\n"
+        f"# Raptor Proton tool: {entry['name']}\n"
+        f"exec {LAUNCHER} {shlex.quote(entry['prefix'])} {shlex.quote(entry['exe'])} \"$@\"\n"
+    )
+    wrapper.write_text(body, encoding="utf-8")
+    os.chmod(wrapper, 0o755)
+
+
+def import_legacy_tools():
+    path = tools_file()
+    if path.exists():
+        return
+    prefixes = discover_prefixes()
+    by_appid = {item["appid"]: item["prefix"] for item in prefixes if item.get("appid")}
+    directory = bin_dir()
+    if not directory.is_dir():
+        return
+    imported = []
+    try:
+        wrappers = sorted(directory.glob("raptor-proton-*"))
+    except OSError:
+        return
+    for wrapper in wrappers:
+        if not wrapper.is_file() or wrapper.name == "raptor-proton-tools":
+            continue
+        try:
+            text = wrapper.read_text(encoding="utf-8", errors="ignore")
+        except OSError:
+            continue
+        match = re.search(r"raptor-proton-launch-installed\s+([^\n]+)", text)
+        kind = "launch"
+        if match is None:
+            match = re.search(r"raptor-proton-prefix-open\s+([^\n]+)", text)
+            kind = "prefix"
+        if match is None:
+            continue
+        line = match.group(1).replace('"$@"', "").replace("\\$@", "").replace("$@", "").strip()
+        try:
+            parts = shlex.split(line)
+        except ValueError:
+            continue
+        if len(parts) < 2:
+            continue
+        if kind == "launch":
+            prefix, exe = parts[0], parts[1]
+        else:
+            target, exe = parts[0], parts[1]
+            prefix = target if os.path.isdir(target) else by_appid.get(target, "")
+        if not prefix or not exe or not os.path.isfile(exe):
+            continue
+        if not os.path.isdir(os.path.join(prefix, "drive_c")):
+            continue
+        if any(same_path(tool["prefix"], prefix) and same_path(tool["exe"], exe) for tool in imported):
+            continue
+        name = pretty_name(os.path.basename(exe))
+        imported.append({
+            "name": name,
+            "prefix": prefix,
+            "exe": exe,
+            "slug": unique_slug(slugify(name), imported),
+        })
+    if imported:
+        save_tools(imported)
+
+
+def add_tool(prefix, exe, name=None):
+    prefix = os.path.abspath(os.path.expanduser(str(prefix)))
+    exe = os.path.abspath(os.path.expanduser(str(exe)))
+    if not os.path.isdir(os.path.join(prefix, "drive_c")):
+        raise ValueError("That prefix is missing its drive_c folder.")
+    if not os.path.isfile(exe):
+        raise ValueError("The selected program file no longer exists.")
+    display = " ".join(str(name or "").split()) or pretty_name(os.path.basename(exe))
+    tools = load_tools()
+    entry = next(
+        (
+            item for item in tools
+            if same_path(item["prefix"], prefix) and same_path(item["exe"], exe)
+        ),
+        None,
+    )
+    if entry is not None:
+        entry["name"] = display
+        entry["prefix"] = prefix
+        entry["exe"] = exe
+    else:
+        entry = {
+            "name": display,
+            "prefix": prefix,
+            "exe": exe,
+            "slug": unique_slug(slugify(display), tools),
+        }
+        tools.append(entry)
+    save_tools(tools)
+    write_wrapper(entry)
+    return entry
+
+
+def wrapper_launches_exe(text, exe):
+    """Return True when a wrapper script starts the given executable."""
+    if exe in text or shlex.quote(exe) in text:
+        return True
+    for line in text.splitlines():
+        stripped = line.strip()
+        if not stripped or stripped.startswith("#"):
+            continue
+        if "raptor-proton-" not in stripped and "launch-windows-app" not in stripped:
+            continue
+        try:
+            tokens = shlex.split(stripped, comments=False, posix=True)
+        except ValueError:
+            tokens = stripped.split()
+        for token in tokens:
+            token = token.replace("$@", "")
+            if token and same_path(token, exe):
+                return True
+    return False
+
+
+def remove_wrappers_for(entry):
+    """Delete per-app wrappers for a removed tool, including imported legacy ones."""
+    directory = bin_dir()
+    if not directory.is_dir():
+        return
+    exe = str(entry.get("exe") or "")
+    if not exe:
+        return
+    try:
+        wrappers = list(directory.glob("raptor-proton-*"))
+    except OSError:
+        return
+    for wrapper in wrappers:
+        if wrapper.name == "raptor-proton-tools" or wrapper.is_symlink() or not wrapper.is_file():
+            continue
+        try:
+            text = wrapper.read_text(encoding="utf-8", errors="ignore")
+        except OSError:
+            continue
+        if wrapper_launches_exe(text, exe):
+            try:
+                wrapper.unlink()
+            except OSError:
+                pass
+
+
+def remove_tool(slug):
+    tools = load_tools(import_legacy=False)
+    removed = [item for item in tools if item.get("slug") == slug]
+    if not removed:
+        return False
+    save_tools([item for item in tools if item.get("slug") != slug])
+    remove_wrappers_for(removed[0])
+    return True
+
+
+def clean_stale_desktop_entry():
+    """Remove an old per-user launcher that shadowed the system entry."""
+    entry = data_dir() / "applications" / "raptor-proton-tools.desktop"
+    try:
+        text = entry.read_text(encoding="utf-8", errors="ignore")
+    except OSError:
+        return
+    old_targets = (
+        "Exec=/usr/bin/raptor-proton-manager",
+        "Exec=/usr/bin/raptor-proton-prefix-manager",
+        "Exec=/usr/bin/raptor-proton-tools",
+    )
+    if not any(line in text for line in old_targets):
+        return
+    try:
+        entry.unlink()
+    except OSError:
+        return
+    updater = shutil_which("update-desktop-database")
+    if updater:
+        subprocess.run(
+            [updater, str(entry.parent)],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            timeout=10,
+            check=False,
+        )
+
+
+def shutil_which(name):
+    for directory in os.environ.get("PATH", "/usr/bin:/bin").split(os.pathsep):
+        candidate = os.path.join(directory, name)
+        if os.path.isfile(candidate) and os.access(candidate, os.X_OK):
+            return candidate
+    return None
+
+
+def launch_tool(tool):
+    prefix = tool["prefix"]
+    exe = tool["exe"]
+    if not os.path.isdir(os.path.join(prefix, "drive_c")) or not os.path.isfile(exe):
+        raise ValueError("Its prefix or program file is missing.")
+    log_path = state_dir() / "raptor-proton-tools.log"
+    log_path.parent.mkdir(parents=True, exist_ok=True)
+    with open(log_path, "a", encoding="utf-8") as log:
+        log.write(f"\n--- Launching {tool['name']} ({exe}) ---\n")
+        log.flush()
+        process = subprocess.Popen(
+            [LAUNCHER, prefix, exe],
+            stdin=subprocess.DEVNULL,
+            stdout=log,
+            stderr=subprocess.STDOUT,
+            start_new_session=True,
+            close_fds=True,
+        )
+    return process, log_path
+
+
+def run_gui():
+    clean_stale_desktop_entry()
+    try:
+        import gi
+        gi.require_version("Gtk", "4.0")
+        from gi.repository import GLib, Gio, Gtk
+    except Exception as exc:
+        print(f"Raptor Proton Tools: the GTK 4 interface is unavailable ({exc}).", file=sys.stderr)
+        return 1
+
+    class ToolsWindow(Gtk.ApplicationWindow):
+        def __init__(self, app):
+            super().__init__(application=app)
+            self.set_title("Raptor Proton Tools")
+            self.set_default_size(900, 680)
+            self._build_ui()
+            self.refresh()
+
+        def _build_ui(self):
+            header = Gtk.HeaderBar()
+            refresh_button = Gtk.Button(label="Refresh")
+            refresh_button.connect("clicked", lambda _button: self.refresh())
+            header.pack_end(refresh_button)
+            self.set_titlebar(header)
+
+            outer = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=0)
+            self.set_child(outer)
+
+            scrolled = Gtk.ScrolledWindow()
+            scrolled.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
+            scrolled.set_vexpand(True)
+            self.content = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=14)
+            for side in ("top", "bottom", "start", "end"):
+                getattr(self.content, f"set_margin_{side}")(20)
+            scrolled.set_child(self.content)
+            outer.append(scrolled)
+
+            self.status_label = Gtk.Label(label="", xalign=0)
+            self.status_label.set_wrap(True)
+            self.status_label.set_margin_top(8)
+            self.status_label.set_margin_bottom(10)
+            self.status_label.set_margin_start(20)
+            self.status_label.set_margin_end(20)
+            outer.append(self.status_label)
+
+        def _set_status(self, message):
+            self.status_label.set_text(message)
+
+        def _clear(self):
+            child = self.content.get_first_child()
+            while child is not None:
+                following = child.get_next_sibling()
+                self.content.remove(child)
+                child = following
+
+        def _section(self, title, subtitle=""):
+            box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=5)
+            heading = Gtk.Label(label=title, xalign=0)
+            heading.add_css_class("heading")
+            box.append(heading)
+            if subtitle:
+                sub = Gtk.Label(label=subtitle, xalign=0)
+                sub.add_css_class("dim-label")
+                sub.set_wrap(True)
+                box.append(sub)
+            self.content.append(box)
+            return box
+
+        def _list(self, parent):
+            frame = Gtk.Frame()
+            listbox = Gtk.ListBox()
+            listbox.set_selection_mode(Gtk.SelectionMode.NONE)
+            listbox.set_show_separators(True)
+            frame.set_child(listbox)
+            parent.append(frame)
+            return listbox
+
+        def _row(self, title, subtitle, buttons):
+            row_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10)
+            row_box.set_margin_top(8)
+            row_box.set_margin_bottom(8)
+            row_box.set_margin_start(12)
+            row_box.set_margin_end(12)
+            text_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
+            text_box.set_hexpand(True)
+            title_label = Gtk.Label(label=title, xalign=0)
+            title_label.set_wrap(True)
+            text_box.append(title_label)
+            if subtitle:
+                sub_label = Gtk.Label(label=subtitle, xalign=0)
+                sub_label.add_css_class("dim-label")
+                sub_label.set_wrap(True)
+                text_box.append(sub_label)
+            row_box.append(text_box)
+            for label, css, callback, sensitive in buttons:
+                button = Gtk.Button(label=label)
+                button.set_valign(Gtk.Align.CENTER)
+                if css:
+                    button.add_css_class(css)
+                button.set_sensitive(sensitive)
+                if callback is not None:
+                    button.connect("clicked", lambda _button, cb=callback: cb())
+                row_box.append(button)
+            row = Gtk.ListBoxRow()
+            row.set_activatable(False)
+            row.set_selectable(False)
+            row.set_child(row_box)
+            return row
+
+        def refresh(self, message=None):
+            self._clear()
+            tools = load_tools()
+            prefixes = discover_prefixes()
+            tool_pairs = [(item["prefix"], item["exe"]) for item in tools]
+
+            tools_section = self._section(
+                "Your tools",
+                "Apps you added from a prefix. Run them here or from ~/.local/bin.",
+            )
+            tools_list = self._list(tools_section)
+            if not tools:
+                tools_list.append(
+                    self._row("No tools yet. Add an app from a prefix below.", "", [])
+                )
+            for tool in tools:
+                slug = tool["slug"]
+                tools_list.append(
+                    self._row(
+                        tool["name"],
+                        tool["exe"],
+                        [
+                            ("Run", "suggested-action", lambda item=tool: self._launch(item), True),
+                            (
+                                "Remove",
+                                None,
+                                lambda item_slug=slug, item_name=tool["name"]: self._confirm_remove(
+                                    item_slug, item_name
+                                ),
+                                True,
+                            ),
+                        ],
+                    )
+                )
+
+            prefixes_section = self._section(
+                "Steam and Proton prefixes",
+                (
+                    f"{len(prefixes)} prefix(es) found in your Steam libraries and UMU folder. "
+                    "Apps are listed by game name, not by a bare number."
+                    if prefixes
+                    else "No Steam or Proton prefixes were found yet. Start a game through Steam once, then press Refresh."
+                ),
+            )
+            for prefix in prefixes:
+                box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
+                box.set_margin_top(10)
+                heading = Gtk.Label(label=prefix["name"], xalign=0)
+                heading.add_css_class("heading")
+                box.append(heading)
+                meta = f"{prefix['kind']} prefix"
+                if prefix["appid"]:
+                    meta += f" · Steam App ID {prefix['appid']}"
+                meta += f" · {prefix['prefix']}"
+                meta_label = Gtk.Label(label=meta, xalign=0)
+                meta_label.add_css_class("dim-label")
+                meta_label.set_wrap(True)
+                box.append(meta_label)
+                app_list = self._list(box)
+                apps = find_apps(prefix["prefix"])
+                if not apps:
+                    app_list.append(
+                        self._row(
+                            "No Windows apps were found automatically in this prefix.",
+                            "Use Browse to choose a program inside its drive_c folder.",
+                            [],
+                        )
+                    )
+                drive_c = os.path.join(prefix["prefix"], "drive_c")
+                for app_name, app_path in apps:
+                    already = any(
+                        same_path(item_prefix, prefix["prefix"]) and same_path(item_exe, app_path)
+                        for item_prefix, item_exe in tool_pairs
+                    )
+                    try:
+                        relative = os.path.relpath(app_path, drive_c)
+                    except ValueError:
+                        relative = app_path
+                    app_list.append(
+                        self._row(
+                            app_name,
+                            relative,
+                            [
+                                (
+                                    "Added" if already else "Add",
+                                    None if already else "suggested-action",
+                                    None if already else lambda p=prefix["prefix"], path=app_path: self._prompt_add(p, path),
+                                    not already,
+                                )
+                            ],
+                        )
+                    )
+                app_list.append(
+                    self._row(
+                        "Add another app",
+                        "Choose a .exe inside this prefix.",
+                        [
+                            (
+                                "Browse…",
+                                None,
+                                lambda p=prefix["prefix"]: self._browse(p),
+                                True,
+                            )
+                        ],
+                    )
+                )
+                prefixes_section.append(box)
+
+            self._set_status(
+                message
+                if message is not None
+                else "Choose Run to launch a tool, or add an app from a prefix."
+            )
+
+        def _dialog(self, title):
+            dialog = Gtk.Dialog(title=title, transient_for=self, modal=True)
+            dialog.set_default_size(460, -1)
+            area = dialog.get_content_area()
+            area.set_spacing(10)
+            area.set_margin_top(14)
+            area.set_margin_bottom(14)
+            area.set_margin_start(14)
+            area.set_margin_end(14)
+            return dialog, area
+
+        def _prompt_name(self, title, default_name, on_accept):
+            dialog, area = self._dialog(title)
+            area.append(Gtk.Label(label="Name shown in Raptor Proton Tools:", xalign=0))
+            entry = Gtk.Entry()
+            entry.set_text(default_name)
+            entry.set_activates_default(True)
+            area.append(entry)
+            dialog.add_button("Cancel", Gtk.ResponseType.CANCEL)
+            add_button = dialog.add_button("Add", Gtk.ResponseType.OK)
+            add_button.add_css_class("suggested-action")
+            dialog.set_default_response(Gtk.ResponseType.OK)
+
+            def respond(dlg, response):
+                if response == Gtk.ResponseType.OK:
+                    name = entry.get_text().strip()
+                    if name:
+                        on_accept(name)
+                dlg.destroy()
+
+            dialog.connect("response", respond)
+            dialog.present()
+            entry.grab_focus()
+
+        def _confirm(self, title, detail, action_label, on_accept):
+            dialog, area = self._dialog(title)
+            title_label = Gtk.Label(label=title, xalign=0)
+            title_label.set_wrap(True)
+            title_label.add_css_class("heading")
+            area.append(title_label)
+            detail_label = Gtk.Label(label=detail, xalign=0)
+            detail_label.set_wrap(True)
+            area.append(detail_label)
+            dialog.add_button("Cancel", Gtk.ResponseType.CANCEL)
+            action_button = dialog.add_button(action_label, Gtk.ResponseType.OK)
+            action_button.add_css_class("destructive-action")
+
+            def respond(dlg, response):
+                if response == Gtk.ResponseType.OK:
+                    on_accept()
+                dlg.destroy()
+
+            dialog.connect("response", respond)
+            dialog.present()
+
+        def _prompt_add(self, prefix, path):
+            default_name = pretty_name(os.path.basename(path))
+
+            def accept(name):
+                try:
+                    entry = add_tool(prefix, path, name)
+                except (OSError, ValueError) as exc:
+                    self._set_status(f"Could not add the app: {exc}")
+                    return
+                self.refresh(f"Added {entry['name']} to Raptor Proton Tools.")
+
+            self._prompt_name("Add app to Raptor Proton Tools", default_name, accept)
+
+        def _confirm_remove(self, slug, name):
+            def accept():
+                try:
+                    removed = remove_tool(slug)
+                except OSError as exc:
+                    self._set_status(f"Could not remove {name}: {exc}")
+                    return
+                if removed:
+                    self.refresh(f"Removed {name}.")
+                else:
+                    self.refresh(f"{name} was already removed.")
+
+            self._confirm(
+                f"Remove {name}?",
+                "This removes the tool shortcut only. The prefix and the program files are not touched.",
+                "Remove",
+                accept,
+            )
+
+        def _browse(self, prefix):
+            start = Path(prefix) / "drive_c" / "Program Files"
+            if not start.is_dir():
+                start = Path(prefix) / "drive_c"
+            try:
+                dialog = Gtk.FileDialog(title="Choose a Windows program", modal=True)
+                file_filter = Gtk.FileFilter()
+                file_filter.set_name("Windows programs (*.exe)")
+                file_filter.add_pattern("*.exe")
+                file_filter.add_pattern("*.EXE")
+                filters = Gio.ListStore.new(Gtk.FileFilter)
+                filters.append(file_filter)
+                dialog.set_filters(filters)
+                dialog.set_default_filter(file_filter)
+                dialog.set_initial_folder(Gio.File.new_for_path(str(start)))
+            except Exception:
+                dialog = None
+            if dialog is None:
+                self._set_status("This GTK version cannot open a file chooser. Add the app with raptor-proton-tools --add.")
+                return
+
+            def finish(dlg, result):
+                try:
+                    chosen = dlg.open_finish(result)
+                except Exception:
+                    return
+                path = chosen.get_path() if chosen is not None else None
+                if path:
+                    self._prompt_add(prefix, path)
+
+            dialog.open(self, None, finish)
+
+        def _launch(self, tool):
+            try:
+                process, log_path = launch_tool(tool)
+            except (OSError, ValueError) as exc:
+                self._set_status(f"Could not start {tool['name']}: {exc}")
+                return
+            self._set_status(f"Started {tool['name']}. If nothing opens, check {log_path}.")
+            GLib.timeout_add(1200, self._check_launch, tool["name"], process, log_path)
+
+        def _check_launch(self, name, process, log_path):
+            if process.poll() is None:
+                return False
+            if process.returncode:
+                self._set_status(
+                    f"{name} did not start (exit {process.returncode}). Check {log_path}."
+                )
+            return False
+
+    class ToolsApplication(Gtk.Application):
+        def __init__(self):
+            super().__init__(
+                application_id="io.github.cerberus9dev.RaptorProtonTools",
+                flags=Gio.ApplicationFlags.NON_UNIQUE,
+            )
+            self.window = None
+
+        def do_activate(self):
+            if self.window is None:
+                self.window = ToolsWindow(self)
+            self.window.present()
+
+    application = ToolsApplication()
+    return application.run([sys.argv[0]])
+
+
+def self_test():
+    import tempfile
+
+    saved = {key: os.environ.get(key) for key in ("HOME", "XDG_DATA_HOME", "XDG_STATE_HOME")}
+    try:
+        with tempfile.TemporaryDirectory(prefix="raptor-proton-tools-test-") as temporary:
+            root = Path(temporary)
+            os.environ["HOME"] = str(root)
+            os.environ["XDG_DATA_HOME"] = str(root / ".local" / "share")
+            os.environ["XDG_STATE_HOME"] = str(root / ".local" / "state")
+            prefix = root / ".local" / "share" / "Steam" / "steamapps" / "compatdata" / "12345" / "pfx"
+            exe = prefix / "drive_c" / "Program Files" / "My Test Game" / "game.exe"
+            exe.parent.mkdir(parents=True, exist_ok=True)
+            exe.write_bytes(b"MZ" + b"\0" * (200 * 1024))
+            steamapps = prefix.parents[2]
+            (steamapps / "appmanifest_12345.acf").write_text(
+                '"AppState"\n{\n\t"appid"\t"12345"\n\t"name"\t"My Test Game"\n}\n',
+                encoding="utf-8",
+            )
+
+            prefixes = discover_prefixes()
+            assert prefixes and prefixes[0]["name"] == "My Test Game", "prefix name discovery failed"
+            apps = find_apps(str(prefix))
+            assert any(name == "Game" for name, _ in apps), "app discovery failed"
+            assert any(same_path(path, str(exe)) for _, path in apps), "app path discovery failed"
+
+            entry = add_tool(str(prefix), str(exe), "Test Game")
+            assert entry["name"] == "Test Game", "add_tool name failed"
+            wrapper = bin_dir() / f"raptor-proton-{entry['slug']}"
+            assert wrapper.is_file(), "wrapper was not created"
+            assert any(item["slug"] == entry["slug"] for item in load_tools()), "tool was not saved"
+            assert remove_tool(entry["slug"]), "remove_tool failed"
+            assert not wrapper.exists(), "wrapper was not removed"
+            assert not load_tools(import_legacy=False), "tool was not removed from storage"
+
+            try:
+                tools_file().unlink()
+            except OSError:
+                pass
+            legacy = bin_dir() / "raptor-proton-old-tool"
+            legacy.write_text(
+                "#!/bin/bash\nexec /usr/bin/raptor-proton-launch-installed "
+                + shlex.quote(str(prefix))
+                + " "
+                + shlex.quote(str(exe))
+                + ' "$@"\n',
+                encoding="utf-8",
+            )
+            legacy.chmod(0o755)
+            imported = load_tools()
+            assert imported and imported[0]["name"] == "Game", "legacy tool import failed"
+            assert remove_tool(imported[0]["slug"]), "legacy tool removal failed"
+            assert not legacy.exists(), "legacy wrapper was not removed"
+            assert not load_tools(import_legacy=False), "legacy tool was not removed from storage"
+    finally:
+        for key, value in saved.items():
+            if value is None:
+                os.environ.pop(key, None)
+            else:
+                os.environ[key] = value
+    print("proton tools self-test: all passed")
     return 0
-  fi
-  # roll back
-  mv -- "$aside" "$target" 2>/dev/null || true
-  die "restore failed; rolled back to $target"
-}
-
-# Print a migration plan: back up first, then note the safe next step. Does
-# not modify anything unless --execute is given, and even then it only backs
-# up (it never deletes the old prefix); version switching is left to the
-# user/toolchain after a verified backup.
-prefix_migrate() {
-  local prefix="${1:-}" backupdir="${2:-}" execute="${3:-no}"
-  [[ -n "$prefix" && -n "$backupdir" ]] || { log "usage: migrate <prefix> <backupdir> [--execute]"; return 2; }
-  prefix_validate "$prefix" >/dev/null 2>&1 || die "refusing to migrate an invalid prefix: $prefix"
-  local stamp; stamp="$(date +%Y%m%d-%H%M%S)"
-  local dest="$backupdir/${prefix##*/}.-$stamp"
-  if [[ "$execute" == "--execute" ]]; then
-    prefix_backup "$prefix" "$dest" || die "migration backup failed; aborting"
-    log "migration backup complete: $dest"
-    log "next: recreate/switch the prefix against the new Proton/Wine toolchain, then verify with 'validate'."
-    log "The old prefix was NOT deleted; it is preserved at $prefix (and backed up at $dest)."
-  else
-    log "migration plan for $prefix:"
-    log "  1. backup  -> $dest  (run: '$PROG migrate $prefix $backupdir --execute')"
-    log "  2. switch the prefix to the new toolchain, keeping the old prefix intact."
-    log "  3. validate the new prefix; restore with '$PROG restore <backup> <prefix>' if needed."
-  fi
-}
 
 
-PREFIX_TOOL_TEST_ROOT=""
-run_self_test() {
-  local fails=0
-  PREFIX_TOOL_TEST_ROOT="$(mktemp -d)"
-  t() { # desc condition-command
-    local desc="$1"; shift
-    if "$@" >/dev/null 2>&1; then printf '  ok: %s\n' "$desc"
-    else printf '  FAIL: %s\n' "$desc"; fails=$((fails+1)); fi
-  }
-  local root="$PREFIX_TOOL_TEST_ROOT"
+def main(argv):
+    args = list(argv)
+    if not args:
+        return run_gui()
+    command = args[0]
+    if command == "--add":
+        if len(args) < 3:
+            print("Usage: raptor-proton-tools --add PREFIX EXE [NAME]", file=sys.stderr)
+            return 2
+        name = args[3] if len(args) > 3 else None
+        try:
+            entry = add_tool(args[1], args[2], name)
+        except (OSError, ValueError) as exc:
+            print(f"raptor-proton-tools: {exc}", file=sys.stderr)
+            return 1
+        print(entry["name"])
+        return 0
+    if command == "--list":
+        for item in load_tools():
+            print("\t".join((item["name"], item["slug"], item["prefix"], item["exe"])))
+        return 0
+    if command == "--remove":
+        if len(args) < 2:
+            print("Usage: raptor-proton-tools --remove SLUG", file=sys.stderr)
+            return 2
+        return 0 if remove_tool(args[1]) else 1
+    if command == "--self-test":
+        try:
+            return self_test()
+        except Exception as exc:
+            print(f"raptor-proton-tools self-test failed: {exc}", file=sys.stderr)
+            return 1
+    if command in ("--help", "-h"):
+        print("Usage: raptor-proton-tools [--add PREFIX EXE [NAME] | --list | --remove SLUG | --self-test]")
+        print("With no arguments, opens the Raptor Proton Tools window.")
+        return 0
+    print(f"raptor-proton-tools: unknown option {command}", file=sys.stderr)
+    return 2
 
-  # fixtures: a healthy prefix and an incomplete one
-  mkdir -p "$root/good/drive_c"
-  : > "$root/good/system.reg"; : > "$root/good/user.reg"
-  mkdir -p "$root/bad/drive_c"            # missing registries
 
-  t "validate healthy" prefix_validate "$root/good"
-  if prefix_validate "$root/bad" >/dev/null 2>&1; then
-    printf '  FAIL: validate accepted an incomplete prefix\n'; fails=$((fails+1))
-  else printf '  ok: validate rejects incomplete\n'; fi
-
-  # backup to a new dest succeeds and preserves the source
-  prefix_backup "$root/good" "$root/good.bak" 2>/dev/null
-  t "backup creates dest" test -d "$root/good.bak"
-  t "backup preserves source" test -d "$root/good/drive_c"
-  t "backup has registry" test -f "$root/good.bak/system.reg"
-  # backup refuses to overwrite an existing dest (subshell: die exits the subshell)
-  if ( prefix_backup "$root/good" "$root/good.bak" ) >/dev/null 2>&1; then
-    printf '  FAIL: backup overwrote an existing destination\n'; fails=$((fails+1))
-  else printf '  ok: backup refuses to overwrite\n'; fi
-  # backup refuses an invalid prefix
-  if ( prefix_backup "$root/bad" "$root/bad.bak" ) >/dev/null 2>&1; then
-    printf '  FAIL: backup accepted an invalid prefix\n'; fails=$((fails+1))
-  else printf '  ok: backup rejects invalid prefix\n'; fi
-
-  # restore: moves current aside, restores backup, keeps the aside
-  mkdir -p "$root/rest/drive_c"
-  : > "$root/rest/system.reg"; : > "$root/rest/user.reg"
-  echo original > "$root/rest/drive_c/marker"
-  prefix_restore "$root/good.bak" "$root/rest" 2>/dev/null
-  t "restore replaces target with backup" bash -c "test -f '$root/rest/system.reg' && test ! -e '$root/rest/drive_c/marker'"
-  t "restore keeps current aside" bash -c 'ls -d "$0".pre-restore-* >/dev/null 2>&1' "$root/rest"
-  # restore rollbacks: invalid backup should not destroy target
-  mkdir -p "$root/rest2/drive_c"
-  : > "$root/rest2/system.reg"; : > "$root/rest2/user.reg"
-  echo keep > "$root/rest2/drive_c/marker"
-  if ( prefix_restore "$root/bad" "$root/rest2" ) >/dev/null 2>&1; then
-    printf '  FAIL: restore accepted an invalid backup\n'; fails=$((fails+1))
-  else
-    t "restore rejects invalid backup" test -f "$root/rest2/drive_c/marker"
-  fi
-
-  # migrate plan (no execute) prints and changes nothing; execute backs up
-  before="$(ls -A "$root")"
-  prefix_migrate "$root/good" "$root/migs" >/dev/null 2>&1
-  t "migrate plan does not modify" test "$(ls -A "$root")" = "$before"
-  prefix_migrate "$root/good" "$root/migs" --execute >/dev/null 2>&1
-  t "migrate execute creates backup" bash -c 'ls -d "$0"/*/ 2>/dev/null | grep -q . || ls -d "$0".* >/dev/null 2>&1' "$root/migs"
-
-  echo
-  if (( fails )); then printf 'self-test: %d failure(s)\n' "$fails"; exit 1; fi
-  printf 'prefix tool self-test: all passed\n'
-  rm -rf "$PREFIX_TOOL_TEST_ROOT"
-  PREFIX_TOOL_TEST_ROOT=""
-}
-
-usage() {
-  cat >&2 <<EOF
-Usage: $PROG <command> [args]
-
-Commands:
-  list                       List known prefixes (Steam compatdata + ~/Games/umu)
-  validate <prefix>          Report whether a prefix is healthy (read-only)
-  backup <prefix> <dest>     Back up a prefix to a NEW dest (refuses to overwrite/in-use)
-  restore <backup> <target>  Restore a backup, moving the current prefix aside first
-  migrate <prefix> <dir> [--execute]
-                             Print/perform a safe migration backup (never deletes)
-  self-test                  Run built-in tests with fixtures
-EOF
-}
-
-case "${1:-}" in
-  list)     shift; prefix_list "$@" ;;
-  validate) shift; prefix_validate "$@" ;;
-  backup)   shift; prefix_backup "$@" ;;
-  restore)  shift; prefix_restore "$@" ;;
-  migrate)  shift; prefix_migrate "$@" ;;
-  self-test) shift; run_self_test ;;
-  *)        usage; exit 2 ;;
-esac
-PREFIXTOOL
-chmod 0755 /usr/bin/raptor-proton-prefix-tool
-
-cat <<'PREFIXTOOLDESK' > /usr/share/applications/raptor-proton-prefix-tool.desktop
-[Desktop Entry]
-Type=Application
-Version=1.1
-Name=Raptor Proton Prefix Tool
-GenericName=Prefix management
-Comment=Back up, restore and safely inspect Proton/Wine prefixes
-Exec=raptor-proton-prefix-tool validate %f
-Icon=applications-system
-Terminal=false
-Categories=X-RaptorOS;System;Utility;
-PREFIXTOOLDESK
-
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))
+PROTONTOOLS
+chmod 0755 /usr/bin/raptor-proton-tools
+chmod 0755 /usr/bin/raptor-proton-prefix-manager /usr/bin/raptor-proton-prefix-open
 chmod 0755 /usr/bin/raptor-wine-manager /usr/bin/raptor-proton-manager
 cat <<'DESKTOP' > /usr/share/applications/raptor-wine-manager.desktop
 [Desktop Entry]
@@ -1477,18 +2147,19 @@ Icon=applications-games
 Terminal=false
 Categories=X-RaptorOS;Game;
 PROTONDESKTOP
-cat <<'PREFIXDESKTOP' > /usr/share/applications/raptor-proton-prefix-manager.desktop
+cat <<'PROTONTOOLSDESKTOP' > /usr/share/applications/raptor-proton-tools.desktop
 [Desktop Entry]
 Type=Application
 Version=1.1
-Name=Raptor Proton Prefix Apps
-GenericName=Installed Windows applications
-Comment=Add a program installed in a Steam/Proton prefix to application search
-Exec=raptor-proton-prefix-manager
+Name=Raptor Proton Tools
+GenericName=Steam and Proton prefix apps
+Comment=Manage and launch apps installed in Steam and Proton prefixes
+Exec=raptor-proton-tools
+TryExec=raptor-proton-tools
 Icon=applications-games
 Terminal=false
-Categories=X-RaptorOS;Game;
-PREFIXDESKTOP
+Categories=X-RaptorOS;Game;Utility;
+PROTONTOOLSDESKTOP
 cat <<'OPENHANDLER' > /usr/share/applications/raptor-wine-open.desktop
 [Desktop Entry]
 Type=Application
@@ -1533,9 +2204,10 @@ SERVICE
 
 update-desktop-database /usr/share/applications >/dev/null 2>&1 || true
 
-for required in /usr/bin/raptor-wine /usr/bin/raptor-wine-proton /usr/bin/raptor-wine-open /usr/bin/raptor-proton-open /usr/bin/raptor-wine-doctor /usr/bin/raptor-proton-register-apps /usr/bin/raptor-proton-launch-installed /usr/bin/raptor-proton-prefix-manager /usr/bin/raptor-proton-prefix-open /usr/lib/raptor/launch-windows-app /usr/bin/raptor-wine-associations /usr/lib/systemd/user/raptor-wine-associations.service /usr/share/applications/raptor-wine-manager.desktop /usr/share/applications/raptor-proton-manager.desktop /usr/share/applications/raptor-proton-prefix-manager.desktop /usr/share/applications/raptor-wine-open.desktop /usr/share/applications/raptor-proton-open.desktop /usr/share/kio/servicemenus/raptor-wine.desktop; do
+for required in /usr/lib/raptor/wine-common.sh /usr/bin/raptor-wine /usr/bin/raptor-wine-proton /usr/bin/raptor-wine-open /usr/bin/raptor-proton-open /usr/bin/raptor-wine-doctor /usr/bin/raptor-proton-tools /usr/bin/raptor-proton-register-apps /usr/bin/raptor-proton-launch-installed /usr/bin/raptor-proton-prefix-manager /usr/bin/raptor-proton-prefix-open /usr/lib/raptor/launch-windows-app /usr/bin/raptor-wine-associations /usr/lib/systemd/user/raptor-wine-associations.service /usr/share/applications/raptor-wine-manager.desktop /usr/share/applications/raptor-proton-manager.desktop /usr/share/applications/raptor-proton-tools.desktop /usr/share/applications/raptor-wine-open.desktop /usr/share/applications/raptor-proton-open.desktop /usr/share/kio/servicemenus/raptor-wine.desktop; do
   [[ -s "$required" ]] || { echo "RAPTOR_WINE_PAYLOAD_MISSING:$required" >&2; exit 1; }
 done
+bash -n /usr/lib/raptor/wine-common.sh
 bash -n /usr/bin/raptor-wine
 bash -n /usr/bin/raptor-wine-proton
 bash -n /usr/bin/raptor-wine-doctor
@@ -1549,6 +2221,10 @@ bash -n /usr/bin/raptor-wine-manager
 bash -n /usr/bin/raptor-proton-manager
 bash -n /usr/bin/raptor-proton-prefix-manager
 bash -n /usr/bin/raptor-proton-prefix-open
-bash -n /usr/bin/raptor-proton-prefix-tool
-/usr/bin/raptor-proton-prefix-tool self-test >/dev/null 2>&1 || { echo "PREFIX_TOOL_SELF_TEST_FAILED" >&2; exit 1; }
-echo "RAPTOR_WINE_READY: Wine plus UMU/Proton, installer registration and application launchers"
+python3 - <<'PY' || { echo "PROTON_TOOLS_PYTHON_SYNTAX_ERROR" >&2; exit 1; }
+import ast
+with open("/usr/bin/raptor-proton-tools", encoding="utf-8") as source:
+    ast.parse(source.read(), filename="/usr/bin/raptor-proton-tools")
+PY
+/usr/bin/raptor-proton-tools --self-test >/dev/null 2>&1 || { echo "PROTON_TOOLS_SELF_TEST_FAILED" >&2; exit 1; }
+echo "RAPTOR_WINE_READY: Wine plus UMU/Proton, Proton Tools, installer registration and application launchers"
