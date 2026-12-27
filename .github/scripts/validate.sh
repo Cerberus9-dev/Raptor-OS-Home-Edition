@@ -2990,6 +2990,7 @@ assert_contains files/system_files/raptor-idle-cleanup.sh "org.vinegarhq.Vinegar
 assert_contains files/system_files/raptor-idle-cleanup.sh "org.vinegarhq.Sober"
 assert_contains files/system_files/raptor-idle-cleanup.sh "--unset-env="
 assert_contains files/system_files/raptor-idle-cleanup.sh "--env="
+assert_contains files/system_files/raptor-idle-cleanup.sh "flatpak list --app --columns=application"
 # Logical test of the user cleanup: stock Steam/Portal entries go away, custom
 # entries stay, and the marker stops a second run.
 idle_test="$(mktemp -d)"
@@ -3031,6 +3032,11 @@ cat > "$idle_shroudly_test/bin/flatpak" <<'SHROUDLY_FAKE'
 #!/bin/bash
 set -u
 dir="${SHROUDLY_FAKE_DIR:?}"
+[ "${SHROUDLY_FAKE_FAIL:-0}" = "1" ] && exit 1
+if [ "${1:-}" = "list" ]; then
+    ls -1 "$dir"
+    exit 0
+fi
 [ "${1:-}" = "override" ] && [ "${2:-}" = "--user" ] || exit 0
 if [ "${3:-}" = "--show" ]; then
     printf '[Environment]\n'
@@ -3103,6 +3109,23 @@ PATH="$idle_shroudly_test/bin:$PATH" SHROUDLY_FAKE_DIR="$idle_shroudly_test/over
     bash files/system_files/raptor-idle-cleanup.sh
 grep -qxF 'https_proxy=' "$idle_shroudly_test/overrides/org.vinegarhq.Vinegar"
 grep -qxF 'SHROUDLY_APP_PROXY=' "$idle_shroudly_test/overrides/org.vinegarhq.Vinegar"
+! grep -q '127\.0\.0\.1:10809' "$idle_shroudly_test/overrides/org.vinegarhq.Vinegar"
+# A failed flatpak check must not write the one-time marker: the next login retries.
+rm -f "$idle_shroudly_test/home/.local/state/raptor/shroudly-cleanup.v1"
+rm -f "$idle_shroudly_test/overrides/org.vinegarhq.Vinegar"
+cat > "$idle_shroudly_test/overrides/org.vinegarhq.Vinegar" <<'EOF'
+SHROUDLY_APP_PROXY=http://127.0.0.1:10809
+https_proxy=http://127.0.0.1:10809
+EOF
+PATH="$idle_shroudly_test/bin:$PATH" SHROUDLY_FAKE_DIR="$idle_shroudly_test/overrides" SHROUDLY_FAKE_FAIL=1 \
+    HOME="$idle_shroudly_test/home" XDG_STATE_HOME="$idle_shroudly_test/home/.local/state" \
+    bash files/system_files/raptor-idle-cleanup.sh
+[[ ! -e "$idle_shroudly_test/home/.local/state/raptor/shroudly-cleanup.v1" ]]
+grep -q '127\.0\.0\.1:10809' "$idle_shroudly_test/overrides/org.vinegarhq.Vinegar"
+PATH="$idle_shroudly_test/bin:$PATH" SHROUDLY_FAKE_DIR="$idle_shroudly_test/overrides" \
+    HOME="$idle_shroudly_test/home" XDG_STATE_HOME="$idle_shroudly_test/home/.local/state" \
+    bash files/system_files/raptor-idle-cleanup.sh
+[[ -e "$idle_shroudly_test/home/.local/state/raptor/shroudly-cleanup.v1" ]]
 ! grep -q '127\.0\.0\.1:10809' "$idle_shroudly_test/overrides/org.vinegarhq.Vinegar"
 rm -rf "$idle_shroudly_test"
 # KSM: drop-ins opt in the user manager, the real display manager (plasmalogin
