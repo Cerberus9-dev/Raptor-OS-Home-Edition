@@ -75,6 +75,18 @@ cat << 'EOF' > /usr/share/polkit-1/actions/io.github.cerberus9dev.raptorupdate.p
     <annotate key="org.freedesktop.policykit.exec.allow_gui">true</annotate>
   </action>
 
+  <action id="io.github.cerberus9dev.raptorupdate.backup">
+    <description>Manage Raptor OS backups and switch system images</description>
+    <message>Authentication required for system image backups</message>
+    <defaults>
+      <allow_any>auth_admin</allow_any>
+      <allow_inactive>auth_admin</allow_inactive>
+      <allow_active>yes</allow_active>
+    </defaults>
+    <annotate key="org.freedesktop.policykit.exec.path">/usr/lib/raptor/backup-helper</annotate>
+    <annotate key="org.freedesktop.policykit.exec.allow_gui">true</annotate>
+  </action>
+
   <action id="io.github.cerberus9dev.raptorupdate.desktop-switch">
     <description>Switch to the other Raptor OS desktop edition</description>
     <message>Authentication required to prepare a desktop edition switch</message>
@@ -324,6 +336,16 @@ raptor_write_whats_new() {
     return 0
 }
 
+# Optional system image backup. It runs only after rpm-ostree staged a real
+# update, only when the user enabled it, and never changes the update result.
+run_system_image_backup() {
+    if [ -x /usr/lib/raptor/backup-helper ]; then
+        if ! /usr/lib/raptor/backup-helper system-backup --reason update --confirm; then
+            echo "System image backup was not saved. The system update itself is still ready." >&2
+        fi
+    fi
+}
+
 # A third-party repo that 404s aborts the whole transaction before the image
 # is fetched. Repair it once up front; this is a fast no-op when every repo
 # loads, and the update below still runs even if the repair cannot help.
@@ -357,6 +379,7 @@ has_staged_deployment
 staged=$?
 if [ "$staged" -eq 0 ]; then
     raptor_write_whats_new || true
+    run_system_image_backup
     echo "✓ System update applied, reboot to finish."
     exit 0
 fi
@@ -375,6 +398,7 @@ if [ "$no_change_text" -eq 1 ]; then
     exit 77
 fi
 raptor_write_whats_new || true
+run_system_image_backup
 echo "✓ System update applied, reboot to finish."
 exit 0
 EOF
@@ -554,6 +578,11 @@ chmod +x /usr/lib/raptor/rollback-helper
 # On an atomic/bootc image the desktop is part of the read-only image, so the
 # actual edition change requires reinstalling with the other image while
 # keeping /home; this helper stages the backup and reports what to expect.
+# The backup helper is shipped as a source file by the recipe files module.
+if [ -f /usr/lib/raptor/backup-helper ]; then
+    chmod 0755 /usr/lib/raptor/backup-helper
+fi
+
 cat << 'EOF' > /usr/lib/raptor/desktop-switch-helper
 #!/bin/bash
 set -uo pipefail
@@ -730,6 +759,7 @@ cat << 'EOF' > /etc/sudoers.d/raptor-update
 %wheel ALL=(root) NOPASSWD: /usr/lib/raptor/reboot-helper
 %wheel ALL=(root) NOPASSWD: /usr/lib/raptor/rollback-helper
 %wheel ALL=(root) NOPASSWD: /usr/lib/raptor/desktop-switch-helper
+%wheel ALL=(root) NOPASSWD: /usr/lib/raptor/backup-helper
 %wheel ALL=(root) NOPASSWD: /usr/lib/raptor/repo-repair-helper
 EOF
 chmod 440 /etc/sudoers.d/raptor-update
@@ -806,7 +836,7 @@ cat << 'PYEOF' > /usr/bin/raptor-update
 import gi
 gi.require_version("Gtk", "4.0")
 gi.require_version("Adw", "1")
-from gi.repository import Gtk, Adw, GLib
+from gi.repository import Gtk, Adw, GLib, Gio
 
 import subprocess
 import threading
@@ -821,20 +851,17 @@ import shutil
 import time
 from pathlib import Path
 
+sys.path.insert(0, "/usr/lib/raptor")
+from raptor_privilege import run_privileged_stream
+
 UPDATE_HELPER         = "/usr/lib/raptor/update-helper"
 CHECK_HELPER          = "/usr/lib/raptor/check-helper"
 FLATPAK_UPDATE_HELPER = "/usr/lib/raptor/flatpak-update-helper"
 REBOOT_HELPER         = "/usr/lib/raptor/reboot-helper"
 ROLLBACK_HELPER       = "/usr/lib/raptor/rollback-helper"
 DESKTOP_SWITCH_HELPER = "/usr/lib/raptor/desktop-switch-helper"
+BACKUP_HELPER         = "/usr/lib/raptor/backup-helper"
 REPO_REPAIR_HELPER    = "/usr/lib/raptor/repo-repair-helper"
-UPDATE_ACTION         = "io.github.cerberus9dev.raptorupdate.update"
-CHECK_ACTION          = "io.github.cerberus9dev.raptorupdate.check"
-FLATPAK_ACTION        = "io.github.cerberus9dev.raptorupdate.flatpak"
-REBOOT_ACTION         = "io.github.cerberus9dev.raptorupdate.reboot"
-ROLLBACK_ACTION       = "io.github.cerberus9dev.raptorupdate.rollback"
-DESKTOP_SWITCH_ACTION = "io.github.cerberus9dev.raptorupdate.desktop-switch"
-REPAIR_ACTION         = "io.github.cerberus9dev.raptorupdate.repair"
 # NOPASSWD rules that let the helpers run without a polkit agent.
 SUDOERS_FILE          = "/etc/sudoers.d/raptor-update"
 # Wall-clock budget for the whole privileged update. A large layer on a slow
@@ -1080,42 +1107,17 @@ def history_entry_summary(entry, max_chars=180):
     return summary
 
 
-SETTINGS_FILE = os.path.join(UPDATE_HISTORY_DIR, "settings.json")
-
-
-def read_settings():
-    """Read the update-manager preferences (defaults if absent/invalid)."""
+def _fmt_backup_bytes(value):
+    """Compact binary size string for the Backups area."""
     try:
-        with open(SETTINGS_FILE, encoding="utf-8") as handle:
-            data = json.load(handle)
-        if isinstance(data, dict):
-            return {
-                "show_whats_new_on_boot": bool(data.get("show_whats_new_on_boot", True)),
-            }
-    except (OSError, ValueError, TypeError):
-        pass
-    return {"show_whats_new_on_boot": True}
-
-
-def write_settings(prefs):
-    """Persist update-manager preferences atomically."""
-    temporary = ""
-    try:
-        os.makedirs(UPDATE_HISTORY_DIR, mode=0o700, exist_ok=True)
-        temporary = SETTINGS_FILE + ".tmp"
-        descriptor = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-        with os.fdopen(descriptor, "w", encoding="utf-8") as handle:
-            json.dump(prefs, handle)
-            handle.flush()
-            os.fsync(handle.fileno())
-        os.replace(temporary, SETTINGS_FILE)
-        os.chmod(SETTINGS_FILE, 0o600)
-    except OSError:
-        try:
-            if temporary and os.path.exists(temporary):
-                os.unlink(temporary)
-        except OSError:
-            pass
+        size = float(max(0, int(value)))
+    except (TypeError, ValueError):
+        size = 0.0
+    for unit in ("B", "KiB", "MiB", "GiB", "TiB"):
+        if size < 1024 or unit == "TiB":
+            return f"{int(size)} B" if unit == "B" else f"{size:.1f} {unit}"
+        size /= 1024.0
+    return f"{size:.1f} TiB"
 
 
 def format_latest_updates_summary():
@@ -1506,7 +1508,7 @@ def _privileged_update_check(emit=None):
         emit("The cheap check could not confirm the image state; resolving the "
              "real rpm-ostree transaction (download only, no deployment).\n")
     try:
-        proc = run_privileged(CHECK_HELPER, action_id=CHECK_ACTION)
+        proc = run_privileged(CHECK_HELPER)
     except RuntimeError as exc:
         return None, f"Could not start the authoritative update check: {exc}"
 
@@ -1669,7 +1671,7 @@ def _repair_broken_repositories(emit=None):
             emit("No way to ask for administrator rights to repair repositories.\n")
         return False
     try:
-        proc = run_privileged(REPO_REPAIR_HELPER, action_id=REPAIR_ACTION)
+        proc = run_privileged(REPO_REPAIR_HELPER)
     except RuntimeError as exc:
         if emit is not None:
             emit(f"Could not repair repositories: {exc}\n")
@@ -2107,66 +2109,13 @@ def _have(binary):
     return shutil.which(binary) is not None
 
 
-def run_privileged(helper_path, action_id=None):
+def run_privileged(helper_path, args=None):
     """Spawn a privileged helper and return the running process.
 
-    `sudo -n` is always tried first: the NOPASSWD drop-in in /etc/sudoers.d/raptor-update
-    makes it silent, and when it is not allowed it refuses within milliseconds, so trying
-    it costs nothing. Then pkexec (polkit prompt) with the helper's own action id, so
-    the custom policy in io.github.cerberus9dev.raptorupdate.policy is actually selected
-    instead of pkexec falling back to the generic org.freedesktop.policykit.exec action.
-    The previous version tried to *read* /etc/sudoers.d/raptor-update to decide, but that
-    file is mode 0440 root:root inside a 0750 directory, so an ordinary user could never
-    read it: it always concluded "no sudoers" and demoted sudo behind a polkit prompt.
-    Its refusal check also looked at stderr after merging stderr into stdout, so it could
-    never see a refusal.
-
-    `action_id` selects the polkit action for the pkexec fallback.
+    The shared launcher tries `sudo -n` first and falls back to pkexec. `args`
+    are passed to the helper after its path.
     """
-    import io
-    launchers = []
-    if _have("sudo"):
-        launchers.append(["sudo", "-n"])
-    if _have("pkexec"):
-        launchers.append(
-            ["pkexec"] + (["--action", action_id] if action_id else [])
-        )
-    refusals = ("a password is required", "no password was provided",
-                "may not run sudo", "not in the sudoers", "is not allowed to",
-                "no tty present", "a terminal is required")
-    last_error = ""
-    for launcher in launchers:
-        try:
-            proc = subprocess.Popen(
-                launcher + [helper_path],
-                stdout=subprocess.PIPE,
-                stderr=subprocess.STDOUT,
-                text=True,
-                bufsize=1,
-                start_new_session=True,
-            )
-        except (FileNotFoundError, OSError):
-            continue
-        try:
-            proc.wait(timeout=0.5)
-        except subprocess.TimeoutExpired:
-            return proc                      # still running after 0.5 s: it was accepted
-        # It exited almost immediately. A refusal falls through to the next
-        # launcher; anything else is a helper that really ran and finished.
-        # Hand it back with its output and exit status, so callers report the
-        # real result (the update helper uses 77 for "nothing to stage")
-        # instead of an invented permission error.
-        out = proc.stdout.read() if proc.stdout else ""
-        if any(r in out.lower() for r in refusals):
-            last_error = out.strip()
-            continue
-        proc.stdout = io.StringIO(out)
-        return proc
-    raise RuntimeError(
-        "Could not get administrator permission to run "
-        f"{helper_path}. {last_error or 'No way to ask for permission is available on this system.'} "
-        "Try again, if it keeps failing, the system setup may need attention."
-    )
+    return run_privileged_stream(helper_path, args)
 
 
 def _stop_process_group(proc):
@@ -2258,18 +2207,39 @@ def stream_process(proc, emit, timeout):
 
 class RaptorUpdateApp(Adw.Application):
     def __init__(self):
-        super().__init__(application_id="io.github.cerberus9dev.RaptorUpdate")
+        super().__init__(
+            application_id="io.github.cerberus9dev.RaptorUpdate",
+            flags=Gio.ApplicationFlags.HANDLES_COMMAND_LINE,
+        )
         self.win = None
+        self._pending_backups = False
+        self.connect("command-line", self.on_command_line)
         self.connect("activate", self.on_activate)
+
+    def on_command_line(self, _app, command_line):
+        # `raptor-update --backups` opens Backup Manager directly, for the
+        # Cortex Storage page button and for desktop shortcuts.
+        arguments = command_line.get_arguments()[1:]
+        self._pending_backups = "--backups" in arguments
+        self.activate()
+        return 0
 
     def on_activate(self, app):
         # Re-activating (dock click, second launch) brings the existing
         # window forward instead of opening a second copy of the app.
         if self.win is not None:
             self.win.present()
-            return
-        self.win = RaptorUpdateWindow(application=app)
-        self.win.present()
+        else:
+            self.win = RaptorUpdateWindow(application=app)
+            self.win.present()
+        if self._pending_backups:
+            self._pending_backups = False
+            GLib.idle_add(self._open_pending_backups)
+
+    def _open_pending_backups(self):
+        if self.win is not None and not getattr(self.win, "_destroyed", False):
+            self.win.on_backup_manager_clicked()
+        return False
 
 
 class RaptorUpdateWindow(Adw.ApplicationWindow):
@@ -2280,6 +2250,40 @@ class RaptorUpdateWindow(Adw.ApplicationWindow):
         self._update_running    = False
         self._rollback_running  = False
         self._desktop_switch_running = False
+        self._backup_running = False
+        self._backup_cancel_requested = False
+        self._backup_active_proc = None
+        self._backup_proc_lock = threading.Lock()
+        self._backup_write_lock = threading.Lock()
+        self._backup_pending_toggles = set()
+        self._backup_dialog = None
+        self._backup_status_data = {}
+        self._steam_scan_data = {}
+        self._apps_scan_data = {}
+        self._backup_path_state = {}
+        self._backup_poll_busy = False
+        self._backup_capture_busy = set()
+        self._backup_status_refresh_pending = False
+        self._backup_syncing_ui = False
+        self._backup_syncing_scan = False
+        self._backup_rows = {}
+        self._backup_row_buttons = {}
+        self._backup_operation_label = ""
+        self._backup_retention_timeout = None
+        self._backup_folder_native = None
+        self._selection_save_lock = threading.Lock()
+        self._selection_pending = {}
+        self._selection_save_running = False
+        self._show_boot_enabled = True
+        self._show_boot_saving = False
+        self._show_boot_touched = False
+        self._steam_game_checks = {}
+        self._steam_library_checks = {}
+        self._steam_game_meta = {}
+        self._steam_selected_appids = []
+        self._apps_checks = {}
+        self._apps_meta = {}
+        self._apps_selected_ids = []
         self._ostree_has_update = False
         self._flatpak_has_update = False
         self._reboot_cancelled  = False
@@ -2305,6 +2309,9 @@ class RaptorUpdateWindow(Adw.ApplicationWindow):
         threading.Thread(target=self._check_rollback_available, daemon=True).start()
         threading.Thread(target=self._check_desktop_switch_available, daemon=True).start()
         threading.Thread(target=self._load_changelog, daemon=True).start()
+        self._backup_poll_busy = True
+        threading.Thread(target=self._backup_path_poll_worker, daemon=True).start()
+        GLib.timeout_add(2000, self._backup_path_poll_tick)
         # Let the window present first; the popup itself never blocks startup.
         GLib.timeout_add(1200, self._startup_whats_new)
 
@@ -2320,7 +2327,7 @@ class RaptorUpdateWindow(Adw.ApplicationWindow):
         A missing helper is shown in a sticky banner row (not the status
         row, which the update check overwrites) and logged to the console."""
         missing = []
-        for helper in (UPDATE_HELPER, CHECK_HELPER, FLATPAK_UPDATE_HELPER, REBOOT_HELPER, ROLLBACK_HELPER, DESKTOP_SWITCH_HELPER):
+        for helper in (UPDATE_HELPER, CHECK_HELPER, FLATPAK_UPDATE_HELPER, REBOOT_HELPER, ROLLBACK_HELPER, DESKTOP_SWITCH_HELPER, BACKUP_HELPER):
             if not os.path.exists(helper):
                 missing.append(f"Missing: {helper}")
         # NOTE: do not os.path.exists(SUDOERS_FILE) here. /etc/sudoers.d is mode 0750
@@ -2444,6 +2451,43 @@ class RaptorUpdateWindow(Adw.ApplicationWindow):
         self.history_group.add(self.history_view_row)
         self.history_entry_rows = []
         self._refresh_history_view()
+
+        # Backups: compact entry point only. All backup categories are off by
+        # default and no backup directory is created when the app starts.
+        self.backup_group = Adw.PreferencesGroup(title="Backups")
+        self.backup_group.set_description(
+            "Optional backups for system images, Steam and application data. "
+            "All categories are off by default and use no space until you create a backup.")
+        content.append(self.backup_group)
+
+        self.backup_summary_row = Adw.ActionRow(
+            title="Backup Manager",
+            subtitle="All backup categories are off by default. Open Backup Manager to choose what to back up.")
+        self.backup_summary_row.add_prefix(
+            Gtk.Image.new_from_icon_name("drive-harddisk-symbolic"))
+        self.backup_manage_btn = Gtk.Button(label="Manage")
+        self.backup_manage_btn.add_css_class("pill")
+        self.backup_manage_btn.set_valign(Gtk.Align.CENTER)
+        self.backup_manage_btn.connect("clicked", self.on_backup_manager_clicked)
+        self.backup_summary_row.add_suffix(self.backup_manage_btn)
+        self.backup_group.add(self.backup_summary_row)
+
+        desktop_row = Adw.ActionRow(
+            title="Switch Desktop Edition",
+            subtitle="Back up desktop configuration before changing between Plasma and Xfce.")
+        desktop_row.add_prefix(
+            Gtk.Image.new_from_icon_name("system-switch-user-symbolic"))
+        self.desktop_switch_btn = Gtk.Button(label="Back Up Config")
+        self.desktop_switch_btn.add_css_class("pill")
+        self.desktop_switch_btn.set_valign(Gtk.Align.CENTER)
+        self.desktop_switch_btn.set_sensitive(False)
+        self.desktop_switch_btn.set_tooltip_text(
+            "Back up your desktop config and prepare to switch to the other "
+            "Raptor OS edition (Plasma <-> Xfce). Requires reinstalling the "
+            "other image while keeping /home.")
+        self.desktop_switch_btn.connect("clicked", self.on_desktop_switch_clicked)
+        desktop_row.add_suffix(self.desktop_switch_btn)
+        self.backup_group.add(desktop_row)
 
         # Changelog, the published release notes, shown directly below the
         # local Update History. The fetch is cached, so an offline launch
@@ -2569,15 +2613,26 @@ class RaptorUpdateWindow(Adw.ApplicationWindow):
         self.rollback_btn.connect("clicked", self.on_rollback_clicked)
         btn_box.append(self.rollback_btn)
 
-        self.desktop_switch_btn = Gtk.Button(label="Switch Desktop Edition")
-        self.desktop_switch_btn.add_css_class("pill")
-        self.desktop_switch_btn.set_sensitive(False)
-        self.desktop_switch_btn.set_tooltip_text(
-            "Back up your desktop config and prepare to switch to the other "
-            "Raptor OS edition (Plasma <-> Xfce). Requires reinstalling the "
-            "other image while keeping /home.")
-        self.desktop_switch_btn.connect("clicked", self.on_desktop_switch_clicked)
-        btn_box.append(self.desktop_switch_btn)
+        # Former Switch Image / desktop-switch slot: show Backup Manager when
+        # the designated system backup directory is absent, and Switch Image
+        # only while that directory exists. _apply_backup_path_state toggles
+        # these two buttons live without restarting the app.
+        backup_slot = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+        self.backup_slot = backup_slot
+        self.backup_btn = Gtk.Button(label="Backup Manager")
+        self.backup_btn.add_css_class("pill")
+        self.backup_btn.set_tooltip_text(
+            "Open backup management for system images, Steam and applications")
+        self.backup_btn.connect("clicked", self.on_backup_manager_clicked)
+        backup_slot.append(self.backup_btn)
+        self.switch_image_btn = Gtk.Button(label="Switch Image")
+        self.switch_image_btn.add_css_class("pill")
+        self.switch_image_btn.set_visible(False)
+        self.switch_image_btn.set_tooltip_text(
+            "Open available system image backups. Switching needs a valid, compatible backup.")
+        self.switch_image_btn.connect("clicked", self.on_switch_image_clicked)
+        backup_slot.append(self.switch_image_btn)
+        btn_box.append(backup_slot)
 
         self.update_spinner = Gtk.Spinner()
         btn_box.append(self.update_spinner)
@@ -2629,7 +2684,7 @@ class RaptorUpdateWindow(Adw.ApplicationWindow):
         self.rollback_btn.set_sensitive(available)
 
     def on_rollback_clicked(self, _btn):
-        if self._update_running:
+        if self._update_running or self._backup_running:
             return
         heading = "Roll Back Raptor OS?"
         body = (
@@ -2656,7 +2711,7 @@ class RaptorUpdateWindow(Adw.ApplicationWindow):
     def _on_rollback_confirmed(self, _dialog, response):
         if response != "rollback":
             return
-        if self._update_running or self._rollback_running:
+        if self._update_running or self._rollback_running or self._backup_running:
             return
         self._rollback_running = True
         # Invalidate a check that started before this rollback. Its result
@@ -2675,7 +2730,7 @@ class RaptorUpdateWindow(Adw.ApplicationWindow):
 
     def _run_rollback(self):
         try:
-            proc = run_privileged(ROLLBACK_HELPER, action_id=ROLLBACK_ACTION)
+            proc = run_privileged(ROLLBACK_HELPER)
             rc = stream_process(
                 proc,
                 lambda line: GLib.idle_add(self._append_console, ANSI_ESCAPE.sub("", line)),
@@ -2780,7 +2835,7 @@ class RaptorUpdateWindow(Adw.ApplicationWindow):
 
     def _run_desktop_switch(self):
         try:
-            proc = run_privileged(DESKTOP_SWITCH_HELPER, action_id=DESKTOP_SWITCH_ACTION)
+            proc = run_privileged(DESKTOP_SWITCH_HELPER)
             rc = stream_process(
                 proc,
                 lambda line: GLib.idle_add(self._append_console, ANSI_ESCAPE.sub("", line)),
@@ -2814,6 +2869,1931 @@ class RaptorUpdateWindow(Adw.ApplicationWindow):
             self._set_status(
                 "Desktop switch backup could not be staged. Nothing was changed.",
                 "dialog-warning-symbolic", "warning")
+
+    # ── Backup Manager ───────────────────────────────────────────────────────
+
+    def _backup_dialog_alive(self):
+        return self._backup_dialog is not None and not self._destroyed
+
+    def _backup_helper_output(self, args, timeout=30):
+        """Run a read-only user helper command and decode its JSON output."""
+        try:
+            result = subprocess.run(
+                [BACKUP_HELPER] + list(args),
+                check=False, capture_output=True, text=True, timeout=timeout,
+            )
+        except FileNotFoundError:
+            return None, "Backup helper is not installed."
+        except subprocess.TimeoutExpired:
+            return None, "Backup helper timed out."
+        except Exception as exc:
+            return None, str(exc)
+        if result.returncode != 0:
+            detail = (result.stderr or result.stdout or "").strip()
+            return None, detail or f"Backup helper failed (exit {result.returncode})."
+        try:
+            data = json.loads(result.stdout)
+        except ValueError as exc:
+            return None, f"Backup helper returned invalid data: {exc}"
+        if not isinstance(data, dict):
+            return None, "Backup helper returned unexpected data."
+        return data, ""
+
+    def _backup_helper_write(self, args, payload=None, timeout=30):
+        """Run a backup-helper command that saves state; return an error string."""
+        with self._backup_write_lock:
+            try:
+                result = subprocess.run(
+                    [BACKUP_HELPER] + list(args),
+                    input=None if payload is None else json.dumps(payload),
+                    check=False, capture_output=True, text=True, timeout=timeout,
+                )
+            except FileNotFoundError:
+                return "Backup helper is not installed."
+            except subprocess.TimeoutExpired:
+                return "Backup helper timed out."
+            except Exception as exc:
+                return str(exc)
+        if result.returncode != 0:
+            detail = (result.stderr or result.stdout or "").strip()
+            return detail or f"Backup helper failed (exit {result.returncode})."
+        return ""
+
+    def _backup_helper_write_async(self, args, payload=None, on_done=None):
+        """Save backup state in a worker thread; on_done(ok, error) runs on idle."""
+        def worker():
+            error = self._backup_helper_write(args, payload=payload)
+            if on_done is not None:
+                GLib.idle_add(on_done, not error, error)
+        threading.Thread(target=worker, daemon=True).start()
+
+    def _save_backup_selection(self, payload):
+        lock = self._selection_save_lock
+        with lock:
+            self._selection_pending.update(payload)
+            if self._selection_save_running:
+                return
+            self._selection_save_running = True
+
+        def worker():
+            while True:
+                with lock:
+                    pending = dict(self._selection_pending)
+                    self._selection_pending.clear()
+                    if not pending:
+                        self._selection_save_running = False
+                        return
+                error = self._backup_helper_write(
+                    ["update-user-settings"], payload=pending)
+                if error:
+                    GLib.idle_add(self._selection_save_failed, error)
+
+        threading.Thread(target=worker, daemon=True).start()
+
+    def _selection_save_failed(self, error):
+        if self._destroyed:
+            return False
+        message = f"Could not save selection: {error}"
+        self._append_console(message + "\n")
+        self._set_backup_op_status(message)
+        return False
+
+    def _backup_path_poll_tick(self):
+        if self._destroyed:
+            return False
+        if not self._backup_poll_busy:
+            self._backup_poll_busy = True
+            threading.Thread(target=self._backup_path_poll_worker, daemon=True).start()
+        return True
+
+    def _backup_path_poll_worker(self):
+        state, error = self._backup_helper_output(["path-state"], timeout=4)
+        GLib.idle_add(self._apply_backup_path_state, state if not error else None)
+
+    def _backup_refresh_path_state_now(self):
+        if self._backup_poll_busy:
+            return
+        self._backup_poll_busy = True
+        threading.Thread(target=self._backup_path_poll_worker, daemon=True).start()
+
+    def _apply_backup_path_state(self, state):
+        self._backup_poll_busy = False
+        if self._destroyed:
+            return
+        exists = bool(state and state.get("system_destination_exists"))
+        self._backup_path_state = state or {}
+        if exists:
+            self.backup_btn.set_visible(False)
+            self.switch_image_btn.set_visible(True)
+        else:
+            self.backup_btn.set_visible(True)
+            self.switch_image_btn.set_visible(False)
+
+    def on_backup_manager_clicked(self, _btn=None):
+        self._open_backup_dialog(False)
+
+    def on_switch_image_clicked(self, _btn=None):
+        self._open_backup_dialog(True)
+
+    def _refresh_backup_summary(self):
+        if not hasattr(self, "backup_summary_row") or self._destroyed:
+            return
+        data = self._backup_status_data
+        if not isinstance(data, dict) or not data:
+            self.backup_summary_row.set_subtitle(
+                "All backup categories are off by default. Open Backup Manager to choose what to back up.")
+            return
+        labels = []
+        for key, label in (
+            ("system", "system images"),
+            ("steam_games", "Steam games"),
+            ("steam_config", "Steam saves"),
+            ("apps", "applications"),
+        ):
+            if (data.get(key) or {}).get("enabled"):
+                labels.append(label)
+        enabled_text = ", ".join(labels) if labels else "none"
+        total = _fmt_backup_bytes(data.get("total_bytes", 0))
+        self.backup_summary_row.set_subtitle(
+            f"Enabled: {enabled_text} · Backup storage: {total}")
+
+    def _open_backup_dialog(self, focus_system=False):
+        if self._destroyed:
+            return
+        if self._backup_dialog is not None:
+            try:
+                self._backup_dialog.present()
+            except Exception:
+                self._backup_dialog = None
+            if self._backup_dialog is not None:
+                self._load_backup_status_async()
+                if focus_system and self._backup_dialog_alive():
+                    try:
+                        self.sys_backup_btn.grab_focus()
+                    except Exception:
+                        pass
+                return
+        try:
+            window = Adw.PreferencesWindow(transient_for=self, modal=False)
+            try:
+                window.set_search_enabled(False)
+            except Exception:
+                pass
+            window.set_title("Backup Manager")
+            window.set_default_size(760, 800)
+            page = Adw.PreferencesPage()
+            window.add(page)
+            self._backup_dialog = window
+            self._build_backup_dialog(page)
+            window.connect("close-request", self._on_backup_dialog_closed)
+            window.present()
+            if self._backup_running and self._backup_dialog_alive():
+                self.backup_op_row.set_title(self._backup_operation_label or "Backup operation")
+                self.backup_op_row.set_subtitle("Running... Use Cancel Operation to stop safely.")
+                self.backup_op_spinner.set_visible(True)
+                self.backup_op_spinner.start()
+                self.backup_cancel_btn.set_visible(True)
+            self._update_backup_controls()
+            self._load_backup_status_async()
+            if focus_system and self._backup_dialog_alive():
+                try:
+                    self.sys_backup_btn.grab_focus()
+                except Exception:
+                    pass
+        except Exception as exc:
+            self._backup_dialog = None
+            self._append_log(f"Could not open Backup Manager: {exc}\n")
+            self._show_backup_alert("Could not open Backup Manager", str(exc))
+
+    def _on_backup_dialog_closed(self, _window):
+        self._backup_dialog = None
+        self._backup_folder_native = None
+        return False
+
+    def _show_backup_alert(self, heading, body):
+        if self._destroyed:
+            return
+        def handle(dialog, _response):
+            try:
+                dialog.close()
+            except Exception:
+                pass
+        try:
+            dialog = Adw.AlertDialog(heading=heading, body=body)
+            dialog.add_response("close", "Close")
+            dialog.connect("response", handle)
+            dialog.present(self)
+            return
+        except Exception:
+            pass
+        try:
+            dialog = Adw.MessageDialog(transient_for=self, heading=heading, body=body)
+            dialog.add_response("close", "Close")
+            dialog.connect("response", handle)
+            dialog.present()
+        except Exception as exc:
+            self._append_log(f"{heading}: {body} ({exc})\n")
+
+    def _confirm_backup_action(self, heading, body, action_label, callback, destructive=False):
+        if self._destroyed:
+            return
+        def handle(dialog, response):
+            try:
+                dialog.close()
+            except Exception:
+                pass
+            if response == "go":
+                callback()
+        appearance = (
+            Adw.ResponseAppearance.DESTRUCTIVE if destructive
+            else Adw.ResponseAppearance.SUGGESTED
+        )
+        try:
+            dialog = Adw.AlertDialog(heading=heading, body=body)
+            dialog.add_response("cancel", "Cancel")
+            dialog.add_response("go", action_label)
+            dialog.set_response_appearance("go", appearance)
+            dialog.connect("response", handle)
+            dialog.present(self)
+            return
+        except Exception:
+            pass
+        try:
+            dialog = Adw.MessageDialog(transient_for=self, heading=heading, body=body)
+            dialog.add_response("cancel", "Cancel")
+            dialog.add_response("go", action_label)
+            dialog.set_response_appearance("go", appearance)
+            dialog.connect("response", handle)
+            dialog.present()
+        except Exception as exc:
+            self._set_backup_op_status(f"Could not ask for confirmation: {exc}")
+
+    def _set_backup_op_status(self, text, title=None):
+        if not self._backup_dialog_alive():
+            return
+        if title is not None:
+            self.backup_op_row.set_title(title)
+        self.backup_op_row.set_subtitle(text)
+
+    def _build_backup_dialog(self, page):
+        self._backup_rows = {}
+        self._backup_row_buttons = {
+            "system": [], "steam_games": [], "steam_saves": [], "apps": [],
+        }
+        self._backup_dest_buttons = []
+        self._steam_game_checks = {}
+        self._steam_library_checks = {}
+        self._steam_game_meta = {}
+        self._steam_selected_appids = []
+        self._apps_checks = {}
+        self._apps_meta = {}
+        self._apps_selected_ids = []
+
+        op_group = Adw.PreferencesGroup(title="Backup Operation")
+        self.backup_op_row = Adw.ActionRow(
+            title="Ready",
+            subtitle="Nothing is running. Backup categories stay off until you enable them, and no backup starts by itself.")
+        self.backup_op_spinner = Gtk.Spinner()
+        self.backup_op_spinner.set_visible(False)
+        self.backup_op_row.add_suffix(self.backup_op_spinner)
+        self.backup_cancel_btn = Gtk.Button(label="Cancel Operation")
+        self.backup_cancel_btn.add_css_class("destructive-action")
+        self.backup_cancel_btn.set_visible(False)
+        self.backup_cancel_btn.connect("clicked", self._cancel_backup_operation)
+        self.backup_op_row.add_suffix(self.backup_cancel_btn)
+        op_group.add(self.backup_op_row)
+        page.add(op_group)
+
+        self._build_system_backup_group(page)
+        self._build_steam_backup_groups(page)
+        self._build_apps_backup_groups(page)
+        self._build_storage_backup_group(page)
+
+    def _build_system_backup_group(self, page):
+        group = Adw.PreferencesGroup(title="System Images")
+        group.set_description(
+            "Optional and off by default. Backups preserve the previous rpm-ostree "
+            "deployment with ostree pinning and store a small manifest; no raw root "
+            "filesystem is copied. A pinned deployment keeps its existing OSTree data "
+            "on disk (often several GB) until retention or deletion unpins it. "
+            "The active deployment is never deleted.")
+        page.add(group)
+
+        self.sys_switch = Adw.SwitchRow(
+            title="System image backups",
+            subtitle="Off by default. After a successful update, keep the previous image recoverable.")
+        self.sys_switch.connect("notify::active", self._on_system_backup_toggled)
+        group.add(self.sys_switch)
+
+        self.sys_status_row = Adw.ActionRow(title="Backup status", subtitle="Loading...")
+        group.add(self.sys_status_row)
+
+        self.sys_dest_row = Adw.ActionRow(title="Backup destination", subtitle="Loading...")
+        sys_change = Gtk.Button(label="Change")
+        sys_change.add_css_class("pill")
+        sys_change.set_valign(Gtk.Align.CENTER)
+        sys_change.connect("clicked", lambda _b: self._choose_backup_folder("system"))
+        self.sys_dest_row.add_suffix(sys_change)
+        self._backup_dest_buttons.append(sys_change)
+        group.add(self.sys_dest_row)
+
+        retention_row = Adw.ActionRow(
+            title="Keep at most",
+            subtitle="0 keeps all backups. The active image and the last recovery image are protected.")
+        self.sys_retention_spin = Gtk.SpinButton.new_with_range(0, 50, 1)
+        self.sys_retention_spin.set_numeric(True)
+        self.sys_retention_spin.set_valign(Gtk.Align.CENTER)
+        self.sys_retention_spin.connect("value-changed", self._on_system_retention_changed)
+        retention_row.add_suffix(self.sys_retention_spin)
+        group.add(retention_row)
+
+        self.sys_usage_row = Adw.ActionRow(title="Backup storage", subtitle="0 B")
+        group.add(self.sys_usage_row)
+
+        action_row = Adw.ActionRow(
+            title="Manual image backup",
+            subtitle="Save a recoverable deployment record for the currently running image now.")
+        self.sys_backup_btn = Gtk.Button(label="Back Up Now")
+        self.sys_backup_btn.add_css_class("pill")
+        self.sys_backup_btn.set_valign(Gtk.Align.CENTER)
+        self.sys_backup_btn.connect("clicked", self._confirm_system_backup_now)
+        action_row.add_suffix(self.sys_backup_btn)
+        group.add(action_row)
+
+        self.sys_backups_group = Adw.PreferencesGroup(title="Saved System Images")
+        self.sys_backups_group.set_description(
+            "Only validated, compatible images can be selected for switching. Empty or corrupt folders are ignored.")
+        page.add(self.sys_backups_group)
+        self._add_backup_placeholder(
+            self.sys_backups_group, "sys_backups",
+            "No system image backups yet.",
+            "Enable system image backups to create one after an update, or use Manual image backup.")
+
+    def _build_steam_backup_groups(self, page):
+        games_group = Adw.PreferencesGroup(title="Steam Games")
+        games_group.set_description(
+            "Optional and off by default. Steam libraries can be very large, so "
+            "nothing is copied until you select games or a library and confirm.")
+        page.add(games_group)
+
+        self.steam_games_switch = Adw.SwitchRow(
+            title="Steam game backups",
+            subtitle="Off by default. Back up selected installed games; never every game automatically.")
+        self.steam_games_switch.connect(
+            "notify::active", self._on_user_backup_toggled,
+            "steam_games", "Steam game backups")
+        games_group.add(self.steam_games_switch)
+
+        self.steam_dest_row = Adw.ActionRow(title="Game backup destination", subtitle="Loading...")
+        steam_change = Gtk.Button(label="Change")
+        steam_change.add_css_class("pill")
+        steam_change.set_valign(Gtk.Align.CENTER)
+        steam_change.connect("clicked", lambda _b: self._choose_backup_folder("steam_games"))
+        self.steam_dest_row.add_suffix(steam_change)
+        self._backup_dest_buttons.append(steam_change)
+        games_group.add(self.steam_dest_row)
+
+        self.steam_usage_row = Adw.ActionRow(title="Storage used by Steam games", subtitle="0 B")
+        games_group.add(self.steam_usage_row)
+
+        scan_row = Adw.ActionRow(
+            title="Steam libraries and games",
+            subtitle="Scan to list installed games, library locations and estimated sizes.")
+        self.steam_scan_btn = Gtk.Button(label="Scan Steam")
+        self.steam_scan_btn.add_css_class("pill")
+        self.steam_scan_btn.set_valign(Gtk.Align.CENTER)
+        self.steam_scan_btn.connect("clicked", self._on_steam_scan_clicked)
+        scan_row.add_suffix(self.steam_scan_btn)
+        self.steam_backup_games_btn = Gtk.Button(label="Back Up Selected")
+        self.steam_backup_games_btn.add_css_class("suggested-action")
+        self.steam_backup_games_btn.add_css_class("pill")
+        self.steam_backup_games_btn.set_valign(Gtk.Align.CENTER)
+        self.steam_backup_games_btn.connect("clicked", self._on_steam_backup_games_clicked)
+        scan_row.add_suffix(self.steam_backup_games_btn)
+        games_group.add(scan_row)
+
+        self.steam_selection_row = Adw.ActionRow(
+            title="Selected games",
+            subtitle="None selected. Scan Steam, then choose whole libraries or individual games.")
+        games_group.add(self.steam_selection_row)
+
+        self.steam_scan_group = Adw.PreferencesGroup(title="Detected Steam Libraries")
+        self.steam_scan_group.set_description(
+            "Select a library to include all of its games, or select individual games. "
+            "Sizes are estimates from the installed files.")
+        page.add(self.steam_scan_group)
+        self._add_backup_placeholder(
+            self.steam_scan_group, "steam_scan",
+            "Steam libraries are not scanned yet.",
+            "Select Scan Steam to detect the Steam installation, libraries and installed games.")
+
+        self.steam_backups_group = Adw.PreferencesGroup(title="Saved Steam Game Backups")
+        self.steam_backups_group.set_description(
+            "Each game is verified after backup. Restoring checks integrity and asks before replacing newer data.")
+        page.add(self.steam_backups_group)
+        self._add_backup_placeholder(
+            self.steam_backups_group, "steam_backups",
+            "No Steam game backups yet.", "Select games or a library to create one.")
+
+        saves_group = Adw.PreferencesGroup(title="Steam Saves & Configuration")
+        saves_group.set_description(
+            "Optional and off by default. Backs up supported local saves, user data "
+            "and Steam configuration only; game installations and caches are excluded.")
+        page.add(saves_group)
+
+        self.steam_saves_switch = Adw.SwitchRow(
+            title="Steam saves and configuration backups",
+            subtitle="Off by default. Separate from Steam game backups.")
+        self.steam_saves_switch.connect(
+            "notify::active", self._on_user_backup_toggled,
+            "steam_config", "Steam saves and configuration backups")
+        saves_group.add(self.steam_saves_switch)
+
+        self.steam_saves_dest_row = Adw.ActionRow(title="Saves backup destination", subtitle="Loading...")
+        saves_change = Gtk.Button(label="Change")
+        saves_change.add_css_class("pill")
+        saves_change.set_valign(Gtk.Align.CENTER)
+        saves_change.connect("clicked", lambda _b: self._choose_backup_folder("steam_config"))
+        self.steam_saves_dest_row.add_suffix(saves_change)
+        self._backup_dest_buttons.append(saves_change)
+        saves_group.add(self.steam_saves_dest_row)
+
+        self.steam_saves_info_row = Adw.ActionRow(
+            title="Detected saves and configuration",
+            subtitle="Scan Steam to see the estimated size.")
+        saves_group.add(self.steam_saves_info_row)
+
+        self.steam_saves_usage_row = Adw.ActionRow(title="Storage used by Steam saves", subtitle="0 B")
+        saves_group.add(self.steam_saves_usage_row)
+
+        saves_action_row = Adw.ActionRow(
+            title="Back up saves and configuration",
+            subtitle="Copies saves, user data and configuration only. You will see the size before confirming.")
+        self.steam_backup_saves_btn = Gtk.Button(label="Back Up Saves & Config")
+        self.steam_backup_saves_btn.add_css_class("pill")
+        self.steam_backup_saves_btn.set_valign(Gtk.Align.CENTER)
+        self.steam_backup_saves_btn.connect("clicked", self._on_steam_backup_saves_clicked)
+        saves_action_row.add_suffix(self.steam_backup_saves_btn)
+        saves_group.add(saves_action_row)
+
+        self.steam_saves_backups_group = Adw.PreferencesGroup(title="Saved Steam Saves & Configuration")
+        self.steam_saves_backups_group.set_description(
+            "Restoring validates the backup first and asks before overwriting newer saves or configuration.")
+        page.add(self.steam_saves_backups_group)
+        self._add_backup_placeholder(
+            self.steam_saves_backups_group, "steam_saves",
+            "No Steam saves backup yet.", "Scan Steam, then back up saves and configuration.")
+
+    def _build_apps_backup_groups(self, page):
+        group = Adw.PreferencesGroup(title="Application Backups")
+        group.set_description(
+            "Optional and off by default. Only supported application-specific data is "
+            "included; whole home folders, caches, temporary files and regenerable data are excluded.")
+        page.add(group)
+
+        self.apps_switch = Adw.SwitchRow(
+            title="Application backups",
+            subtitle="Off by default. Choose individual applications and data categories to back up.")
+        self.apps_switch.connect(
+            "notify::active", self._on_user_backup_toggled,
+            "apps", "Application backups")
+        group.add(self.apps_switch)
+
+        self.apps_dest_row = Adw.ActionRow(title="Application backup destination", subtitle="Loading...")
+        apps_change = Gtk.Button(label="Change")
+        apps_change.add_css_class("pill")
+        apps_change.set_valign(Gtk.Align.CENTER)
+        apps_change.connect("clicked", lambda _b: self._choose_backup_folder("apps"))
+        self.apps_dest_row.add_suffix(apps_change)
+        self._backup_dest_buttons.append(apps_change)
+        group.add(self.apps_dest_row)
+
+        self.apps_usage_row = Adw.ActionRow(title="Storage used by applications", subtitle="0 B")
+        group.add(self.apps_usage_row)
+
+        scan_row = Adw.ActionRow(
+            title="Supported applications",
+            subtitle="Scan to see which application data is present and its estimated size.")
+        self.apps_scan_btn = Gtk.Button(label="Scan Apps")
+        self.apps_scan_btn.add_css_class("pill")
+        self.apps_scan_btn.set_valign(Gtk.Align.CENTER)
+        self.apps_scan_btn.connect("clicked", self._on_apps_scan_clicked)
+        scan_row.add_suffix(self.apps_scan_btn)
+        self.apps_backup_btn = Gtk.Button(label="Back Up Selected")
+        self.apps_backup_btn.add_css_class("suggested-action")
+        self.apps_backup_btn.add_css_class("pill")
+        self.apps_backup_btn.set_valign(Gtk.Align.CENTER)
+        self.apps_backup_btn.connect("clicked", self._on_apps_backup_clicked)
+        scan_row.add_suffix(self.apps_backup_btn)
+        group.add(scan_row)
+
+        self.apps_selection_row = Adw.ActionRow(
+            title="Selected applications",
+            subtitle="None selected. Scan applications, then choose what to include.")
+        group.add(self.apps_selection_row)
+
+        self.apps_scan_group = Adw.PreferencesGroup(title="Supported Application Data")
+        self.apps_scan_group.set_description(
+            "Only the listed application files are included. Missing application data can be skipped or restored later.")
+        page.add(self.apps_scan_group)
+        self._add_backup_placeholder(
+            self.apps_scan_group, "apps_scan",
+            "Applications are not scanned yet.",
+            "Select Scan Apps to list supported application data and its estimated size.")
+
+        self.apps_backups_group = Adw.PreferencesGroup(title="Saved Application Backups")
+        self.apps_backups_group.set_description(
+            "Restore only the selected application data; unrelated application data is preserved.")
+        page.add(self.apps_backups_group)
+        self._add_backup_placeholder(
+            self.apps_backups_group, "apps_backups",
+            "No application backups yet.", "Select applications to create one.")
+
+    def _build_storage_backup_group(self, page):
+        group = Adw.PreferencesGroup(title="Backup Storage")
+        group.set_description(
+            "Byte totals count saved backup files and system manifests. Pinned system images "
+            "keep their existing OSTree deployment data on disk (often several GB); that data "
+            "is not copied and is not counted in these byte totals. No space is reserved when "
+            "a category is enabled. Separate destinations can be set for each category above.")
+        page.add(group)
+        self.storage_rows = {}
+        for key, label in (
+            ("system", "System image backups"),
+            ("steam_games", "Steam game backups"),
+            ("steam_config", "Steam saves and configuration"),
+            ("apps", "Other application backups"),
+            ("total", "Combined backup storage"),
+        ):
+            row = Adw.ActionRow(title=label, subtitle="0 B")
+            if key == "total":
+                row.add_prefix(Gtk.Image.new_from_icon_name("drive-harddisk-symbolic"))
+            group.add(row)
+            self.storage_rows[key] = row
+
+    def _clear_backup_rows(self, group, key):
+        for row in self._backup_rows.get(key, []):
+            try:
+                group.remove(row)
+            except Exception:
+                pass
+        self._backup_rows[key] = []
+
+    def _add_backup_row(self, group, key, row):
+        group.add(row)
+        self._backup_rows.setdefault(key, []).append(row)
+        return row
+
+    def _add_backup_placeholder(self, group, key, title, subtitle=""):
+        self._clear_backup_rows(group, key)
+        row = Adw.ActionRow(title=title, subtitle=subtitle)
+        icon = Gtk.Image.new_from_icon_name("drive-harddisk-symbolic")
+        icon.add_css_class("dim-label")
+        row.add_prefix(icon)
+        return self._add_backup_row(group, key, row)
+
+    def _add_backup_invalid_rows(self, group, key, invalid):
+        for item in invalid or []:
+            reason = item.get("reason") or "Invalid or incomplete backup"
+            name = item.get("name") or "backup folder"
+            row = Adw.ActionRow(title=f"Unusable backup: {name}", subtitle=reason)
+            icon = Gtk.Image.new_from_icon_name("dialog-warning-symbolic")
+            icon.add_css_class("warning")
+            row.add_prefix(icon)
+            self._add_backup_row(group, key, row)
+
+    def _update_backup_controls(self):
+        if not self._backup_dialog_alive():
+            return
+        running = self._backup_running
+        try:
+            self.backup_cancel_btn.set_visible(running)
+            self.backup_cancel_btn.set_sensitive(running and not self._backup_cancel_requested)
+            if running:
+                self.backup_op_spinner.set_visible(True)
+            else:
+                self.backup_op_spinner.set_visible(False)
+        except Exception:
+            pass
+        for widget in (
+            self.sys_switch, self.steam_games_switch,
+            self.steam_saves_switch, self.apps_switch,
+        ):
+            widget.set_sensitive(not running)
+        self.sys_retention_spin.set_sensitive(not running)
+        for button in self._backup_dest_buttons:
+            button.set_sensitive(not running)
+        self.sys_backup_btn.set_sensitive(not running and self.sys_switch.get_active())
+        self.steam_scan_btn.set_sensitive(not running)
+        scan = self._steam_scan_data or {}
+        self.steam_backup_games_btn.set_sensitive(
+            not running and self.steam_games_switch.get_active()
+            and bool(self._steam_selected_appids) and bool(scan))
+        saves_info = scan.get("saves") or {}
+        self.steam_backup_saves_btn.set_sensitive(
+            not running and self.steam_saves_switch.get_active()
+            and bool(saves_info.get("available")))
+        self.apps_scan_btn.set_sensitive(not running)
+        self.apps_backup_btn.set_sensitive(
+            not running and self.apps_switch.get_active()
+            and bool(self._apps_selected_ids) and bool(self._apps_scan_data))
+        for key in ("system", "steam_games", "steam_saves", "apps"):
+            for button in self._backup_row_buttons.get(key, []):
+                button.set_sensitive(not running)
+
+    def _run_system_config_change(self, args, callback):
+        """Apply one privileged system-backup config change off the UI thread."""
+        def worker():
+            ok = False
+            detail = ""
+            try:
+                proc = run_privileged(
+                    BACKUP_HELPER, args=["set-system-config"] + list(args))
+                output = proc.stdout.read() if proc.stdout is not None else ""
+                rc = proc.wait(timeout=120)
+                if rc == 0:
+                    ok = True
+                else:
+                    detail = (output or f"exit {rc}").strip()
+            except Exception as exc:
+                detail = str(exc)
+            GLib.idle_add(callback, ok, detail)
+        threading.Thread(target=worker, daemon=True).start()
+
+    def _on_system_backup_toggled(self, row, _pspec):
+        if self._backup_syncing_ui:
+            return
+        if self._backup_running:
+            self._backup_syncing_ui = True
+            try:
+                row.set_active(not row.get_active())
+            finally:
+                self._backup_syncing_ui = False
+            return
+        enabled = bool(row.get_active())
+        row.set_sensitive(False)
+        self._set_backup_op_status("Saving system image backup setting...")
+
+        def done(ok, detail):
+            if self._destroyed:
+                return
+            if self._backup_dialog_alive():
+                self.sys_switch.set_sensitive(not self._backup_running)
+            if not ok:
+                if self._backup_dialog_alive():
+                    self._backup_syncing_ui = True
+                    try:
+                        self.sys_switch.set_active(not enabled)
+                    finally:
+                        self._backup_syncing_ui = False
+                    self._set_backup_op_status(f"Could not save system backup setting: {detail}")
+                self._append_console(f"Backup setting error: {detail}\n")
+                return
+            message = (
+                "System image backups enabled. A successful update will preserve the previous image."
+                if enabled else
+                "System image backups disabled. Existing backups were kept until you delete them.")
+            self._set_backup_op_status(message)
+            self._append_console(message + "\n")
+            self._backup_refresh_path_state_now()
+            self._load_backup_status_async()
+
+        self._run_system_config_change(["--enabled", "on" if enabled else "off"], done)
+
+    def _on_system_retention_changed(self, spin):
+        if self._backup_syncing_ui or self._backup_running:
+            return
+        if self._backup_retention_timeout is not None:
+            GLib.source_remove(self._backup_retention_timeout)
+            self._backup_retention_timeout = None
+        value = int(spin.get_value())
+
+        def commit():
+            self._backup_retention_timeout = None
+            if self._backup_running or self._destroyed:
+                return False
+
+            def done(ok, detail):
+                if self._destroyed:
+                    return
+                if not ok:
+                    self._set_backup_op_status(f"Could not save retention: {detail}")
+                else:
+                    self._append_console(
+                        f"System image retention set to {value if value else 'all'} backups.\n")
+                self._load_backup_status_async()
+
+            self._run_system_config_change(["--retention", str(value)], done)
+            return False
+
+        self._backup_retention_timeout = GLib.timeout_add(450, commit)
+
+    def _on_user_backup_toggled(self, row, _pspec, section, label):
+        if self._backup_syncing_ui:
+            return
+        if self._backup_running:
+            self._backup_syncing_ui = True
+            try:
+                row.set_active(not row.get_active())
+            finally:
+                self._backup_syncing_ui = False
+            return
+        enabled = bool(row.get_active())
+        if section in self._backup_pending_toggles:
+            self._backup_syncing_ui = True
+            try:
+                row.set_active(not enabled)
+            finally:
+                self._backup_syncing_ui = False
+            return
+        self._backup_pending_toggles.add(section)
+        row.set_sensitive(False)
+
+        def done(ok, error):
+            self._backup_pending_toggles.discard(section)
+            if self._destroyed:
+                return False
+            if not ok:
+                if self._backup_dialog_alive():
+                    row.set_sensitive(True)
+                    self._backup_syncing_ui = True
+                    try:
+                        row.set_active(not enabled)
+                    finally:
+                        self._backup_syncing_ui = False
+                message = f"Could not save {label.lower()} setting: {error}"
+                self._append_console(message + "\n")
+                self._set_backup_op_status(message)
+                return False
+            if self._backup_dialog_alive():
+                row.set_sensitive(True)
+            if isinstance(self._backup_status_data.get(section), dict):
+                self._backup_status_data[section]["enabled"] = enabled
+            message = (
+                f"{label} enabled." if enabled
+                else f"{label} disabled. Existing backups were kept until you delete them."
+            )
+            self._append_console(message + "\n")
+            self._set_backup_op_status(message)
+            self._refresh_backup_summary()
+            self._update_backup_controls()
+            return False
+
+        self._backup_helper_write_async(
+            ["set-user-permission", section, "--enabled", "on" if enabled else "off"],
+            on_done=done,
+        )
+
+    def _choose_backup_folder(self, category):
+        if self._backup_running or self._destroyed:
+            return
+        title = {
+            "system": "Choose system image backup folder",
+            "steam_games": "Choose Steam game backup folder",
+            "steam_config": "Choose Steam saves backup folder",
+            "apps": "Choose application backup folder",
+        }.get(category, "Choose backup folder")
+
+        def handle(path):
+            if path:
+                self._apply_backup_destination(category, path)
+
+        try:
+            chooser = Gtk.FileDialog(title=title, modal=True)
+
+            def on_done(dialog, result):
+                try:
+                    folder = dialog.select_folder_finish(result)
+                except Exception:
+                    return
+                path = folder.get_path() if folder is not None else None
+                if path:
+                    handle(path)
+
+            chooser.select_folder(self, None, on_done)
+            return
+        except Exception:
+            pass
+        self._choose_backup_folder_native(title, handle)
+
+    def _choose_backup_folder_native(self, title, handle):
+        try:
+            native = Gtk.FileChooserNative.new(
+                title, self, Gtk.FileChooserAction.SELECT_FOLDER, "_Select", "_Cancel")
+
+            def on_response(dialog, response):
+                path = None
+                if response == Gtk.ResponseType.ACCEPT:
+                    file_obj = dialog.get_file()
+                    path = file_obj.get_path() if file_obj is not None else None
+                try:
+                    dialog.destroy()
+                except Exception:
+                    pass
+                self._backup_folder_native = None
+                if path:
+                    handle(path)
+
+            native.connect("response", on_response)
+            self._backup_folder_native = native
+            native.show()
+        except Exception as exc:
+            self._set_backup_op_status(f"Folder picker is unavailable: {exc}")
+
+    def _apply_backup_destination(self, category, path):
+        path = os.path.abspath(os.path.expanduser(path))
+        if not os.path.isdir(path) or not os.access(path, os.W_OK | os.X_OK):
+            message = f"That destination is not an accessible writable folder: {path}"
+            self._set_backup_op_status(message)
+            self._append_console(message + "\n")
+            return
+        if category == "system":
+            def done(ok, detail):
+                if self._destroyed:
+                    return
+                if not ok:
+                    self._set_backup_op_status(f"Could not save system destination: {detail}")
+                    return
+                self._append_console(f"System image backup destination set to {path}.\n")
+                self._set_backup_op_status("System image backup destination saved.")
+                self._backup_refresh_path_state_now()
+                self._load_backup_status_async()
+            self._run_system_config_change(["--destination", path], done)
+            return
+        if category not in ("steam_games", "steam_config", "apps"):
+            return
+
+        def done(ok, error):
+            if getattr(self, "_destroyed", False):
+                return False
+            if not ok:
+                message = f"Could not save backup destination: {error}"
+                self._append_console(message + "\n")
+                self._set_backup_op_status(message)
+                return False
+            self._append_console(f"Backup destination set to {path}.\n")
+            self._set_backup_op_status("Backup destination saved.")
+            self._load_backup_status_async()
+            return False
+
+        self._backup_helper_write_async(
+            ["set-user-destination", category, path], on_done=done)
+
+    def _load_backup_status_async(self):
+        if self._destroyed:
+            return
+        if "status" in self._backup_capture_busy:
+            self._backup_status_refresh_pending = True
+            return
+        self._backup_capture_busy.add("status")
+
+        def worker():
+            data, error = self._backup_helper_output(["status"], timeout=60)
+            GLib.idle_add(self._on_backup_status_loaded, data, error)
+
+        threading.Thread(target=worker, daemon=True).start()
+
+    def _on_backup_status_loaded(self, data, error):
+        self._backup_capture_busy.discard("status")
+        if self._destroyed:
+            return
+        refresh_again = self._backup_status_refresh_pending
+        self._backup_status_refresh_pending = False
+        if error:
+            if self._backup_dialog_alive():
+                self._set_backup_op_status(f"Could not read backup status: {error}")
+        else:
+            self._backup_status_data = data
+            self._refresh_backup_summary()
+            if self._backup_dialog_alive():
+                self._apply_backup_status(data)
+        if refresh_again and not self._destroyed:
+            self._load_backup_status_async()
+
+    def _refresh_backup_destination_labels(self, data):
+        if not self._backup_dialog_alive():
+            return
+        system = data.get("system") or {}
+        steam_games = data.get("steam_games") or {}
+        steam_config = data.get("steam_config") or {}
+        apps = data.get("apps") or {}
+        scan = self._steam_scan_data or {}
+
+        def dest_text(section, scan_free_key=None):
+            dest = section.get("destination") or ""
+            if not section.get("destination_exists"):
+                dest += " · Not created yet"
+            if scan_free_key and scan and scan.get(scan_free_key) is not None:
+                dest += f" · Free: {_fmt_backup_bytes(scan.get(scan_free_key))}"
+            return dest
+
+        self.sys_dest_row.set_subtitle(dest_text(system))
+        self.steam_dest_row.set_subtitle(dest_text(steam_games, "free_bytes"))
+        self.steam_saves_dest_row.set_subtitle(dest_text(steam_config, "saves_free_bytes"))
+        self.apps_dest_row.set_subtitle(dest_text(apps))
+
+    def _apply_backup_status(self, data):
+        if not self._backup_dialog_alive():
+            return
+        system = data.get("system") or {}
+        steam_games = data.get("steam_games") or {}
+        steam_config = data.get("steam_config") or {}
+        apps = data.get("apps") or {}
+
+        self._backup_syncing_ui = True
+        try:
+            self.sys_switch.set_active(bool(system.get("enabled")))
+            self.sys_retention_spin.set_value(int(system.get("retention", 3)))
+            self.steam_games_switch.set_active(bool(steam_games.get("enabled")))
+            self.steam_saves_switch.set_active(bool(steam_config.get("enabled")))
+            self.apps_switch.set_active(bool(apps.get("enabled")))
+        finally:
+            self._backup_syncing_ui = False
+        self._refresh_backup_destination_labels(data)
+
+        status_bits = [
+            "Enabled" if system.get("enabled") else "Disabled",
+            "Backup folder exists" if system.get("destination_exists") else "No backup folder yet",
+        ]
+        if system.get("error"):
+            status_bits.append(str(system["error"]))
+        elif system.get("active_checksum"):
+            status_bits.append(f"Active image {str(system['active_checksum'])[:12]}")
+        self.sys_status_row.set_subtitle(" · ".join(status_bits))
+        system_bytes = _fmt_backup_bytes(system.get("bytes", 0))
+        pinned_count = int(system.get("pinned_count") or 0)
+        system_usage = f"{system_bytes} manifest data · {pinned_count} pinned image(s)"
+        self.sys_usage_row.set_subtitle(
+            system_usage + " · pinned deployment data stays in OSTree storage")
+        self.steam_usage_row.set_subtitle(_fmt_backup_bytes(steam_games.get("bytes", 0)))
+        self.steam_saves_usage_row.set_subtitle(_fmt_backup_bytes(steam_config.get("bytes", 0)))
+        self.apps_usage_row.set_subtitle(_fmt_backup_bytes(apps.get("bytes", 0)))
+        self.storage_rows["system"].set_subtitle(
+            system_usage + " · existing OSTree data not counted")
+        self.storage_rows["steam_games"].set_subtitle(_fmt_backup_bytes(steam_games.get("bytes", 0)))
+        self.storage_rows["steam_config"].set_subtitle(_fmt_backup_bytes(steam_config.get("bytes", 0)))
+        self.storage_rows["apps"].set_subtitle(_fmt_backup_bytes(apps.get("bytes", 0)))
+        self.storage_rows["total"].set_subtitle(_fmt_backup_bytes(data.get("total_bytes", 0)))
+
+        self._populate_system_backups(system)
+        self._populate_steam_backups(steam_games, steam_config)
+        self._populate_apps_backups(apps)
+        self._update_backup_controls()
+
+    def _populate_system_backups(self, system):
+        if not self._backup_dialog_alive():
+            return
+        self._backup_row_buttons["system"] = []
+        backups = system.get("backups") or []
+        invalid = system.get("invalid") or []
+        if not backups:
+            if invalid:
+                title = "No valid system image backups"
+                subtitle = "The backup folder has unusable or incomplete entries; none can be selected for switching."
+            elif system.get("destination_exists"):
+                title = "No valid system image backups"
+                subtitle = "The backup folder exists, but no usable image is inside. Switching needs a valid, compatible backup."
+            else:
+                title = "No system image backups yet"
+                subtitle = "Enable system image backups to create one after a successful update."
+            self._add_backup_placeholder(self.sys_backups_group, "sys_backups", title, subtitle)
+        else:
+            self._clear_backup_rows(self.sys_backups_group, "sys_backups")
+            for item in backups:
+                checksum = str(item.get("checksum") or "")
+                version = item.get("version") or checksum[:12] or "image"
+                bits = [f"Backed up {item.get('created_at') or 'unknown date'}"]
+                if item.get("image_date"):
+                    bits.append(f"Image date {item['image_date']}")
+                bits.append("Active image" if item.get("active") else "Recovery image")
+                bits.append("Pinned deployment" if item.get("pinned") else "Deployment present")
+                row = Adw.ActionRow(
+                    title=f"Raptor OS {version}", subtitle=" · ".join(bits))
+                row.add_prefix(Gtk.Image.new_from_icon_name(
+                    "emblem-ok-symbolic" if item.get("active") else "drive-harddisk-symbolic"))
+                if item.get("active"):
+                    marker = Gtk.Label(label="In use")
+                    marker.add_css_class("dim-label")
+                    row.add_suffix(marker)
+                else:
+                    box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+                    switch_btn = Gtk.Button(label="Switch")
+                    switch_btn.add_css_class("pill")
+                    switch_btn.connect(
+                        "clicked", lambda _b, bid=item.get("id"), ver=version:
+                        self._confirm_system_switch(bid, ver))
+                    delete_btn = Gtk.Button(label="Delete")
+                    delete_btn.add_css_class("destructive-action")
+                    delete_btn.connect(
+                        "clicked", lambda _b, bid=item.get("id"), ver=version:
+                        self._confirm_system_delete(bid, ver))
+                    box.append(switch_btn)
+                    box.append(delete_btn)
+                    row.add_suffix(box)
+                    self._backup_row_buttons["system"].extend([switch_btn, delete_btn])
+                self._add_backup_row(self.sys_backups_group, "sys_backups", row)
+        self._add_backup_invalid_rows(self.sys_backups_group, "sys_backups", invalid)
+
+    def _populate_steam_backups(self, steam_games, steam_config):
+        if not self._backup_dialog_alive():
+            return
+        self._backup_row_buttons["steam_games"] = []
+        game_backups = steam_games.get("backups") or []
+        game_invalid = steam_games.get("invalid") or []
+        if not game_backups:
+            self._add_backup_placeholder(
+                self.steam_backups_group, "steam_backups",
+                "No Steam game backups yet.",
+                "Select Scan Steam, choose a game or library, and confirm the backup.")
+        else:
+            self._clear_backup_rows(self.steam_backups_group, "steam_backups")
+            for item in game_backups:
+                name = item.get("name") or str(item.get("appid") or "Steam game")
+                subtitle = (
+                    f"App ID {item.get('appid', '')} · Backed up {item.get('created_at') or 'unknown date'}"
+                    f" · {item.get('file_count', 0)} files · {_fmt_backup_bytes(item.get('size_bytes', 0))}")
+                row = Adw.ActionRow(title=name, subtitle=subtitle)
+                row.add_prefix(Gtk.Image.new_from_icon_name("drive-harddisk-symbolic"))
+                box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+                restore_btn = Gtk.Button(label="Restore")
+                restore_btn.add_css_class("pill")
+                restore_btn.connect(
+                    "clicked", lambda _b, bid=item.get("id"), label=name:
+                    self._confirm_steam_game_restore(bid, label))
+                delete_btn = Gtk.Button(label="Delete")
+                delete_btn.add_css_class("destructive-action")
+                delete_btn.connect(
+                    "clicked", lambda _b, bid=item.get("id"), label=name:
+                    self._confirm_user_delete("steam_games", bid, label))
+                box.append(restore_btn)
+                box.append(delete_btn)
+                row.add_suffix(box)
+                self._backup_row_buttons["steam_games"].extend([restore_btn, delete_btn])
+                self._add_backup_row(self.steam_backups_group, "steam_backups", row)
+        self._add_backup_invalid_rows(self.steam_backups_group, "steam_backups", game_invalid)
+
+        self._backup_row_buttons["steam_saves"] = []
+        save_backups = steam_config.get("backups") or []
+        save_invalid = steam_config.get("invalid") or []
+        if not save_backups:
+            self._add_backup_placeholder(
+                self.steam_saves_backups_group, "steam_saves",
+                "No Steam saves backup yet.",
+                "Enable Steam saves and configuration backups, scan Steam, then back up saves.")
+        else:
+            self._clear_backup_rows(self.steam_saves_backups_group, "steam_saves")
+            for item in save_backups:
+                title = "Steam saves and configuration"
+                subtitle = (
+                    f"Backed up {item.get('created_at') or 'unknown date'}"
+                    f" · {item.get('file_count', 0)} files · {_fmt_backup_bytes(item.get('size_bytes', 0))}")
+                row = Adw.ActionRow(title=title, subtitle=subtitle)
+                row.add_prefix(Gtk.Image.new_from_icon_name("drive-harddisk-symbolic"))
+                box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+                restore_btn = Gtk.Button(label="Restore")
+                restore_btn.add_css_class("pill")
+                restore_btn.connect("clicked", lambda _b: self._confirm_steam_saves_restore())
+                delete_btn = Gtk.Button(label="Delete")
+                delete_btn.add_css_class("destructive-action")
+                delete_btn.connect(
+                    "clicked", lambda _b, bid=item.get("id"):
+                    self._confirm_user_delete("steam_config", bid, "Steam saves and configuration"))
+                box.append(restore_btn)
+                box.append(delete_btn)
+                row.add_suffix(box)
+                self._backup_row_buttons["steam_saves"].extend([restore_btn, delete_btn])
+                self._add_backup_row(self.steam_saves_backups_group, "steam_saves", row)
+        self._add_backup_invalid_rows(self.steam_saves_backups_group, "steam_saves", save_invalid)
+
+    def _populate_apps_backups(self, apps):
+        if not self._backup_dialog_alive():
+            return
+        self._backup_row_buttons["apps"] = []
+        backups = apps.get("backups") or []
+        invalid = apps.get("invalid") or []
+        if not backups:
+            self._add_backup_placeholder(
+                self.apps_backups_group, "apps_backups",
+                "No application backups yet.",
+                "Select Scan Apps, choose applications, and confirm the backup.")
+        else:
+            self._clear_backup_rows(self.apps_backups_group, "apps_backups")
+            for item in backups:
+                name = item.get("name") or item.get("app_id") or "Application"
+                subtitle = (
+                    f"Backed up {item.get('created_at') or 'unknown date'}"
+                    f" · {item.get('file_count', 0)} files · {_fmt_backup_bytes(item.get('size_bytes', 0))}")
+                row = Adw.ActionRow(title=name, subtitle=subtitle)
+                row.add_prefix(Gtk.Image.new_from_icon_name("drive-harddisk-symbolic"))
+                box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+                restore_btn = Gtk.Button(label="Restore")
+                restore_btn.add_css_class("pill")
+                restore_btn.connect(
+                    "clicked", lambda _b, bid=item.get("id"), label=name:
+                    self._confirm_apps_restore(bid, label))
+                delete_btn = Gtk.Button(label="Delete")
+                delete_btn.add_css_class("destructive-action")
+                delete_btn.connect(
+                    "clicked", lambda _b, bid=item.get("id"), label=name:
+                    self._confirm_user_delete("apps", bid, label))
+                box.append(restore_btn)
+                box.append(delete_btn)
+                row.add_suffix(box)
+                self._backup_row_buttons["apps"].extend([restore_btn, delete_btn])
+                self._add_backup_row(self.apps_backups_group, "apps_backups", row)
+        self._add_backup_invalid_rows(self.apps_backups_group, "apps_backups", invalid)
+
+    def _on_steam_scan_clicked(self, _btn=None):
+        if self._destroyed or "steam-scan" in self._backup_capture_busy:
+            return
+        if self._update_running or self._rollback_running or self._backup_running:
+            self._set_backup_op_status("Wait for the current operation to finish before scanning Steam.")
+            return
+        self._set_backup_op_status("Scanning Steam installations, libraries, games and saves...")
+        self._backup_capture_busy.add("steam-scan")
+
+        def worker():
+            data, error = self._backup_helper_output(["steam-scan"], timeout=120)
+            user_settings = {}
+            if not error:
+                loaded, _settings_error = self._backup_helper_output(["user-settings"])
+                if isinstance(loaded, dict):
+                    user_settings = loaded
+            GLib.idle_add(self._on_steam_scan_loaded, data, error, user_settings)
+
+        threading.Thread(target=worker, daemon=True).start()
+
+    def _on_steam_scan_loaded(self, data, error, user_settings=None):
+        self._backup_capture_busy.discard("steam-scan")
+        if self._destroyed:
+            return
+        if error:
+            self._set_backup_op_status(f"Could not scan Steam: {error}")
+            self._show_backup_alert("Steam scan failed", error)
+            return
+        self._steam_scan_data = data
+        self._steam_user_settings = user_settings if isinstance(user_settings, dict) else {}
+        if self._backup_dialog_alive():
+            self._populate_steam_scan(data)
+            self._refresh_backup_destination_labels(self._backup_status_data or {})
+            if data.get("steam_found"):
+                self._set_backup_op_status(
+                    f"Steam scan complete: {len(data.get('libraries', []))} library folder(s), "
+                    f"{len(data.get('games', []))} installed game(s).")
+            else:
+                self._set_backup_op_status("Steam was not found on this system.")
+            self._update_backup_controls()
+
+    def _populate_steam_scan(self, data):
+        if not self._backup_dialog_alive():
+            return
+        self._clear_backup_rows(self.steam_scan_group, "steam_scan")
+        self._steam_game_checks = {}
+        self._steam_library_checks = {}
+        self._steam_game_meta = {
+            str(game.get("appid")): game for game in (data.get("games") or [])
+        }
+        user_settings = getattr(self, "_steam_user_settings", {})
+        if not isinstance(user_settings, dict):
+            user_settings = {}
+        selected_games = set(user_settings.get("backup_steam_selected_games") or [])
+        selected_libs = set(user_settings.get("backup_steam_selected_libraries") or [])
+        active_games = set(selected_games)
+        for library in data.get("libraries") or []:
+            if library.get("path") in selected_libs:
+                active_games.update(str(appid) for appid in (library.get("appids") or []))
+        if not data.get("steam_found") or not data.get("libraries"):
+            row = Adw.ActionRow(
+                title="Steam was not found",
+                subtitle="Install Steam or start it once so its library folders exist.")
+            icon = Gtk.Image.new_from_icon_name("dialog-warning-symbolic")
+            icon.add_css_class("warning")
+            row.add_prefix(icon)
+            self._add_backup_row(self.steam_scan_group, "steam_scan", row)
+        else:
+            by_library = {}
+            for game in data.get("games") or []:
+                by_library.setdefault(game.get("library", ""), []).append(game)
+            self._backup_syncing_scan = True
+            try:
+                for library in data.get("libraries") or []:
+                    lib_path = library.get("path", "")
+                    lib_appids = [str(appid) for appid in (library.get("appids") or [])]
+                    lib_games = by_library.get(lib_path, [])
+                    lib_check = Gtk.CheckButton()
+                    lib_check.set_sensitive(bool(lib_appids))
+                    lib_check.connect("toggled", self._on_steam_library_toggled, lib_path)
+                    self._steam_library_checks[lib_path] = {
+                        "check": lib_check, "appids": lib_appids,
+                    }
+                    lib_row = Adw.ActionRow(
+                        title=f"Library: {lib_path}",
+                        subtitle=(
+                            f"{library.get('game_count', len(lib_appids))} game(s)"
+                            f" · {_fmt_backup_bytes(library.get('bytes', 0))}"))
+                    lib_row.add_prefix(lib_check)
+                    self._add_backup_row(self.steam_scan_group, "steam_scan", lib_row)
+                    for game in lib_games:
+                        appid = str(game.get("appid"))
+                        check = Gtk.CheckButton()
+                        check.set_active(appid in active_games)
+                        check.connect("toggled", self._on_steam_game_toggled, appid, lib_path)
+                        self._steam_game_checks[appid] = check
+                        game_row = Adw.ActionRow(
+                            title=f"{game.get('name', 'Steam game')} (appid {appid})",
+                            subtitle=(
+                                f"{_fmt_backup_bytes(game.get('bytes', 0))}"
+                                f" · {game.get('file_count', 0)} files"))
+                        game_row.add_prefix(check)
+                        game_row.set_activatable(True)
+                        game_row.connect(
+                            "activated", lambda _row, c=check: c.set_active(not c.get_active()))
+                        self._add_backup_row(self.steam_scan_group, "steam_scan", game_row)
+                for lib_path, info in self._steam_library_checks.items():
+                    checks = [
+                        self._steam_game_checks[appid] for appid in info["appids"]
+                        if appid in self._steam_game_checks
+                    ]
+                    info["check"].set_active(bool(checks) and all(c.get_active() for c in checks))
+            finally:
+                self._backup_syncing_scan = False
+        saves = data.get("saves") or {}
+        if saves.get("available"):
+            self.steam_saves_info_row.set_subtitle(
+                f"{saves.get('file_count', 0)} file(s) · estimated {_fmt_backup_bytes(saves.get('bytes', 0))}")
+        else:
+            self.steam_saves_info_row.set_subtitle(
+                "No supported Steam saves or configuration were found.")
+        self._refresh_steam_selection(save=False)
+
+    def _on_steam_game_toggled(self, _check, _appid, library_path):
+        if self._backup_syncing_scan:
+            return
+        info = self._steam_library_checks.get(library_path)
+        if info:
+            checks = [
+                self._steam_game_checks[appid] for appid in info["appids"]
+                if appid in self._steam_game_checks
+            ]
+            self._backup_syncing_scan = True
+            try:
+                info["check"].set_active(bool(checks) and all(c.get_active() for c in checks))
+            finally:
+                self._backup_syncing_scan = False
+        self._refresh_steam_selection(save=True)
+
+    def _on_steam_library_toggled(self, check, library_path):
+        if self._backup_syncing_scan:
+            return
+        info = self._steam_library_checks.get(library_path)
+        if not info:
+            return
+        active = bool(check.get_active())
+        self._backup_syncing_scan = True
+        try:
+            for appid in info["appids"]:
+                game_check = self._steam_game_checks.get(appid)
+                if game_check is not None:
+                    game_check.set_active(active)
+        finally:
+            self._backup_syncing_scan = False
+        self._refresh_steam_selection(save=True)
+
+    def _refresh_steam_selection(self, save=False):
+        selected = [
+            appid for appid, check in self._steam_game_checks.items()
+            if check.get_active()
+        ]
+        self._steam_selected_appids = selected
+        selected_libraries = []
+        for lib_path, info in self._steam_library_checks.items():
+            if not info["appids"]:
+                continue
+            if all(
+                appid in self._steam_game_checks and self._steam_game_checks[appid].get_active()
+                for appid in info["appids"]
+            ):
+                selected_libraries.append(lib_path)
+        total = sum(
+            int((self._steam_game_meta.get(appid) or {}).get("bytes", 0))
+            for appid in selected
+        )
+        if self._backup_dialog_alive():
+            if selected:
+                self.steam_selection_row.set_subtitle(
+                    f"{len(selected)} game(s) selected · estimated {_fmt_backup_bytes(total)}")
+            else:
+                self.steam_selection_row.set_subtitle(
+                    "None selected. Choose a library or individual games.")
+        if save:
+            self._save_backup_selection({
+                "backup_steam_selected_games": selected,
+                "backup_steam_selected_libraries": selected_libraries,
+            })
+        self._update_backup_controls()
+
+    def _on_steam_backup_games_clicked(self, _btn=None):
+        if self._backup_running:
+            return
+        if not self.steam_games_switch.get_active():
+            self._set_backup_op_status("Enable Steam game backups first.")
+            return
+        scan = self._steam_scan_data
+        if not scan:
+            self._set_backup_op_status("Scan Steam first so you can choose games and see the estimated size.")
+            return
+        selected = list(self._steam_selected_appids)
+        if not selected:
+            self._set_backup_op_status("No Steam games are selected.")
+            return
+        total = sum(int((self._steam_game_meta.get(appid) or {}).get("bytes", 0)) for appid in selected)
+        names = [
+            (self._steam_game_meta.get(appid) or {}).get("name") or appid
+            for appid in selected
+        ]
+        dest = (self._backup_status_data.get("steam_games") or {}).get("destination") or scan.get("destination") or ""
+        free = int(scan.get("free_bytes", 0))
+        space_note = (
+            "The destination may not have enough free space. The backup will cancel safely if space is insufficient."
+            if free < total + 64 * 1024 * 1024 else
+            "Free space is sufficient for this estimated size."
+        )
+        body = (
+            f"Back up {len(selected)} Steam game(s)?\n\n"
+            f"Games: {', '.join(names[:8])}" + (" ..." if len(names) > 8 else "") + "\n"
+            f"Estimated backup size: {_fmt_backup_bytes(total)}\n"
+            f"Destination: {dest}\n"
+            f"Available free space: {_fmt_backup_bytes(free)}\n\n"
+            f"{space_note}\n\n"
+            "Only the selected installed games are copied. Existing backups are replaced only after the new backup is verified."
+        )
+        self._confirm_backup_action(
+            "Back up Steam games?", body, "Back Up",
+            lambda: self._start_backup_operation(
+                "Backing up Steam games",
+                ["steam-backup-games", "--appids", ",".join(selected), "--confirm"],
+                privileged=False, timeout=6 * 3600, kind="steam-games"),
+            destructive=False)
+
+    def _on_steam_backup_saves_clicked(self, _btn=None):
+        if self._backup_running:
+            return
+        if not self.steam_saves_switch.get_active():
+            self._set_backup_op_status("Enable Steam saves and configuration backups first.")
+            return
+        scan = self._steam_scan_data
+        if not scan:
+            self._set_backup_op_status("Scan Steam first so the saves estimate can be shown.")
+            return
+        saves = scan.get("saves") or {}
+        if not saves.get("available"):
+            self._set_backup_op_status("No supported Steam saves or configuration were found.")
+            return
+        total = int(saves.get("bytes", 0))
+        dest = (self._backup_status_data.get("steam_config") or {}).get("destination") or scan.get("saves_destination") or ""
+        free = scan.get("saves_free_bytes")
+        free = int(free) if free is not None else int(scan.get("free_bytes", 0))
+        space_note = (
+            "The destination may not have enough free space. The backup will cancel safely if space is insufficient."
+            if free < total + 64 * 1024 * 1024 else
+            "Free space is sufficient for this estimated size."
+        )
+        body = (
+            "Back up Steam saves and configuration?\n\n"
+            f"Files: {saves.get('file_count', 0)} · Estimated size: {_fmt_backup_bytes(total)}\n"
+            f"Destination: {dest}\n"
+            f"Available free space: {_fmt_backup_bytes(free)}\n\n"
+            f"{space_note}\n\n"
+            "Supported local saves, user data and Steam configuration are included. Game files and caches are excluded."
+        )
+        self._confirm_backup_action(
+            "Back up Steam saves and configuration?", body, "Back Up",
+            lambda: self._start_backup_operation(
+                "Backing up Steam saves and configuration",
+                ["steam-backup-saves", "--confirm"],
+                privileged=False, timeout=6 * 3600, kind="steam-saves"),
+            destructive=False)
+
+    def _on_apps_scan_clicked(self, _btn=None):
+        if self._destroyed or "apps-scan" in self._backup_capture_busy:
+            return
+        if self._update_running or self._rollback_running or self._backup_running:
+            self._set_backup_op_status("Wait for the current operation to finish before scanning applications.")
+            return
+        self._set_backup_op_status("Scanning supported application data...")
+        self._backup_capture_busy.add("apps-scan")
+
+        def worker():
+            data, error = self._backup_helper_output(["apps-scan"], timeout=120)
+            user_settings = {}
+            if not error:
+                loaded, _settings_error = self._backup_helper_output(["user-settings"])
+                if isinstance(loaded, dict):
+                    user_settings = loaded
+            GLib.idle_add(self._on_apps_scan_loaded, data, error, user_settings)
+
+        threading.Thread(target=worker, daemon=True).start()
+
+    def _on_apps_scan_loaded(self, data, error, user_settings=None):
+        self._backup_capture_busy.discard("apps-scan")
+        if self._destroyed:
+            return
+        if error:
+            self._set_backup_op_status(f"Could not scan applications: {error}")
+            self._show_backup_alert("Application scan failed", error)
+            return
+        self._apps_scan_data = data
+        self._apps_user_settings = user_settings if isinstance(user_settings, dict) else {}
+        if self._backup_dialog_alive():
+            self._populate_apps_scan(data)
+            self._refresh_backup_destination_labels(self._backup_status_data or {})
+            present = sum(1 for app in (data.get("apps") or []) if app.get("exists"))
+            self._set_backup_op_status(
+                f"Application scan complete: {present} application(s) with supported data found.")
+            self._update_backup_controls()
+
+    def _populate_apps_scan(self, data):
+        if not self._backup_dialog_alive():
+            return
+        self._clear_backup_rows(self.apps_scan_group, "apps_scan")
+        self._apps_checks = {}
+        self._apps_meta = {}
+        user_settings = getattr(self, "_apps_user_settings", {})
+        if not isinstance(user_settings, dict):
+            user_settings = {}
+        selected = set(user_settings.get("backup_apps_selected") or [])
+        apps = data.get("apps") or []
+        if not apps:
+            self._add_backup_placeholder(
+                self.apps_scan_group, "apps_scan",
+                "No supported applications were found.",
+                "Only listed application-specific data rules can be backed up.")
+        else:
+            self._backup_syncing_scan = True
+            try:
+                for app in apps:
+                    app_id = str(app.get("id") or "")
+                    exists = bool(app.get("exists"))
+                    check = Gtk.CheckButton()
+                    check.set_sensitive(exists)
+                    check.set_active(exists and app_id in selected)
+                    check.connect("toggled", self._on_app_checked, app_id)
+                    self._apps_checks[app_id] = check
+                    self._apps_meta[app_id] = app
+                    paths = ", ".join("~/" + path for path in (app.get("paths") or []))
+                    description = app.get("description") or ""
+                    if exists:
+                        subtitle = (
+                            f"{description} · {paths} · "
+                            f"{_fmt_backup_bytes(app.get('bytes', 0))}"
+                            f" ({app.get('file_count', 0)} files)")
+                    else:
+                        subtitle = f"{description} · {paths} · No data found"
+                    row = Adw.ActionRow(title=app.get("name") or app_id, subtitle=subtitle)
+                    row.add_prefix(check)
+                    if exists:
+                        row.set_activatable(True)
+                        row.connect(
+                            "activated", lambda _row, c=check: c.set_active(not c.get_active()))
+                    self._add_backup_row(self.apps_scan_group, "apps_scan", row)
+            finally:
+                self._backup_syncing_scan = False
+        self._refresh_apps_selection(save=False)
+
+    def _on_app_checked(self, _check, _app_id):
+        if self._backup_syncing_scan:
+            return
+        self._refresh_apps_selection(save=True)
+
+    def _refresh_apps_selection(self, save=False):
+        selected = [
+            app_id for app_id, check in self._apps_checks.items()
+            if check.get_active() and check.get_sensitive()
+            and (self._apps_meta.get(app_id) or {}).get("exists")
+        ]
+        self._apps_selected_ids = selected
+        total = sum(
+            int((self._apps_meta.get(app_id) or {}).get("bytes", 0))
+            for app_id in selected
+        )
+        if self._backup_dialog_alive():
+            if selected:
+                names = [
+                    (self._apps_meta.get(app_id) or {}).get("name") or app_id
+                    for app_id in selected
+                ]
+                self.apps_selection_row.set_subtitle(
+                    f"{len(selected)} selected: {', '.join(names[:4])}"
+                    + (" ..." if len(names) > 4 else "")
+                    + f" · estimated {_fmt_backup_bytes(total)}")
+            else:
+                self.apps_selection_row.set_subtitle(
+                    "None selected. Choose applications after scanning.")
+        if save:
+            self._save_backup_selection({"backup_apps_selected": selected})
+        self._update_backup_controls()
+
+    def _on_apps_backup_clicked(self, _btn=None):
+        if self._backup_running:
+            return
+        if not self.apps_switch.get_active():
+            self._set_backup_op_status("Enable application backups first.")
+            return
+        scan = self._apps_scan_data
+        if not scan:
+            self._set_backup_op_status("Scan applications first so you can choose items and see the estimated size.")
+            return
+        selected = list(self._apps_selected_ids)
+        if not selected:
+            self._set_backup_op_status("No applications are selected.")
+            return
+        total = sum(int((self._apps_meta.get(app_id) or {}).get("bytes", 0)) for app_id in selected)
+        names = [
+            (self._apps_meta.get(app_id) or {}).get("name") or app_id
+            for app_id in selected
+        ]
+        dest = (self._backup_status_data.get("apps") or {}).get("destination") or scan.get("destination") or ""
+        free = int(scan.get("free_bytes", 0))
+        space_note = (
+            "The destination may not have enough free space. The backup will cancel safely if space is insufficient."
+            if free < total + 64 * 1024 * 1024 else
+            "Free space is sufficient for this estimated size."
+        )
+        body = (
+            f"Back up {len(selected)} application(s)?\n\n"
+            f"Applications: {', '.join(names[:8])}" + (" ..." if len(names) > 8 else "") + "\n"
+            f"Estimated backup size: {_fmt_backup_bytes(total)}\n"
+            f"Destination: {dest}\n"
+            f"Available free space: {_fmt_backup_bytes(free)}\n\n"
+            f"{space_note}\n\n"
+            "Only the listed application-specific data is included. Caches and temporary files are excluded. "
+            "Existing backups are replaced only after the new backup is verified."
+        )
+        self._confirm_backup_action(
+            "Back up application data?", body, "Back Up",
+            lambda: self._start_backup_operation(
+                "Backing up application data",
+                ["apps-backup", "--app-ids", ",".join(selected), "--confirm"],
+                privileged=False, timeout=3600, kind="apps"),
+            destructive=False)
+
+    def _confirm_system_backup_now(self, _btn=None):
+        if self._backup_running:
+            return
+        if not self.sys_switch.get_active():
+            self._set_backup_op_status("Enable system image backups first.")
+            return
+        system = self._backup_status_data.get("system") or {}
+        dest = system.get("destination") or "the configured backup folder"
+        body = (
+            "Back up the current Raptor OS image?\n\n"
+            "This pins the current rpm-ostree deployment so the system keeps it. "
+            "No raw root filesystem is copied and only a small manifest is written, "
+            "but the pinned deployment keeps its existing OSTree data on disk "
+            "(often several GB) until retention or deletion removes it.\n\n"
+            f"Destination: {dest}\n\n"
+            "If this image is already recorded, no duplicate is created. Old backups follow your retention setting."
+        )
+        self._confirm_backup_action(
+            "Back up current system image?", body, "Back Up",
+            lambda: self._start_backup_operation(
+                "Backing up system image",
+                ["system-backup", "--reason", "manual", "--confirm"],
+                privileged=True, timeout=600, kind="system-backup"),
+            destructive=False)
+
+    def _confirm_system_switch(self, backup_id, version):
+        if self._backup_running or not backup_id:
+            return
+        body = (
+            f"Switch to Raptor OS {version}?\n\n"
+            "rpm-ostree deploy will stage the backed-up image for the next boot. "
+            "The active image stays unchanged until you restart. Save open work first.\n\n"
+            "The backup is validated again before switching. If validation or staging fails, "
+            "the active deployment is not changed."
+        )
+        self._confirm_backup_action(
+            "Switch system image?", body, "Stage Switch",
+            lambda: self._start_backup_operation(
+                f"Switching image to {version}",
+                ["system-switch", "--id", backup_id, "--confirm"],
+                privileged=True, timeout=1800, kind="system-switch"),
+            destructive=False)
+
+    def _confirm_system_delete(self, backup_id, version):
+        if self._backup_running or not backup_id:
+            return
+        system = self._backup_status_data.get("system") or {}
+        non_active = [
+            item for item in (system.get("backups") or [])
+            if not item.get("active")
+        ]
+        only_recovery = (
+            len(non_active) == 1
+            and any(item.get("id") == backup_id for item in non_active)
+        )
+        args = ["system-delete", "--id", backup_id, "--confirm"]
+        body = (
+            f"Delete the system image backup for Raptor OS {version}?\n\n"
+            "The deployment is unpinned and the backup manifest is removed. "
+            "The active image is never deleted."
+        )
+        if only_recovery:
+            body += (
+                "\n\nThis is the only recovery image backup. After removal there will be "
+                "no other backed-up image to switch to. Confirm only if you mean to delete it."
+            )
+            args.append("--force-last-recovery")
+        self._confirm_backup_action(
+            "Delete system image backup?", body, "Delete Backup",
+            lambda: self._start_backup_operation(
+                f"Deleting system image backup {version}", args,
+                privileged=True, timeout=120, kind="system-delete"),
+            destructive=True)
+
+    def _backup_dry_run(self, args, callback):
+        if self._backup_running:
+            self._set_backup_op_status("Wait for the current operation to finish.")
+            return
+        if "dry-run" in self._backup_capture_busy:
+            return
+        self._backup_capture_busy.add("dry-run")
+        self._set_backup_op_status("Checking the backup integrity before restore...")
+
+        def worker():
+            data, error = self._backup_helper_output(args, timeout=120)
+            GLib.idle_add(self._on_backup_dry_run_loaded, callback, data, error)
+
+        threading.Thread(target=worker, daemon=True).start()
+
+    def _on_backup_dry_run_loaded(self, callback, data, error):
+        self._backup_capture_busy.discard("dry-run")
+        if self._destroyed:
+            return
+        if error:
+            self._set_backup_op_status(f"Restore check failed: {error}")
+            self._show_backup_alert("Restore check failed", error)
+            return
+        self._set_backup_op_status("Backup validated. Review the confirmation to continue.")
+        callback(data)
+
+    def _confirm_steam_game_restore(self, backup_id, name):
+        if self._backup_running or not backup_id:
+            return
+        self._backup_dry_run(
+            ["steam-restore-game", "--id", backup_id, "--dry-run"],
+            lambda data: self._after_steam_game_dry_run(backup_id, name, data))
+
+    def _after_steam_game_dry_run(self, backup_id, name, data):
+        if self._destroyed:
+            return
+        exists = bool(data.get("exists"))
+        newer = int(data.get("newer_count", 0))
+        needs_overwrite = bool(data.get("needs_overwrite"))
+        lines = [
+            f"Restore {name}?",
+            "",
+            f"Target folder: {data.get('target', '')}",
+            f"Files: {data.get('files', 0)} · Size: {_fmt_backup_bytes(data.get('size_bytes', 0))}",
+        ]
+        if newer:
+            lines.append(
+                f"{newer} existing file(s) are newer than the backup and will be replaced.")
+        if exists:
+            lines.append(
+                "The existing game folder will be replaced with the backup. "
+                "Confirm only if you want to overwrite it. The Steam app manifest is kept.")
+        else:
+            lines.append("The game folder is missing and will be recreated from the backup.")
+        lines.append("")
+        lines.append("Continue?")
+        args = ["steam-restore-game", "--id", backup_id, "--confirm"]
+        if needs_overwrite:
+            args.append("--overwrite")
+        self._confirm_backup_action(
+            "Restore Steam game?",
+            "\n".join(lines),
+            "Replace and Restore" if needs_overwrite else "Restore",
+            lambda: self._start_backup_operation(
+                f"Restoring Steam game {name}", args,
+                privileged=False, timeout=6 * 3600, kind="steam-restore-game"),
+            destructive=needs_overwrite)
+
+    def _confirm_steam_saves_restore(self, _btn=None):
+        if self._backup_running:
+            return
+        self._backup_dry_run(
+            ["steam-restore-saves", "--dry-run"],
+            self._after_steam_saves_dry_run)
+
+    def _after_steam_saves_dry_run(self, data):
+        if self._destroyed:
+            return
+        newer = int(data.get("newer_count", 0))
+        conflicts = int(data.get("conflict_count", 0))
+        needs_overwrite = bool(data.get("needs_overwrite"))
+        lines = [
+            "Restore Steam saves and configuration?",
+            "",
+            f"Target Steam folder: {data.get('target', '')}",
+            f"Files: {data.get('total', 0)} · Will update {data.get('to_restore', 0)} · Already identical {data.get('identical', 0)}",
+        ]
+        if newer:
+            lines.append(f"{newer} existing file(s) are newer than the backup and will be overwritten.")
+        if conflicts:
+            lines.append(f"{conflicts} existing file(s) differ from the backup and will be overwritten.")
+        if not needs_overwrite:
+            lines.append("No existing files need overwriting; missing files will be restored.")
+        lines.append("")
+        lines.append("Continue?")
+        args = ["steam-restore-saves", "--confirm"]
+        if needs_overwrite:
+            args.append("--overwrite")
+        self._confirm_backup_action(
+            "Restore Steam saves and configuration?",
+            "\n".join(lines),
+            "Overwrite and Restore" if needs_overwrite else "Restore",
+            lambda: self._start_backup_operation(
+                "Restoring Steam saves and configuration", args,
+                privileged=False, timeout=1800, kind="steam-restore-saves"),
+            destructive=needs_overwrite)
+
+    def _confirm_apps_restore(self, backup_id, name):
+        if self._backup_running or not backup_id:
+            return
+        self._backup_dry_run(
+            ["apps-restore", "--id", backup_id, "--dry-run"],
+            lambda data: self._after_apps_dry_run(backup_id, name, data))
+
+    def _after_apps_dry_run(self, backup_id, name, data):
+        if self._destroyed:
+            return
+        newer = int(data.get("newer_count", 0))
+        conflicts = int(data.get("conflict_count", 0))
+        needs_overwrite = bool(data.get("needs_overwrite"))
+        lines = [
+            f"Restore application data for {name}?",
+            "",
+            f"Files: {data.get('total', 0)} · Will update {data.get('to_restore', 0)} · Already identical {data.get('identical', 0)}",
+        ]
+        if newer:
+            lines.append(f"{newer} existing file(s) are newer than the backup and will be overwritten.")
+        if conflicts:
+            lines.append(f"{conflicts} existing file(s) differ from the backup and will be overwritten.")
+        if not needs_overwrite:
+            lines.append("Missing files will be recreated. Unrelated application data is not touched.")
+        lines.append("")
+        lines.append("Only the selected application's backed-up data is restored. Continue?")
+        args = ["apps-restore", "--id", backup_id, "--confirm"]
+        if needs_overwrite:
+            args.append("--overwrite")
+        self._confirm_backup_action(
+            "Restore application data?",
+            "\n".join(lines),
+            "Overwrite and Restore" if needs_overwrite else "Restore",
+            lambda: self._start_backup_operation(
+                f"Restoring application data for {name}", args,
+                privileged=False, timeout=1800, kind="apps-restore"),
+            destructive=needs_overwrite)
+
+    def _confirm_user_delete(self, category, backup_id, label):
+        if self._backup_running or not backup_id:
+            return
+        if category in ("steam_config", "steam_games"):
+            args = ["steam-delete", "--id", backup_id, "--confirm"]
+        else:
+            args = ["apps-delete", "--id", backup_id, "--confirm"]
+        body = (
+            f"Delete the backup for {label}?\n\n"
+            "This removes the selected backup and its stored data. It cannot be undone. "
+            "Other backups and live application or game data are not changed."
+        )
+        self._confirm_backup_action(
+            "Delete backup?", body, "Delete Backup",
+            lambda: self._start_backup_operation(
+                f"Deleting backup {label}", args,
+                privileged=False, timeout=120, kind="delete"),
+            destructive=True)
+
+    def _start_backup_operation(self, label, args, privileged=False, timeout=1800, kind="backup"):
+        if self._destroyed:
+            return
+        if self._backup_running:
+            self._set_backup_op_status("Another backup operation is already running.")
+            return
+        if self._update_running or self._rollback_running:
+            self._set_backup_op_status(
+                "Wait for the current update or rollback to finish before starting a backup operation.")
+            return
+        self._backup_running = True
+        self._backup_cancel_requested = False
+        self._backup_operation_label = label
+        if self._backup_dialog_alive():
+            self.backup_op_row.set_title(label)
+            self.backup_op_row.set_subtitle("Running... Use Cancel Operation to stop safely.")
+            self.backup_op_spinner.set_visible(True)
+            self.backup_op_spinner.start()
+            self.backup_cancel_btn.set_visible(True)
+            self.backup_cancel_btn.set_sensitive(True)
+        self._update_backup_controls()
+        self._append_console(f"── {label} ──\n")
+        threading.Thread(
+            target=self._run_backup_operation_worker,
+            args=(label, list(args), privileged, timeout, kind),
+            daemon=True).start()
+
+    def _run_backup_operation_worker(self, label, args, privileged, timeout, kind):
+        proc = None
+        try:
+            if privileged:
+                proc = run_privileged(BACKUP_HELPER, args=args)
+            else:
+                if not os.path.exists(BACKUP_HELPER):
+                    raise RuntimeError(f"Backup helper is missing: {BACKUP_HELPER}")
+                proc = subprocess.Popen(
+                    [BACKUP_HELPER] + list(args),
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.STDOUT,
+                    text=True,
+                    bufsize=1,
+                    start_new_session=True,
+                )
+            with self._backup_proc_lock:
+                self._backup_active_proc = proc
+                cancel_early = self._backup_cancel_requested
+            if cancel_early:
+                _stop_process_group(proc)
+            rc = stream_process(
+                proc,
+                lambda line: GLib.idle_add(self._append_console, ANSI_ESCAPE.sub("", line)),
+                timeout=timeout,
+            )
+        except Exception as exc:
+            with self._backup_proc_lock:
+                self._backup_active_proc = None
+            GLib.idle_add(self._on_backup_operation_done, kind, label, -1, str(exc))
+            return
+        with self._backup_proc_lock:
+            self._backup_active_proc = None
+        GLib.idle_add(self._on_backup_operation_done, kind, label, rc, "")
+
+    def _cancel_backup_operation(self, _btn=None):
+        if not self._backup_running:
+            return
+        self._backup_cancel_requested = True
+        with self._backup_proc_lock:
+            proc = self._backup_active_proc
+        if self._backup_dialog_alive():
+            self.backup_cancel_btn.set_sensitive(False)
+            self.backup_op_row.set_subtitle("Cancelling safely...")
+        self._append_console("\nCancelling the current operation...\n")
+        if proc is not None:
+            threading.Thread(target=_stop_process_group, args=(proc,), daemon=True).start()
+
+    def _on_backup_operation_done(self, kind, label, rc, error):
+        cancelled = self._backup_cancel_requested
+        self._backup_running = False
+        self._backup_cancel_requested = False
+        if self._destroyed:
+            return
+        if self._backup_dialog_alive():
+            self.backup_op_spinner.stop()
+            self.backup_op_spinner.set_visible(False)
+            self.backup_cancel_btn.set_visible(False)
+            self.backup_cancel_btn.set_sensitive(True)
+        if rc == 0:
+            message = f"{label} complete."
+            if self._backup_dialog_alive():
+                self.backup_op_row.set_title("Ready")
+                self.backup_op_row.set_subtitle(message)
+            self._append_console(f"\n{message}\n")
+            if kind == "system-switch":
+                self._check_generation += 1
+                self.check_spinner.stop()
+                self.flatpak_spinner.stop()
+                self._show_reboot_button()
+                self._set_status(
+                    "Image switch staged. Restart to boot the selected image.",
+                    "emblem-ok-symbolic", "success")
+                self.subtitle.set_text("Image switch staged; restart when ready.")
+        elif cancelled:
+            message = f"{label} cancelled. No incomplete backup was kept."
+            if self._backup_dialog_alive():
+                self.backup_op_row.set_title("Ready")
+                self.backup_op_row.set_subtitle(message)
+            self._append_console(f"\n{message}\n")
+        else:
+            detail = error or f"exit {rc}"
+            message = f"{label} failed: {detail}"
+            if self._backup_dialog_alive():
+                self.backup_op_row.set_title("Ready")
+                self.backup_op_row.set_subtitle(message)
+            self._append_console(f"\n{message}\n")
+            self._show_backup_alert(f"{label} failed", f"{detail}\n\nSee the console for the full output.")
+        self._update_backup_controls()
+        self._load_backup_status_async()
+        self._backup_refresh_path_state_now()
+
 
     # ── Update History panel ─────────────────────────────────────────────────
 
@@ -3058,8 +5038,8 @@ class RaptorUpdateWindow(Adw.ApplicationWindow):
         return False  # one-shot GLib timeout
 
     def _load_boot_summary(self):
-        prefs = read_settings()
-        if not prefs.get("show_whats_new_on_boot", True):
+        user_settings, _error = self._backup_helper_output(["user-settings"])
+        if isinstance(user_settings, dict) and not user_settings.get("show_whats_new_on_boot", True):
             return
         payload = read_staged_whats_new()
         if not isinstance(payload, dict):
@@ -3146,20 +5126,57 @@ class RaptorUpdateWindow(Adw.ApplicationWindow):
         scroller.set_child(self._text_view(text))
         return scroller
 
-    def _sync_show_boot_button(self):
-        prefs = read_settings()
-        on = prefs.get("show_whats_new_on_boot", True)
+    def _apply_show_boot_button(self, on):
+        if self._destroyed:
+            return False
+        self._show_boot_enabled = bool(on)
         self.show_boot_btn.set_label("Show on boot" if on else "Show on boot: off")
         self.show_boot_btn.set_tooltip_text(
             "Show the latest-updates summary after an update when the app starts. "
             + ("Currently ON." if on else "Currently OFF (only shown when you open Update Manager).")
         )
+        return False
+
+    def _apply_show_boot_sync(self, on):
+        if self._destroyed or self._show_boot_touched:
+            return False
+        return self._apply_show_boot_button(on)
+
+    def _sync_show_boot_button(self):
+        def worker():
+            user_settings, _error = self._backup_helper_output(["user-settings"])
+            on = (bool(user_settings.get("show_whats_new_on_boot", True))
+                  if isinstance(user_settings, dict) else True)
+            GLib.idle_add(self._apply_show_boot_sync, on)
+        threading.Thread(target=worker, daemon=True).start()
 
     def on_show_boot_toggled(self, _btn):
-        prefs = read_settings()
-        prefs["show_whats_new_on_boot"] = not prefs.get("show_whats_new_on_boot", True)
-        write_settings(prefs)
-        self._sync_show_boot_button()
+        if self._show_boot_saving:
+            return
+        self._show_boot_saving = True
+        self._show_boot_touched = True
+        previous = bool(self._show_boot_enabled)
+        enabled = not previous
+        self.show_boot_btn.set_sensitive(False)
+        self._apply_show_boot_button(enabled)
+
+        def done(ok, error):
+            self._show_boot_saving = False
+            if self._destroyed:
+                return False
+            self.show_boot_btn.set_sensitive(True)
+            if not ok:
+                self._apply_show_boot_button(previous)
+                message = f"Could not save Show on boot setting: {error}"
+                self._append_console(message + "\n")
+                self.show_boot_btn.set_tooltip_text(message)
+            return False
+
+        self._backup_helper_write_async(
+            ["update-user-settings"],
+            {"show_whats_new_on_boot": enabled},
+            on_done=done,
+        )
 
     def _present_text_dialog(self, heading, body, text, close_label="Close",
                              on_close=None):
@@ -3282,7 +5299,7 @@ class RaptorUpdateWindow(Adw.ApplicationWindow):
     # ── Update + reboot ───────────────────────────────────────────────────────
 
     def on_update_clicked(self, btn):
-        if self._update_running or self._rollback_running:
+        if self._update_running or self._rollback_running or self._backup_running:
             return
         if self._reboot_pending:
             # A deployment is already staged; the dedicated Reboot button is
@@ -3381,7 +5398,7 @@ class RaptorUpdateWindow(Adw.ApplicationWindow):
         self.update_spinner.start()
         GLib.idle_add(self._append_log, "── Applying system update ──\n")
         try:
-            proc = run_privileged(UPDATE_HELPER, action_id=UPDATE_ACTION)
+            proc = run_privileged(UPDATE_HELPER)
         except RuntimeError as e:
             GLib.idle_add(self._append_log, f"\nERROR: {e}\n")
             GLib.idle_add(self._on_update_error, -1, str(e))
@@ -3409,8 +5426,7 @@ class RaptorUpdateWindow(Adw.ApplicationWindow):
                     "\n── No system update to stage; updating Flatpak apps ──\n",
                 )
                 try:
-                    proc = run_privileged(
-                        FLATPAK_UPDATE_HELPER, action_id=FLATPAK_ACTION)
+                    proc = run_privileged(FLATPAK_UPDATE_HELPER)
                 except RuntimeError as e:
                     GLib.idle_add(self._append_log, f"\nERROR: {e}\n")
                     GLib.idle_add(self._on_flatpak_only_error, -1, str(e))
@@ -3561,7 +5577,7 @@ class RaptorUpdateWindow(Adw.ApplicationWindow):
                           "\nReboot cancelled, the system change is staged; reboot whenever you're ready.\n")
             return
         try:
-            proc = run_privileged(REBOOT_HELPER, action_id=REBOOT_ACTION)
+            proc = run_privileged(REBOOT_HELPER)
             try:
                 rc = proc.wait(timeout=15)
                 if rc not in (0, None):
@@ -3782,6 +5798,7 @@ RAPTOR_EXPECTED_PAYLOAD="
 /usr/lib/raptor/rollback-helper
 /usr/lib/raptor/repo-repair-helper
 /usr/lib/raptor/desktop-switch-helper
+/usr/lib/raptor/backup-helper
 /usr/share/applications/io.github.cerberus9dev.RaptorUpdate.desktop
 /usr/share/polkit-1/actions/io.github.cerberus9dev.raptorupdate.policy
 "
@@ -3812,8 +5829,9 @@ done
 python3 - <<'PY'
 import ast
 import xml.etree.ElementTree as ET
-with open("/usr/bin/raptor-update", encoding="utf-8") as source:
-    ast.parse(source.read(), filename="/usr/bin/raptor-update")
+for raptor_python_file in ("/usr/bin/raptor-update", "/usr/lib/raptor/backup-helper"):
+    with open(raptor_python_file, encoding="utf-8") as source:
+        ast.parse(source.read(), filename=raptor_python_file)
 ET.parse("/usr/share/polkit-1/actions/io.github.cerberus9dev.raptorupdate.policy")
 PY
 echo "UPDATE_MANAGER_READY payload=$(echo $RAPTOR_EXPECTED_PAYLOAD | wc -w | tr -d ' ') files verified"

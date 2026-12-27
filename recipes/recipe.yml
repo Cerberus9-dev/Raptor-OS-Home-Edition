@@ -136,6 +136,11 @@ modules:
         destination: /etc/systemd/system/slice.d/99-raptor-no-oomd.conf
       - source: ../files/system_files/99-raptor-no-oomd.conf
         destination: /etc/systemd/user/slice.d/99-raptor-no-oomd.conf
+      # ── Optional backup helper (Update Manager + update-helper) ────────
+      - source: ../files/scripts/raptor-update/backup-helper.py
+        destination: /usr/lib/raptor/backup-helper
+      - source: ../files/scripts/raptor-update/raptor_privilege.py
+        destination: /usr/lib/raptor/raptor_privilege.py
       # ── Build-staged Raptor application payloads ─────────────────────
       # The image build compiles and stages Raptor Music and custom Raptor Shroudly for every image.
       # Local builds without those generated payloads safely skip their installers.

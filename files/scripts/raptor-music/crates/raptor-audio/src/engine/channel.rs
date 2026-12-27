@@ -57,6 +57,23 @@ pub fn convert_channels(
                 output.extend_from_slice(&[frame[0], frame[1], center, 0.0, frame[0], frame[1]]);
             }
         }
+        (1, 8) => {
+            for frame in input.chunks_exact(1) {
+                let sample = frame[0];
+                output.extend_from_slice(&[sample, sample, sample, 0.0, sample, sample, sample, sample]);
+            }
+        }
+        // 7.1 devices (HDMI receivers, some USB audio interfaces) expose eight
+        // channels as the default output. Stereo music must still play there
+        // instead of failing with an unsupported-layout error.
+        (2, 8) => {
+            for frame in input.chunks_exact(2) {
+                let center = (frame[0] + frame[1]) * 0.5;
+                output.extend_from_slice(&[
+                    frame[0], frame[1], center, 0.0, frame[0], frame[1], frame[0], frame[1],
+                ]);
+            }
+        }
         (3, 2) => {
             const NORM: f32 = 1.70710678;
             for frame in input.chunks_exact(3) {
@@ -151,6 +168,13 @@ mod tests {
         let mut out = Vec::new();
         assert!(convert_channels(&[1.0, 2.0, 3.0], 2, 1, &mut out).is_err());
         assert!(convert_channels(&[1.0], 0, 2, &mut out).is_err());
-        assert!(convert_channels(&[1.0, 2.0], 2, 8, &mut out).is_err());
+        assert!(convert_channels(&[1.0, 2.0], 2, 7, &mut out).is_err());
+    }
+
+    #[test]
+    fn stereo_to_seven_one_plays_on_eight_channel_outputs() {
+        let mut out = Vec::new();
+        convert_channels(&[0.5, -0.5], 2, 8, &mut out).unwrap();
+        assert_eq!(out, vec![0.5, -0.5, 0.0, 0.0, 0.5, -0.5, 0.5, -0.5]);
     }
 }
