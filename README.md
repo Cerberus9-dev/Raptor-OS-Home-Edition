@@ -98,7 +98,7 @@ Both images ship the same low-memory profile, but the 4 GB floor is specific to 
 - **Baloo indexing is off by default.** Tags and ratings still work. If you turn indexing on, it stays filename-only, skips archives, caps the indexer service at 192 MB of soft memory, and runs at a lower CPU and I/O priority.
 - **Browsers and chat clients get low-memory defaults:** Firefox uses 2 content processes, 1 web-isolated process, a 32 MB memory cache and tab unloading; Discord, Vesktop and Equibop get a renderer-process limit on machines with 8 GB or less. Values you set yourself are left alone.
 - **Heavy optional apps are not in the base.** Wine, Krita, VLC, Thunderbird and the rest live in the app picker, and nothing is preselected, so a 4 GB install is not carrying software you did not choose.
-- **`systemd-oomd` stays off.** The kernel OOM killer is the last resort. Cortex can reclaim memory when you run One-Click Boost or enable the scheduled cleanup, but nothing kills processes early just for using RAM.
+- **`systemd-oomd` stays off.** The service, its socket and its D-Bus alias are masked, and Fedora's `systemd-oomd-defaults` kill policy is removed when present, so only the kernel OOM killer remains as the last resort. Cortex can reclaim memory when you run One-Click Boost or enable the scheduled cleanup, but nothing kills processes early just for using RAM.
 
 These are desktop minimums. Plasma still needs a Vulkan 1.3 GPU; an older i3 with Broadwell or older integrated graphics should use the Xfce image, which runs the desktop on OpenGL. The N200's UHD graphics meets Vulkan 1.3, so either desktop can start on it; at 4 GB use Xfce, which does less work per frame. The journal cap, slow-disk service timeouts and the rest of the general tuning are under [Memory & Low-RAM Tuning](#memory--low-ram-tuning).
 
@@ -327,6 +327,7 @@ Wine is not in the base image. Install **Wine** from Raptor App Picker and reboo
 - **Bounded journal**: journald is capped at 200 MB system and 64 MB runtime, so log growth cannot crowd a small SSD or eMMC; old boots are vacuumed automatically.
 - **Slow-disk service timeouts**: services get 120 s to start and 30 s to stop. That is enough for a cold start on a spinning disk or a worn eMMC, where systemd's 90 s default could mark a healthy unit failed and tear it down.
 - **Baloo**: indexing is off by default, so the file indexer does not compete for RAM or disk on low-memory machines; tags and ratings still work. If you turn indexing on, it is filename-only, skips archives, caps the indexer service at 192 MB of soft memory, and runs at a lower CPU and I/O priority.
+- **No userspace OOM killer**: `systemd-oomd` is permanently disabled on both images. The service, its socket and its D-Bus alias (`dbus-org.freedesktop.oom1.service`) are masked, the `systemd-oomd-defaults` kill policy package is removed when present, a `00-` preset stops updates from re-enabling it, and slice drop-ins clear any ManagedOOM kill policy. The kernel OOM killer remains the last resort.
 - **Cortex One-Click Boost**: applies the Performance power profile, pauses configured optional indexers, and requests bounded memory reclaim only under pressure
 - Cortex does not flush all caches, change process OOM scores, or force memory compaction as routine optimization.
 

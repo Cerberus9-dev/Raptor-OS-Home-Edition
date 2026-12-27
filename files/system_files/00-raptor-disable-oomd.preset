@@ -1,0 +1,10 @@
+# Raptor OS: keep the userspace OOM killer (systemd-oomd) off.
+#
+# systemd reads preset files in filename order and the first matching line
+# wins. Fedora's 90-default.preset enables systemd-oomd.service and
+# systemd-oomd.socket, so this earlier file keeps Fedora's presets from
+# re-enabling them during package installs or first-boot preset runs.
+# Aliases cannot be used with preset; raptor-disable-oomd/install.sh masks
+# the D-Bus alias dbus-org.freedesktop.oom1.service directly.
+disable systemd-oomd.service
+disable systemd-oomd.socket

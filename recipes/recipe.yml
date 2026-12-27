@@ -124,6 +124,18 @@ modules:
         destination: /etc/systemd/system.conf.d/10-raptor-timeouts.conf
       - source: ../files/system_files/10-raptor-timeouts.conf
         destination: /etc/systemd/user.conf.d/10-raptor-timeouts.conf
+      # ── systemd-oomd: permanent userspace OOM killer disable ───────────────
+      # Fedora's 90-default.preset enables oomd (the base image also ships its
+      # D-Bus alias and wants links). The 00- preset keeps preset runs from
+      # re-enabling it; the slice drop-ins clear any ManagedOOM kill policy in
+      # both the system and user managers. raptor-disable-oomd/install.sh
+      # masks the service, socket and D-Bus alias and removes stale links.
+      - source: ../files/system_files/00-raptor-disable-oomd.preset
+        destination: /etc/systemd/system-preset/00-raptor-disable-oomd.preset
+      - source: ../files/system_files/99-raptor-no-oomd.conf
+        destination: /etc/systemd/system/slice.d/99-raptor-no-oomd.conf
+      - source: ../files/system_files/99-raptor-no-oomd.conf
+        destination: /etc/systemd/user/slice.d/99-raptor-no-oomd.conf
       # ── Build-staged Raptor application payloads ─────────────────────
       # The image build compiles and stages Raptor Music and custom Raptor Shroudly for every image.
       # Local builds without those generated payloads safely skip their installers.
@@ -266,6 +278,7 @@ modules:
       - raptor-plasma-lowmem/install.sh
       - raptor-desktop-switch/install.sh
       - shroudly-raptor/install.sh
+      - raptor-disable-oomd/install.sh
 
   # ── Systemd units ───────────────────────────────────────────────────────────
   - type: systemd
@@ -288,6 +301,11 @@ modules:
         # remains as the last resort, and ZRAM plus the Raptor memory
         # tuning in raptor-gaming handle pressure instead.
         - systemd-oomd.service
+        # The base image enables systemd-oomd.socket and ships an unmasked
+        # D-Bus alias (dbus-org.freedesktop.oom1.service). The socket is masked
+        # here and the alias is masked by raptor-disable-oomd/install.sh;
+        # without both, D-Bus or socket activation can still start oomd.
+        - systemd-oomd.socket
         # DrKonqi is permanently masked at the crash-processor level
         # (2026-12-01, gaming): masking the template blocks every instance
         # systemd-coredump would spawn, so no crash popup interrupts a game.
