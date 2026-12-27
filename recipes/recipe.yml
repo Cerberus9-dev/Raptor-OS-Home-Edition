@@ -172,8 +172,8 @@ modules:
       - source: ../files/scripts/raptor-update/raptor_privilege.py
         destination: /usr/lib/raptor/raptor_privilege.py
       # ── Build-staged Raptor application payloads ─────────────────────
-      # The image build compiles and stages Raptor Music and custom Raptor Shroudly for every image.
-      # Local builds without those generated payloads safely skip their installers.
+      # The image build compiles and stages Raptor Music for every image.
+      # Local builds without that generated payload safely skip its installer.
       - source: ../files/staging
         destination: /tmp/raptor-staging
 
@@ -312,7 +312,6 @@ modules:
       - raptor-music/install.sh
       - raptor-plasma-lowmem/install.sh
       - raptor-desktop-switch/install.sh
-      - shroudly-raptor/install.sh
       - raptor-disable-oomd/install.sh
       - raptor-memory-cleanup/install.sh
 
