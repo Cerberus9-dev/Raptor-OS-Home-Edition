@@ -90,9 +90,10 @@ flatpak_override_cleaned() {
 }
 
 clean_shroudly_flatpak_overrides() {
-    command -v flatpak >/dev/null 2>&1 || return 0
+    command -v flatpak >/dev/null 2>&1 || return 1
 
-    local app show line mark var
+    local app show line mark var installed
+    local sweep_failed=0
     local -a known_apps=(
         org.vinegarhq.Sober
         org.vinegarhq.Vinegar
@@ -109,8 +110,14 @@ clean_shroudly_flatpak_overrides() {
     )
     local -a env_lines vars unset_cmd empty_cmd
 
+    installed="$(flatpak list --app --columns=application 2>/dev/null)" || return 1
+
     for app in "${known_apps[@]}"; do
-        show="$(flatpak override --user --show "$app" 2>/dev/null)" || continue
+        printf '%s\n' "$installed" | grep -qxF -- "$app" || continue
+        if ! show="$(flatpak override --user --show "$app" 2>/dev/null)"; then
+            sweep_failed=1
+            continue
+        fi
         env_lines=()
         while IFS= read -r line; do
             [ -n "$line" ] && env_lines+=("$line")
@@ -142,7 +149,10 @@ clean_shroudly_flatpak_overrides() {
         unset_cmd+=("--unset-env=$SHROUDLY_MARK")
         flatpak "${unset_cmd[@]}" >/dev/null 2>&1 || true
 
-        show="$(flatpak override --user --show "$app" 2>/dev/null)" || continue
+        if ! show="$(flatpak override --user --show "$app" 2>/dev/null)"; then
+            sweep_failed=1
+            continue
+        fi
         if ! flatpak_override_cleaned "$show" "$mark" "${vars[@]}"; then
             # Flatpak before 1.12 has no --unset-env: empty our values so the
             # app reads no proxy instead of a dead one.
@@ -152,8 +162,15 @@ clean_shroudly_flatpak_overrides() {
             done
             empty_cmd+=("--env=$SHROUDLY_MARK=")
             flatpak "${empty_cmd[@]}" >/dev/null 2>&1 || true
+            if ! show="$(flatpak override --user --show "$app" 2>/dev/null)" \
+                || ! flatpak_override_cleaned "$show" "$mark" "${vars[@]}"; then
+                sweep_failed=1
+            fi
         fi
     done
+
+    [ "$sweep_failed" -eq 0 ] || return 1
+    return 0
 }
 
 if [ ! -e "$STATE" ]; then
@@ -171,9 +188,9 @@ fi
 # Separate marker: profiles that already ran the older cleanup, and images
 # built before this fix, still get the stale Shroudly overrides removed.
 if [ ! -e "$SHROUDLY_STATE" ]; then
-    clean_shroudly_flatpak_overrides
-
-    mkdir -p -- "$STATE_DIR" 2>/dev/null || true
-    : > "$SHROUDLY_STATE" 2>/dev/null || true
+    if clean_shroudly_flatpak_overrides; then
+        mkdir -p -- "$STATE_DIR" 2>/dev/null || true
+        : > "$SHROUDLY_STATE" 2>/dev/null || true
+    fi
 fi
 exit 0
