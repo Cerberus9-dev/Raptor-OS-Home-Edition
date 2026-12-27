@@ -151,6 +151,10 @@ modules:
         destination: /etc/xdg/autostart/org.kde.kunifiedpush-distributor.desktop
       - source: ../files/system_files/baloo-no-autostart.desktop
         destination: /etc/xdg/autostart/baloo_file.desktop
+      - source: ../files/system_files/kdeconnect-no-autostart.desktop
+        destination: /etc/xdg/autostart/org.kde.kdeconnect.daemon.desktop
+      - source: ../files/system_files/inputremapper-no-autostart.desktop
+        destination: /etc/xdg/autostart/input-remapper-autoload.desktop
       - source: ../files/system_files/raptor-idle-cleanup.desktop
         destination: /etc/xdg/autostart/raptor-idle-cleanup.desktop
       - source: ../files/system_files/raptor-idle-cleanup.sh
@@ -470,6 +474,10 @@ modules:
         # run by hand, but mask its timer and the dnf metadata timer.
         - uupd.timer
         - dnf-makecache.timer
+        # Input Remapper is an optional controller-mapping daemon. It starts
+        # at boot even with no presets; its login autoload is hidden too.
+        # Unmask and enable it if you use Input Remapper.
+        - input-remapper.service
         # No DrKonqi mask here: DrKonqi is the KDE crash handler, and there
         # is no Plasma/KDE crash popup on the Xfce image to suppress.
     user:
@@ -478,10 +486,14 @@ modules:
         - raptor-wine-associations.service
         - gamemoded.service
       masked:
-        # Baloo and KUnifiedPush user units stay off on Xfce too. The hidden
-        # baloo_file.desktop override and baloofilerc cover non-systemd starts.
+        # Baloo, Akonadi and KUnifiedPush user units stay off on Xfce too. The
+        # hidden autostart overrides and baloofilerc cover non-systemd starts,
+        # and KDE Connect is covered if its removal left a package behind.
         - kde-baloo.service
         - kde-baloo-idle-monitor.service
+        - akonadi_control.service
+        - kdeconnectd.service
+        - app-org.kde.kdeconnect.daemon@autostart.service
         - kunifiedpush-distributor.service
 
   # Configure signature verification for the signed OCI image and installer.

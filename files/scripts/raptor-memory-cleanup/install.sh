@@ -16,6 +16,12 @@ set -euo pipefail
 #                                 uupd command still works when run by hand.
 #   dnf-makecache.timer           daily dnf metadata refresh; bootc images use
 #                                 rpm-ostree, not dnf, for updates.
+#   input-remapper.service        optional controller-mapping daemon enabled
+#                                 at boot. Raptor has no presets by default, so
+#                                 the daemon and its login autoload stay off
+#                                 until the user enables them.
+#   akonadi_control.service       Akonadi D-Bus user service. No PIM apps ship
+#                                 in the base, so it should never start.
 #   kde-baloo.service,
 #   kde-baloo-idle-monitor.service
 #                                 KDE 6 Baloo user units. KDE 5 system unit
@@ -24,8 +30,9 @@ set -euo pipefail
 #                                 indexer and hold hundreds of MiB.
 #   kdeconnectd.service,
 #   app-org.kde.kdeconnect.daemon@autostart.service
-#                                 KDE Connect autostart (Plasma image). Masked
-#                                 so it only runs if the user starts it.
+#                                 KDE Connect autostart (both images: Xfce
+#                                 usually has no package, but the hidden file
+#                                 and masks cover a leftover install).
 #   kunifiedpush-distributor.service
 #                                 KUnifiedPush distributor starts with every
 #                                 user session from vendor wants and an XDG
@@ -48,22 +55,16 @@ SYSTEM_MASKS=(
     tuned.service
     uupd.timer
     dnf-makecache.timer
+    input-remapper.service
 )
 USER_MASKS=(
     kde-baloo.service
     kde-baloo-idle-monitor.service
+    akonadi_control.service
+    kdeconnectd.service
+    app-org.kde.kdeconnect.daemon@autostart.service
     kunifiedpush-distributor.service
 )
-
-# Plasma and Xfce share one recipe base. Xfce removes the Plasma session file
-# and the KDE Connect packages in its own scripts, so detect the image here.
-IS_PLASMA=0
-if [ -e /usr/share/wayland-sessions/plasma.desktop ] || [ -e /usr/share/xsessions/plasma.desktop ]; then
-    IS_PLASMA=1
-fi
-if [ "$IS_PLASMA" -eq 1 ] || [ -x /usr/bin/kdeconnectd ] || [ -e /usr/share/dbus-1/services/org.kde.kdeconnect.service ]; then
-    USER_MASKS+=(kdeconnectd.service app-org.kde.kdeconnect.daemon@autostart.service)
-fi
 
 mask_units() {
     local unit_dir="$1"
@@ -129,8 +130,9 @@ done
 leftovers="$(find "$SYSTEM_UNIT_DIR" "$USER_UNIT_DIR" -type l 2>/dev/null \
     \( -path '*.wants/*' -o -path '*.requires/*' -o -path '*.upholds/*' \) \
     \( -name 'tuned.service' -o -name 'uupd.timer' \
-       -o -name 'dnf-makecache.timer' \
+       -o -name 'dnf-makecache.timer' -o -name 'input-remapper.service' \
        -o -name 'kde-baloo.service' -o -name 'kde-baloo-idle-monitor.service' \
+       -o -name 'akonadi_control.service' \
        -o -name 'kunifiedpush-distributor.service' \
        -o -name 'kdeconnectd.service' \
        -o -name 'app-org.kde.kdeconnect.daemon@autostart.service' \) \
@@ -162,7 +164,7 @@ for conf in /etc/systemd/system/user@.service.d/99-raptor-ksm.conf \
 done
 
 check_contains /etc/systemd/system/waydroid-container.service.d/99-raptor-memory.conf \
-    'ExecStartPre=/usr/lib/raptor/waydroid-memory-guard'
+    'ExecStartPre=-/usr/lib/raptor/waydroid-memory-guard'
 if [ ! -x /usr/lib/raptor/waydroid-memory-guard ]; then
     echo "ERROR: /usr/lib/raptor/waydroid-memory-guard is missing or not executable" >&2
     fail=1
@@ -180,13 +182,11 @@ check_contains /etc/xdg/autostart/raptor-idle-cleanup.desktop \
 
 # Hidden=true autostart overrides for background daemons on both images.
 for desktop in /etc/xdg/autostart/baloo_file.desktop \
-               /etc/xdg/autostart/org.kde.kunifiedpush-distributor.desktop; do
+               /etc/xdg/autostart/org.kde.kunifiedpush-distributor.desktop \
+               /etc/xdg/autostart/org.kde.kdeconnect.daemon.desktop \
+               /etc/xdg/autostart/input-remapper-autoload.desktop; do
     check_contains "$desktop" 'Hidden=true' "$desktop"
 done
-if [ "$IS_PLASMA" -eq 1 ]; then
-    check_contains /etc/xdg/autostart/org.kde.kdeconnect.daemon.desktop \
-        'Hidden=true'
-fi
 
 # Baloo config is staged on both images now, so the Xfce login cannot index.
 check_contains /etc/xdg/baloofilerc 'Indexing-Enabled=false'
