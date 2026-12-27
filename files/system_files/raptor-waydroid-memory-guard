@@ -1,0 +1,67 @@
+#!/bin/bash
+set -euo pipefail
+
+# =============================================================================
+# Raptor OS: write real memory limits for the Waydroid Android container.
+#
+# waydroid-container.service runs the Waydroid manager. LXC moves Android into
+# /sys/fs/cgroup/lxc.payload.waydroid, so MemoryHigh= on the service unit never
+# covers Android. LXC applies lxc.cgroup2.memory.high and memory.max from the
+# container config to the container's own cgroup instead.
+#
+# This helper runs as ExecStartPre from the Waydroid systemd drop-in. It writes
+# a separate file with fresh limits for the current RAM size and adds one
+# lxc.include line to the main Waydroid config. Waydroid regenerates its config
+# on init/upgrade, and this runs again on every container start to put the
+# include back. LXC reads the included file when the container starts.
+#
+# Soft limit: 25% of RAM, capped at 2 GiB (2097152 KiB; on a 4 GB machine it
+# is about 1 GiB). Android is reclaimed and throttled here, not killed.
+# Hard limit: 50% of RAM, capped at 4 GiB. Backstop for a runaway container.
+# =============================================================================
+
+LXC_DIR="${WAYDROID_LXC_DIR:-/var/lib/waydroid/lxc/waydroid}"
+MEMINFO="${RAPTOR_MEMINFO:-/proc/meminfo}"
+CONFIG="$LXC_DIR/config"
+GUARD="$LXC_DIR/config_raptor_memory"
+
+# Before "waydroid init" there is no config yet. The manager reports that
+# itself; leave an uninitialised install untouched.
+if [ ! -f "$CONFIG" ]; then
+    exit 0
+fi
+
+mem_kb="$(awk '/^MemTotal:/ { print $2; exit }' "$MEMINFO" 2>/dev/null || true)"
+if ! [[ "$mem_kb" =~ ^[0-9]+$ ]] || [ "$mem_kb" -le 0 ]; then
+    echo "Waydroid memory guard: cannot read MemTotal from $MEMINFO" >&2
+    exit 0
+fi
+
+high_kb=$((mem_kb / 4))
+if [ "$high_kb" -gt 2097152 ]; then
+    high_kb=2097152
+fi
+max_kb=$((mem_kb / 2))
+if [ "$max_kb" -gt 4194304 ]; then
+    max_kb=4194304
+fi
+high_bytes=$((high_kb * 1024))
+max_bytes=$((max_kb * 1024))
+
+# Write a new file and rename it so LXC never reads a half-written include.
+tmp="$GUARD.tmp"
+cat > "$tmp" <<EOF
+# Raptor OS: Waydroid memory limits (written at each container start).
+# Soft limit: 25% of RAM, capped at 2 GiB. Hard limit: 50%, capped at 4 GiB.
+lxc.cgroup2.memory.high = $high_bytes
+lxc.cgroup2.memory.max = $max_bytes
+EOF
+chmod 0644 "$tmp"
+mv -f "$tmp" "$GUARD"
+
+include="lxc.include = $GUARD"
+if ! grep -Fxq -- "$include" "$CONFIG"; then
+    printf '\n%s\n' "$include" >> "$CONFIG"
+fi
+
+echo "Waydroid memory guard: high=${high_kb}K max=${max_kb}K"

@@ -484,12 +484,18 @@ SYSCTL
 # ── Soft memory pressure guard for the file indexer ──────────────────────────
 # Use MemoryHigh only: it asks systemd to reclaim/throttle this optional indexer
 # under pressure without imposing a hard MemoryMax that could kill it mid-index.
-mkdir -p /etc/systemd/user/baloo_file.service.d
-cat << 'DROP' > /etc/systemd/user/baloo_file.service.d/raptor-memcap.conf
+# KDE 6 ships the indexer as the user unit kde-baloo.service (with
+# kde-baloo-idle-monitor.service). The old baloo_file.service name was never
+# matched, so the cap did nothing. Keep the drop-in on the real unit; it
+# applies if a user unmasks Baloo to turn indexing on.
+rm -f /etc/systemd/user/baloo_file.service.d/raptor-memcap.conf
+rmdir /etc/systemd/user/baloo_file.service.d 2>/dev/null || true
+mkdir -p /etc/systemd/user/kde-baloo.service.d
+cat << 'DROP' > /etc/systemd/user/kde-baloo.service.d/raptor-memcap.conf
 [Service]
 MemoryHigh=192M
 DROP
-echo "Soft memory pressure guard installed for Baloo; no user-facing service is masked."
+echo "Soft memory pressure guard installed for kde-baloo.service."
 
 # ── PowerDevil: KDE power management profiles ─────────────────────────────────
 # Written to /etc/skel so every new user gets sensible battery/AC defaults.

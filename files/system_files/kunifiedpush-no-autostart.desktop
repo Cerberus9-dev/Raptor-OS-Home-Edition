@@ -1,0 +1,9 @@
+# Raptor OS: keep the KUnifiedPush distributor from auto-starting.
+# It serves push notifications for paired KDE Connect phones, which are off
+# by default. Starting a KDE app that needs it after unmasking still works.
+[Desktop Entry]
+Type=Application
+Name=UnifiedPush Distributor
+Exec=kunifiedpush-distributor
+Hidden=true
+NoDisplay=true
