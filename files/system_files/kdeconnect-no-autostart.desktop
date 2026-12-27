@@ -1,9 +1,0 @@
-# Raptor OS: keep KDE Connect from auto-starting on machines with no phone paired.
-# Staged over the package copy at /etc/xdg/autostart on both images. Hidden=true
-# disables the XDG autostart entry. Starting KDE Connect from the menu (or
-# kdeconnect-cli) still works when the package is installed.
-[Desktop Entry]
-Type=Application
-Name=KDE Connect
-Exec=/usr/bin/kdeconnectd
-Hidden=true
