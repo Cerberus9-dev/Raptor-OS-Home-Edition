@@ -89,9 +89,32 @@ assert_contains files/scripts/raptor-cortex/install.sh '"drkonqi"'
 
 echo "=== Checking memory, audio and browser contracts ==="
 # ZRAM defaults are validated below against the low-CPU LZ4 configuration.
-# systemd-oomd is permanently masked per user request (2026-11-18): it must
-# stay in the recipe's systemd masked list so no rebuild silently re-enables it.
-assert_contains recipes/recipe.yml "- systemd-oomd.service"
+# systemd-oomd is permanently disabled per user request (2026-11-18). Masking
+# only systemd-oomd.service is not enough: the base image ships an unmasked
+# dbus-org.freedesktop.oom1.service alias (D-Bus activation starts oomd even
+# when the canonical unit is masked), an enabled systemd-oomd.socket, and
+# Fedora's 90-default.preset enables both unless the Raptor preset overrides
+# it. Both recipes must mask the service and socket, run raptor-disable-oomd,
+# remove the systemd-oomd-defaults kill policy, and ship the preset and slice
+# drop-in.
+for recipe_file in recipes/recipe.yml recipes/recipe-xfce.yml; do
+    assert_contains "$recipe_file" "- systemd-oomd.service"
+    assert_contains "$recipe_file" "- systemd-oomd.socket"
+    assert_contains "$recipe_file" "raptor-disable-oomd/install.sh"
+    assert_contains "$recipe_file" "/etc/systemd/system-preset/00-raptor-disable-oomd.preset"
+    assert_contains "$recipe_file" "/etc/systemd/system/slice.d/99-raptor-no-oomd.conf"
+    assert_contains "$recipe_file" "/etc/systemd/user/slice.d/99-raptor-no-oomd.conf"
+done
+assert_contains files/scripts/raptor-remove-packages/install.sh "systemd-oomd-defaults"
+assert_contains files/scripts/raptor-disable-oomd/install.sh "dbus-org.freedesktop.oom1.service"
+assert_contains files/scripts/raptor-disable-oomd/install.sh "systemd-oomd.socket"
+assert_contains files/scripts/raptor-disable-oomd/install.sh "ln -sfn /dev/null"
+assert_contains files/scripts/raptor-disable-oomd/install.sh "*.wants/*"
+assert_contains files/scripts/raptor-disable-oomd/install.sh "readlink"
+assert_contains files/system_files/00-raptor-disable-oomd.preset "disable systemd-oomd.service"
+assert_contains files/system_files/00-raptor-disable-oomd.preset "disable systemd-oomd.socket"
+assert_contains files/system_files/99-raptor-no-oomd.conf "ManagedOOMMemoryPressure=auto"
+assert_contains files/system_files/99-raptor-no-oomd.conf "ManagedOOMSwap=auto"
 # DrKonqi is masked at the crash-processor level (2026-12-01): the old HUD
 # suppression wrote a kcrashrc KCrash never reads and masked a user unit that
 # does not exist on Plasma 6, so it never worked. The mask is the real fix.
@@ -2843,6 +2866,7 @@ assert_not_contains recipes/recipe-xfce.yml "- umu-launcher"
 # OOM stays off for gaming on Xfce; DrKonqi is KDE-only, so there is no
 # DrKonqi mask on the Xfce image (nothing to suppress).
 assert_contains recipes/recipe-xfce.yml "- systemd-oomd.service"
+assert_contains recipes/recipe-xfce.yml "- systemd-oomd.socket"
 assert_not_contains recipes/recipe-xfce.yml "drkonqi"
 # The Xfce scripts exist (the first script module is not covered by the
 # recipe-reference loop above, so check the files directly).

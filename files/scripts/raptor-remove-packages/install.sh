@@ -40,6 +40,11 @@ set -uo pipefail
 # =============================================================================
 
 REMOVE=(
+    # Fedora's userspace OOM killer policy, when the base ships it: marks user
+    # slices (ManagedOOMMemoryPressure=kill at 80%). Without it systemd-oomd
+    # has no kill targets; the oomd units themselves live in systemd-udev and
+    # are disabled by raptor-disable-oomd/install.sh.
+    systemd-oomd-defaults
     tuned-ppd
     plasma-systemmonitor
     neovim
