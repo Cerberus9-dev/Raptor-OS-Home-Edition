@@ -2945,7 +2945,33 @@ assert_contains files/system_files/raptor-windows-kwinrc "ElectricBorderTiling=t
 assert_contains files/system_files/raptor-windows-kwinrc "FocusPolicy=ClickToFocus"
 assert_contains files/system_files/raptor-windows-kwinrc "TitlebarDoubleClickCommand=Maximize"
 assert_contains files/system_files/raptor-windows-kwinrc "BorderlessMaximizedWindows=false"
+assert_contains files/system_files/raptor-windows-kwinrc "[Plugins]"
+assert_contains files/system_files/raptor-windows-kwinrc "blurEnabled=false"
+# Blur is the only heavy effect KWin 6.8 enables by default. The others are
+# already off upstream and must not be overridden in the staged or one-time
+# config.
+assert_not_contains files/system_files/raptor-windows-kwinrc "diminactiveEnabled"
+assert_not_contains files/system_files/raptor-windows-kwinrc "translucencyEnabled"
+assert_not_contains files/system_files/raptor-windows-kwinrc "wobblywindowsEnabled"
+assert_not_contains files/system_files/raptor-windows-kwinrc "fallapartEnabled"
+assert_not_contains files/system_files/raptor-windows-kwinrc "sheetEnabled"
+assert_not_contains files/system_files/raptor-windows-kwinrc "dimscreenEnabled"
+assert_not_contains files/system_files/raptor-windows-kwinrc "slidingpopupsEnabled"
+assert_not_contains files/system_files/raptor-windows-kwinrc "cubeSlideEnabled"
+assert_not_contains files/system_files/raptor-windows-kwinrc "backgroundcontrastEnabled"
+assert_not_contains files/system_files/raptor-windows-kwinrc "[Blur]"
+assert_not_contains files/system_files/raptor-windows-kwinrc "[BehindBlur]"
 assert_contains files/system_files/raptor-windows-kdeglobals "SingleClick=false"
+assert_contains files/system_files/raptor-windows-kdeglobals "AnimationDurationFactor=0.25"
+# The plasma low-memory service must write the KWin 6 [Plugins] blur key,
+# reload KWin and leave the staged raptor-windows-kwinrc skeleton intact.
+assert_contains files/scripts/raptor-plasma-lowmem/install.sh 'kwriteconfig6 --file kwinrc --group Plugins --key blurEnabled false'
+assert_not_contains files/scripts/raptor-plasma-lowmem/install.sh 'for effect in'
+assert_contains files/scripts/raptor-plasma-lowmem/install.sh 'qdbus6 org.kde.KWin /KWin reconfigure'
+assert_contains files/scripts/raptor-plasma-lowmem/install.sh 'plasma-lowmem.v1'
+assert_not_contains files/scripts/raptor-plasma-lowmem/install.sh 'Effect-'
+assert_not_contains files/scripts/raptor-plasma-lowmem/install.sh 'cube'
+assert_not_contains files/scripts/raptor-plasma-lowmem/install.sh '/etc/skel/.config/kwinrc'
 # The staged kwinrc must not set the decoration library or theme: the Raptor
 # HUD owns those at first login (Aurorae RaptorOS), and setting them here
 # would fight it.
@@ -3032,6 +3058,146 @@ test -f files/system_files/99-raptor-memory.conf
 assert_contains files/system_files/99-raptor-memory.conf "vm.swappiness = 180"
 assert_contains files/system_files/99-raptor-memory.conf "vm.page-cluster = 0"
 assert_contains files/system_files/baloofilerc "Indexing-Enabled=false"
+# Background memory cleanup, KSM, autostart cuts and the Waydroid guard are
+# staged on both images.
+for _recipe in recipes/recipe.yml recipes/recipe-xfce.yml; do
+    assert_contains "$_recipe" "- raptor-memory-cleanup/install.sh"
+    assert_contains "$_recipe" "../files/system_files/99-raptor-ksm.conf"
+    assert_contains "$_recipe" "../files/system_files/raptor-ksm-service.conf"
+    assert_contains "$_recipe" "/etc/tmpfiles.d/99-raptor-ksm.conf"
+    assert_contains "$_recipe" "/etc/systemd/system/user@.service.d/99-raptor-ksm.conf"
+    assert_contains "$_recipe" "/etc/systemd/system/plasmalogin.service.d/99-raptor-ksm.conf"
+    assert_not_contains "$_recipe" "/etc/systemd/user/service.d/99-raptor-ksm.conf"
+    assert_not_contains "$_recipe" "sddm.service.d"
+    assert_not_contains "$_recipe" "waydroid-container.service.d/99-raptor-ksm.conf"
+    assert_contains "$_recipe" "../files/system_files/raptor-waydroid-memory.conf"
+    assert_contains "$_recipe" "/etc/systemd/system/waydroid-container.service.d/99-raptor-memory.conf"
+    assert_contains "$_recipe" "../files/system_files/raptor-waydroid-memory-guard"
+    assert_contains "$_recipe" "/usr/lib/raptor/waydroid-memory-guard"
+    assert_contains "$_recipe" "../files/system_files/kunifiedpush-no-autostart.desktop"
+    assert_contains "$_recipe" "/etc/xdg/autostart/org.kde.kunifiedpush-distributor.desktop"
+    assert_contains "$_recipe" "../files/system_files/baloo-no-autostart.desktop"
+    assert_contains "$_recipe" "/etc/xdg/autostart/baloo_file.desktop"
+    assert_contains "$_recipe" "../files/system_files/raptor-idle-cleanup.desktop"
+    assert_contains "$_recipe" "/etc/xdg/autostart/raptor-idle-cleanup.desktop"
+    assert_contains "$_recipe" "../files/system_files/raptor-idle-cleanup.sh"
+    assert_contains "$_recipe" "/usr/lib/raptor/raptor-idle-cleanup.sh"
+    assert_contains "$_recipe" "../files/system_files/baloofilerc"
+    assert_contains "$_recipe" "- tuned.service"
+    assert_contains "$_recipe" "- uupd.timer"
+    assert_not_contains "$_recipe" "- rpm-ostreed-automatic.timer"
+    assert_contains "$_recipe" "- dnf-makecache.timer"
+    assert_contains "$_recipe" "- kunifiedpush-distributor.service"
+done
+# KDE Connect is Plasma-only: Xfce removes its packages.
+assert_contains recipes/recipe.yml "../files/system_files/kdeconnect-no-autostart.desktop"
+assert_contains recipes/recipe.yml "/etc/xdg/autostart/org.kde.kdeconnect.daemon.desktop"
+assert_contains recipes/recipe.yml "- kde-baloo.service"
+assert_contains recipes/recipe.yml "- kde-baloo-idle-monitor.service"
+assert_contains recipes/recipe.yml "- kdeconnectd.service"
+assert_contains recipes/recipe.yml "- app-org.kde.kdeconnect.daemon@autostart.service"
+assert_contains recipes/recipe-xfce.yml "- kde-baloo.service"
+assert_contains recipes/recipe-xfce.yml "- kde-baloo-idle-monitor.service"
+assert_not_contains recipes/recipe-xfce.yml "kdeconnect-no-autostart"
+# Waydroid: unit cgroup limits do not cover Android, so the real limits are
+# LXC cgroup2 limits written by ExecStartPre. No ineffective service cap.
+test -f files/system_files/raptor-waydroid-memory-guard
+bash -n files/system_files/raptor-waydroid-memory-guard
+assert_contains files/system_files/raptor-waydroid-memory-guard "lxc.cgroup2.memory.high"
+assert_contains files/system_files/raptor-waydroid-memory-guard "lxc.cgroup2.memory.max"
+assert_contains files/system_files/raptor-waydroid-memory-guard "config_raptor_memory"
+assert_contains files/system_files/raptor-waydroid-memory-guard "lxc.include = \$GUARD"
+assert_contains files/system_files/raptor-waydroid-memory.conf "MemoryKSM=yes"
+assert_contains files/system_files/raptor-waydroid-memory.conf "ExecStartPre=/usr/lib/raptor/waydroid-memory-guard"
+assert_not_contains files/system_files/raptor-waydroid-memory.conf "MemoryHigh=25%"
+assert_not_contains files/system_files/raptor-waydroid-memory.conf "MemoryAccounting=yes"
+# Logical test of the guard: caps at 16 GB RAM, scales down on 4 GB, adds one
+# include line, and is idempotent on the next start.
+wd_test="$(mktemp -d)"
+mkdir -p "$wd_test/lxc"
+printf 'lxc.utsname = waydroid\n' > "$wd_test/lxc/config"
+printf 'MemTotal:       16777216 kB\n' > "$wd_test/meminfo"
+WAYDROID_LXC_DIR="$wd_test/lxc" RAPTOR_MEMINFO="$wd_test/meminfo" \
+    bash files/system_files/raptor-waydroid-memory-guard >/dev/null
+assert_contains "$wd_test/lxc/config_raptor_memory" "lxc.cgroup2.memory.high = 2147483648"
+assert_contains "$wd_test/lxc/config_raptor_memory" "lxc.cgroup2.memory.max = 4294967296"
+test "$(grep -Fc "lxc.include = $wd_test/lxc/config_raptor_memory" "$wd_test/lxc/config")" -eq 1
+printf 'MemTotal:        3900000 kB\n' > "$wd_test/meminfo"
+WAYDROID_LXC_DIR="$wd_test/lxc" RAPTOR_MEMINFO="$wd_test/meminfo" \
+    bash files/system_files/raptor-waydroid-memory-guard >/dev/null
+assert_contains "$wd_test/lxc/config_raptor_memory" "lxc.cgroup2.memory.high = 998400000"
+assert_contains "$wd_test/lxc/config_raptor_memory" "lxc.cgroup2.memory.max = 1996800000"
+test "$(grep -Fc "lxc.include = $wd_test/lxc/config_raptor_memory" "$wd_test/lxc/config")" -eq 1
+rm -rf "$wd_test"
+# Autostart cuts: hidden desktop overrides, skel removal and one-time cleanup.
+assert_contains files/system_files/kdeconnect-no-autostart.desktop "Hidden=true"
+assert_contains files/system_files/baloo-no-autostart.desktop "Hidden=true"
+assert_contains files/system_files/kunifiedpush-no-autostart.desktop "Hidden=true"
+test -f files/system_files/raptor-idle-cleanup.sh
+bash -n files/system_files/raptor-idle-cleanup.sh
+assert_contains files/system_files/raptor-idle-cleanup.desktop "Exec=/usr/lib/raptor/raptor-idle-cleanup.sh"
+assert_contains files/system_files/raptor-idle-cleanup.sh "Exec=/usr/bin/bazzite-steam -silent %U"
+assert_contains files/system_files/raptor-idle-cleanup.sh "Exec=yafti_gtk.py /usr/share/yafti/yafti.yml"
+assert_contains files/system_files/raptor-idle-cleanup.sh "idle-cleanup.v1"
+# Logical test of the user cleanup: stock Steam/Portal entries go away, custom
+# entries stay, and the marker stops a second run.
+idle_test="$(mktemp -d)"
+mkdir -p "$idle_test/home/.config/autostart"
+cat > "$idle_test/home/.config/autostart/steam.desktop" <<'EOF'
+[Desktop Entry]
+Exec=/usr/bin/bazzite-steam -silent %U
+EOF
+cat > "$idle_test/home/.config/autostart/bazzite-portal.desktop" <<'EOF'
+[Desktop Entry]
+Exec=yafti_gtk.py /usr/share/yafti/yafti.yml
+EOF
+cat > "$idle_test/home/.config/autostart/custom.desktop" <<'EOF'
+[Desktop Entry]
+Exec=/usr/bin/keep-me
+EOF
+HOME="$idle_test/home" XDG_STATE_HOME="$idle_test/home/.local/state" \
+    bash files/system_files/raptor-idle-cleanup.sh
+[[ ! -e "$idle_test/home/.config/autostart/steam.desktop" ]]
+[[ ! -e "$idle_test/home/.config/autostart/bazzite-portal.desktop" ]]
+[[ -f "$idle_test/home/.config/autostart/custom.desktop" ]]
+[[ -e "$idle_test/home/.local/state/raptor/idle-cleanup.v1" ]]
+# A user's own steam.desktop with a different Exec line is not stock.
+rm -f "$idle_test/home/.local/state/raptor/idle-cleanup.v1"
+cat > "$idle_test/home/.config/autostart/steam.desktop" <<'EOF'
+[Desktop Entry]
+Exec=/usr/bin/steam -silent
+EOF
+HOME="$idle_test/home" XDG_STATE_HOME="$idle_test/home/.local/state" \
+    bash files/system_files/raptor-idle-cleanup.sh
+[[ -f "$idle_test/home/.config/autostart/steam.desktop" ]]
+rm -rf "$idle_test"
+# KSM: drop-ins opt in the user manager, the real display manager (plasmalogin
+# on both images) and Waydroid. Baloo stays off on both desktops too.
+assert_contains files/system_files/99-raptor-ksm.conf "w /sys/kernel/mm/ksm/run - - - - 1"
+assert_contains files/system_files/99-raptor-ksm.conf "w /sys/kernel/mm/ksm/use_zero_pages - - - - 1"
+assert_contains files/system_files/99-raptor-ksm.conf "w /sys/kernel/mm/ksm/pages_to_scan - - - - 100"
+assert_contains files/system_files/raptor-ksm-service.conf "MemoryKSM=yes"
+assert_contains files/scripts/raptor-memory-cleanup/install.sh "tuned.service"
+assert_contains files/scripts/raptor-memory-cleanup/install.sh "uupd.timer"
+assert_not_contains files/scripts/raptor-memory-cleanup/install.sh "rpm-ostreed-automatic.timer"
+assert_contains files/scripts/raptor-memory-cleanup/install.sh "dnf-makecache.timer"
+assert_contains files/scripts/raptor-memory-cleanup/install.sh "kde-baloo.service"
+assert_contains files/scripts/raptor-memory-cleanup/install.sh "kde-baloo-idle-monitor.service"
+assert_contains files/scripts/raptor-memory-cleanup/install.sh "kunifiedpush-distributor.service"
+assert_contains files/scripts/raptor-memory-cleanup/install.sh "app-org.kde.kdeconnect.daemon@autostart.service"
+assert_contains files/scripts/raptor-memory-cleanup/install.sh "/etc/skel/.config/autostart/steam.desktop"
+assert_contains files/scripts/raptor-memory-cleanup/install.sh "/etc/skel/.config/autostart/bazzite-portal.desktop"
+assert_contains files/scripts/raptor-memory-cleanup/install.sh "waydroid-memory-guard"
+assert_contains files/scripts/raptor-memory-cleanup/install.sh "plasmalogin.service.d/99-raptor-ksm.conf"
+assert_not_contains files/scripts/raptor-memory-cleanup/install.sh "sddm.service.d"
+assert_not_contains files/scripts/raptor-memory-cleanup/install.sh "MemoryHigh=25%"
+assert_contains files/scripts/raptor-memory-cleanup/install.sh "KSM"
+assert_contains files/scripts/raptor-gaming/install.sh "mkdir -p /etc/systemd/user/kde-baloo.service.d"
+assert_contains files/scripts/raptor-gaming/install.sh "MemoryHigh=192M"
+assert_contains README.md "KSM deduplicates identical pages"
+assert_contains README.md "Waydroid memory guard"
+assert_contains README.md "uupd.timer"
+assert_contains README.md "kde-baloo.service"
 assert_contains files/system_files/10-raptor-journal-size.conf "SystemMaxUse=200M"
 assert_contains files/system_files/10-raptor-timeouts.conf "DefaultTimeoutStartSec=120s"
 assert_contains files/system_files/10-raptor-timeouts.conf "DefaultTimeoutStopSec=30s"
@@ -3306,6 +3472,7 @@ protected = {"podman", "gcc", "make"}
 overlap = entries & protected
 assert not overlap, f"protected packages must not be removed: {sorted(overlap)}"
 assert "podman-compose" in entries, "podman-compose should still be removed"
+assert "tuned" in entries, "tuned should be removed when present"
 PY
 echo "=== Checking Wi-Fi weak links, Bluetooth duplicates and headset audio ==="
 hardware_sh=files/scripts/raptor-hardware-fixes/install.sh

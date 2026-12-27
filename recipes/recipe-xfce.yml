@@ -121,6 +121,40 @@ modules:
       # timeouts that do not declare a slow boot failed.
       - source: ../files/system_files/99-raptor-memory.conf
         destination: /etc/sysctl.d/99-raptor-memory.conf
+      # Baloo config is staged on Xfce too: the base image still ships baloo
+      # and its XDG autostart file, and Xfce is in its OnlyShowIn list.
+      - source: ../files/system_files/baloofilerc
+        destination: /etc/xdg/baloofilerc
+      - source: ../files/system_files/baloofilerc
+        destination: /etc/skel/.config/baloofilerc
+      # ── KSM: share identical anonymous pages inside the user session ───────
+      # tmpfiles enables ksmd with a low scan rate and zero-page merging. The
+      # drop-ins opt the user manager and plasmalogin (the base image's login
+      # manager, so the Xfce session tree inherits MemoryKSM) into KSM. Other
+      # system services stay outside KSM's security domain.
+      - source: ../files/system_files/99-raptor-ksm.conf
+        destination: /etc/tmpfiles.d/99-raptor-ksm.conf
+      - source: ../files/system_files/raptor-ksm-service.conf
+        destination: /etc/systemd/system/user@.service.d/99-raptor-ksm.conf
+      - source: ../files/system_files/raptor-ksm-service.conf
+        destination: /etc/systemd/system/plasmalogin.service.d/99-raptor-ksm.conf
+      # Waydroid: MemoryKSM=yes plus a real LXC cgroup limit on Android itself
+      # (the service unit's cgroup only holds the manager). The guard writes
+      # lxc.cgroup2.memory.high/max into the container config at every start.
+      - source: ../files/system_files/raptor-waydroid-memory.conf
+        destination: /etc/systemd/system/waydroid-container.service.d/99-raptor-memory.conf
+      - source: ../files/system_files/raptor-waydroid-memory-guard
+        destination: /usr/lib/raptor/waydroid-memory-guard
+      # Hidden XDG autostart overrides for background daemons, plus the
+      # one-time cleanup of old Bazzite per-user autostart copies.
+      - source: ../files/system_files/kunifiedpush-no-autostart.desktop
+        destination: /etc/xdg/autostart/org.kde.kunifiedpush-distributor.desktop
+      - source: ../files/system_files/baloo-no-autostart.desktop
+        destination: /etc/xdg/autostart/baloo_file.desktop
+      - source: ../files/system_files/raptor-idle-cleanup.desktop
+        destination: /etc/xdg/autostart/raptor-idle-cleanup.desktop
+      - source: ../files/system_files/raptor-idle-cleanup.sh
+        destination: /usr/lib/raptor/raptor-idle-cleanup.sh
       - source: ../files/system_files/10-raptor-journal-size.conf
         destination: /etc/systemd/journald.conf.d/10-raptor-journal-size.conf
       - source: ../files/system_files/10-raptor-timeouts.conf
@@ -198,9 +232,9 @@ modules:
         # notifications, and the Whisker Menu (the Windows-style start menu).
         # Listed explicitly (not the @xfce-desktop group) so the set is exact
         # and a missing package fails loudly instead of silently changing
-        # the desktop. SDDM stays as the display manager, it works with any
-        # desktop, and the Plasma session files are removed so Xfce is the
-        # only login option (see raptor-xfce-setup).
+        # the desktop. The base display manager (plasmalogin) stays, it works
+        # with any desktop, and the Plasma session files are removed so Xfce
+        # is the only login option (see raptor-xfce-setup).
         - xfce4-session
         - xfwm4
         - xfce4-panel
@@ -406,6 +440,7 @@ modules:
       - raptor-desktop-switch/install.sh
       - shroudly-raptor/install.sh
       - raptor-disable-oomd/install.sh
+      - raptor-memory-cleanup/install.sh
 
   # ── Systemd units ───────────────────────────────────────────────────────────
   - type: systemd
@@ -426,6 +461,16 @@ modules:
         # here and the alias is masked by raptor-disable-oomd/install.sh;
         # without both, D-Bus or socket activation can still start oomd.
         - systemd-oomd.socket
+        # tuned.service ships enabled in the Bazzite layer even though Raptor
+        # removes tuned-ppd and power-profiles-daemon owns CPU policy. The
+        # package is removed by raptor-remove-packages; this mask also blocks
+        # the unit if a dependency keeps the package installed.
+        - tuned.service
+        # Background update timers duplicate Raptor Update Manager's manual
+        # update flow. Keep uupd.service so the uupd command still works when
+        # run by hand, but mask its timer and the dnf metadata timer.
+        - uupd.timer
+        - dnf-makecache.timer
         # No DrKonqi mask here: DrKonqi is the KDE crash handler, and there
         # is no Plasma/KDE crash popup on the Xfce image to suppress.
     user:
@@ -433,6 +478,12 @@ modules:
         - raptor-firstboot.service
         - raptor-wine-associations.service
         - gamemoded.service
+      masked:
+        # Baloo and KUnifiedPush user units stay off on Xfce too. The hidden
+        # baloo_file.desktop override and baloofilerc cover non-systemd starts.
+        - kde-baloo.service
+        - kde-baloo-idle-monitor.service
+        - kunifiedpush-distributor.service
 
   # Configure signature verification for the signed OCI image and installer.
   - type: signing
