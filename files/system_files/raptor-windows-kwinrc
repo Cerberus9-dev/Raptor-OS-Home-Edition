@@ -1,18 +1,18 @@
-# Raptor OS, Windows-like window behaviour defaults.
+# Raptor OS, Windows-like window behaviour and low-memory effect defaults.
 #
 # Staged to /etc/xdg/kwinrc (system defaults) and /etc/skel/.config/kwinrc
 # (new-user skeleton), so these are active from the first login with no
 # user action. A user can change any of them in System Settings afterwards;
 # their own ~/.config/kwinrc always wins over this file.
 #
-# Scope is the windowing only: title-bar buttons, snapping, and window
-# behaviour. The panel and the app launcher are untouched, still Plasma's
-# own defaults.
+# Scope is the windowing and low-memory compositor defaults: title-bar buttons,
+# snapping, window behaviour and heavy visual effects. The panel and the app
+# launcher are untouched, still Plasma's own defaults.
 #
 # Every key below is a real KWin key, taken from KWin's own kwinrc format
-# (kwinrc [Windows] and [org.kde.kdecoration2]). No decoration library or
-# theme is set here: the Raptor HUD owns those at first login (Aurorae
-# RaptorOS), and setting them here would fight it.
+# (kwinrc [Windows], [org.kde.kdecoration2] and [Plugins]). No decoration
+# library or theme is set here: the Raptor HUD owns those at first login
+# (Aurorae RaptorOS), and setting them here would fight it.
 
 [org.kde.kdecoration2]
 # Windows-style title-bar buttons: the app menu on the left, minimize,
@@ -46,11 +46,10 @@ OpenGLIsUnsafe=false
 # 60 is fine for active use; lowering it helps idle power/memory on laptops.
 FPS=60
 
-[Blur]
-# Blur behind windows (translucent title bars, frosted glass) holds GPU
-# texture memory for every blurred window. Disable at idle to keep the
-# compositor footprint small. Users can re-enable in System Settings.
-Enabled=false
-
-[BehindBlur]
-Enabled=false
+[Plugins]
+# KWin 6 effect switches live in [Plugins] as <effectId>Enabled. Blur is the
+# one heavy KWin 6.8 effect that is enabled by default; it stores a blurred
+# copy of each window for its shader. Turning it off cuts GPU and memory use.
+# Users can turn it back on in System Settings > Desktop Effects. Other heavy
+# effects are already off by default in KWin 6.8, so they are not listed.
+blurEnabled=false
