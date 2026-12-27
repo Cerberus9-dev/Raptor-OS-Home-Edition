@@ -2984,6 +2984,12 @@ assert_contains files/system_files/raptor-idle-cleanup.desktop "Exec=/usr/lib/ra
 assert_contains files/system_files/raptor-idle-cleanup.sh "Exec=/usr/bin/bazzite-steam -silent %U"
 assert_contains files/system_files/raptor-idle-cleanup.sh "Exec=yafti_gtk.py /usr/share/yafti/yafti.yml"
 assert_contains files/system_files/raptor-idle-cleanup.sh "idle-cleanup.v1"
+assert_contains files/system_files/raptor-idle-cleanup.sh "shroudly-cleanup.v1"
+assert_contains files/system_files/raptor-idle-cleanup.sh "SHROUDLY_APP_PROXY"
+assert_contains files/system_files/raptor-idle-cleanup.sh "org.vinegarhq.Vinegar"
+assert_contains files/system_files/raptor-idle-cleanup.sh "org.vinegarhq.Sober"
+assert_contains files/system_files/raptor-idle-cleanup.sh "--unset-env="
+assert_contains files/system_files/raptor-idle-cleanup.sh "--env="
 # Logical test of the user cleanup: stock Steam/Portal entries go away, custom
 # entries stay, and the marker stops a second run.
 idle_test="$(mktemp -d)"
@@ -3016,6 +3022,89 @@ HOME="$idle_test/home" XDG_STATE_HOME="$idle_test/home/.local/state" \
     bash files/system_files/raptor-idle-cleanup.sh
 [[ -f "$idle_test/home/.config/autostart/steam.desktop" ]]
 rm -rf "$idle_test"
+# Logical test of the stale Shroudly Flatpak cleanup: marked values go, a
+# user's own proxy stays, and an old Flatpak without --unset-env gets empty
+# values instead. An existing idle-cleanup marker does not stop it.
+idle_shroudly_test="$(mktemp -d)"
+mkdir -p "$idle_shroudly_test/bin" "$idle_shroudly_test/home/.local/state/raptor" "$idle_shroudly_test/overrides"
+cat > "$idle_shroudly_test/bin/flatpak" <<'SHROUDLY_FAKE'
+#!/bin/bash
+set -u
+dir="${SHROUDLY_FAKE_DIR:?}"
+[ "${1:-}" = "override" ] && [ "${2:-}" = "--user" ] || exit 0
+if [ "${3:-}" = "--show" ]; then
+    printf '[Environment]\n'
+    [ -f "$dir/$4" ] && cat "$dir/$4"
+    exit 0
+fi
+app="$3"
+shift 3
+touch "$dir/$app"
+python3 - "$dir/$app" "${SHROUDLY_FAKE_NO_UNSET:-0}" "$@" <<'PY'
+import sys
+path, no_unset = sys.argv[1], sys.argv[2] == '1'
+args = sys.argv[3:]
+try:
+    lines = [l for l in open(path).read().splitlines() if l]
+except FileNotFoundError:
+    lines = []
+for a in args:
+    if a.startswith('--unset-env='):
+        if no_unset:
+            continue
+        key = a[len('--unset-env='):]
+        lines = [l for l in lines if l.split('=', 1)[0] != key]
+    elif a.startswith('--env='):
+        key, value = a[len('--env='):].split('=', 1)
+        lines = [l for l in lines if l.split('=', 1)[0] != key]
+        lines.append(f'{key}={value}')
+with open(path, 'w') as f:
+    for line in lines:
+        f.write(line + '\n')
+PY
+exit 0
+SHROUDLY_FAKE
+chmod +x "$idle_shroudly_test/bin/flatpak"
+# An older image already wrote its idle-cleanup marker; the Shroudly cleanup
+# has its own marker and must still run.
+: > "$idle_shroudly_test/home/.local/state/raptor/idle-cleanup.v1"
+cat > "$idle_shroudly_test/overrides/org.vinegarhq.Vinegar" <<'EOF'
+SHROUDLY_APP_PROXY=http://127.0.0.1:10809
+http_proxy=http://127.0.0.1:10809
+https_proxy=http://127.0.0.1:10809
+EOF
+cat > "$idle_shroudly_test/overrides/org.vinegarhq.Sober" <<'EOF'
+SHROUDLY_APP_PROXY=http://127.0.0.1:10809
+http_proxy=http://127.0.0.1:10809
+https_proxy=http://10.0.0.1:3128
+EOF
+cat > "$idle_shroudly_test/overrides/com.discordapp.Discord" <<'EOF'
+https_proxy=http://10.0.0.1:3128
+EOF
+PATH="$idle_shroudly_test/bin:$PATH" SHROUDLY_FAKE_DIR="$idle_shroudly_test/overrides" \
+    HOME="$idle_shroudly_test/home" XDG_STATE_HOME="$idle_shroudly_test/home/.local/state" \
+    bash files/system_files/raptor-idle-cleanup.sh
+! grep -q '127\.0\.0\.1:10809' "$idle_shroudly_test/overrides/org.vinegarhq.Vinegar"
+! grep -q '^SHROUDLY_APP_PROXY=' "$idle_shroudly_test/overrides/org.vinegarhq.Vinegar"
+grep -qxF 'https_proxy=http://10.0.0.1:3128' "$idle_shroudly_test/overrides/org.vinegarhq.Sober"
+! grep -q '127\.0\.0\.1:10809' "$idle_shroudly_test/overrides/org.vinegarhq.Sober"
+! grep -q '^SHROUDLY_APP_PROXY=' "$idle_shroudly_test/overrides/org.vinegarhq.Sober"
+grep -qxF 'https_proxy=http://10.0.0.1:3128' "$idle_shroudly_test/overrides/com.discordapp.Discord"
+[[ -e "$idle_shroudly_test/home/.local/state/raptor/shroudly-cleanup.v1" ]]
+# Old flatpak (no --unset-env): values are emptied, not left pointing at the dead port.
+rm -f "$idle_shroudly_test/home/.local/state/raptor/shroudly-cleanup.v1"
+rm -f "$idle_shroudly_test/overrides/org.vinegarhq.Sober" "$idle_shroudly_test/overrides/com.discordapp.Discord"
+cat > "$idle_shroudly_test/overrides/org.vinegarhq.Vinegar" <<'EOF'
+SHROUDLY_APP_PROXY=http://127.0.0.1:10809
+https_proxy=http://127.0.0.1:10809
+EOF
+PATH="$idle_shroudly_test/bin:$PATH" SHROUDLY_FAKE_DIR="$idle_shroudly_test/overrides" SHROUDLY_FAKE_NO_UNSET=1 \
+    HOME="$idle_shroudly_test/home" XDG_STATE_HOME="$idle_shroudly_test/home/.local/state" \
+    bash files/system_files/raptor-idle-cleanup.sh
+grep -qxF 'https_proxy=' "$idle_shroudly_test/overrides/org.vinegarhq.Vinegar"
+grep -qxF 'SHROUDLY_APP_PROXY=' "$idle_shroudly_test/overrides/org.vinegarhq.Vinegar"
+! grep -q '127\.0\.0\.1:10809' "$idle_shroudly_test/overrides/org.vinegarhq.Vinegar"
+rm -rf "$idle_shroudly_test"
 # KSM: drop-ins opt in the user manager, the real display manager (plasmalogin
 # on both images) and Waydroid. Baloo stays off on both desktops too.
 assert_contains files/system_files/99-raptor-ksm.conf "w /sys/kernel/mm/ksm/run - - - - 1"
