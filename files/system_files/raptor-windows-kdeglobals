@@ -6,10 +6,11 @@
 # Settings afterwards; their own ~/.config/kdeglobals always wins over
 # this file.
 #
-# The only Raptor change here is [KDE] SingleClick=false: files and folders
-# open on a double-click, the way Windows does it. That is also Plasma 6's
-# own default; the line pins it so a base update can't quietly change it.
-#
+# The Raptor changes here are [KDE] SingleClick=false (files and folders
+# open on a double-click, the way Windows does it; Plasma 6's own default,
+# pinned so a base update can't quietly change it) and
+# AnimationDurationFactor=0.25, which shortens Plasma animations for
+# low-memory and low-power machines.
 # Everything else in this file is Bazzite's desktop preset
 # (steamdeck-kde-presets-desktop, spec_files/steamdeck-kde-presets/
 # kdeglobals-desktop), kept verbatim. Staging this file replaces the base
@@ -19,6 +20,7 @@
 [KDE]
 LookAndFeelPackage=com.valve.vapor.desktop
 SingleClick=false
+AnimationDurationFactor=0.25
 
 [KDE Control Module Restrictions][$i]
 kcm_updates=false

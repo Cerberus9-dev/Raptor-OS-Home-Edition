@@ -118,12 +118,53 @@ modules:
       # timeouts that do not declare a slow boot failed.
       - source: ../files/system_files/99-raptor-memory.conf
         destination: /etc/sysctl.d/99-raptor-memory.conf
+      # ── KSM: share identical anonymous pages inside the user session ───────
+      # tmpfiles enables ksmd with a low scan rate and zero-page merging. The
+      # drop-ins opt the user manager and plasmalogin (the base image's login
+      # manager, so the Plasma session tree inherits MemoryKSM) into KSM. Other
+      # system services stay outside KSM's security domain.
+      - source: ../files/system_files/99-raptor-ksm.conf
+        destination: /etc/tmpfiles.d/99-raptor-ksm.conf
+      - source: ../files/system_files/raptor-ksm-service.conf
+        destination: /etc/systemd/system/user@.service.d/99-raptor-ksm.conf
+      - source: ../files/system_files/raptor-ksm-service.conf
+        destination: /etc/systemd/system/plasmalogin.service.d/99-raptor-ksm.conf
+      # Waydroid: MemoryKSM=yes plus a real LXC cgroup limit on Android itself
+      # (the service unit's cgroup only holds the manager). The guard writes
+      # lxc.cgroup2.memory.high/max into the container config at every start.
+      - source: ../files/system_files/raptor-waydroid-memory.conf
+        destination: /etc/systemd/system/waydroid-container.service.d/99-raptor-memory.conf
+      - source: ../files/system_files/raptor-waydroid-memory-guard
+        destination: /usr/lib/raptor/waydroid-memory-guard
+      # One-time cleanup of old Bazzite per-user autostart copies. The hidden
+      # daemon autostart overrides are written by raptor-memory-cleanup last.
+      - source: ../files/system_files/raptor-idle-cleanup.desktop
+        destination: /etc/xdg/autostart/raptor-idle-cleanup.desktop
+      - source: ../files/system_files/raptor-idle-cleanup.sh
+        destination: /usr/lib/raptor/raptor-idle-cleanup.sh
       - source: ../files/system_files/10-raptor-journal-size.conf
         destination: /etc/systemd/journald.conf.d/10-raptor-journal-size.conf
       - source: ../files/system_files/10-raptor-timeouts.conf
         destination: /etc/systemd/system.conf.d/10-raptor-timeouts.conf
       - source: ../files/system_files/10-raptor-timeouts.conf
         destination: /etc/systemd/user.conf.d/10-raptor-timeouts.conf
+      # ── systemd-oomd: permanent userspace OOM killer disable ───────────────
+      # Fedora's 90-default.preset enables oomd (the base image also ships its
+      # D-Bus alias and wants links). The 00- preset keeps preset runs from
+      # re-enabling it; the slice drop-ins clear any ManagedOOM kill policy in
+      # both the system and user managers. raptor-disable-oomd/install.sh
+      # masks the service, socket and D-Bus alias and removes stale links.
+      - source: ../files/system_files/00-raptor-disable-oomd.preset
+        destination: /etc/systemd/system-preset/00-raptor-disable-oomd.preset
+      - source: ../files/system_files/99-raptor-no-oomd.conf
+        destination: /etc/systemd/system/slice.d/99-raptor-no-oomd.conf
+      - source: ../files/system_files/99-raptor-no-oomd.conf
+        destination: /etc/systemd/user/slice.d/99-raptor-no-oomd.conf
+      # ── Optional backup helper (Update Manager + update-helper) ────────
+      - source: ../files/scripts/raptor-update/backup-helper.py
+        destination: /usr/lib/raptor/backup-helper
+      - source: ../files/scripts/raptor-update/raptor_privilege.py
+        destination: /usr/lib/raptor/raptor_privilege.py
       # ── Build-staged Raptor application payloads ─────────────────────
       # The image build compiles and stages Raptor Music for every image.
       # Local builds without that generated payload safely skip its installer.
@@ -265,6 +306,8 @@ modules:
       - raptor-music/install.sh
       - raptor-plasma-lowmem/install.sh
       - raptor-desktop-switch/install.sh
+      - raptor-disable-oomd/install.sh
+      - raptor-memory-cleanup/install.sh
 
   # ── Systemd units ───────────────────────────────────────────────────────────
   - type: systemd
@@ -287,6 +330,25 @@ modules:
         # remains as the last resort, and ZRAM plus the Raptor memory
         # tuning in raptor-gaming handle pressure instead.
         - systemd-oomd.service
+        # The base image enables systemd-oomd.socket and ships an unmasked
+        # D-Bus alias (dbus-org.freedesktop.oom1.service). The socket is masked
+        # here and the alias is masked by raptor-disable-oomd/install.sh;
+        # without both, D-Bus or socket activation can still start oomd.
+        - systemd-oomd.socket
+        # tuned.service ships enabled in the Bazzite layer even though Raptor
+        # removes tuned-ppd and power-profiles-daemon owns CPU policy. The
+        # package is removed by raptor-remove-packages; this mask also blocks
+        # the unit if a dependency keeps the package installed.
+        - tuned.service
+        # Background update timers duplicate Raptor Update Manager's manual
+        # update flow. Keep uupd.service so the uupd command still works when
+        # run by hand, but mask its timer and the dnf metadata timer.
+        - uupd.timer
+        - dnf-makecache.timer
+        # Input Remapper is an optional controller-mapping daemon. It starts
+        # at boot even with no presets; its login autoload is hidden too.
+        # Unmask and enable it if you use Input Remapper.
+        - input-remapper.service
         # DrKonqi is permanently masked at the crash-processor level
         # (2026-12-01, gaming): masking the template blocks every instance
         # systemd-coredump would spawn, so no crash popup interrupts a game.
@@ -294,22 +356,36 @@ modules:
         # things that do not exist on Plasma 6 and never worked. Cores are
         # still collected; only the popup path is stopped.
         - drkonqi-coredump-processor@.service
-        # Baloo file indexer: content indexing is already disabled via
-        # baloofilerc (staged by recipe.yml files module), but the service
-        # unit can still spawn and hold RAM at idle. Mask it so nothing
-        # restarts it. Users who want file search can unmask it manually.
-        - baloo_file.service
-        - baloo_file_extractor.service
-        # KDE Connect: only needed if the user pairs an Android phone. Mask
-        # at build so it does not hold a D-Bus name and resident memory at
-        # idle on machines that never use it.
-        - kdeconnectd.service
+        # KDE Baloo is masked under user.masked below: KDE 6 ships its units
+        # as user units, so earlier system-scope masks never reached it.
     user:
       enabled:
         - raptor-firstboot.service
         - raptor-plasma-lowmem.service
         - raptor-wine-associations.service
         - gamemoded.service
+      masked:
+        # Baloo file indexer: content indexing is already disabled via
+        # baloofilerc (staged by recipe.yml files module), but the real KDE 6
+        # user units can still spawn from an existing profile with indexing
+        # enabled and hold RAM at idle. Mask both so nothing starts them.
+        # Users who want file search can unmask both units and enable it:
+        #   systemctl --user unmask kde-baloo.service kde-baloo-idle-monitor.service
+        - kde-baloo.service
+        - kde-baloo-idle-monitor.service
+        # Akonadi is D-Bus activated and no PIM apps ship in the base; mask its
+        # real user unit so no address-book or calendar request can start it.
+        - akonadi_control.service
+        # KDE Connect is only needed if the user pairs an Android phone. The
+        # staged autostart file has Hidden=true; mask both the generated XDG
+        # autostart unit and the D-Bus user unit as well, so it stays off
+        # until the user starts it.
+        - kdeconnectd.service
+        - app-org.kde.kdeconnect.daemon@autostart.service
+        # KUnifiedPush distributor starts in every user session but only
+        # serves KDE Connect / UnifiedPush apps, which are off by default. The
+        # hidden autostart file also covers sessions without systemd units.
+        - kunifiedpush-distributor.service
 
   # Configure signature verification for the signed OCI image and installer.
   - type: signing

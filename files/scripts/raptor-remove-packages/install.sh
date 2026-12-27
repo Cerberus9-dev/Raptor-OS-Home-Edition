@@ -40,7 +40,17 @@ set -uo pipefail
 # =============================================================================
 
 REMOVE=(
+    # Fedora's userspace OOM killer policy, when the base ships it: marks user
+    # slices (ManagedOOMMemoryPressure=kill at 80%). Without it systemd-oomd
+    # has no kill targets; the oomd units themselves live in systemd-udev and
+    # are disabled by raptor-disable-oomd/install.sh.
+    systemd-oomd-defaults
+    # Bazzite enables tuned.service even after tuned-ppd is removed, and
+    # power-profiles-daemon owns CPU policy in Raptor. The leftover daemon
+    # wastes memory and competes with PPD; remove both packages. The memory
+    # cleanup script masks tuned.service if a dependency keeps it installed.
     tuned-ppd
+    tuned
     plasma-systemmonitor
     neovim
     tmux

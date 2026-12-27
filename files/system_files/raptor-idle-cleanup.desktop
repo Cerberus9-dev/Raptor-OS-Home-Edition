@@ -1,0 +1,10 @@
+# Raptor OS: runs the one-time per-user autostart cleanup at login. The script
+# exits immediately after the first run (marker file), so this costs nothing
+# after the first login. Hidden from app menus.
+[Desktop Entry]
+Type=Application
+Name=Raptor Autostart Cleanup
+Comment=Remove leftover Bazzite Steam and Portal autostart entries once
+Exec=/usr/lib/raptor/raptor-idle-cleanup.sh
+Terminal=false
+NoDisplay=true
