@@ -424,6 +424,7 @@ modules:
       - raptor-xfce-thunar-actions/install.sh
       - raptor-cortex/install.sh
       - raptor-gpu-profile/install.sh
+      - raptor-resources/install.sh
       - raptor-gaming/install.sh
       - raptor-update/install.sh
       - raptor-wallpaper-manager/install.sh
@@ -443,6 +444,7 @@ modules:
       enabled:
         - power-profiles-daemon.service
         - raptor-gpu-profile.service
+        - raptor-resource-detect.service
         - raptor-bt-name.service
       masked:
         # systemd-oomd kills processes under memory pressure. Permanently

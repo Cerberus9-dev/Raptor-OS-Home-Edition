@@ -315,9 +315,11 @@ fn run_ytdlp_once(
     let binary = resolve_ytdlp_binary();
     let mut command = Command::new(binary);
     if modern_flags {
-        command
-            .args(["--js-runtimes", "node"])
-            .args(["--remote-components", "ejs:github"]);
+        // yt-dlp-ejs is installed locally as a Python package by the Raptor
+        // Music installer. Asking yt-dlp to download the EJS component from
+        // GitHub on every search is slow and fails offline, so only select
+        // the local Node runtime here.
+        command.args(["--js-runtimes", "node"]);
     }
     if let Some(cookie_file) = saved_youtube_cookie_file() {
         command.arg("--cookies").arg(cookie_file);

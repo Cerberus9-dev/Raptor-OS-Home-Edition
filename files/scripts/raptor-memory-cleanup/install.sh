@@ -56,6 +56,10 @@ SYSTEM_MASKS=(
     uupd.timer
     dnf-makecache.timer
     input-remapper.service
+    abrtd.service
+    abrt-journal-core.service
+    abrt-oops.service
+    abrt-xorg.service
 )
 USER_MASKS=(
     kde-baloo.service
@@ -64,6 +68,15 @@ USER_MASKS=(
     kdeconnectd.service
     app-org.kde.kdeconnect.daemon@autostart.service
     kunifiedpush-distributor.service
+    localsearch-3.service
+    tracker-miner-fs-3.service
+    tracker-miner-rss-3.service
+    tracker-extract-3.service
+    tracker-writeback-3.service
+    evolution-addressbook-factory.service
+    evolution-calendar-factory.service
+    evolution-source-registry.service
+    evolution-user-prompter.service
 )
 
 mask_units() {
@@ -127,6 +140,16 @@ write_hidden_autostart /etc/xdg/autostart/org.kde.kdeconnect.daemon.desktop \
     'KDE Connect' '/usr/bin/kdeconnectd'
 write_hidden_autostart /etc/xdg/autostart/input-remapper-autoload.desktop \
     'input-remapper-autoload' 'bash -c "input-remapper-control --command stop-all && input-remapper-control --command autoload"'
+# Optional desktop indexers and PIM daemons that hold RAM at idle on both
+# images. None are required to browse files, use apps or play games.
+write_hidden_autostart /etc/xdg/autostart/tracker-miner-fs.desktop \
+    'Tracker File Indexer' '/usr/libexec/tracker-miner-fs'
+write_hidden_autostart /etc/xdg/autostart/tracker-miner-fs-3.desktop \
+    'Tracker File Indexer' '/usr/libexec/tracker-miner-fs-3'
+write_hidden_autostart /etc/xdg/autostart/tracker-miner-rss-3.desktop \
+    'Tracker RSS Indexer' '/usr/libexec/tracker-miner-rss-3'
+write_hidden_autostart /etc/xdg/autostart/evolution-alarm-notify.desktop \
+    'Evolution Alarm Notify' '/usr/libexec/evolution-alarm-notify'
 
 fail=0
 
@@ -162,7 +185,16 @@ leftovers="$(find "$SYSTEM_UNIT_DIR" "$USER_UNIT_DIR" -type l 2>/dev/null \
        -o -name 'akonadi_control.service' \
        -o -name 'kunifiedpush-distributor.service' \
        -o -name 'kdeconnectd.service' \
-       -o -name 'app-org.kde.kdeconnect.daemon@autostart.service' \) \
+       -o -name 'app-org.kde.kdeconnect.daemon@autostart.service' \
+       -o -name 'abrtd.service' -o -name 'abrt-journal-core.service' \
+       -o -name 'abrt-oops.service' -o -name 'abrt-xorg.service' \
+       -o -name 'localsearch-3.service' -o -name 'tracker-miner-fs-3.service' \
+       -o -name 'tracker-miner-rss-3.service' -o -name 'tracker-extract-3.service' \
+       -o -name 'tracker-writeback-3.service' \
+       -o -name 'evolution-addressbook-factory.service' \
+       -o -name 'evolution-calendar-factory.service' \
+       -o -name 'evolution-source-registry.service' \
+       -o -name 'evolution-user-prompter.service' \) \
     -print || true)"
 if [[ -n "$leftovers" ]]; then
     echo "ERROR: background service enablement links remain:" >&2
@@ -211,7 +243,11 @@ check_contains /etc/xdg/autostart/raptor-idle-cleanup.desktop \
 for desktop in /etc/xdg/autostart/baloo_file.desktop \
                /etc/xdg/autostart/org.kde.kunifiedpush-distributor.desktop \
                /etc/xdg/autostart/org.kde.kdeconnect.daemon.desktop \
-               /etc/xdg/autostart/input-remapper-autoload.desktop; do
+               /etc/xdg/autostart/input-remapper-autoload.desktop \
+               /etc/xdg/autostart/tracker-miner-fs.desktop \
+               /etc/xdg/autostart/tracker-miner-fs-3.desktop \
+               /etc/xdg/autostart/tracker-miner-rss-3.desktop \
+               /etc/xdg/autostart/evolution-alarm-notify.desktop; do
     check_contains "$desktop" 'Hidden=true' "$desktop"
 done
 
