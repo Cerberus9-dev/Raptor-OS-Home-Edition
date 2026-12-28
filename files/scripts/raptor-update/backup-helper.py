@@ -120,6 +120,41 @@ CHROMIUM_EXCLUDES = {
     "segmentation_platform",
 }
 
+# Directory names skipped for automatically discovered application rules.
+# Caches, crash dumps, logs and temporary files are regenerable and can be
+# very large, so they are never copied into an application backup.
+APP_CACHE_EXCLUDES = {
+    "Cache",
+    "cache",
+    "cache2",
+    "CachedData",
+    "Code Cache",
+    "GPUCache",
+    "GrShaderCache",
+    "GraphiteDawnCache",
+    "DawnCache",
+    "ShaderCache",
+    "shader_cache",
+    "Crashpad",
+    "crashpad",
+    "Crash Reports",
+    "minidumps",
+    "crashes",
+    "logs",
+    "log",
+    "tmp",
+    "temp",
+    "Trash",
+}
+
+DESKTOP_ENTRY_DIRS = (
+    (".local/share/applications", False),
+    ("/usr/local/share/applications", False),
+    ("/usr/share/applications", False),
+    ("/var/lib/flatpak/exports/share/applications", True),
+    (".local/share/flatpak/exports/share/applications", True),
+)
+
 APP_RULES = [
     {
         "id": "raptor-cortex",
@@ -474,7 +509,7 @@ def _publish_backup_dir(staging, final_dir):
                 pass
         raise BackupError(f"Cannot save backup folder {final_dir.name}: {exc}.") from exc
     if old_dir is not None and old_dir.exists():
-        shutil.rmtree(old_dir, ignore_errors=True)
+        _fast_delete_path(old_dir, final_dir.parent)
 
 
 # ── User settings ────────────────────────────────────────────────────────────
@@ -568,9 +603,17 @@ def _write_user_settings(updates):
     return _read_user_settings()
 
 
+def _steam_official_backup_dir():
+    """Steam's own backup folder, the default the client's Restore dialog scans."""
+    root = _steam_root()
+    if root is not None:
+        return Path(root) / "backups"
+    return None
+
+
 def _user_destination(settings, category):
     if category == "steam_games":
-        default = USER_BACKUP_ROOT / "steam-games"
+        default = _steam_official_backup_dir() or (USER_BACKUP_ROOT / "steam-games")
         return _resolve_destination(settings.get("backup_steam_games_destination"), default)
     if category == "steam_config":
         default = USER_BACKUP_ROOT / "steam-config"
@@ -579,6 +622,38 @@ def _user_destination(settings, category):
         default = USER_BACKUP_ROOT / "apps"
         return _resolve_destination(settings.get("backup_apps_destination"), default)
     raise BackupError(f"Unknown backup category: {category}")
+
+
+def _category_destinations(settings, category):
+    """Primary destination plus the older default folder when it has data.
+
+    Steam game backups moved from ~/Raptor-Backups/steam-games to Steam's
+    official backups folder. Existing backups in the old folder stay visible,
+    restorable and deletable instead of disappearing after the upgrade.
+    """
+    primary = _user_destination(settings, category)
+    destinations = [primary]
+    if category == "steam_games":
+        legacy = _resolve_destination("", USER_BACKUP_ROOT / "steam-games")
+        if legacy != primary:
+            try:
+                if legacy.is_dir():
+                    destinations.append(legacy)
+            except OSError:
+                pass
+    return destinations
+
+
+def _find_backup_entry(settings, category, backup_id):
+    """Return (entry_path, destination) for a backup id in any known folder."""
+    for destination in _category_destinations(settings, category):
+        entry = _backup_entry(destination, backup_id)
+        try:
+            if entry.is_dir():
+                return entry, destination
+        except OSError:
+            continue
+    return None, None
 
 
 def _require_user_category_enabled(settings, key, label):
@@ -1196,7 +1271,12 @@ def _backup_entry(destination, backup_id):
 
 
 def _backup_manifest_documents(destination, category, verify_hashes=False):
-    """Scan one destination folder for backups of a user category."""
+    """Scan one destination folder for backups of a user category.
+
+    Sizes come from the validated manifest, so status stays fast even when the
+    backup folder holds multi-gigabyte Steam games. The folder is only walked
+    for entries whose manifest is missing or invalid.
+    """
     destination = Path(destination)
     exists = destination.is_dir()
     result = {
@@ -1235,13 +1315,19 @@ def _backup_manifest_documents(destination, category, verify_hashes=False):
             result["invalid"].append({"name": entry.name, "reason": str(exc)})
             result["bytes"] += _dir_usage(entry)
             continue
+        try:
+            size_bytes = max(0, int(payload.get("size_bytes", 0)))
+        except (TypeError, ValueError):
+            size_bytes = 0
+        if size_bytes <= 0:
+            size_bytes = _dir_usage(entry)
         record = {
             "id": payload.get("id", ""),
             "directory": str(entry),
             "directory_name": entry.name,
             "category": category,
             "created_at": payload.get("created_at", ""),
-            "size_bytes": payload.get("size_bytes", 0),
+            "size_bytes": size_bytes,
             "file_count": payload.get("file_count", len(payload.get("files") or [])),
             "name": payload.get("name", ""),
             "version": payload.get("version", ""),
@@ -1253,11 +1339,82 @@ def _backup_manifest_documents(destination, category, verify_hashes=False):
         elif category == "application":
             record["app_id"] = payload.get("app_id", "")
         result["backups"].append(record)
-        result["bytes"] += _dir_usage(entry)
+        result["bytes"] += size_bytes
     result["backups"].sort(
         key=lambda item: (item.get("created_at") or "", item.get("id") or ""), reverse=True
     )
     return result
+
+
+def _scan_user_category(settings, category, verify_hashes=False):
+    """Merge backup documents from the primary and legacy folders."""
+    manifest_category = {
+        "steam_games": "steam-game",
+        "steam_config": "steam-saves",
+        "apps": "application",
+    }[category]
+    destinations = _category_destinations(settings, category)
+    merged = None
+    seen_ids = set()
+    for destination in destinations:
+        document = _backup_manifest_documents(
+            destination, manifest_category, verify_hashes=verify_hashes
+        )
+        if merged is None:
+            merged = {
+                "destination": document["destination"],
+                "destination_exists": document["destination_exists"],
+                "backups": [],
+                "invalid": [],
+                "bytes": 0,
+                "destinations": [str(item) for item in destinations],
+            }
+        merged["destination_exists"] = merged["destination_exists"] or document["destination_exists"]
+        merged["invalid"].extend(document["invalid"])
+        merged["bytes"] += document["bytes"]
+        for record in document["backups"]:
+            key = record.get("id") or record.get("directory_name")
+            if key in seen_ids:
+                continue
+            seen_ids.add(key)
+            merged["backups"].append(record)
+    merged["backups"].sort(
+        key=lambda item: (item.get("created_at") or "", item.get("id") or ""), reverse=True
+    )
+    return merged
+
+
+def _fast_delete_path(path, parent=None):
+    """Delete a backup folder instantly and free its space in the background.
+
+    Renaming the folder inside the same parent is atomic and immediate, even
+    for a multi-gigabyte Steam backup. A detached rm -rf then removes the
+    renamed folder while the UI keeps working. Space finishes freeing within
+    seconds to minutes depending on the file count and disk.
+    """
+    path = Path(path)
+    parent = Path(parent) if parent is not None else path.parent
+    if not path.exists():
+        return
+    target = parent / f".raptor-deleting-{path.name}-{os.getpid()}-{uuid.uuid4().hex[:8]}"
+    try:
+        os.replace(str(path), str(target))
+        _fsync_dir(parent)
+    except OSError:
+        # Cross-device or unusual filesystem: fall back to a detached removal
+        # of the original path.
+        target = path
+    try:
+        subprocess.Popen(
+            ["rm", "-rf", "--", str(target)],
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            start_new_session=True,
+            close_fds=True,
+        )
+    except OSError:
+        shutil.rmtree(target, ignore_errors=True)
 
 
 # ── Steam detection ──────────────────────────────────────────────────────────
@@ -1505,6 +1662,21 @@ def _backup_game(libraries, appid, destination, create_destination=True):
             "file_count": len(files),
             "files": files,
         }
+        # Copy the app manifest beside the game data so a restore also puts
+        # appmanifest_<appid>.acf back into steamapps. Steam then lists the
+        # game as installed and validates the restored files in place.
+        manifest_name = f"appmanifest_{appid}.acf"
+        source_manifest = Path(game["library"]) / "steamapps" / manifest_name
+        if source_manifest.is_file():
+            copied_manifest = staging / manifest_name
+            try:
+                shutil.copy2(source_manifest, copied_manifest)
+            except OSError as exc:
+                raise BackupError(
+                    f"Could not copy Steam app manifest {source_manifest}: {exc}."
+                ) from exc
+            manifest["app_manifest"] = manifest_name
+            manifest["app_manifest_sha256"] = _sha256_file(copied_manifest)
         _write_manifest(staging, manifest)
         _validate_game_manifest_shape(manifest)
         _validate_files_payload(data_root, files, verify_hashes=True)
@@ -1529,6 +1701,12 @@ def _validate_game_manifest_shape(payload):
         raise BackupError("Steam game backup has an invalid install folder")
     if not isinstance(payload.get("created_at"), str) or not payload["created_at"].strip():
         raise BackupError("Steam game backup is missing its date")
+    if "app_manifest" in payload:
+        if payload.get("app_manifest") != f"appmanifest_{appid}.acf":
+            raise BackupError("Steam game backup has an invalid app manifest name")
+        digest = payload.get("app_manifest_sha256")
+        if not isinstance(digest, str) or not CHECKSUM_RE.match(digest):
+            raise BackupError("Steam game backup is missing its app manifest checksum")
 
 
 def _validate_saves_manifest_shape(payload):
@@ -1656,8 +1834,9 @@ def _steam_game_restore_target(payload, libraries):
 
 
 def _steam_restore_game(settings, backup_id, overwrite, dry_run):
-    destination = _user_destination(settings, "steam_games")
-    entry = _backup_entry(destination, backup_id)
+    entry, _destination = _find_backup_entry(settings, "steam_games", backup_id)
+    if entry is None:
+        raise BackupError("That Steam game backup was not found.")
     payload, error = _read_manifest(entry)
     if error:
         raise BackupError(f"Cannot restore Steam game backup: {error}.")
@@ -1746,14 +1925,36 @@ def _steam_restore_game(settings, backup_id, overwrite, dry_run):
         shutil.rmtree(staging, ignore_errors=True)
         raise
     if old_dir is not None and old_dir.exists():
-        shutil.rmtree(old_dir, ignore_errors=True)
+        _fast_delete_path(old_dir, parent)
+    # Put the Steam app manifest back so Steam detects the restored game as
+    # installed (instead of showing it as uninstalled with unknown files).
+    manifest_name = payload.get("app_manifest")
+    if isinstance(manifest_name, str) and manifest_name:
+        manifest_source = entry / manifest_name
+        steamapps_dir = target.parent.parent
+        manifest_destination = steamapps_dir / manifest_name
+        if manifest_source.is_file():
+            try:
+                if _sha256_file(manifest_source) != payload.get("app_manifest_sha256"):
+                    raise BackupError("Steam app manifest failed its integrity check.")
+                if overwrite or not manifest_destination.exists():
+                    temporary_manifest = steamapps_dir / f".{manifest_name}.raptor-restore-{os.getpid()}"
+                    shutil.copy2(manifest_source, temporary_manifest)
+                    os.replace(temporary_manifest, manifest_destination)
+                    _fsync_dir(steamapps_dir)
+                summary["app_manifest"] = str(manifest_destination)
+            except OSError as exc:
+                raise BackupError(
+                    f"Game files were restored, but the Steam app manifest could not be written: {exc}."
+                ) from exc
     _log(f"Restored Steam game {summary['name']} to {target}.")
     return summary
 
 
 def _steam_restore_saves(settings, overwrite, dry_run):
-    destination = _user_destination(settings, "steam_config")
-    entry = _backup_entry(destination, "saves-config")
+    entry, _destination = _find_backup_entry(settings, "steam_config", "saves-config")
+    if entry is None:
+        raise BackupError("That Steam saves backup was not found.")
     payload, error = _read_manifest(entry)
     if error:
         raise BackupError(f"Cannot restore Steam saves backup: {error}.")
@@ -1771,10 +1972,194 @@ def _steam_restore_saves(settings, overwrite, dry_run):
     return summary
 
 
+def _steam_open_official_backup(appid):
+    """Open Steam's own backup dialog for one game."""
+    appid = str(appid or "").strip()
+    if not appid.isdigit():
+        raise BackupError("A numeric Steam app id is required.")
+    url = f"steam://backup/{appid}"
+    candidates = ["steam"]
+    flatpak = os.environ.get("FLATPAK_BIN", "flatpak")
+    for executable in candidates:
+        if shutil.which(executable):
+            try:
+                subprocess.Popen(
+                    [executable, url], stdin=subprocess.DEVNULL,
+                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                    start_new_session=True,
+                )
+                _log(f"Opened Steam backup for app {appid}.")
+                return
+            except OSError:
+                pass
+    if shutil.which(flatpak):
+        try:
+            subprocess.Popen(
+                [flatpak, "run", "com.valvesoftware.Steam", url],
+                stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL, start_new_session=True,
+            )
+            _log(f"Opened Steam backup for app {appid}.")
+            return
+        except OSError:
+            pass
+    raise BackupError("Steam was not found. Start Steam, then try again.")
+
+
 # ── Application backup rules ─────────────────────────────────────────────────
 
+def _slugify_app_id(text):
+    slug = re.sub(r"[^a-z0-9._-]+", "-", str(text or "").strip().lower())
+    slug = re.sub(r"-{2,}", "-", slug).strip("-._")
+    return slug or "app"
+
+
+def _desktop_entry(path):
+    """Read the [Desktop Entry] group from a .desktop file."""
+    data = {}
+    in_section = False
+    try:
+        with open(path, encoding="utf-8", errors="replace") as handle:
+            for raw in handle:
+                line = raw.strip()
+                if not line or line.startswith("#"):
+                    continue
+                if line.startswith("[") and line.endswith("]"):
+                    in_section = line == "[Desktop Entry]"
+                    continue
+                if not in_section or "=" not in line:
+                    continue
+                key, value = line.split("=", 1)
+                key = key.strip()
+                if key in ("Name", "Exec", "Type", "NoDisplay", "Hidden"):
+                    data.setdefault(key, value.strip())
+    except OSError:
+        return {}
+    return data
+
+
+def _exec_basename(exec_line):
+    for token in str(exec_line or "").split():
+        if "=" in token and not token.startswith("/"):
+            continue
+        name = os.path.basename(token.strip("\"'"))
+        if name:
+            return name
+    return ""
+
+
+def _home_top_level_names(home):
+    """Map lower-case directory names in ~/.config and ~/.local/share to real names."""
+    names = {}
+    for folder in (".config", ".local/share"):
+        base = Path(home) / folder
+        try:
+            children = list(base.iterdir())
+        except OSError:
+            continue
+        for child in children:
+            try:
+                if child.is_dir() and not child.name.startswith("."):
+                    names.setdefault(folder, {}).setdefault(child.name.lower(), child.name)
+            except OSError:
+                continue
+    return names
+
+
+def _discover_app_rules(home=None):
+    """Build application backup rules for every installed desktop app.
+
+    Desktop entries from the user, system and Flatpak export folders name the
+    app; matching folders in ~/.config, ~/.local/share or ~/.var/app supply
+    the data paths. Curated rules win, and paths already covered by a curated
+    rule are not duplicated.
+    """
+    home = Path(home or Path.home())
+    top = _home_top_level_names(home)
+    curated_paths = {
+        relative for rule in APP_RULES for relative in rule.get("paths", [])
+    }
+    curated_ids = {rule["id"] for rule in APP_RULES}
+    rules = {}
+    order = []
+    for base_rel, is_flatpak in DESKTOP_ENTRY_DIRS:
+        base = Path(os.path.expanduser(base_rel)) if base_rel.startswith(("/", "~")) else home / base_rel
+        try:
+            files = sorted(base.glob("*.desktop"), key=lambda item: item.name)
+        except OSError:
+            continue
+        for desktop in files:
+            entry = _desktop_entry(desktop)
+            if not entry or entry.get("Type", "Application") != "Application":
+                continue
+            if entry.get("NoDisplay", "").lower() == "true" or entry.get("Hidden", "").lower() == "true":
+                continue
+            name = entry.get("Name") or desktop.stem
+            flatpak_id = desktop.stem if is_flatpak else ""
+            bin_name = _exec_basename(entry.get("Exec", ""))
+            paths = []
+            if flatpak_id:
+                for rel in (f".var/app/{flatpak_id}/data", f".var/app/{flatpak_id}/config"):
+                    if (home / rel).exists():
+                        paths.append(rel)
+            tokens = {bin_name.lower(), desktop.stem.lower()}
+            if "." in desktop.stem:
+                tokens.add(desktop.stem.rsplit(".", 1)[-1].lower())
+            for token in sorted(token for token in tokens if token):
+                for folder, index in top.items():
+                    actual = index.get(token)
+                    if actual:
+                        rel = f"{folder}/{actual}"
+                        if (home / rel).exists():
+                            paths.append(rel)
+            cleaned = []
+            for rel in paths:
+                if rel in cleaned or rel in curated_paths:
+                    continue
+                cleaned.append(rel)
+            if not cleaned:
+                continue
+            rule_id = _slugify_app_id(flatpak_id or bin_name or desktop.stem or name)
+            if rule_id in curated_ids:
+                continue
+            if rule_id in rules:
+                existing = rules[rule_id]
+                existing["paths"].extend(item for item in cleaned if item not in existing["paths"])
+                existing["description"] = "Application data (" + ", ".join(existing["paths"]) + ")"
+                continue
+            rules[rule_id] = {
+                "id": rule_id,
+                "name": name.strip(),
+                "description": "Application data (" + ", ".join(cleaned) + ")",
+                "paths": cleaned,
+                "excludes": set(APP_CACHE_EXCLUDES),
+                "discovered": True,
+            }
+            order.append(rule_id)
+    return [rules[item] for item in order]
+
+
+def _all_app_rules():
+    """Curated rules plus every discovered desktop application."""
+    curated = []
+    for rule in APP_RULES:
+        item = dict(rule)
+        item["excludes"] = set(rule.get("excludes") or ())
+        curated.append(item)
+    try:
+        discovered = _discover_app_rules()
+    except (OSError, ValueError):
+        discovered = []
+    known = {rule["id"] for rule in curated}
+    for rule in discovered:
+        if rule["id"] not in known:
+            curated.append(rule)
+            known.add(rule["id"])
+    return curated
+
+
 def _app_rule(rule_id):
-    rule = next((item for item in APP_RULES if item["id"] == rule_id), None)
+    rule = next((item for item in _all_app_rules() if item["id"] == rule_id), None)
     if rule is None:
         raise BackupError(f"Unsupported application backup: {rule_id}.")
     return rule
@@ -1792,8 +2177,11 @@ def _app_scan(settings):
     home = Path.home()
     destination = _user_destination(settings, "apps")
     apps = []
-    for rule in APP_RULES:
-        collected = _app_rule_collected(rule, home)
+    for rule in _all_app_rules():
+        try:
+            collected = _app_rule_collected(rule, home)
+        except BackupError:
+            collected = []
         apps.append(
             {
                 "id": rule["id"],
@@ -1805,6 +2193,7 @@ def _app_scan(settings):
                 "file_count": len(collected),
             }
         )
+    apps.sort(key=lambda item: (not item["exists"], item["name"].lower(), item["id"]))
     probe = _nearest_existing(destination)
     try:
         free_bytes = shutil.disk_usage(str(probe)).free if probe.is_dir() else 0
@@ -1812,6 +2201,8 @@ def _app_scan(settings):
         free_bytes = 0
     return {
         "apps": apps,
+        "available_count": sum(1 for item in apps if item["exists"]),
+        "total_count": len(apps),
         "enabled": bool(settings.get("backup_apps_enabled", False)),
         "destination": str(destination),
         "destination_exists": destination.is_dir(),
@@ -1823,7 +2214,7 @@ def _validate_app_manifest_shape(payload):
     if payload.get("category") != "application":
         raise BackupError("not an application backup")
     app_id = payload.get("app_id")
-    if not isinstance(app_id, str) or not re.match(r"^[a-z0-9][a-z0-9-]*$", app_id):
+    if not isinstance(app_id, str) or not re.match(r"^[a-z0-9][a-z0-9._-]*$", app_id):
         raise BackupError("application backup has an invalid app id")
     if payload.get("id") != f"app-{app_id}":
         raise BackupError("application backup id is invalid")
@@ -1911,8 +2302,9 @@ def _apps_backup(settings, app_ids, destination):
 
 
 def _apps_restore(settings, backup_id, overwrite, dry_run):
-    destination = _user_destination(settings, "apps")
-    entry = _backup_entry(destination, backup_id)
+    entry, _destination = _find_backup_entry(settings, "apps", backup_id)
+    if entry is None:
+        raise BackupError("That application backup was not found.")
     payload, error = _read_manifest(entry)
     if error:
         raise BackupError(f"Cannot restore application backup: {error}.")
@@ -1938,21 +2330,54 @@ def _delete_user_backup(settings, category, backup_id):
     }.get(category)
     if key is None:
         raise BackupError("Unknown backup category.")
-    destination = _user_destination(settings, key)
     expected_category = {
         "steam_games": "steam-game",
         "steam_config": "steam-saves",
         "apps": "application",
     }[category]
-    entry = _backup_entry(destination, backup_id)
-    if not entry.is_dir():
+    entry, destination = _find_backup_entry(settings, key, backup_id)
+    if entry is None:
         raise BackupError("That backup was not found.")
     payload, error = _read_manifest(entry)
     if error or payload.get("category") != expected_category or payload.get("id") != backup_id:
         raise BackupError("Refusing to delete an unrecognized or invalid backup folder.")
-    shutil.rmtree(entry)
-    _fsync_dir(destination)
-    _log(f"Deleted backup {backup_id} from {destination}.")
+    _fast_delete_path(entry, destination)
+    _log(f"Deleted backup {backup_id} from {destination}. Space is freed in the background.")
+
+
+def _delete_all_user_backups(settings, category):
+    """Instantly remove every valid backup of one user category.
+
+    Each folder is renamed out of the way first, so the list clears at once,
+    then removed in the background.
+    """
+    manifest_category = {
+        "steam_games": "steam-game",
+        "steam_config": "steam-saves",
+        "apps": "application",
+    }.get(category)
+    if manifest_category is None:
+        raise BackupError("Unknown backup category.")
+    deleted = 0
+    bytes_freed = 0
+    for destination in _category_destinations(settings, category):
+        document = _backup_manifest_documents(destination, manifest_category)
+        for record in document["backups"]:
+            entry = _backup_entry(destination, record["id"])
+            payload, error = _read_manifest(entry)
+            if error or payload.get("category") != manifest_category or payload.get("id") != record["id"]:
+                continue
+            _fast_delete_path(entry, destination)
+            deleted += 1
+            bytes_freed += int(record.get("size_bytes") or 0)
+    if not deleted:
+        raise BackupError("There are no valid backups to delete.")
+    _log(
+        f"Deleted {deleted} backup{'' if deleted == 1 else 's'} ({_fmt_bytes(bytes_freed)}). "
+        "Space is freed in the background."
+    )
+    return {"deleted": deleted, "bytes": bytes_freed}
+
 
 
 # ── System image commands ────────────────────────────────────────────────────
@@ -2169,39 +2594,18 @@ def _system_delete(backup_id, force_last_recovery=False):
     _log(f"Deleted system image backup {record['version']} ({record['checksum'][:12]}).")
 
 
-def _status_json():
+def _status_json(user_only=False):
     settings = _read_user_settings()
-    system = _scan_system_backups()
-    steam_games = _backup_manifest_documents(
-        _user_destination(settings, "steam_games"), "steam-game"
-    )
-    steam_config = _backup_manifest_documents(
-        _user_destination(settings, "steam_config"), "steam-saves"
-    )
-    apps = _backup_manifest_documents(_user_destination(settings, "apps"), "application")
-    total = (
-        int(system.get("bytes", 0))
-        + int(steam_games.get("bytes", 0))
-        + int(steam_config.get("bytes", 0))
-        + int(apps.get("bytes", 0))
-    )
-    return {
-        "system": {
-            "enabled": system["config"]["enabled"],
-            "destination": system["destination"],
-            "retention": system["config"]["retention"],
-            "destination_exists": system["destination_exists"],
-            "backups": system["backups"],
-            "invalid": system["invalid"],
-            "bytes": system["bytes"],
-            "bytes_text": _fmt_bytes(system["bytes"]),
-            "pinned_count": system.get("pinned_count", 0),
-            "active_checksum": system["active_checksum"],
-            "error": system["error"],
-        },
+    steam_games = _scan_user_category(settings, "steam_games")
+    steam_config = _scan_user_category(settings, "steam_config")
+    apps = _scan_user_category(settings, "apps")
+    games_bytes = int(steam_games.get("bytes", 0)) + int(steam_config.get("bytes", 0))
+    user_total = games_bytes + int(apps.get("bytes", 0))
+    result = {
         "steam_games": {
             "enabled": bool(settings.get("backup_steam_games_enabled", False)),
             "destination": steam_games["destination"],
+            "destinations": steam_games.get("destinations", [steam_games["destination"]]),
             "destination_exists": steam_games["destination_exists"],
             "backups": steam_games["backups"],
             "invalid": steam_games["invalid"],
@@ -2211,6 +2615,7 @@ def _status_json():
         "steam_config": {
             "enabled": bool(settings.get("backup_steam_config_enabled", False)),
             "destination": steam_config["destination"],
+            "destinations": steam_config.get("destinations", [steam_config["destination"]]),
             "destination_exists": steam_config["destination_exists"],
             "backups": steam_config["backups"],
             "invalid": steam_config["invalid"],
@@ -2220,16 +2625,50 @@ def _status_json():
         "apps": {
             "enabled": bool(settings.get("backup_apps_enabled", False)),
             "destination": apps["destination"],
+            "destinations": apps.get("destinations", [apps["destination"]]),
             "destination_exists": apps["destination_exists"],
             "backups": apps["backups"],
             "invalid": apps["invalid"],
             "bytes": apps["bytes"],
             "bytes_text": _fmt_bytes(apps["bytes"]),
         },
-        "total_bytes": total,
-        "total_bytes_text": _fmt_bytes(total),
-        "rpm_ostree_error": system["error"],
+        "games": {
+            "bytes": games_bytes,
+            "bytes_text": _fmt_bytes(games_bytes),
+            "backup_count": (
+                len(steam_games.get("backups") or [])
+                + len(steam_config.get("backups") or [])
+            ),
+            "destination": steam_games["destination"],
+            "official_steam_backup_folder": str(_steam_official_backup_dir() or ""),
+        },
+        "user_total_bytes": user_total,
+        "user_total_bytes_text": _fmt_bytes(user_total),
+        "user_only": bool(user_only),
     }
+    if user_only:
+        result["total_bytes"] = user_total
+        result["total_bytes_text"] = _fmt_bytes(user_total)
+        return result
+    system = _scan_system_backups()
+    total = int(system.get("bytes", 0)) + games_bytes + int(apps.get("bytes", 0))
+    result["system"] = {
+        "enabled": system["config"]["enabled"],
+        "destination": system["destination"],
+        "retention": system["config"]["retention"],
+        "destination_exists": system["destination_exists"],
+        "backups": system["backups"],
+        "invalid": system["invalid"],
+        "bytes": system["bytes"],
+        "bytes_text": _fmt_bytes(system["bytes"]),
+        "pinned_count": system.get("pinned_count", 0),
+        "active_checksum": system["active_checksum"],
+        "error": system["error"],
+    }
+    result["total_bytes"] = total
+    result["total_bytes_text"] = _fmt_bytes(total)
+    result["rpm_ostree_error"] = system["error"]
+    return result
 
 
 # ── CLI ──────────────────────────────────────────────────────────────────────
@@ -2239,8 +2678,13 @@ def _require_confirm(args, action):
         raise BackupError(f"Explicit confirmation is required to {action}. Re-run with --confirm.")
 
 
-def _cmd_status(_args):
-    print(json.dumps(_status_json(), indent=2, sort_keys=True))
+def _cmd_status(args):
+    print(json.dumps(_status_json(user_only=getattr(args, "user_only", False)),
+                     indent=2, sort_keys=True))
+
+
+def _cmd_user_status(_args):
+    print(json.dumps(_status_json(user_only=True), indent=2, sort_keys=True))
 
 
 def _cmd_path_state(_args):
@@ -2358,6 +2802,29 @@ def _cmd_steam_delete(args):
     _delete_user_backup(settings, category, args.id)
 
 
+def _cmd_steam_open_official_backup(args):
+    _steam_open_official_backup(args.appid)
+
+
+def _cmd_user_delete_all(args):
+    _require_confirm(args, "delete saved backups")
+    settings = _read_user_settings()
+    if args.category == "all":
+        categories = ["steam_games", "steam_config", "apps"]
+    else:
+        categories = [args.category]
+    results = {}
+    for category in categories:
+        try:
+            results[category] = _delete_all_user_backups(settings, category)
+        except BackupError as exc:
+            if args.category == "all" and "no valid backups" in str(exc).lower():
+                results[category] = {"deleted": 0, "bytes": 0}
+                continue
+            raise
+    print(json.dumps(results, sort_keys=True))
+
+
 def _cmd_apps_scan(_args):
     print(json.dumps(_app_scan(_read_user_settings()), indent=2, sort_keys=True))
 
@@ -2366,7 +2833,19 @@ def _cmd_apps_backup(args):
     _require_confirm(args, "back up application data")
     settings = _read_user_settings()
     destination = _user_destination(settings, "apps")
-    app_ids = [item.strip() for item in (args.app_ids or "").split(",") if item.strip()]
+    raw = (args.app_ids or "").strip()
+    if getattr(args, "all", False) or raw.lower() in ("all", "*"):
+        home = Path.home()
+        app_ids = []
+        for rule in _all_app_rules():
+            try:
+                if _app_rule_collected(rule, home):
+                    app_ids.append(rule["id"])
+            except BackupError:
+                continue
+        _log(f"All applications selected: {len(app_ids)} with data to back up.")
+    else:
+        app_ids = [item.strip() for item in raw.split(",") if item.strip()]
     _apps_backup(settings, app_ids, destination)
 
 
@@ -2389,9 +2868,14 @@ def _build_parser():
     parser = argparse.ArgumentParser(prog="backup-helper", description="Raptor OS backup helper")
     sub = parser.add_subparsers(dest="command", required=True)
 
-    sub.add_parser("status", help="Show backup state and storage use as JSON").set_defaults(
-        func=_cmd_status
-    )
+    p = sub.add_parser("status", help="Show backup state and storage use as JSON")
+    p.add_argument("--user-only", action="store_true",
+                   help="Skip system images and only scan games and application backups")
+    p.set_defaults(func=_cmd_status)
+    sub.add_parser(
+        "user-status",
+        help="Fast games and application backup status (no rpm-ostree call)",
+    ).set_defaults(func=_cmd_user_status)
     sub.add_parser("path-state", help="Lightweight system backup directory state as JSON").set_defaults(
         func=_cmd_path_state
     )
@@ -2462,10 +2946,21 @@ def _build_parser():
     p.add_argument("--confirm", action="store_true")
     p.set_defaults(func=_cmd_steam_delete)
 
+    p = sub.add_parser("steam-open-official-backup")
+    p.add_argument("--appid", required=True)
+    p.set_defaults(func=_cmd_steam_open_official_backup)
+
+    p = sub.add_parser("user-delete-all", help="Delete every backup in a user category instantly")
+    p.add_argument("--category", required=True,
+                   choices=["steam_games", "steam_config", "apps", "all"])
+    p.add_argument("--confirm", action="store_true")
+    p.set_defaults(func=_cmd_user_delete_all)
+
     sub.add_parser("apps-scan").set_defaults(func=_cmd_apps_scan)
 
     p = sub.add_parser("apps-backup")
-    p.add_argument("--app-ids", required=True)
+    p.add_argument("--app-ids")
+    p.add_argument("--all", action="store_true", help="Back up every application with data")
     p.add_argument("--confirm", action="store_true")
     p.set_defaults(func=_cmd_apps_backup)
 

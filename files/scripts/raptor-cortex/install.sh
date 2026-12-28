@@ -235,6 +235,113 @@ _reclaim_user_slice() {
     return 0
 }
 
+# ── GPU profile, Wi-Fi power save and battery charge limit ───────────────────
+
+# Home folder of the user who invoked the helper through sudo, so user
+# preferences such as "GPU follows mode" are respected.
+_invoking_home() {
+    local user="${SUDO_USER:-${USER:-}}" home=""
+    if [ -n "$user" ] && [ "$user" != "root" ]; then
+        home=$(getent passwd "$user" 2>/dev/null | cut -d: -f6)
+    fi
+    [ -n "$home" ] && [ -d "$home" ] || home="${HOME:-/root}"
+    printf '%s\n' "$home"
+}
+
+_gpu_follows_mode() {
+    local home
+    home=$(_invoking_home)
+    if [ -f "$home/.config/raptor-cortex-settings.json" ] && \
+       grep -q '"gpu_follows_mode"[[:space:]]*:[[:space:]]*false' \
+           "$home/.config/raptor-cortex-settings.json" 2>/dev/null; then
+        return 1
+    fi
+    return 0
+}
+
+# Keep the GPU profile tied to the active power mode, including changes made
+# from the battery icon / KDE Powerdevil instead of Cortex's own buttons.
+_apply_gpu_profile() {
+    local mode="$1" profile=""
+    [ -x /usr/lib/raptor/gpu-detect.sh ] || return 0
+    _gpu_follows_mode || return 0
+    case "$mode" in
+        performance)  profile="performance" ;;
+        balanced)     profile="balanced" ;;
+        power_saving) profile="powersave" ;;
+        *) return 0 ;;
+    esac
+    rm -f /etc/raptor-force-extreme /etc/raptor-force-performance \
+          /etc/raptor-force-powersave /etc/raptor-force-balanced 2>/dev/null || true
+    : > "/etc/raptor-force-$profile" 2>/dev/null || return 0
+    timeout 45s /usr/lib/raptor/gpu-detect.sh >/dev/null 2>&1 || true
+}
+
+# Apply 802.11 power save at runtime. Performance mode turns it off so Steam
+# downloads and games do not stall on beacon sleep; Power Saving turns it back
+# on for battery life. NetworkManager's connection default stays untouched.
+_apply_wifi_power_save() {
+    local state="$1" net dev
+    command -v iw >/dev/null 2>&1 || return 0
+    for net in /sys/class/net/*; do
+        [ -d "$net/wireless" ] || continue
+        dev=$(basename "$net")
+        timeout 3s iw dev "$dev" set power_save "$state" >/dev/null 2>&1 || true
+    done
+}
+
+_charge_paths() {
+    local bat path
+    for bat in /sys/class/power_supply/BAT* /sys/class/power_supply/battery; do
+        [ -d "$bat" ] || continue
+        for path in "$bat/charge_control_end_threshold" \
+                    "$bat/charge_stop_threshold" \
+                    "$bat/stop_charge_threshold"; do
+            [ -e "$path" ] && printf '%s\n' "$path"
+        done
+    done
+}
+
+_apply_charge_limit() {
+    local value="$1" path applied=0
+    [ "$value" = "off" ] && value="100"
+    [[ "$value" =~ ^[0-9]+$ ]] || return 2
+    [ "$value" -lt 40 ] && value=40
+    [ "$value" -gt 100 ] && value=100
+    while IFS= read -r path; do
+        [ -n "$path" ] || continue
+        if [ -w "$path" ]; then
+            echo "$value" > "$path" 2>/dev/null && applied=$((applied + 1)) || true
+        fi
+    done < <(_charge_paths)
+    [ "$applied" -gt 0 ]
+}
+
+_apply_saved_charge_limit() {
+    local conf="/etc/raptor/charge-limit.conf" limit
+    [ -r "$conf" ] || return 0
+    limit=$(sed -n 's/^LIMIT=//p' "$conf" 2>/dev/null | tail -1 | tr -d '[:space:]')
+    [ -n "$limit" ] || return 0
+    _apply_charge_limit "$limit" >/dev/null 2>&1 || true
+}
+
+_charge_limit_status() {
+    local path current="" capacity="" status="" supported=0
+    path=$(_charge_paths | head -1)
+    if [ -n "$path" ]; then
+        supported=1
+        current=$(cat "$path" 2>/dev/null | tr -d '[:space:]')
+    fi
+    path=$(ls -d /sys/class/power_supply/BAT* /sys/class/power_supply/battery 2>/dev/null | head -1)
+    if [ -n "$path" ]; then
+        capacity=$(cat "$path/capacity" 2>/dev/null | tr -d '[:space:]')
+        status=$(cat "$path/status" 2>/dev/null | tr -d '[:space:]')
+    fi
+    local saved="" conf="/etc/raptor/charge-limit.conf"
+    [ -r "$conf" ] && saved=$(sed -n 's/^LIMIT=//p' "$conf" 2>/dev/null | tail -1 | tr -d '[:space:]')
+    echo "supported=$supported current=${current:-none} saved=${saved:-none} capacity=${capacity:-0} status=${status:-Unknown}"
+}
+
 # FIX: clear Powerdevil session action so switching to power-saver
 # doesn't trigger a logout/suspend. Patches every user's config and
 # tells the running daemon to reload.
@@ -257,7 +364,7 @@ case "$ACTION" in
             # Recompress a bounded number of idle pages only. No backing device
             # is configured, so writeback is deliberately never requested.
             echo all > /sys/block/zram0/idle 2>/dev/null || true
-            echo "type=idle max_pages=128" > /sys/block/zram0/recompress 2>/dev/null || true
+            echo "type=idle max_pages=1024" > /sys/block/zram0/recompress 2>/dev/null || true
         fi
         if [ "$DO_OOM" = "1" ]; then
             for proc in plasmashell kwin_wayland kwin_x11 ksmserver kded6; do
@@ -332,7 +439,10 @@ case "$ACTION" in
             power_saving)
                 # Leave all Powerdevil idle, suspend, lid and button settings
                 # untouched; the desktop power manager owns those actions.
-                echo 100  > /proc/sys/vm/swappiness                2>/dev/null || true
+                # Higher swappiness lets zstd ZRAM absorb cold pages instead of
+                # waking the SSD, which saves more energy than it costs.
+                echo 150  > /proc/sys/vm/swappiness                2>/dev/null || true
+                _apply_wifi_power_save on
                 echo 5    > /proc/sys/vm/dirty_ratio               2>/dev/null || true
                 echo 2    > /proc/sys/vm/dirty_background_ratio    2>/dev/null || true
                 # Conservative writeback intervals avoid large dirty-page buildup
@@ -383,7 +493,15 @@ case "$ACTION" in
             balanced)
                 # ZRAM is fast compressed RAM; allow it to absorb cold pages
                 # before the system approaches OOM on low-memory machines.
-                echo 100  > /proc/sys/vm/swappiness                2>/dev/null || true
+                echo 150  > /proc/sys/vm/swappiness                2>/dev/null || true
+                # Follow the saved preference: off unless the user turned on
+                # normal Wi-Fi power saving in Settings > Wi-Fi Compatibility.
+                if [ -f "${RAPTOR_NM_CONF_DIR:-/etc/NetworkManager/conf.d}/91-raptor-wifi-powersave.conf" ] && \
+                   grep -q 'powersave=3' "${RAPTOR_NM_CONF_DIR:-/etc/NetworkManager/conf.d}/91-raptor-wifi-powersave.conf" 2>/dev/null; then
+                    _apply_wifi_power_save on
+                else
+                    _apply_wifi_power_save off
+                fi
                 echo 10   > /proc/sys/vm/dirty_ratio               2>/dev/null || true
                 echo 5    > /proc/sys/vm/dirty_background_ratio    2>/dev/null || true
                 echo 1500 > /proc/sys/vm/dirty_writeback_centisecs 2>/dev/null || true
@@ -411,7 +529,10 @@ case "$ACTION" in
             performance)
                 # Keep ZRAM available under pressure instead of forcing OOM.
                 # Modest dirty-page limits avoid large flush bursts during play.
-                echo 80  > /proc/sys/vm/swappiness                 2>/dev/null || true
+                # Wi-Fi power save is turned off for the lowest latency and
+                # stall-free downloads; Power Saving turns it back on.
+                _apply_wifi_power_save off
+                echo 100 > /proc/sys/vm/swappiness                 2>/dev/null || true
                 echo 10  > /proc/sys/vm/dirty_ratio                2>/dev/null || true
                 echo 5   > /proc/sys/vm/dirty_background_ratio     2>/dev/null || true
                 echo 500 > /proc/sys/vm/dirty_writeback_centisecs  2>/dev/null || true
@@ -440,6 +561,10 @@ case "$ACTION" in
                 # both can cause avoidable I/O or CPU spikes during game launch.
                 ;;
         esac
+        # The battery icon's power profile and Cortex's own buttons go through
+        # this same path, so GPU and battery settings always follow the mode.
+        _apply_saved_charge_limit
+        _apply_gpu_profile "$MODE"
         ;;
 
     # ── Background trimming for gaming ─────────────────────────────────────
@@ -503,7 +628,15 @@ case "$ACTION" in
                 mv -f "$TMP_CONF" "$CONF"
                 ;;
             default)
-                rm -f "$CONF"
+                # The image now ships wifi.powersave=2 (off) as the global
+                # default so Steam downloads and games do not stall. Returning
+                # to default power saving writes an explicit 3 here, which sorts
+                # after the global file and restores battery-friendly power save.
+                install -d -m 0755 "$CONF_DIR"
+                TMP_CONF="$(mktemp "$CONF_DIR/.raptor-wifi-powersave.XXXXXX")"
+                printf '[connection]\nwifi.powersave=3\n' > "$TMP_CONF"
+                chmod 0644 "$TMP_CONF"
+                mv -f "$TMP_CONF" "$CONF"
                 ;;
             *)
                 rm -f "$BACKUP"
@@ -548,8 +681,51 @@ case "$ACTION" in
         rm -f /run/raptor-cpu-dma-latency-held "$GAME_MODE_MARKER"
         ;;
 
+    charge-limit)
+        SUB="${2:-status}"
+        case "$SUB" in
+            status)
+                _charge_limit_status
+                ;;
+            set)
+                VALUE="${3:-}"
+                if [ -z "$( _charge_paths | head -1 )" ]; then
+                    echo "This battery does not support a charge limit." >&2
+                    exit 1
+                fi
+                if [ "$VALUE" != "off" ] && ! [[ "$VALUE" =~ ^[0-9]+$ ]]; then
+                    echo "Usage: cortex-helper charge-limit set <off|40-100>" >&2
+                    exit 2
+                fi
+                if [ "$VALUE" != "off" ]; then
+                    [ "$VALUE" -lt 40 ] && VALUE=40
+                    [ "$VALUE" -gt 100 ] && VALUE=100
+                fi
+                if ! _apply_charge_limit "$VALUE"; then
+                    echo "Could not write the charge limit to the battery." >&2
+                    exit 1
+                fi
+                install -d -m 0755 /etc/raptor
+                printf 'LIMIT=%s\n' "$VALUE" > /etc/raptor/charge-limit.conf
+                chmod 0644 /etc/raptor/charge-limit.conf
+                if [ "$VALUE" = "off" ]; then
+                    echo "Charge limit turned off. The battery charges to 100%."
+                else
+                    echo "Charge limit set to $VALUE%. The battery stops charging there."
+                fi
+                ;;
+            apply-saved)
+                _apply_saved_charge_limit
+                ;;
+            *)
+                echo "Usage: cortex-helper charge-limit <status|set <off|40-100>|apply-saved>" >&2
+                exit 2
+                ;;
+        esac
+        ;;
+
     *)
-        echo "Usage: cortex-helper [CACHE COMPACT ZRAM OOM DEEP SWAP THP CPU] | set-mode <power_saving|balanced|performance> | trim-background | restore-background"
+        echo "Usage: cortex-helper [CACHE COMPACT ZRAM OOM DEEP SWAP THP CPU] | set-mode <power_saving|balanced|performance> | trim-background | restore-background | wifi-powersave <disable|default> | charge-limit <status|set <off|40-100>|apply-saved>"
         exit 1
         ;;
 esac
@@ -621,6 +797,88 @@ SuccessExitStatus=0 1
 
 [Install]
 WantedBy=default.target
+EOF
+
+# ── Follow the battery icon / Powerdevil power profile ────────────────────────
+# KDE Powerdevil and the battery icon change the active power profile through
+# power-profiles-daemon, not through Cortex. This watcher notices every change
+# and runs the same helper as Cortex's buttons, so CPU, GPU profile and device
+# tuning always move together even when Cortex is closed.
+cat << 'EOF' > /usr/lib/raptor/cortex-power-sync
+#!/bin/bash
+# Keep CPU and GPU profiles in sync with external power-profile changes.
+HELPER=${RAPTOR_CORTEX_HELPER:-/usr/lib/raptor/cortex-helper}
+SETTINGS_FILE="$HOME/.config/raptor-cortex-settings.json"
+INTERVAL=${RAPTOR_POWER_SYNC_INTERVAL:-2}
+
+command -v powerprofilesctl >/dev/null 2>&1 || exit 0
+[ -x "$HELPER" ] || exit 0
+
+_mode_from_profile() {
+    case "$1" in
+        power-saver) echo "power_saving" ;;
+        balanced)    echo "balanced" ;;
+        performance) echo "performance" ;;
+        *) echo "" ;;
+    esac
+}
+
+profile=$(timeout 5s powerprofilesctl get 2>/dev/null || true)
+last=$(_mode_from_profile "$profile")
+
+while true; do
+    sleep "$INTERVAL"
+    profile=$(timeout 5s powerprofilesctl get 2>/dev/null || true)
+    [ -n "$profile" ] || continue
+    mode=$(_mode_from_profile "$profile")
+    [ -n "$mode" ] || continue
+    if [ "$mode" = "$last" ]; then
+        continue
+    fi
+    last="$mode"
+    if [ -f "$SETTINGS_FILE" ] && \
+       grep -q '"sync_power_profile"[[:space:]]*:[[:space:]]*false' "$SETTINGS_FILE" 2>/dev/null; then
+        continue
+    fi
+    if sudo -n "$HELPER" set-mode "$mode" >/dev/null 2>&1; then
+        printf '%s\n' "$mode" > "$HOME/.config/raptor-cortex-mode" 2>/dev/null || true
+    fi
+done
+EOF
+chmod +x /usr/lib/raptor/cortex-power-sync
+
+cat << 'EOF' > /usr/lib/systemd/user/raptor-cortex-power-sync.service
+[Unit]
+Description=Raptor Cortex, sync CPU and GPU profiles with the power profile
+After=graphical-session.target
+PartOf=graphical-session.target
+
+[Service]
+Type=simple
+ExecStart=/usr/lib/raptor/cortex-power-sync
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=default.target
+EOF
+
+# ── Battery charge limiter at boot ────────────────────────────────────────────
+# Applies the saved charge threshold on every boot. Some laptops reset the EC
+# threshold at power-on, so writing it again keeps the battery protected.
+cat << 'EOF' > /usr/lib/systemd/system/raptor-charge-limiter.service
+[Unit]
+Description=Raptor OS, apply saved battery charge limit
+After=multi-user.target
+ConditionPathExists=/etc/raptor/charge-limit.conf
+
+[Service]
+Type=oneshot
+ExecStart=/usr/lib/raptor/cortex-helper charge-limit apply-saved
+RemainAfterExit=yes
+
+[Install]
+WantedBy=multi-user.target
 EOF
 
 # ── Cortex suspend config ─────────────────────────────────────────────────────
@@ -887,7 +1145,8 @@ chmod +x /usr/lib/raptor/gamemode-end
 # Enable the boot-mode unit for every user. This is what makes the GUI's
 # "Apply selected mode on every boot" toggle actually do something; without
 # the enable the unit exists but never runs and the mode resets on reboot.
-systemctl --global enable raptor-cortex-mode.service 2>/dev/null || true
+systemctl --global enable raptor-cortex-mode.service raptor-cortex-power-sync.service 2>/dev/null || true
+systemctl enable raptor-charge-limiter.service 2>/dev/null || true
 
 # GameMode's active configuration and hooks are written by
 # raptor-gaming/install.sh to /etc/gamemode.ini. Do not create an unreferenced
@@ -1939,12 +2198,23 @@ def find_new_process_after_launch(exclude_pids: set, hint_exclude_names=("steam"
 
 # ── Optional backup permissions (owned by /usr/lib/raptor/backup-helper) ──────
 BACKUP_HELPER = "/usr/lib/raptor/backup-helper"
+GAMES_BACKUP_KEYS = ("steam_games", "steam_config")
 BACKUP_CATEGORY_LABELS = {
     "steam_games": "Steam game backups",
     "steam_config": "Steam saves and settings",
-    "apps": "Application backups",
-    "system": "System image backups",
 }
+
+
+def _fmt_backup_size(value):
+    try:
+        size = float(max(0, int(value)))
+    except (TypeError, ValueError):
+        size = 0.0
+    for unit in ("B", "KiB", "MiB", "GiB", "TiB"):
+        if size < 1024 or unit == "TiB":
+            return f"{int(size)} B" if unit == "B" else f"{size:.1f} {unit}"
+        size /= 1024.0
+    return f"{size:.1f} TiB"
 
 
 def resource_config_path():
@@ -2148,7 +2418,9 @@ class RaptorCortexWindow(Adw.ApplicationWindow):
         self._mode_btns = {}
         self._toast_overlay = None
         self._build_ui()
-        GLib.timeout_add_seconds(15, self._refresh_stats)
+        # Live telemetry: readings refresh every 2 seconds while the window is
+        # open, and each slow sensor runs on its own worker thread.
+        GLib.timeout_add_seconds(2, self._refresh_stats)
         # First reading happens after the window is on screen (on a worker thread).
         GLib.idle_add(lambda: (self._refresh_stats(), False)[1])
 
@@ -2680,17 +2952,56 @@ class RaptorCortexWindow(Adw.ApplicationWindow):
         # ── Network compatibility ──────────────────────────────────────────────
         network_group = Adw.PreferencesGroup(title="Wi-Fi Compatibility")
         network_group.set_description(
-            "Leave adapter power management at its normal default unless a specific Wi-Fi adapter has reconnect or latency problems.")
+            "Raptor turns Wi-Fi power saving off by default so downloads and games do not stall, "
+            "and Performance mode keeps it off. Turn on normal power saving here if battery life matters more.")
         settings_content.append(network_group)
 
+        wifi_powersave_disabled = False
+        try:
+            with open("/etc/NetworkManager/conf.d/91-raptor-wifi-powersave.conf",
+                      encoding="utf-8") as wifi_conf:
+                wifi_powersave_disabled = "powersave=2" in wifi_conf.read().replace(" ", "")
+        except OSError:
+            pass
         self.wifi_powersave_row = Adw.SwitchRow()
         self.wifi_powersave_row.set_title("Disable Wi-Fi power saving")
         self.wifi_powersave_row.set_subtitle(
-            "Compatibility workaround for affected adapters. May reduce battery life; reconnect to Wi-Fi after changing.")
-        self.wifi_powersave_row.set_active(
-            os.path.isfile("/etc/NetworkManager/conf.d/91-raptor-wifi-powersave.conf"))
+            "Compatibility mode for adapters that stall or block downloads. May reduce battery life; "
+            "reconnect to Wi-Fi after changing.")
+        self.wifi_powersave_row.set_active(wifi_powersave_disabled)
         self.wifi_powersave_row.connect("notify::active", self._on_wifi_powersave_toggle)
         network_group.add(self.wifi_powersave_row)
+
+        # ── Battery care ───────────────────────────────────────────────────────
+        battery_group = Adw.PreferencesGroup(title="Battery Care")
+        battery_group.set_description(
+            "Charge limiting stops charging at the chosen level while plugged in. Keeping a "
+            "battery at 80% instead of 100% greatly reduces wear when a laptop stays on a charger, "
+            "and you can keep full performance while plugged in without harming the battery.")
+        settings_content.append(battery_group)
+
+        self._charge_limit_supported = None
+        self._charge_limit_guard = False
+        self._charge_limit_busy = False
+        self._charge_limit_levels = (60, 70, 80, 85, 90)
+
+        self.charge_limit_row = Adw.SwitchRow()
+        self.charge_limit_row.set_title("Charge limit")
+        self.charge_limit_row.set_subtitle("Checking battery support...")
+        self.charge_limit_row.set_active(False)
+        self.charge_limit_row.connect("notify::active", self._on_charge_limit_toggled)
+        battery_group.add(self.charge_limit_row)
+
+        self.charge_level_row = Adw.ComboRow()
+        self.charge_level_row.set_title("Charge limit level")
+        self.charge_level_row.set_model(
+            Gtk.StringList.new([f"{percent}%" for percent in self._charge_limit_levels]))
+        self.charge_level_row.set_selected(2)
+        self.charge_level_row.set_sensitive(False)
+        self.charge_level_row.connect("notify::selected", self._on_charge_level_changed)
+        battery_group.add(self.charge_level_row)
+
+        self._load_charge_limit_status()
 
         # ── Scheduled Cleanup ─────────────────────────────────────────────────
         sched_group = Adw.PreferencesGroup(title="Scheduled Memory Cleanup")
@@ -2749,32 +3060,46 @@ class RaptorCortexWindow(Adw.ApplicationWindow):
     # ── Storage & optional backup handlers ─────────────────────────────────────
 
     def _build_storage_page(self, page):
-        """Build the Storage page: optional backup switches, usage, and Backup Manager."""
+        """Build the Storage page: Steam game backups, live usage and links."""
         self._storage_status = {}
         self._storage_status_busy = False
         self._storage_reload_queued = False
         self._storage_status_generation = 0
         self._storage_switch_guard = False
         self._storage_pending = set()
+        self._storage_live_visible = False
+        self._storage_live_timer = None
         self._steam_repair_running = False
         self._backup_switches = {}
         self._storage_usage_rows = {}
         self._storage_delete_btns = {}
+        self._games_dialog = None
+        self._games_scan_data = {}
+        self._games_scan_busy = False
+        self._games_saved_busy = False
+        self._games_job_running = False
+        self._games_selected = set()
+        self._games_selection_loaded = False
+        self._games_populating = False
+        self._games_checks = {}
+        self._games_scan_rows = []
+        self._games_saved_rows = []
+        self._games_saves_rows = []
+        self._games_saved = {"steam_games": [], "steam_config": []}
         self._backup_base_subtitles = {
-            "steam_games": "Optional. Lets Backup Manager copy selected Steam games.",
-            "steam_config": "Optional. Lets Backup Manager copy Steam saves and configuration.",
-            "apps": "Optional. Lets Backup Manager copy selected application data.",
-            "system": "Optional. Keeps the previous system image after a successful update.",
+            "steam_games": "Optional. Copies selected installed Steam games into Steam's own backups folder.",
+            "steam_config": "Optional. Copies Steam saves, user data and settings.",
         }
 
         backup_group = Adw.PreferencesGroup()
-        backup_group.set_title("Optional backups")
+        backup_group.set_title("Games backups")
         backup_group.set_description(
-            "Every backup type is off by default. Turn on only the types you want; "
-            "nothing is backed up until you choose items and start a backup in Backup Manager.")
+            "Steam game backups and Steam saves/settings are bunched here under Games. "
+            "Both are off by default and use no space until you start a backup. "
+            "System image and application backups stay in Raptor Update Manager.")
         page.append(backup_group)
 
-        for key in ("steam_games", "steam_config", "apps", "system"):
+        for key in GAMES_BACKUP_KEYS:
             row = Adw.SwitchRow()
             row.set_title(BACKUP_CATEGORY_LABELS[key])
             row.set_subtitle(self._backup_base_subtitles[key])
@@ -2783,33 +3108,34 @@ class RaptorCortexWindow(Adw.ApplicationWindow):
             self._backup_switches[key] = row
 
         storage_group = Adw.PreferencesGroup()
-        storage_group.set_title("Backup storage")
+        storage_group.set_title("Game backup storage")
         storage_group.set_description(
-            "Space used on each backup destination. Backups stay until you delete them in Backup Manager.")
+            "Live backup space, refreshed every 2 seconds while this page is open. "
+            "Fast delete clears the list at once and frees the space in the background.")
         page.append(storage_group)
 
         self.storage_total_row = Adw.ActionRow()
-        self.storage_total_row.set_title("Total backup storage")
+        self.storage_total_row.set_title("Total game backup storage")
         self.storage_total_row.set_subtitle("Checking backup folders...")
         self.storage_refresh_btn = Gtk.Button.new_from_icon_name("view-refresh-symbolic")
         self.storage_refresh_btn.add_css_class("flat")
-        self.storage_refresh_btn.set_tooltip_text("Refresh backup sizes")
+        self.storage_refresh_btn.set_tooltip_text("Refresh backup sizes now")
         self.storage_refresh_btn.set_valign(Gtk.Align.CENTER)
         self.storage_refresh_btn.connect(
             "clicked", lambda _button: self._load_storage_status_async(force=True))
         self.storage_total_row.add_suffix(self.storage_refresh_btn)
         storage_group.add(self.storage_total_row)
 
-        for key in ("steam_games", "steam_config", "apps", "system"):
+        for key in GAMES_BACKUP_KEYS:
             row = Adw.ActionRow()
             row.set_title(BACKUP_CATEGORY_LABELS[key])
             row.set_subtitle("Off")
-            delete_btn = Gtk.Button(label="Delete…")
+            delete_btn = Gtk.Button(label="Delete All")
             delete_btn.add_css_class("pill")
             delete_btn.set_valign(Gtk.Align.CENTER)
             delete_btn.set_sensitive(False)
             delete_btn.set_tooltip_text(
-                f"Delete all saved {BACKUP_CATEGORY_LABELS[key].lower()} backups")
+                f"Instantly delete all saved {BACKUP_CATEGORY_LABELS[key].lower()}")
             delete_btn.connect("clicked", self._on_storage_delete_clicked, key)
             row.add_suffix(delete_btn)
             self._storage_delete_btns[key] = delete_btn
@@ -2817,20 +3143,37 @@ class RaptorCortexWindow(Adw.ApplicationWindow):
             storage_group.add(row)
 
         manage_group = Adw.PreferencesGroup()
-        manage_group.set_title("Backup Manager")
+        manage_group.set_title("Steam backups")
         manage_group.set_description(
-            "Pick games and apps to include, choose backup folders, set how many system images "
-            "to keep, and restore or delete backups.")
+            "Pick installed games to back up, restore a backup, or open Steam's own backup window. "
+            "Game backups are saved in Steam's official backups folder so Steam detects them.")
         page.append(manage_group)
-        open_row = Adw.ActionRow()
-        open_row.set_title("Backup Manager")
-        open_row.set_subtitle("All backup types stay optional; no backup runs by itself.")
-        open_button = Gtk.Button(label="Open Backup Manager")
-        open_button.add_css_class("pill")
-        open_button.set_valign(Gtk.Align.CENTER)
-        open_button.connect("clicked", self._on_open_backup_manager)
-        open_row.add_suffix(open_button)
-        manage_group.add(open_row)
+
+        games_row = Adw.ActionRow()
+        games_row.set_title("Manage Steam games and saves")
+        games_row.set_subtitle(
+            "Select games, back up, restore or delete. Fast delete frees space in the background.")
+        games_button = Gtk.Button(label="Manage Games")
+        games_button.add_css_class("pill")
+        games_button.set_valign(Gtk.Align.CENTER)
+        games_button.connect("clicked", self._on_open_games_backup)
+        games_row.add_suffix(games_button)
+        manage_group.add(games_row)
+
+        self.games_dest_row = Adw.ActionRow(
+            title="Saved game backups", subtitle="Steam's official backups folder")
+        manage_group.add(self.games_dest_row)
+
+        update_row = Adw.ActionRow()
+        update_row.set_title("System and app backups")
+        update_row.set_subtitle(
+            "System image backups and all application backups are managed in Raptor Update Manager.")
+        update_button = Gtk.Button(label="Open Update Manager")
+        update_button.add_css_class("pill")
+        update_button.set_valign(Gtk.Align.CENTER)
+        update_button.connect("clicked", self._on_open_backup_manager)
+        update_row.add_suffix(update_button)
+        manage_group.add(update_row)
 
         tools_group = Adw.PreferencesGroup()
         tools_group.set_title("Storage tools")
@@ -2857,11 +3200,22 @@ class RaptorCortexWindow(Adw.ApplicationWindow):
         except Exception:
             return
         if active != "storage":
+            self._storage_live_visible = False
             return
+        self._storage_live_visible = True
         self._load_storage_status_async(force=True)
+        if getattr(self, "_storage_live_timer", None) is None:
+            self._storage_live_timer = GLib.timeout_add_seconds(2, self._storage_live_tick)
+
+    def _storage_live_tick(self):
+        if getattr(self, "_destroyed", False) or not getattr(self, "_storage_live_visible", False):
+            self._storage_live_timer = None
+            return False
+        self._load_storage_status_async()
+        return True
 
     def _load_storage_status_async(self, force=False):
-        """Read backup sizes and permissions from backup-helper off the UI thread."""
+        """Read fast game backup state from backup-helper off the UI thread."""
         if self._storage_status_busy:
             if force:
                 self._storage_reload_queued = True
@@ -2881,7 +3235,7 @@ class RaptorCortexWindow(Adw.ApplicationWindow):
             error = ""
             try:
                 proc = subprocess.run(
-                    [BACKUP_HELPER, "status"], capture_output=True, text=True, timeout=60)
+                    [BACKUP_HELPER, "user-status"], capture_output=True, text=True, timeout=30)
                 if proc.returncode == 0 and (proc.stdout or "").strip():
                     parsed = json.loads(proc.stdout)
                     if isinstance(parsed, dict):
@@ -2908,8 +3262,9 @@ class RaptorCortexWindow(Adw.ApplicationWindow):
         if generation != self._storage_status_generation:
             self._storage_reload_queued = True
         elif error or not isinstance(data, dict):
-            self.storage_total_row.set_subtitle("Could not read backup folders")
-            self._show_toast(f"Backup status: {error or 'unavailable'}")
+            if not self._storage_status:
+                self.storage_total_row.set_subtitle("Could not read backup folders")
+                self._show_toast(f"Backup status: {error or 'unavailable'}")
         else:
             self._apply_storage_status(data)
         if self._storage_reload_queued:
@@ -2919,12 +3274,19 @@ class RaptorCortexWindow(Adw.ApplicationWindow):
 
     def _refresh_storage_total(self):
         data = self._storage_status
+        games = data.get("games") if isinstance(data.get("games"), dict) else {}
         enabled_count = sum(
-            1 for key in BACKUP_CATEGORY_LABELS
+            1 for key in GAMES_BACKUP_KEYS
             if isinstance(data.get(key), dict) and data[key].get("enabled"))
-        total = str(data.get("total_bytes_text") or "0 B")
+        total = str(games.get("bytes_text") or data.get("user_total_bytes_text") or "0 B")
         self.storage_total_row.set_subtitle(
-            f"{total} used · {enabled_count} of 4 backup types turned on")
+            f"{total} used · {enabled_count} of 2 game backup types turned on · live")
+        official = str(games.get("official_steam_backup_folder") or "")
+        steam_games = data.get("steam_games") if isinstance(data.get("steam_games"), dict) else {}
+        destination = str(steam_games.get("destination") or official or "")
+        if destination:
+            suffix = " (Steam's official backups folder)" if destination == official else ""
+            self.games_dest_row.set_subtitle(destination + suffix)
 
     def _apply_storage_status(self, data):
         self._storage_status = data
@@ -2939,9 +3301,11 @@ class RaptorCortexWindow(Adw.ApplicationWindow):
                     bool(section.get("enabled", False)) if isinstance(section, dict) else False)
         finally:
             self._storage_switch_guard = False
-        for key in BACKUP_CATEGORY_LABELS:
+        for key in GAMES_BACKUP_KEYS:
             self._apply_usage_row(key)
         self._refresh_storage_subtitles()
+        if getattr(self, "_games_dialog", None) is not None:
+            self._update_games_controls()
 
     def _apply_usage_row(self, key):
         section = self._storage_status.get(key)
@@ -2964,7 +3328,7 @@ class RaptorCortexWindow(Adw.ApplicationWindow):
         if button is not None:
             button.set_sensitive(count > 0)
             button.set_tooltip_text(
-                f"Delete all {count} saved {BACKUP_CATEGORY_LABELS[key].lower()} "
+                f"Instantly delete all {count} saved {BACKUP_CATEGORY_LABELS[key].lower()} "
                 f"backup{'' if count == 1 else 's'}" if count > 0
                 else f"No {BACKUP_CATEGORY_LABELS[key].lower()} backups to delete")
 
@@ -2983,87 +3347,62 @@ class RaptorCortexWindow(Adw.ApplicationWindow):
         count = len(backups)
         heading = f"Delete all {label}?"
         body = (
-            f"This permanently deletes {count} saved backup{'' if count == 1 else 's'} "
-            f"and frees {section.get('bytes_text') or '0 B'}. This cannot be undone."
-        )
+            f"This instantly deletes {count} saved backup{'' if count == 1 else 's'} "
+            f"and frees {section.get('bytes_text') or '0 B'} in the background. "
+            "This cannot be undone.")
+        def handle(_dialog, response):
+            if response != "delete":
+                return
+            button = getattr(self, "_storage_delete_btns", {}).get(key)
+            if button is not None:
+                button.set_sensitive(False)
+            threading.Thread(
+                target=self._delete_storage_backups_worker, args=(key, count), daemon=True).start()
         try:
             dialog = Adw.AlertDialog(heading=heading, body=body)
             dialog.add_response("cancel", "Cancel")
-            dialog.add_response("delete", "Delete")
+            dialog.add_response("delete", "Delete All")
             dialog.set_response_appearance("delete", Adw.ResponseAppearance.DESTRUCTIVE)
             dialog.set_close_response("cancel")
-            dialog.connect("response", self._on_storage_delete_response,
-                           key, list(backups))
+            dialog.connect("response", handle)
             dialog.present(self)
-        except Exception:
-            try:
-                dialog = Adw.MessageDialog(transient_for=self, heading=heading, body=body)
-                dialog.add_response("cancel", "Cancel")
-                dialog.add_response("delete", "Delete")
-                dialog.set_response_appearance("delete", Adw.ResponseAppearance.DESTRUCTIVE)
-                dialog.set_close_response("cancel")
-                dialog.connect("response", self._on_storage_delete_response,
-                               key, list(backups))
-                dialog.present()
-            except Exception as exc:
-                self._show_toast(f"Could not open the delete dialog: {exc}")
+        except Exception as exc:
+            self._show_toast(f"Could not open the delete dialog: {exc}")
 
-    def _on_storage_delete_response(self, _dialog, response, key, backups):
-        if response != "delete":
-            return
-        ids = [str(item.get("id")) for item in backups
-               if isinstance(item, dict) and item.get("id")]
-        if not ids:
-            self._show_toast("There are no backups to delete.")
-            return
-        button = getattr(self, "_storage_delete_btns", {}).get(key)
-        if button is not None:
-            button.set_sensitive(False)
-        threading.Thread(
-            target=self._delete_storage_backups_worker, args=(key, ids), daemon=True).start()
-
-    def _delete_storage_backup(self, key, backup_id):
-        """Delete one backup through backup-helper; return an error string."""
-        if key == "system":
-            ok, detail = self._run_backup_helper_privileged(
-                ["system-delete", "--id", backup_id, "--confirm", "--force-last-recovery"])
-            return "" if ok else (detail or "Could not delete the system image backup.")
-        command = "steam-delete" if key in ("steam_games", "steam_config") else "apps-delete"
+    def _delete_storage_backups_worker(self, key, expected):
+        deleted = expected
+        error = ""
         try:
             proc = subprocess.run(
-                [BACKUP_HELPER, command, "--id", backup_id, "--confirm"],
-                capture_output=True, text=True, timeout=300)
-        except Exception as exc:
-            return str(exc)
-        if proc.returncode == 0:
-            return ""
-        return ((proc.stderr or proc.stdout or "").strip()
-                or f"Backup helper failed with exit code {proc.returncode}.")
-
-    def _delete_storage_backups_worker(self, key, ids):
-        deleted = 0
-        errors = []
-        for backup_id in ids:
-            error = self._delete_storage_backup(key, backup_id)
-            if error:
-                errors.append(error)
+                [BACKUP_HELPER, "user-delete-all", "--category", key, "--confirm"],
+                capture_output=True, text=True, timeout=120)
+            if proc.returncode != 0:
+                error = ((proc.stderr or proc.stdout or "").strip()
+                         or f"Backup helper failed with exit code {proc.returncode}.")
             else:
-                deleted += 1
-        GLib.idle_add(self._finish_storage_delete, key, deleted, len(ids), errors)
+                try:
+                    result = json.loads((proc.stdout or "").strip() or "{}")
+                    deleted = int((result.get(key) or {}).get("deleted", expected))
+                except (ValueError, TypeError):
+                    pass
+        except Exception as exc:
+            error = str(exc)
+        GLib.idle_add(self._finish_storage_delete, key, deleted, error)
 
-    def _finish_storage_delete(self, key, deleted, total, errors):
+    def _finish_storage_delete(self, key, deleted, error):
         if getattr(self, "_destroyed", False):
             return False
         label = BACKUP_CATEGORY_LABELS.get(key, "Backup")
-        if errors and not deleted:
-            self._show_toast(f"Could not delete {label}: {errors[0]}")
-        elif errors:
-            self._show_toast(f"Deleted {deleted} of {total} {label} backups. {errors[0]}")
+        if error:
+            self._show_toast(f"Could not delete {label}: {error[:180]}")
         else:
             self._show_toast(
-                f"Deleted {deleted} {label} backup{'' if deleted == 1 else 's'}.")
+                f"Deleted {deleted} {label} backup{'' if deleted == 1 else 's'}. "
+                "Space is freed in the background.")
         self._storage_status_generation += 1
         self._load_storage_status_async(force=True)
+        if getattr(self, "_games_dialog", None) is not None:
+            self._games_refresh_saved_async()
         return False
 
     def _refresh_storage_subtitles(self):
@@ -3094,29 +3433,25 @@ class RaptorCortexWindow(Adw.ApplicationWindow):
         row.set_sensitive(False)
 
         def worker():
-            if key == "system":
-                ok, detail = self._run_backup_helper_privileged(
-                    ["set-system-config", "--enabled", "on" if enabled else "off"])
-            else:
-                ok, detail = False, ""
-                try:
-                    proc = subprocess.run(
-                        [BACKUP_HELPER, "set-user-permission", key,
-                         "--enabled", "on" if enabled else "off"],
-                        capture_output=True, text=True, timeout=60)
-                    if proc.returncode == 0:
-                        ok = True
-                    else:
-                        detail = ((proc.stderr or proc.stdout or "").strip()
-                                  or f"Backup helper failed with exit code {proc.returncode}.")
-                except Exception as exc:
-                    detail = str(exc)
+            ok, detail = False, ""
+            try:
+                proc = subprocess.run(
+                    [BACKUP_HELPER, "set-user-permission", key,
+                     "--enabled", "on" if enabled else "off"],
+                    capture_output=True, text=True, timeout=60)
+                if proc.returncode == 0:
+                    ok = True
+                else:
+                    detail = ((proc.stderr or proc.stdout or "").strip()
+                              or f"Backup helper failed with exit code {proc.returncode}.")
+            except Exception as exc:
+                detail = str(exc)
             GLib.idle_add(self._finish_backup_switch, key, enabled, ok, detail)
 
         threading.Thread(target=worker, daemon=True).start()
 
     def _run_backup_helper_privileged(self, args):
-        """Run a system backup-helper command with the shared sudo/pkexec launcher."""
+        """Run a backup-helper command with the shared sudo/pkexec launcher."""
         return run_privileged_wait(BACKUP_HELPER, args)
 
     def _finish_backup_switch(self, key, enabled, ok, detail):
@@ -3140,26 +3475,21 @@ class RaptorCortexWindow(Adw.ApplicationWindow):
             section["enabled"] = enabled
             self._storage_status_generation += 1
             label = BACKUP_CATEGORY_LABELS[key]
-            if key == "system":
-                if enabled:
-                    self._show_toast("System image backups turned on after the next successful update.")
-                else:
-                    self._show_toast("System image backups turned off. Existing backups were kept.")
-            elif enabled:
-                self._show_toast(f"{label} turned on. Open Backup Manager to choose what to back up.")
+            if enabled:
+                self._show_toast(f"{label} turned on. Open Manage Games to choose what to back up.")
             else:
                 self._show_toast(f"{label} turned off. Existing backups were kept.")
             self._apply_usage_row(key)
             self._refresh_storage_subtitles()
             self._refresh_storage_total()
             self._load_storage_status_async(force=True)
+            if getattr(self, "_games_dialog", None) is not None:
+                self._update_games_controls()
         else:
-            lowered = (detail or "").lower()
             detail_text = (detail or "").strip()
-            if "dismissed" in lowered or "not authorized" in lowered or detail_text in ("126", "exit 126"):
-                detail = "Permission was cancelled."
-            label = "system backup setting" if key == "system" else f"{BACKUP_CATEGORY_LABELS[key].lower()} setting"
-            self._show_toast(f"Could not save the {label}: {detail or 'permission denied'}")
+            self._show_toast(
+                f"Could not save the {BACKUP_CATEGORY_LABELS[key].lower()} setting: "
+                f"{detail_text or 'permission denied'}")
         return False
 
     def _on_repair_steam_clicked(self, _button=None):
@@ -3235,7 +3565,664 @@ class RaptorCortexWindow(Adw.ApplicationWindow):
                 command, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                 stderr=subprocess.DEVNULL, start_new_session=True)
         except OSError as exc:
-            self._show_toast(f"Could not open Backup Manager: {exc}")
+            self._show_toast(f"Could not open Update Manager: {exc}")
+
+    # ── Steam games backup dialog ───────────────────────────────────────────────
+
+    def _on_open_games_backup(self, _button=None):
+        if getattr(self, "_games_dialog", None) is not None:
+            try:
+                self._games_dialog.present()
+            except Exception:
+                self._games_dialog = None
+            else:
+                self._games_scan_async()
+                self._games_refresh_saved_async()
+                return
+        self._games_scan_data = {}
+        self._games_selected = set()
+        self._games_selection_loaded = False
+        self._games_checks = {}
+        self._games_scan_rows = []
+        self._games_saved = {"steam_games": [], "steam_config": []}
+
+        window = Adw.Window(transient_for=self, modal=False)
+        window.set_title("Steam Game Backups")
+        window.set_default_size(780, 660)
+        root = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
+        header = Adw.HeaderBar()
+        refresh_btn = Gtk.Button.new_from_icon_name("view-refresh-symbolic")
+        refresh_btn.set_tooltip_text("Scan Steam and refresh saved backups")
+        refresh_btn.connect(
+            "clicked", lambda _b: (self._games_scan_async(), self._games_refresh_saved_async()))
+        header.pack_end(refresh_btn)
+        root.append(header)
+        page = Adw.PreferencesPage()
+        page.set_vexpand(True)
+        root.append(page)
+        window.set_content(root)
+        window.connect("close-request", self._on_games_dialog_closed)
+        self._games_dialog = window
+
+        info_group = Adw.PreferencesGroup(title="Steam backups")
+        info_group.set_description(
+            "Backups are stored in Steam's official backups folder. Restoring puts the game "
+            "and its app manifest back into your Steam library so Steam detects it.")
+        page.append(info_group)
+
+        self._games_status_row = Adw.ActionRow(title="Steam", subtitle="Scanning...")
+        info_group.add(self._games_status_row)
+
+        self._games_dest_row = Adw.ActionRow(
+            title="Backup folder", subtitle="Steam's official backups folder")
+        info_group.add(self._games_dest_row)
+
+        self._games_backup_games_row = Adw.ActionRow(
+            title="Back up selected games",
+            subtitle="Scan Steam, then select games below.")
+        self._games_backup_games_btn = Gtk.Button(label="Back Up Selected")
+        self._games_backup_games_btn.add_css_class("suggested-action")
+        self._games_backup_games_btn.add_css_class("pill")
+        self._games_backup_games_btn.set_valign(Gtk.Align.CENTER)
+        self._games_backup_games_btn.set_sensitive(False)
+        self._games_backup_games_btn.connect("clicked", self._on_games_backup_clicked)
+        self._games_backup_games_row.add_suffix(self._games_backup_games_btn)
+        info_group.add(self._games_backup_games_row)
+
+        self._games_backup_saves_row = Adw.ActionRow(
+            title="Back up Steam saves and settings",
+            subtitle="Copies saves, user data and configuration. Game files are not included.")
+        self._games_backup_saves_btn = Gtk.Button(label="Back Up Saves")
+        self._games_backup_saves_btn.add_css_class("pill")
+        self._games_backup_saves_btn.set_valign(Gtk.Align.CENTER)
+        self._games_backup_saves_btn.connect("clicked", self._on_games_backup_saves_clicked)
+        self._games_backup_saves_row.add_suffix(self._games_backup_saves_btn)
+        info_group.add(self._games_backup_saves_row)
+
+        self._games_official_row = Adw.ActionRow(
+            title="Steam's own backup window",
+            subtitle="Opens Steam's built-in backup for the first selected game (needs Steam running).")
+        self._games_official_btn = Gtk.Button(label="Open in Steam")
+        self._games_official_btn.add_css_class("pill")
+        self._games_official_btn.set_valign(Gtk.Align.CENTER)
+        self._games_official_btn.set_sensitive(False)
+        self._games_official_btn.connect("clicked", self._on_games_open_official_clicked)
+        self._games_official_row.add_suffix(self._games_official_btn)
+        info_group.add(self._games_official_row)
+
+        self._games_scan_group = Adw.PreferencesGroup(title="Installed Steam games")
+        self._games_scan_group.set_description(
+            "Select the games to back up. Large games can take a while; the backup is verified when done.")
+        scan_buttons = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+        select_all = Gtk.Button(label="Select All")
+        select_all.add_css_class("pill")
+        select_all.connect("clicked", lambda _b: self._set_games_selection(True))
+        select_none = Gtk.Button(label="Select None")
+        select_none.add_css_class("pill")
+        select_none.connect("clicked", lambda _b: self._set_games_selection(False))
+        scan_buttons.append(select_all)
+        scan_buttons.append(select_none)
+        self._games_scan_group.set_header_suffix(scan_buttons)
+        page.append(self._games_scan_group)
+        placeholder = Adw.ActionRow(
+            title="Scanning Steam...", subtitle="Looking for installed games.")
+        self._games_scan_group.add(placeholder)
+        self._games_scan_rows.append(placeholder)
+
+        self._games_saved_group = Adw.PreferencesGroup(title="Saved game backups")
+        self._games_saved_group.set_description(
+            "Restore puts the game files back and asks before replacing newer files. "
+            "Delete clears the backup instantly and frees the space in the background.")
+        page.append(self._games_saved_group)
+        self._add_games_placeholder(
+            self._games_saved_group, self._games_saved_rows, "No saved game backups yet.")
+
+        self._games_saves_group = Adw.PreferencesGroup(title="Saved saves and settings")
+        page.append(self._games_saves_group)
+        self._add_games_placeholder(
+            self._games_saves_group, self._games_saves_rows, "No saved saves backup yet.")
+
+        window.present()
+        self._games_scan_async()
+        self._games_refresh_saved_async()
+
+    def _on_games_dialog_closed(self, _window):
+        self._games_dialog = None
+        return False
+
+    def _add_games_placeholder(self, group, store, title):
+        row = Adw.ActionRow(title=title)
+        icon = Gtk.Image.new_from_icon_name("drive-harddisk-symbolic")
+        icon.add_css_class("dim-label")
+        row.add_prefix(icon)
+        group.add(row)
+        store.append(row)
+
+    def _set_games_selection(self, active):
+        self._games_populating = True
+        try:
+            for appid, check in self._games_checks.items():
+                check.set_active(bool(active))
+                if active:
+                    self._games_selected.add(appid)
+                else:
+                    self._games_selected.discard(appid)
+        finally:
+            self._games_populating = False
+        self._update_games_controls()
+        self._save_games_selection()
+
+    def _on_game_check_toggled(self, check, appid):
+        if getattr(self, "_games_populating", False):
+            return
+        if check.get_active():
+            self._games_selected.add(appid)
+        else:
+            self._games_selected.discard(appid)
+        self._update_games_controls()
+        self._save_games_selection()
+
+    def _save_games_selection(self):
+        payload = json.dumps({"backup_steam_selected_games": sorted(self._games_selected)})
+        def worker():
+            try:
+                subprocess.run(
+                    [BACKUP_HELPER, "update-user-settings"], input=payload,
+                    capture_output=True, text=True, timeout=30)
+            except Exception:
+                pass
+        threading.Thread(target=worker, daemon=True).start()
+
+    def _games_meta(self):
+        return {
+            str(game.get("appid")): game
+            for game in ((getattr(self, "_games_scan_data", {}) or {}).get("games") or [])
+            if isinstance(game, dict)
+        }
+
+    def _games_scan_async(self):
+        if getattr(self, "_games_scan_busy", False):
+            return
+        self._games_scan_busy = True
+        try:
+            self._games_status_row.set_subtitle("Scanning Steam libraries and installed games...")
+        except Exception:
+            pass
+        def worker():
+            data = None
+            error = ""
+            settings = {}
+            try:
+                proc = subprocess.run(
+                    [BACKUP_HELPER, "steam-scan"], capture_output=True, text=True, timeout=180)
+                if proc.returncode == 0 and (proc.stdout or "").strip():
+                    data = json.loads(proc.stdout)
+                else:
+                    error = ((proc.stderr or proc.stdout or "").strip()
+                             or f"exit {proc.returncode}")
+                if not error:
+                    prefs = subprocess.run(
+                        [BACKUP_HELPER, "user-settings"],
+                        capture_output=True, text=True, timeout=30)
+                    if prefs.returncode == 0 and (prefs.stdout or "").strip():
+                        loaded = json.loads(prefs.stdout)
+                        if isinstance(loaded, dict):
+                            settings = loaded
+            except Exception as exc:
+                error = str(exc)
+            GLib.idle_add(self._finish_games_scan, data, error, settings)
+        threading.Thread(target=worker, daemon=True).start()
+
+    def _finish_games_scan(self, data, error, user_settings=None):
+        self._games_scan_busy = False
+        if getattr(self, "_destroyed", False) or getattr(self, "_games_dialog", None) is None:
+            return False
+        if error or not isinstance(data, dict):
+            self._games_status_row.set_subtitle(f"Could not scan Steam: {error or 'unavailable'}")
+            return False
+        self._games_scan_data = data
+        games = data.get("games") or []
+        root = str(data.get("steam_root") or "")
+        dest = str(data.get("destination") or "")
+        saves_dest = str(data.get("saves_destination") or "")
+        if root:
+            self._games_status_row.set_subtitle(
+                f"{len(games)} installed game{'' if len(games) == 1 else 's'} · Steam folder: {root}")
+        else:
+            self._games_status_row.set_subtitle(
+                "Steam was not found. Install Steam and start it once.")
+        self._games_dest_row.set_subtitle(
+            f"Games: {dest or 'Steam backups folder'}"
+            + (f" · Saves: {saves_dest}" if saves_dest else ""))
+        installed = {str(game.get("appid")) for game in games if isinstance(game, dict)}
+        if not self._games_selection_loaded and isinstance(user_settings, dict):
+            saved = user_settings.get("backup_steam_selected_games") or []
+            self._games_selected = {str(item) for item in saved if str(item) in installed}
+            self._games_selection_loaded = True
+        self._games_selected = {appid for appid in self._games_selected if appid in installed}
+        self._populate_games_scan(games)
+        self._update_games_controls()
+        return False
+
+    def _populate_games_scan(self, games):
+        group = getattr(self, "_games_scan_group", None)
+        if group is None:
+            return
+        for row in list(getattr(self, "_games_scan_rows", [])):
+            try:
+                group.remove(row)
+            except Exception:
+                pass
+        self._games_scan_rows = []
+        self._games_checks = {}
+        self._games_populating = True
+        try:
+            if not games:
+                row = Adw.ActionRow(
+                    title="No Steam games found",
+                    subtitle="Steam was not found, or no installed games have an app manifest.")
+                group.add(row)
+                self._games_scan_rows.append(row)
+                return
+            for game in games:
+                if not isinstance(game, dict):
+                    continue
+                appid = str(game.get("appid") or "")
+                if not appid:
+                    continue
+                check = Gtk.CheckButton()
+                check.set_active(appid in self._games_selected)
+                check.connect("toggled", self._on_game_check_toggled, appid)
+                row = Adw.ActionRow(title=str(game.get("name") or f"Steam game {appid}"))
+                row.set_subtitle(
+                    f"App ID {appid} · {_fmt_backup_size(game.get('bytes', 0))} · "
+                    f"{game.get('file_count', 0)} files · {game.get('install_dir', '')}")
+                row.add_prefix(check)
+                row.set_activatable_widget(check)
+                group.add(row)
+                self._games_checks[appid] = check
+                self._games_scan_rows.append(row)
+        finally:
+            self._games_populating = False
+
+    def _update_games_controls(self):
+        if getattr(self, "_games_dialog", None) is None:
+            return
+        running = bool(getattr(self, "_games_job_running", False))
+        status = self._storage_status if isinstance(getattr(self, "_storage_status", None), dict) else {}
+        games_section = status.get("steam_games") if isinstance(status.get("steam_games"), dict) else {}
+        saves_section = status.get("steam_config") if isinstance(status.get("steam_config"), dict) else {}
+        games_enabled = bool(games_section.get("enabled"))
+        saves_enabled = bool(saves_section.get("enabled"))
+        scan = getattr(self, "_games_scan_data", {}) or {}
+        saves_info = scan.get("saves") if isinstance(scan.get("saves"), dict) else {}
+        selected = sorted(getattr(self, "_games_selected", ()))
+        meta = self._games_meta()
+        estimated = sum(int((meta.get(appid) or {}).get("bytes") or 0) for appid in selected)
+        try:
+            self._games_backup_games_btn.set_sensitive(
+                not running and games_enabled and bool(selected) and bool(scan))
+            self._games_official_btn.set_sensitive(
+                not running and bool(selected) and bool(scan.get("steam_found")))
+            self._games_backup_saves_btn.set_sensitive(
+                not running and saves_enabled and bool(saves_info.get("available")))
+            if not games_enabled:
+                self._games_backup_games_row.set_subtitle(
+                    "Turn on Steam game backups on the Storage page first.")
+            elif selected:
+                self._games_backup_games_row.set_subtitle(
+                    f"{len(selected)} selected · {_fmt_backup_size(estimated)} estimated.")
+            else:
+                self._games_backup_games_row.set_subtitle("Select one or more installed games below.")
+            if not saves_enabled:
+                self._games_backup_saves_row.set_subtitle(
+                    "Turn on Steam saves and settings backups on the Storage page first.")
+            elif saves_info.get("available"):
+                self._games_backup_saves_row.set_subtitle(
+                    f"Ready · {saves_info.get('file_count', 0)} files · "
+                    f"{_fmt_backup_size(saves_info.get('bytes', 0))}.")
+            else:
+                self._games_backup_saves_row.set_subtitle(
+                    "No Steam saves or configuration were found yet.")
+        except Exception:
+            pass
+
+    def _games_refresh_saved_async(self):
+        if getattr(self, "_games_saved_busy", False):
+            return
+        self._games_saved_busy = True
+        def worker():
+            data = None
+            error = ""
+            try:
+                proc = subprocess.run(
+                    [BACKUP_HELPER, "user-status"], capture_output=True, text=True, timeout=30)
+                if proc.returncode == 0 and (proc.stdout or "").strip():
+                    data = json.loads(proc.stdout)
+                else:
+                    error = ((proc.stderr or proc.stdout or "").strip()
+                             or f"exit {proc.returncode}")
+            except Exception as exc:
+                error = str(exc)
+            GLib.idle_add(self._finish_games_saved, data, error)
+        threading.Thread(target=worker, daemon=True).start()
+
+    def _finish_games_saved(self, data, error):
+        self._games_saved_busy = False
+        if getattr(self, "_destroyed", False):
+            return False
+        if error or not isinstance(data, dict):
+            return False
+        if not self._storage_status:
+            self._storage_status = data
+            self._refresh_storage_total()
+        games_section = data.get("steam_games") if isinstance(data.get("steam_games"), dict) else {}
+        saves_section = data.get("steam_config") if isinstance(data.get("steam_config"), dict) else {}
+        self._games_saved = {
+            "steam_games": list(games_section.get("backups") or []),
+            "steam_config": list(saves_section.get("backups") or []),
+        }
+        if getattr(self, "_games_dialog", None) is not None:
+            self._populate_games_saved()
+            self._update_games_controls()
+        return False
+
+    def _populate_games_saved(self):
+        running = bool(getattr(self, "_games_job_running", False))
+        group = getattr(self, "_games_saved_group", None)
+        if group is not None:
+            for row in list(getattr(self, "_games_saved_rows", [])):
+                try:
+                    group.remove(row)
+                except Exception:
+                    pass
+            self._games_saved_rows = []
+            backups = self._games_saved.get("steam_games") or []
+            if not backups:
+                self._add_games_placeholder(group, self._games_saved_rows, "No saved game backups yet.")
+            else:
+                for item in backups:
+                    if not isinstance(item, dict):
+                        continue
+                    backup_id = str(item.get("id") or "")
+                    name = str(item.get("name") or item.get("appid") or "Steam game")
+                    row = Adw.ActionRow(title=name)
+                    row.set_subtitle(
+                        f"App ID {item.get('appid', '')} · {item.get('created_at') or 'unknown date'} · "
+                        f"{_fmt_backup_size(item.get('size_bytes', 0))} · "
+                        f"{item.get('file_count', 0)} files")
+                    row.add_prefix(Gtk.Image.new_from_icon_name("drive-harddisk-symbolic"))
+                    box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+                    restore_btn = Gtk.Button(label="Restore")
+                    restore_btn.add_css_class("pill")
+                    restore_btn.set_sensitive(not running)
+                    restore_btn.connect(
+                        "clicked", lambda _b, bid=backup_id, label=name:
+                        self._confirm_games_restore(bid, label, False))
+                    delete_btn = Gtk.Button(label="Delete")
+                    delete_btn.add_css_class("destructive-action")
+                    delete_btn.set_sensitive(not running)
+                    delete_btn.connect(
+                        "clicked", lambda _b, bid=backup_id, label=name:
+                        self._confirm_games_delete(bid, label, False))
+                    box.append(restore_btn)
+                    box.append(delete_btn)
+                    row.add_suffix(box)
+                    group.add(row)
+                    self._games_saved_rows.append(row)
+        saves_group = getattr(self, "_games_saves_group", None)
+        if saves_group is not None:
+            for row in list(getattr(self, "_games_saves_rows", [])):
+                try:
+                    saves_group.remove(row)
+                except Exception:
+                    pass
+            self._games_saves_rows = []
+            saves = self._games_saved.get("steam_config") or []
+            if not saves:
+                self._add_games_placeholder(
+                    saves_group, self._games_saves_rows, "No saved saves backup yet.")
+            else:
+                for item in saves:
+                    if not isinstance(item, dict):
+                        continue
+                    backup_id = str(item.get("id") or "saves-config")
+                    row = Adw.ActionRow(title="Steam saves and settings")
+                    row.set_subtitle(
+                        f"{item.get('created_at') or 'unknown date'} · "
+                        f"{_fmt_backup_size(item.get('size_bytes', 0))} · "
+                        f"{item.get('file_count', 0)} files")
+                    row.add_prefix(Gtk.Image.new_from_icon_name("drive-harddisk-symbolic"))
+                    box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+                    restore_btn = Gtk.Button(label="Restore")
+                    restore_btn.add_css_class("pill")
+                    restore_btn.set_sensitive(not running)
+                    restore_btn.connect(
+                        "clicked", lambda _b, bid=backup_id:
+                        self._confirm_games_restore(bid, "Steam saves and settings", True))
+                    delete_btn = Gtk.Button(label="Delete")
+                    delete_btn.add_css_class("destructive-action")
+                    delete_btn.set_sensitive(not running)
+                    delete_btn.connect(
+                        "clicked", lambda _b, bid=backup_id:
+                        self._confirm_games_delete(bid, "Steam saves and settings", True))
+                    box.append(restore_btn)
+                    box.append(delete_btn)
+                    row.add_suffix(box)
+                    saves_group.add(row)
+                    self._games_saves_rows.append(row)
+
+    def _on_games_backup_clicked(self, _button=None):
+        if getattr(self, "_games_job_running", False):
+            self._show_toast("Wait for the current Steam backup task to finish.")
+            return
+        selected = sorted(getattr(self, "_games_selected", ()))
+        if not selected:
+            self._show_toast("Select at least one installed game first.")
+            return
+        meta = self._games_meta()
+        names = ", ".join(str((meta.get(appid) or {}).get("name") or appid) for appid in selected[:8])
+        if len(selected) > 8:
+            names += " and more"
+        heading = f"Back up {len(selected)} game{'' if len(selected) == 1 else 's'}?"
+        body = (f"Selected: {names}.\n\nBackups are saved in Steam's official backups folder. "
+                "Large games can take several minutes.")
+        def start(_dialog, response):
+            if response == "backup":
+                self._run_games_job(
+                    "Back up selected games",
+                    ["steam-backup-games", "--appids", ",".join(selected), "--confirm"],
+                    timeout=14400)
+        try:
+            dialog = Adw.AlertDialog(heading=heading, body=body)
+            dialog.add_response("cancel", "Cancel")
+            dialog.add_response("backup", "Back Up")
+            dialog.set_response_appearance("backup", Adw.ResponseAppearance.SUGGESTED)
+            dialog.set_default_response("backup")
+            dialog.set_close_response("cancel")
+            dialog.connect("response", start)
+            dialog.present(self)
+        except Exception as exc:
+            self._show_toast(f"Could not open the backup dialog: {exc}")
+
+    def _on_games_backup_saves_clicked(self, _button=None):
+        self._run_games_job(
+            "Back up Steam saves and settings", ["steam-backup-saves", "--confirm"], timeout=1800)
+
+    def _run_games_job(self, label, args, timeout=7200):
+        if getattr(self, "_games_job_running", False):
+            self._show_toast("Wait for the current Steam backup task to finish.")
+            return
+        self._games_job_running = True
+        self._update_games_controls()
+        try:
+            self._games_status_row.set_subtitle(f"{label}...")
+        except Exception:
+            pass
+        def worker():
+            ok = False
+            detail = ""
+            try:
+                proc = subprocess.run(
+                    [BACKUP_HELPER] + list(args), capture_output=True, text=True, timeout=timeout)
+                ok = proc.returncode == 0
+                detail = ((proc.stderr or proc.stdout or "").strip() or f"exit {proc.returncode}")
+            except Exception as exc:
+                ok, detail = False, str(exc)
+            GLib.idle_add(self._finish_games_job, ok, label, detail)
+        threading.Thread(target=worker, daemon=True).start()
+
+    def _finish_games_job(self, ok, label, detail):
+        self._games_job_running = False
+        if getattr(self, "_destroyed", False):
+            return False
+        lines = [line.strip() for line in (detail or "").splitlines() if line.strip()]
+        last = lines[-1] if lines else ""
+        if ok:
+            self._show_toast(
+                f"{label} finished." + (f" {last}" if 0 < len(last) < 110 else ""))
+        else:
+            self._show_toast(f"{label} failed: {(last or 'unknown error')[:180]}")
+            try:
+                dialog = Adw.AlertDialog(
+                    heading=f"{label} failed", body=detail or "Unknown error")
+                dialog.add_response("ok", "OK")
+                dialog.set_default_response("ok")
+                dialog.set_close_response("ok")
+                dialog.present(self)
+            except Exception:
+                pass
+        self._update_games_controls()
+        self._games_refresh_saved_async()
+        self._load_storage_status_async(force=True)
+        return False
+
+    def _confirm_games_restore(self, backup_id, label, is_saves):
+        heading = f"Restore {label}?"
+        body = ("Raptor checks the backup and restores it into your Steam library. "
+                "If game files already exist, you will be asked before they are replaced.")
+        def handle(_dialog, response):
+            if response == "restore":
+                self._start_games_restore(backup_id, label, is_saves)
+        try:
+            dialog = Adw.AlertDialog(heading=heading, body=body)
+            dialog.add_response("cancel", "Cancel")
+            dialog.add_response("restore", "Restore")
+            dialog.set_response_appearance("restore", Adw.ResponseAppearance.SUGGESTED)
+            dialog.set_default_response("restore")
+            dialog.set_close_response("cancel")
+            dialog.connect("response", handle)
+            dialog.present(self)
+        except Exception as exc:
+            self._show_toast(f"Could not open the restore dialog: {exc}")
+
+    def _start_games_restore(self, backup_id, label, is_saves, overwrite=False):
+        if getattr(self, "_games_job_running", False):
+            self._show_toast("Wait for the current Steam backup task to finish.")
+            return
+        self._games_job_running = True
+        self._update_games_controls()
+        try:
+            self._games_status_row.set_subtitle(f"Restoring {label}...")
+        except Exception:
+            pass
+        base = ["steam-restore-saves"] if is_saves else ["steam-restore-game", "--id", backup_id]
+        def worker():
+            if not overwrite:
+                try:
+                    proc = subprocess.run(
+                        [BACKUP_HELPER] + base + ["--dry-run"],
+                        capture_output=True, text=True, timeout=300)
+                except Exception as exc:
+                    GLib.idle_add(self._finish_games_job, False, f"Restore {label}", str(exc))
+                    return
+                if proc.returncode != 0:
+                    detail = (proc.stderr or proc.stdout or "").strip() or f"exit {proc.returncode}"
+                    GLib.idle_add(self._finish_games_job, False, f"Restore {label}", detail)
+                    return
+                try:
+                    summary = json.loads((proc.stdout or "").strip() or "{}")
+                except ValueError:
+                    summary = {}
+                if summary.get("needs_overwrite"):
+                    self._games_job_running = False
+                    GLib.idle_add(self._ask_games_overwrite, backup_id, label, is_saves)
+                    return
+            args = [BACKUP_HELPER] + base + ["--confirm"]
+            if overwrite:
+                args.append("--overwrite")
+            try:
+                proc = subprocess.run(args, capture_output=True, text=True, timeout=7200)
+                ok = proc.returncode == 0
+                detail = (proc.stderr or proc.stdout or "").strip() or f"exit {proc.returncode}"
+            except Exception as exc:
+                ok, detail = False, str(exc)
+            GLib.idle_add(self._finish_games_job, ok, f"Restore {label}", detail)
+        threading.Thread(target=worker, daemon=True).start()
+
+    def _ask_games_overwrite(self, backup_id, label, is_saves):
+        if getattr(self, "_destroyed", False):
+            return False
+        def handle(_dialog, response):
+            if response == "replace":
+                self._start_games_restore(backup_id, label, is_saves, overwrite=True)
+        body = (f"Existing files in your Steam folder will be replaced with the backup for {label}. "
+                "Newer files can be lost.")
+        try:
+            dialog = Adw.AlertDialog(heading="Replace existing files?", body=body)
+            dialog.add_response("cancel", "Cancel")
+            dialog.add_response("replace", "Replace and Restore")
+            dialog.set_response_appearance("replace", Adw.ResponseAppearance.DESTRUCTIVE)
+            dialog.set_default_response("cancel")
+            dialog.set_close_response("cancel")
+            dialog.connect("response", handle)
+            dialog.present(self)
+        except Exception as exc:
+            self._show_toast(f"Could not open the overwrite dialog: {exc}")
+        return False
+
+    def _confirm_games_delete(self, backup_id, label, is_saves):
+        heading = f"Delete backup of {label}?"
+        body = ("This instantly deletes the saved backup. Space is freed in the background. "
+                "This cannot be undone.")
+        def handle(_dialog, response):
+            if response == "delete":
+                self._run_games_job(
+                    f"Delete {label}", ["steam-delete", "--id", backup_id, "--confirm"], timeout=60)
+        try:
+            dialog = Adw.AlertDialog(heading=heading, body=body)
+            dialog.add_response("cancel", "Cancel")
+            dialog.add_response("delete", "Delete")
+            dialog.set_response_appearance("delete", Adw.ResponseAppearance.DESTRUCTIVE)
+            dialog.set_close_response("cancel")
+            dialog.connect("response", handle)
+            dialog.present(self)
+        except Exception as exc:
+            self._show_toast(f"Could not open the delete dialog: {exc}")
+
+    def _on_games_open_official_clicked(self, _button=None):
+        selected = sorted(getattr(self, "_games_selected", ()))
+        if not selected:
+            self._show_toast("Select a game first.")
+            return
+        appid = selected[0]
+        def worker():
+            try:
+                proc = subprocess.run(
+                    [BACKUP_HELPER, "steam-open-official-backup", "--appid", appid],
+                    capture_output=True, text=True, timeout=30)
+                ok = proc.returncode == 0
+                detail = (proc.stderr or proc.stdout or "").strip()
+            except Exception as exc:
+                ok, detail = False, str(exc)
+            GLib.idle_add(self._finish_games_official, ok, detail)
+        threading.Thread(target=worker, daemon=True).start()
+
+    def _finish_games_official(self, ok, detail):
+        if getattr(self, "_destroyed", False):
+            return False
+        self._show_toast(detail or ("Steam backup opened." if ok else "Could not open Steam backup."))
+        return False
 
     # ── Quick Action handlers ──────────────────────────────────────────────────
 
@@ -3524,7 +4511,7 @@ class RaptorCortexWindow(Adw.ApplicationWindow):
             proc = run_cortex_helper("wifi-powersave", mode, timeout=15)
             if proc.returncode == 0:
                 message = ("Wi-Fi power saving disabled. Reconnect to apply; battery life may decrease."
-                           if active else "Wi-Fi power saving returned to the NetworkManager default.")
+                           if active else "Wi-Fi power saving enabled. Reconnect to apply.")
                 GLib.idle_add(self._finish_wifi_powersave_toggle, row, active, True, message)
             else:
                 detail = (proc.stderr or proc.stdout or "Unknown error").strip()
@@ -3541,6 +4528,126 @@ class RaptorCortexWindow(Adw.ApplicationWindow):
             row.set_active(not active)
             self._wifi_powersave_busy = False
         self._show_toast(message)
+        return False
+
+    # ── Battery charge limiter handlers ────────────────────────────────────────
+
+    def _load_charge_limit_status(self):
+        def worker():
+            proc = run_cortex_helper("charge-limit", "status", timeout=15)
+            text = (proc.stdout or proc.stderr or "").strip()
+            GLib.idle_add(self._apply_charge_limit_status, text)
+        threading.Thread(target=worker, daemon=True).start()
+
+    def _apply_charge_limit_status(self, text):
+        if getattr(self, "_destroyed", False):
+            return False
+        info = {}
+        for part in (text or "").split():
+            if "=" in part:
+                key, value = part.split("=", 1)
+                info[key] = value
+        supported = info.get("supported") == "1"
+        self._charge_limit_supported = supported
+        current = info.get("current", "none")
+        saved = info.get("saved", "none")
+        capacity = info.get("capacity", "0")
+        battery_status = info.get("status", "Unknown")
+        if not supported:
+            self.charge_limit_row.set_sensitive(False)
+            self._charge_limit_guard = True
+            try:
+                self.charge_limit_row.set_active(False)
+            finally:
+                self._charge_limit_guard = False
+            self.charge_limit_row.set_subtitle(
+                "This battery does not support a charge limit.")
+            self.charge_level_row.set_sensitive(False)
+            return False
+        self.charge_limit_row.set_sensitive(True)
+        level = 80
+        for raw in (saved, current):
+            if raw and raw.isdigit() and 40 <= int(raw) <= 100 and int(raw) < 100:
+                level = int(raw)
+                break
+        active = saved not in ("none", "off", "100", "")
+        if saved == "none" and current not in ("none", "100", ""):
+            active = True
+        self._charge_limit_guard = True
+        try:
+            self.charge_limit_row.set_active(active)
+            nearest = min(
+                range(len(self._charge_limit_levels)),
+                key=lambda index: abs(self._charge_limit_levels[index] - level))
+            self.charge_level_row.set_selected(nearest)
+        finally:
+            self._charge_limit_guard = False
+        self.charge_level_row.set_sensitive(active)
+        saved_text = "off"
+        if saved not in ("none", "off", ""):
+            saved_text = f"{saved}%"
+        elif active:
+            saved_text = f"{level}%"
+        self.charge_limit_row.set_subtitle(
+            f"Battery {capacity}% · {battery_status} · limit {saved_text}. "
+            "Stops charging at the selected level while plugged in.")
+        return False
+
+    def _on_charge_limit_toggled(self, row, _param):
+        if getattr(self, "_charge_limit_guard", False) or getattr(self, "_charge_limit_busy", False):
+            return
+        if self._charge_limit_supported is not True:
+            return
+        active = bool(row.get_active())
+        selected = self.charge_level_row.get_selected()
+        if not (0 <= selected < len(self._charge_limit_levels)):
+            selected = 2
+        level = self._charge_limit_levels[selected]
+        self.charge_level_row.set_sensitive(active)
+        self._apply_charge_limit_value(active, level)
+
+    def _on_charge_level_changed(self, row, _param):
+        if getattr(self, "_charge_limit_guard", False) or getattr(self, "_charge_limit_busy", False):
+            return
+        if self._charge_limit_supported is not True or not self.charge_limit_row.get_active():
+            return
+        selected = row.get_selected()
+        if not (0 <= selected < len(self._charge_limit_levels)):
+            return
+        self._apply_charge_limit_value(True, self._charge_limit_levels[selected])
+
+    def _apply_charge_limit_value(self, active, level):
+        self._charge_limit_busy = True
+        self.charge_limit_row.set_sensitive(False)
+        self.charge_level_row.set_sensitive(False)
+        value = str(level) if active else "off"
+
+        def worker():
+            proc = run_cortex_helper("charge-limit", "set", value, timeout=20)
+            ok = proc.returncode == 0
+            detail = (proc.stdout or proc.stderr or "").strip()
+            GLib.idle_add(self._finish_charge_limit, active, level, ok, detail)
+
+        threading.Thread(target=worker, daemon=True).start()
+
+    def _finish_charge_limit(self, active, level, ok, detail):
+        self._charge_limit_busy = False
+        if getattr(self, "_destroyed", False):
+            return False
+        if ok:
+            self._show_toast(
+                f"Charge limit set to {level}%." if active
+                else "Charge limit turned off. The battery charges to 100%.")
+        else:
+            self._charge_limit_guard = True
+            try:
+                self.charge_limit_row.set_active(not active)
+                self.charge_level_row.set_sensitive(not active)
+            finally:
+                self._charge_limit_guard = False
+            self._show_toast(
+                f"Could not change the charge limit: {(detail or 'unknown error')[:180]}")
+        self._load_charge_limit_status()
         return False
 
     # ── Scheduled Cleanup handlers ─────────────────────────────────────────────
@@ -4102,6 +5209,16 @@ class RaptorCortexWindow(Adw.ApplicationWindow):
             persist_mode(mode)
             self._refresh_mode_buttons()
             self._update_mode_banner()
+            # A change from the battery icon / KDE Powerdevil must also move
+            # the GPU profile and device tuning, not just the Cortex buttons.
+            threading.Thread(
+                target=self._apply_external_mode_worker, args=(mode,), daemon=True).start()
+        return False
+
+    def _apply_external_mode_worker(self, mode):
+        """Apply GPU profile and device tuning after an external PPD change."""
+        run_cortex_helper("set-mode", mode, timeout=90)
+        GLib.idle_add(self._refresh_gpu_profile)
         return False
 
     def _apply_stats(self, d):
@@ -4473,6 +5590,7 @@ RAPTOR_EXPECTED_PAYLOAD="
 /usr/bin/raptor-cortex-launcher
 /usr/lib/raptor/cortex-helper
 /usr/lib/raptor/cortex-apply-boot-mode
+/usr/lib/raptor/cortex-power-sync
 /usr/lib/raptor/safe-signal
 /usr/lib/raptor/unfreeze
 /usr/lib/raptor/gamemode-start
@@ -4495,6 +5613,7 @@ for raptor_shell in \
     /usr/bin/raptor-cortex-launcher \
     /usr/lib/raptor/cortex-helper \
     /usr/lib/raptor/cortex-apply-boot-mode \
+    /usr/lib/raptor/cortex-power-sync \
     /usr/lib/raptor/safe-signal \
     /usr/lib/raptor/unfreeze \
     /usr/lib/raptor/gamemode-start \

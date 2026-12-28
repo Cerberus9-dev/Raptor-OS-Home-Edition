@@ -1,13 +1,19 @@
 //! Audio output boundary.
 //!
 //! The playback engine talks to an [`OutputFactory`] and an [`AudioOutput`].
-//! The production factory opens the default CPAL output device and owns the
-//! real-time callback; callers can supply their own paced factory that
-//! consumes from the same bounded ring buffer.
+//! The production factory opens a CPAL output device and owns the real-time
+//! callback; callers can supply their own paced factory that consumes from the
+//! same bounded ring buffer.
+//!
+//! Opening is defensive: the system default program can expose a device that
+//! is busy, missing a default format, or only accepts one specific sample
+//! format. The factory therefore tries the default device first, then every
+//! other output device, and for each one several sample formats, channel
+//! counts and sample rates before it gives up with a clear error.
 
-use crate::engine::ringbuf::{make_spsc, pop_frames, HeapProducer};
+use crate::engine::ringbuf::{make_spsc, pop_frames, HeapConsumer, HeapProducer};
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
-use cpal::{FromSample, SizedSample};
+use cpal::{FromSample, SampleFormat, SampleRate, SizedSample, StreamConfig};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
@@ -41,9 +47,9 @@ pub struct OpenedOutput {
 // stay unchanged).
 unsafe impl Send for OpenedOutput {}
 
-/// Opens the default output device. Implementations are called on the engine
-/// thread; a failure is reported to the listener as a playback error and
-/// leaves the engine ready to retry on the next play.
+/// Opens an output device. Implementations are called on the engine thread;
+/// a failure is reported to the listener as a playback error and leaves the
+/// engine ready to retry on the next play.
 pub trait OutputFactory: Send + Sync {
     fn open(
         &self,
@@ -59,6 +65,205 @@ fn ring_capacity_samples(format: OutputFormat) -> usize {
     frames.saturating_mul(format.channels.max(1))
 }
 
+/// Order candidate devices so the normal system bridge (PipeWire/PulseAudio
+/// through ALSA's "default" PCM) is tried first and raw hardware PCMs last.
+fn device_priority(name: &str) -> u8 {
+    let lower = name.to_ascii_lowercase();
+    if lower == "default" || lower.starts_with("default:") {
+        0
+    } else if lower.contains("pipewire") || lower.contains("pulse") {
+        1
+    } else if lower.contains("sysdefault") || lower.starts_with("plug") {
+        2
+    } else if lower.starts_with("hw:") || lower.contains(":hw:") {
+        4
+    } else {
+        3
+    }
+}
+
+/// Every enumerated output device except the default, ordered so the normal
+/// system bridge (PipeWire/PulseAudio through the ALSA "pipewire"/"pulse"
+/// PCMs) is tried first and raw hardware PCMs last. Enumerating opens each
+/// ALSA PCM, so it only runs after the default device has already failed.
+fn extra_output_device_candidates(host: &cpal::Host) -> Vec<(String, cpal::Device)> {
+    let mut candidates: Vec<(String, cpal::Device)> = Vec::new();
+    let mut seen: Vec<String> = vec!["default".to_string()];
+    match host.output_devices() {
+        Ok(devices) => {
+            for device in devices {
+                let name = match device.name() {
+                    Ok(name) if !name.trim().is_empty() => name,
+                    _ => continue,
+                };
+                if name.eq_ignore_ascii_case("null") || seen.iter().any(|item| item == &name) {
+                    continue;
+                }
+                seen.push(name.clone());
+                candidates.push((name, device));
+            }
+        }
+        Err(error) => {
+            eprintln!("Raptor Music [audio]: could not list output devices: {error}");
+        }
+    }
+    candidates.sort_by_key(|(name, _)| device_priority(name));
+    candidates.truncate(11);
+    candidates
+}
+
+/// Formats to try on one device, best first: the device's own default, then
+/// its supported ranges (preferring stereo F32/I16 at 48 kHz or 44.1 kHz), and
+/// finally a few plain stereo fallbacks for bridges that reject the capability
+/// query yet still accept a normal stream.
+fn device_format_candidates(device: &cpal::Device) -> Vec<(SampleFormat, StreamConfig)> {
+    let mut configs: Vec<(SampleFormat, StreamConfig)> = Vec::new();
+    let mut push = |sample_format: SampleFormat, config: StreamConfig| {
+        if config.channels == 0 || config.sample_rate.0 == 0 {
+            return;
+        }
+        let duplicate = configs.iter().any(|(existing_format, existing)| {
+            *existing_format == sample_format
+                && existing.channels == config.channels
+                && existing.sample_rate == config.sample_rate
+        });
+        if !duplicate {
+            configs.push((sample_format, config));
+        }
+    };
+
+    match device.default_output_config() {
+        Ok(default) => push(default.sample_format(), default.config()),
+        Err(error) => {
+            eprintln!("Raptor Music [audio]: no default output format on this device: {error}");
+        }
+    }
+
+    match device.supported_output_configs() {
+        Ok(ranges) => {
+            let mut ranges: Vec<_> = ranges.collect();
+            ranges.sort_by_key(|range| {
+                let channels = match range.channels() {
+                    2 => 0u8,
+                    1 => 1,
+                    6 => 2,
+                    _ => 3,
+                };
+                let format = match range.sample_format() {
+                    SampleFormat::F32 => 0u8,
+                    SampleFormat::I16 => 1,
+                    SampleFormat::U16 => 2,
+                    SampleFormat::I32 => 3,
+                    _ => 4,
+                };
+                (channels, format)
+            });
+            for range in ranges.into_iter().take(16) {
+                let min = range.min_sample_rate().0;
+                let max = range.max_sample_rate().0;
+                let rate = if min <= 48_000 && 48_000 <= max {
+                    48_000
+                } else if min <= 44_100 && 44_100 <= max {
+                    44_100
+                } else {
+                    max.max(min)
+                };
+                if let Some(supported) = range.try_with_sample_rate(SampleRate(rate)) {
+                    push(supported.sample_format(), supported.config());
+                }
+                if rate != 44_100 {
+                    if let Some(supported) = range.try_with_sample_rate(SampleRate(44_100)) {
+                        push(supported.sample_format(), supported.config());
+                    }
+                }
+            }
+        }
+        Err(error) => {
+            eprintln!("Raptor Music [audio]: could not query device formats: {error}");
+        }
+    }
+
+    for (sample_format, rate) in [
+        (SampleFormat::F32, 48_000u32),
+        (SampleFormat::I16, 48_000),
+        (SampleFormat::F32, 44_100),
+        (SampleFormat::I16, 44_100),
+    ] {
+        push(
+            sample_format,
+            StreamConfig {
+                channels: 2,
+                sample_rate: SampleRate(rate),
+                buffer_size: cpal::BufferSize::Default,
+            },
+        );
+    }
+    configs.truncate(16);
+    configs
+}
+
+/// Tries every usable format on one device. Errors are collected for the
+/// final message so the caller can move on to the next device.
+fn try_open_device(
+    label: &str,
+    device: &cpal::Device,
+    paused: &Arc<AtomicBool>,
+    played_frames: &Arc<AtomicU64>,
+    failures: &mut Vec<String>,
+) -> Option<OpenedOutput> {
+    for (sample_format, config) in device_format_candidates(device) {
+        let format = OutputFormat {
+            sample_rate: config.sample_rate.0,
+            channels: config.channels as usize,
+        };
+        if format.sample_rate == 0 || format.channels == 0 {
+            continue;
+        }
+        let (producer, consumer) = make_spsc(ring_capacity_samples(format));
+        let error_slot = Arc::new(Mutex::new(None::<String>));
+        let built = build_stream_for_format(
+            sample_format,
+            device,
+            &config,
+            format.channels,
+            consumer,
+            Arc::clone(paused),
+            Arc::clone(played_frames),
+            Arc::clone(&error_slot),
+        );
+        let stream = match built {
+            Ok(stream) => stream,
+            Err(error) => {
+                failures.push(format!(
+                    "{label} ({sample_format:?}, {} Hz, {} ch): {error}",
+                    format.sample_rate, format.channels
+                ));
+                continue;
+            }
+        };
+        if let Err(error) = stream.play() {
+            failures.push(format!(
+                "{label} ({} Hz, {} ch) could not start: {error}",
+                format.sample_rate, format.channels
+            ));
+            continue;
+        }
+        eprintln!(
+            "Raptor Music [audio]: output stream playing on '{label}' ({} Hz / {} channels, {sample_format:?})",
+            format.sample_rate, format.channels
+        );
+        return Some(OpenedOutput {
+            output: Box::new(CpalOutput {
+                _stream: stream,
+                error_slot,
+            }),
+            format,
+            producer,
+        });
+    }
+    None
+}
+
 /// Production output factory backed by CPAL.
 pub struct CpalOutputFactory;
 
@@ -69,144 +274,164 @@ impl OutputFactory for CpalOutputFactory {
         played_frames: Arc<AtomicU64>,
     ) -> Result<OpenedOutput, String> {
         let host = cpal::default_host();
-        let device = host.default_output_device().ok_or_else(|| {
-            "No audio output device is available. Connect speakers or headphones and try again."
-                .to_string()
-        })?;
-        eprintln!("Raptor Music [audio]: opening output device");
-        let supported = device.default_output_config().map_err(|error| {
-            format!("The audio output device could not be opened: {error}")
-        })?;
-        let sample_format = supported.sample_format();
-        let config: cpal::StreamConfig = supported.config();
-        let format = OutputFormat {
-            sample_rate: config.sample_rate.0,
-            channels: config.channels as usize,
-        };
-        if format.sample_rate == 0 || format.channels == 0 {
-            return Err("The audio output device reported an invalid format".into());
-        }
-        let (producer, consumer) = make_spsc(ring_capacity_samples(format));
-        let error_slot = Arc::new(Mutex::new(None::<String>));
-        let stream = match sample_format {
-            cpal::SampleFormat::F32 => build_stream::<f32>(
-                &device,
-                &config,
-                format.channels,
-                consumer,
-                paused,
-                played_frames,
-                Arc::clone(&error_slot),
-            ),
-            cpal::SampleFormat::I16 => build_stream::<i16>(
-                &device,
-                &config,
-                format.channels,
-                consumer,
-                paused,
-                played_frames,
-                Arc::clone(&error_slot),
-            ),
-            cpal::SampleFormat::U16 => build_stream::<u16>(
-                &device,
-                &config,
-                format.channels,
-                consumer,
-                paused,
-                played_frames,
-                Arc::clone(&error_slot),
-            ),
-            cpal::SampleFormat::I32 => build_stream::<i32>(
-                &device,
-                &config,
-                format.channels,
-                consumer,
-                paused,
-                played_frames,
-                Arc::clone(&error_slot),
-            ),
-            // Many USB DACs, HDMI sinks and PipeWire/PulseAudio bridges expose
-            // 24-bit-in-32-bit, 64-bit float, or 8/16-bit integer formats.
-            // Supporting each one avoids failing playback outright on those
-            // devices.
-            cpal::SampleFormat::I8 => build_stream::<i8>(
-                &device,
-                &config,
-                format.channels,
-                consumer,
-                paused,
-                played_frames,
-                Arc::clone(&error_slot),
-            ),
-            cpal::SampleFormat::U8 => build_stream::<u8>(
-                &device,
-                &config,
-                format.channels,
-                consumer,
-                paused,
-                played_frames,
-                Arc::clone(&error_slot),
-            ),
-            cpal::SampleFormat::U32 => build_stream::<u32>(
-                &device,
-                &config,
-                format.channels,
-                consumer,
-                paused,
-                played_frames,
-                Arc::clone(&error_slot),
-            ),
-            cpal::SampleFormat::I64 => build_stream::<i64>(
-                &device,
-                &config,
-                format.channels,
-                consumer,
-                paused,
-                played_frames,
-                Arc::clone(&error_slot),
-            ),
-            cpal::SampleFormat::U64 => build_stream::<u64>(
-                &device,
-                &config,
-                format.channels,
-                consumer,
-                paused,
-                played_frames,
-                Arc::clone(&error_slot),
-            ),
-            cpal::SampleFormat::F64 => build_stream::<f64>(
-                &device,
-                &config,
-                format.channels,
-                consumer,
-                paused,
-                played_frames,
-                Arc::clone(&error_slot),
-            ),
-            other => {
-                return Err(format!(
-                    "The audio output device uses an unsupported sample format ({other:?})"
-                ));
+        let mut failures: Vec<String> = Vec::new();
+        let mut tried = 0usize;
+
+        // The default device is by far the usual path (PipeWire or PulseAudio
+        // through ALSA's "default" PCM), and trying it does not enumerate or
+        // open every other sound card.
+        if let Some(device) = host.default_output_device() {
+            tried += 1;
+            if let Some(opened) =
+                try_open_device("default", &device, &paused, &played_frames, &mut failures)
+            {
+                return Ok(opened);
             }
         }
-        .map_err(|error| format!("Could not open the audio output stream: {error}"))?;
-        eprintln!(
-            "Raptor Music [audio]: output format {} Hz / {} channels",
-            format.sample_rate, format.channels
-        );
-        stream
-            .play()
-            .map_err(|error| format!("Could not start the audio output stream: {error}"))?;
-        eprintln!("Raptor Music [audio]: output stream playing");
-        Ok(OpenedOutput {
-            output: Box::new(CpalOutput {
-                _stream: stream,
-                error_slot,
-            }),
-            format,
-            producer,
-        })
+
+        // The default failed. Try every other output device, preferring the
+        // sound-server bridges before raw hardware.
+        for (label, device) in extra_output_device_candidates(&host) {
+            tried += 1;
+            if let Some(opened) =
+                try_open_device(&label, &device, &paused, &played_frames, &mut failures)
+            {
+                return Ok(opened);
+            }
+        }
+
+        if tried == 0 {
+            return Err(
+                "No audio output device is available. Connect speakers or headphones, make sure the audio server (PipeWire or PulseAudio) is running, and try again."
+                    .to_string(),
+            );
+        }
+        let summary = failures
+            .iter()
+            .take(4)
+            .cloned()
+            .collect::<Vec<_>>()
+            .join("; ");
+        Err(format!(
+            "No audio output device could be opened. Tried {} device(s): {}",
+            tried,
+            if summary.is_empty() {
+                "no usable output formats were reported".to_string()
+            } else {
+                summary
+            }
+        ))
     }
+}
+
+fn build_stream_for_format(
+    sample_format: SampleFormat,
+    device: &cpal::Device,
+    config: &StreamConfig,
+    channels: usize,
+    consumer: HeapConsumer<f32>,
+    paused: Arc<AtomicBool>,
+    played_frames: Arc<AtomicU64>,
+    error_slot: Arc<Mutex<Option<String>>>,
+) -> Result<cpal::Stream, String> {
+    let result = match sample_format {
+        SampleFormat::F32 => build_stream::<f32>(
+            device,
+            config,
+            channels,
+            consumer,
+            paused,
+            played_frames,
+            error_slot,
+        ),
+        SampleFormat::I16 => build_stream::<i16>(
+            device,
+            config,
+            channels,
+            consumer,
+            paused,
+            played_frames,
+            error_slot,
+        ),
+        SampleFormat::U16 => build_stream::<u16>(
+            device,
+            config,
+            channels,
+            consumer,
+            paused,
+            played_frames,
+            error_slot,
+        ),
+        SampleFormat::I32 => build_stream::<i32>(
+            device,
+            config,
+            channels,
+            consumer,
+            paused,
+            played_frames,
+            error_slot,
+        ),
+        // Many USB DACs, HDMI sinks and PipeWire/PulseAudio bridges expose
+        // 24-bit-in-32-bit, 64-bit float, or 8/16-bit integer formats.
+        // Supporting each one avoids failing playback outright on those
+        // devices.
+        SampleFormat::I8 => build_stream::<i8>(
+            device,
+            config,
+            channels,
+            consumer,
+            paused,
+            played_frames,
+            error_slot,
+        ),
+        SampleFormat::U8 => build_stream::<u8>(
+            device,
+            config,
+            channels,
+            consumer,
+            paused,
+            played_frames,
+            error_slot,
+        ),
+        SampleFormat::U32 => build_stream::<u32>(
+            device,
+            config,
+            channels,
+            consumer,
+            paused,
+            played_frames,
+            error_slot,
+        ),
+        SampleFormat::I64 => build_stream::<i64>(
+            device,
+            config,
+            channels,
+            consumer,
+            paused,
+            played_frames,
+            error_slot,
+        ),
+        SampleFormat::U64 => build_stream::<u64>(
+            device,
+            config,
+            channels,
+            consumer,
+            paused,
+            played_frames,
+            error_slot,
+        ),
+        SampleFormat::F64 => build_stream::<f64>(
+            device,
+            config,
+            channels,
+            consumer,
+            paused,
+            played_frames,
+            error_slot,
+        ),
+        other => return Err(format!("unsupported sample format ({other:?})")),
+    };
+    result.map_err(|error| error.to_string())
 }
 
 struct CpalOutput {

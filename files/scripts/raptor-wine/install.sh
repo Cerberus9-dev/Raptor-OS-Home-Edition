@@ -21,36 +21,83 @@ raptor_flatpak_has_wine() {
     flatpak info --user org.winehq.Wine >/dev/null 2>&1 && return 0
   fi
   [[ -d "$user_data/flatpak/app/org.winehq.Wine" ]] && return 0
+  [[ -d "${HOME:-}/.local/share/flatpak/app/org.winehq.Wine" ]] && return 0
   [[ -d "/var/lib/flatpak/app/org.winehq.Wine" ]] && return 0
   return 1
 }
 
+# Check that a Wine candidate really runs instead of only existing on disk.
+# A broken library or a stub binary is not an installed Wine. Sets
+# RAPTOR_WINE_VERSION and RAPTOR_WINE_PROBE_FAILED when the probe is refused.
+raptor_wine_probe() {
+  local bin="$1" kind="$2" out=""
+  if [[ "$kind" == "flatpak" ]]; then
+    command -v flatpak >/dev/null 2>&1 || return 1
+    if ! out="$(timeout 25s flatpak run org.winehq.Wine --version 2>/dev/null)"; then
+      RAPTOR_WINE_PROBE_FAILED="flatpak org.winehq.Wine did not start (--version failed or timed out)"
+      return 1
+    fi
+  else
+    [[ -x "$bin" ]] || return 1
+    if ! out="$(timeout 10s "$bin" --version 2>/dev/null)"; then
+      RAPTOR_WINE_PROBE_FAILED="$bin did not start (--version failed or timed out)"
+      return 1
+    fi
+  fi
+  out="$(printf '%s' "$out" | head -n 1 | tr -d '\r')"
+  [[ -n "$out" ]] || return 1
+  RAPTOR_WINE_VERSION="$out"
+  return 0
+}
+
 raptor_find_wine() {
-  local c
-  # Native Wine on PATH.
-  for c in wine wine64 wine-stable wine8 wine-core wine64-8 wine64-unstable; do
+  RAPTOR_WINE_KIND=""
+  RAPTOR_WINE_BIN=""
+  RAPTOR_WINE_VERSION=""
+  RAPTOR_WINE_PROBE_FAILED=""
+  local c d
+  # Native Wine on PATH. WineHQ packages use wine / wine64, while side-by-side
+  # builds use wine-stable, wine-devel, wine-staging and versioned names.
+  for c in wine wine64 wine-stable winehq-stable wine-devel winehq-devel \
+           wine-staging winehq-staging wine8 wine9 wine10 wine11 \
+           wine64-stable wine64-devel wine64-staging \
+           wine-core wine64-8 wine64-9 wine64-10 wine64-unstable; do
     if command -v "$c" >/dev/null 2>&1; then
-      RAPTOR_WINE_KIND="native"
-      RAPTOR_WINE_BIN="$(command -v "$c")"
-      return 0
+      d="$(command -v "$c")"
+      if raptor_wine_probe "$d" native; then
+        RAPTOR_WINE_KIND="native"
+        RAPTOR_WINE_BIN="$d"
+        return 0
+      fi
     fi
   done
-  # Native Wine at common filesystem locations, including the versioned
-  # prefixes used by WineHQ packages and /usr/lib64/wine.
-  for c in /usr/bin/wine /usr/bin/wine64 /usr/bin/wine-stable /usr/bin/wine8 \
-           /usr/bin/wine-core /usr/games/wine "${HOME:-}/.local/bin/wine" \
-           /opt/wine/bin/wine /opt/wine-stable/bin/wine /opt/wine-staging/bin/wine \
-           /opt/wine-devel/bin/wine /usr/lib/wine/wine /usr/lib64/wine/wine \
-           /usr/lib64/wine/wine64; do
-    if [[ -n "$c" && -x "$c" ]]; then
-      RAPTOR_WINE_KIND="native"
-      RAPTOR_WINE_BIN="$c"
-      return 0
-    fi
+  # Native Wine at common filesystem locations, including WineHQ side-by-side
+  # prefixes in /opt and the multiarch library directories.
+  local -a paths=(
+    /usr/bin/wine /usr/bin/wine64 /usr/bin/wine-stable /usr/bin/wine-devel
+    /usr/bin/wine-staging /usr/bin/winehq-stable /usr/bin/winehq-devel
+    /usr/bin/winehq-staging /usr/bin/wine8 /usr/bin/wine9 /usr/bin/wine10
+    /usr/bin/wine-core /usr/games/wine
+    /usr/local/bin/wine /usr/local/bin/wine64
+    "${HOME:-}/.local/bin/wine" "${HOME:-}/.local/bin/wine64"
+    "${HOME:-}/.local/share/wine/bin/wine"
+    /opt/wine/bin/wine /opt/wine-stable/bin/wine /opt/wine-staging/bin/wine
+    /opt/wine-devel/bin/wine
+    /opt/winehq-stable/bin/wine /opt/winehq-devel/bin/wine
+    /opt/winehq-staging/bin/wine
+    /usr/lib/wine/wine /usr/lib/wine/wine64
+    /usr/lib64/wine/wine /usr/lib64/wine/wine64
+    /usr/lib/x86_64-linux-gnu/wine/wine /usr/lib/x86_64-linux-gnu/wine/wine64
+    /usr/lib/i386-linux-gnu/wine/wine
+  )
+  # Any other WineHQ side-by-side directory, for example /opt/wine-10.0
+  # or /opt/winehq-10.0.
+  for c in /opt/wine*/bin/wine /opt/wine*/bin/wine64 \
+           /opt/winehq*/bin/wine /opt/winehq*/bin/wine64; do
+    [[ -x "$c" ]] && paths+=("$c")
   done
-  # Any other WineHQ side-by-side directory, for example /opt/wine-10.0.
-  for c in /opt/wine*/bin/wine; do
-    if [[ -x "$c" ]]; then
+  for c in "${paths[@]}"; do
+    if [[ -n "$c" && -x "$c" ]] && raptor_wine_probe "$c" native; then
       RAPTOR_WINE_KIND="native"
       RAPTOR_WINE_BIN="$c"
       return 0
@@ -63,6 +110,8 @@ raptor_find_wine() {
   if raptor_flatpak_has_wine; then
     RAPTOR_WINE_KIND="flatpak"
     RAPTOR_WINE_BIN="flatpak"
+    RAPTOR_WINE_PROBE_FAILED=""
+    raptor_wine_probe flatpak flatpak || true
     return 0
   fi
   return 1
@@ -109,42 +158,92 @@ sys.exit(1)
 # language for the CLI and for kdialog/zenity dialogs.
 raptor_wine_ensure() {
   RAPTOR_WINE_ENSURE_DETAIL=""
+  RAPTOR_WINE_ENSURE_REBOOT=0
   if raptor_wine_bin >/dev/null 2>&1; then
+    RAPTOR_WINE_ENSURE_DETAIL="Wine is ready: ${RAPTOR_WINE_VERSION:-Wine} (${RAPTOR_WINE_KIND}: ${RAPTOR_WINE_BIN})."
     return 0
   fi
   if raptor_wine_pending_reboot; then
     RAPTOR_WINE_ENSURE_DETAIL="Wine is installed, but your system needs a reboot to finish installing it. Reboot, then try again."
+    RAPTOR_WINE_ENSURE_REBOOT=1
     return 2
   fi
+  local log_dir="${XDG_STATE_HOME:-$HOME/.local/state}/raptor"
+  local log_file="$log_dir/wine-install.log"
+  local tail_line attempted=0
+  mkdir -p "$log_dir" 2>/dev/null || true
+  echo "Raptor Wine: Wine not found; installing Wine (this can take a few minutes)..." >&2
+  if command -v notify-send >/dev/null 2>&1; then
+    notify-send --app-name="Raptor OS" --icon=wine "Installing Wine" \
+      "Wine was not found. Raptor OS is installing Wine now." >/dev/null 2>&1 || true
+  fi
+  {
+    echo "--- Raptor Wine auto-install $(date --iso-8601=seconds 2>/dev/null || date) ---"
+  } >>"$log_file" 2>&1 || true
   if command -v flatpak >/dev/null 2>&1; then
-    local log_dir="${XDG_STATE_HOME:-$HOME/.local/state}/raptor"
-    local log_file="$log_dir/wine-install.log"
-    local tail_line
-    mkdir -p "$log_dir" 2>/dev/null || true
-    echo "Raptor Wine: Wine not found; installing the Wine Flatpak (this can take a few minutes)..." >&2
-    if command -v notify-send >/dev/null 2>&1; then
-      notify-send --app-name="Raptor OS" --icon=wine "Installing Wine" \
-        "Wine was not found. Raptor OS is installing the Wine Flatpak now." >/dev/null 2>&1 || true
-    fi
+    attempted=1
     {
-      echo "--- Raptor Wine auto-install ---"
+      echo "--- Flatpak org.winehq.Wine ---"
       flatpak remote-add --user --if-not-exists flathub \
         https://dl.flathub.org/repo/flathub.flatpakrepo 2>&1 || true
       flatpak install --user -y --noninteractive flathub org.winehq.Wine 2>&1
     } >>"$log_file" 2>&1 || true
     if raptor_wine_bin >/dev/null 2>&1; then
       echo "Raptor Wine: Flatpak Wine installed." >&2
+      RAPTOR_WINE_ENSURE_DETAIL="Wine was installed: ${RAPTOR_WINE_VERSION:-Flatpak org.winehq.Wine}."
       return 0
     fi
     if raptor_wine_pending_reboot; then
       RAPTOR_WINE_ENSURE_DETAIL="Wine is installed, but your system needs a reboot to finish installing it. Reboot, then try again."
+      RAPTOR_WINE_ENSURE_REBOOT=1
       return 2
     fi
-    tail_line="$(tail -n 2 "$log_file" 2>/dev/null | tr '\n' ' ' | cut -c1-200)"
-    RAPTOR_WINE_ENSURE_DETAIL="Wine isn't installed. Raptor OS tried to install it automatically, but that failed.${tail_line:+ ($tail_line)} Check your internet connection, or install Wine from the Raptor App Picker, then try again. Details: $log_file"
+  fi
+  # Flatpak was missing or failed. Layer a native Wine package with rpm-ostree
+  # on Raptor, or use dnf elsewhere. Only run sudo non-interactively, or pkexec
+  # from a graphical session, so a wrapper never hangs on a password prompt.
+  local rc=1
+  if command -v rpm-ostree >/dev/null 2>&1; then
+    attempted=1
+    echo "--- Native package install via rpm-ostree ---" >>"$log_file" 2>&1 || true
+    if sudo -n true >/dev/null 2>&1; then
+      if timeout 600s sudo -n rpm-ostree install --idempotent wine >>"$log_file" 2>&1; then rc=0; else rc=$?; fi
+    elif command -v pkexec >/dev/null 2>&1 && [[ -t 0 || -n "${DISPLAY:-}${WAYLAND_DISPLAY:-}${DBUS_SESSION_BUS_ADDRESS:-}" ]]; then
+      if timeout 600s pkexec rpm-ostree install --idempotent wine >>"$log_file" 2>&1; then rc=0; else rc=$?; fi
+    else
+      echo "No non-interactive administrator access for rpm-ostree." >>"$log_file" 2>&1 || true
+    fi
+  elif command -v dnf >/dev/null 2>&1; then
+    attempted=1
+    echo "--- Native package install via dnf ---" >>"$log_file" 2>&1 || true
+    if sudo -n true >/dev/null 2>&1; then
+      if timeout 600s sudo -n dnf install -y wine >>"$log_file" 2>&1; then rc=0; else rc=$?; fi
+    elif command -v pkexec >/dev/null 2>&1 && [[ -t 0 || -n "${DISPLAY:-}${WAYLAND_DISPLAY:-}${DBUS_SESSION_BUS_ADDRESS:-}" ]]; then
+      if timeout 600s pkexec dnf install -y wine >>"$log_file" 2>&1; then rc=0; else rc=$?; fi
+    else
+      echo "No non-interactive administrator access for dnf." >>"$log_file" 2>&1 || true
+    fi
+  elif command -v rpm >/dev/null 2>&1 && rpm -q wine >/dev/null 2>&1; then
+    RAPTOR_WINE_ENSURE_DETAIL="The Wine package is installed, but no working wine program was found. Reinstall Wine from the Raptor App Picker, then try again."
     return 1
   fi
-  RAPTOR_WINE_ENSURE_DETAIL="Wine isn't installed. Install Wine from the Raptor App Picker, then try again."
+  if [[ "$rc" -eq 0 ]]; then
+    if raptor_wine_bin >/dev/null 2>&1; then
+      RAPTOR_WINE_ENSURE_DETAIL="Wine was installed: ${RAPTOR_WINE_VERSION:-Wine}."
+      return 0
+    fi
+    if raptor_wine_pending_reboot; then
+      RAPTOR_WINE_ENSURE_DETAIL="Wine was installed, but your system needs a reboot to finish installing it. Reboot, then try again."
+      RAPTOR_WINE_ENSURE_REBOOT=1
+      return 2
+    fi
+  fi
+  tail_line="$(tail -n 2 "$log_file" 2>/dev/null | tr '\n' ' ' | cut -c1-200)"
+  if [[ "$attempted" -eq 1 ]]; then
+    RAPTOR_WINE_ENSURE_DETAIL="Wine isn't installed. Raptor OS tried to install it automatically, but that failed.${tail_line:+ ($tail_line)} Check your internet connection, or install Wine from the Raptor App Picker, then try again. Details: $log_file"
+  else
+    RAPTOR_WINE_ENSURE_DETAIL="Wine isn't installed. Neither Flatpak nor a supported package manager was available to install it. Install Wine from the Raptor App Picker, or run: sudo rpm-ostree install wine (then reboot)."
+  fi
   return 1
 }
 WINECOMMON
@@ -154,6 +253,89 @@ chmod 0644 /usr/lib/raptor/wine-common.sh
 if ! raptor_find_wine; then
   echo "RAPTOR_WINE_WARNING: Wine is not installed in this image; the Raptor Wine wrappers will ask the user to install it from the App Picker." >&2
 fi
+cat <<'DETECT' > /usr/bin/raptor-wine-detect
+#!/usr/bin/env bash
+set -euo pipefail
+# Report the Wine installation found by the shared detector. Used by Raptor
+# Proton Tools, the doctor and scripts. --json prints one JSON object.
+. /usr/lib/raptor/wine-common.sh
+json=0
+case "${1:-}" in
+  --json|json) json=1 ;;
+  -h|--help) echo "Usage: raptor-wine-detect [--json]"; exit 0 ;;
+esac
+ok=false; kind=""; bin=""; version=""; note=""
+if raptor_find_wine; then
+  ok=true
+  kind="$RAPTOR_WINE_KIND"
+  bin="$RAPTOR_WINE_BIN"
+  version="$RAPTOR_WINE_VERSION"
+  note="${RAPTOR_WINE_PROBE_FAILED:-}"
+elif raptor_wine_pending_reboot; then
+  note="Wine is installed, but a reboot is required to finish installing it."
+fi
+if [[ "$json" -eq 1 ]]; then
+  j_escape() { local s="$1"; s="${s//\\/\\\\}"; s="${s//\"/\\\"}"; s="${s//$'\n'/ }"; printf '%s' "$s"; }
+  printf '{"ok": %s, "kind": "%s", "binary": "%s", "version": "%s", "probe_note": "%s"}\n' \
+    "$ok" "$(j_escape "$kind")" "$(j_escape "$bin")" "$(j_escape "$version")" "$(j_escape "$note")"
+  [[ "$ok" == "true" ]]
+  exit $?
+fi
+if [[ "$ok" == "true" ]]; then
+  printf 'Wine detected: %s (%s: %s)\n' "${version:-unknown version}" "$kind" "$bin"
+  exit 0
+fi
+[[ -n "$note" ]] && { printf '%s\n' "$note"; exit 2; }
+printf 'Wine not installed.\n'
+exit 1
+DETECT
+chmod 0755 /usr/bin/raptor-wine-detect
+
+cat <<'INSTALLER' > /usr/bin/raptor-wine-install
+#!/usr/bin/env bash
+set -euo pipefail
+# Standalone Wine installer/checker used by Raptor Wine, Raptor Proton and the
+# Raptor Proton Tools window. Exit codes: 0 ready, 2 reboot needed, 1 failed.
+. /usr/lib/raptor/wine-common.sh
+mode="${1:-install}"
+case "$mode" in
+  --status|status|--check|check)
+    if raptor_find_wine; then
+      printf 'Wine detected: %s (%s: %s)\n' "${RAPTOR_WINE_VERSION:-unknown version}" "$RAPTOR_WINE_KIND" "$RAPTOR_WINE_BIN"
+      exit 0
+    fi
+    if raptor_wine_pending_reboot; then
+      printf 'Wine is installed, but a reboot is required to finish installing it.\n'
+      exit 2
+    fi
+    printf 'Wine is not installed.\n'
+    exit 1
+    ;;
+  --json)
+    exec /usr/bin/raptor-wine-detect --json
+    ;;
+  -h|--help|help)
+    echo "Usage: raptor-wine-install [--status | --json | install | repair]"
+    echo "Installs Wine from Flatpak (org.winehq.Wine) when possible, with a system package as fallback."
+    exit 0
+    ;;
+  install|repair|--install|--repair) ;;
+  *)
+    echo "raptor-wine-install: unknown option '$mode' (try --help)" >&2
+    exit 2
+    ;;
+esac
+status=0
+raptor_wine_ensure || status=$?
+if [[ "$status" -eq 0 ]]; then
+  printf '%s\n' "${RAPTOR_WINE_ENSURE_DETAIL:-Wine is ready.}"
+  exit 0
+fi
+printf '%s\n' "${RAPTOR_WINE_ENSURE_DETAIL:-Wine could not be installed.}" >&2
+exit "$status"
+INSTALLER
+chmod 0755 /usr/bin/raptor-wine-install
+
 cat <<'WINEBIN' > /usr/bin/raptor-wine-bin
 #!/usr/bin/env bash
 set -euo pipefail
@@ -316,14 +498,10 @@ HELP
 fi
 
 # UMU comes with the Wine picker entry now, so it may not be here yet.
-# Say so plainly instead of failing with "umu-run: command not found".
-command -v umu-run >/dev/null 2>&1 || {
-  echo "Raptor Proton: UMU (the Proton runner) isn't installed yet." >&2
-  echo "Open the Raptor App Picker and install Wine, then try again." >&2
-  exit 1
-}
-
+# Try installing Wine first, then fall back to running the program with Wine
+# instead of failing with "umu-run: command not found".
 target="${1:-}"
+orig_args=("$@")
 shift || true
 [[ -n "$target" && -f "$target" ]] || {
   if [[ -n "$target" ]]; then
@@ -333,6 +511,24 @@ shift || true
   fi
   exit 2
 }
+
+if ! command -v umu-run >/dev/null 2>&1; then
+  . /usr/lib/raptor/wine-common.sh
+  wine_status=0
+  raptor_wine_ensure || wine_status=$?
+  if ! command -v umu-run >/dev/null 2>&1; then
+    if raptor_find_wine; then
+      echo "Raptor Proton: UMU (the Proton runner) isn't installed. Starting this program with Wine instead." >&2
+      exec /usr/bin/raptor-wine "${orig_args[@]}"
+    fi
+    echo "Raptor Proton: UMU (the Proton runner) isn't installed yet, and Wine is not available either." >&2
+    if [[ -n "${RAPTOR_WINE_ENSURE_DETAIL:-}" ]]; then
+      echo "Raptor Proton: ${RAPTOR_WINE_ENSURE_DETAIL}" >&2
+    fi
+    echo "Run raptor-wine-install or install Wine from the Raptor App Picker, then try again." >&2
+    exit 1
+  fi
+fi
 
 # UMU turns GAMEID into a directory name, so reject path separators and
 # shell-hostile characters instead of letting a typo create or use an
@@ -858,12 +1054,17 @@ say "Home: $HOME"
 say ""
 
 say "Wine"
-if _wine="$(raptor_wine_bin)"; then
-  say "  [ok] $_wine"
-  "$_wine" --version 2>&1 | sed 's/^/  /' || true
+if raptor_find_wine; then
+  say "  [ok] $RAPTOR_WINE_KIND: $RAPTOR_WINE_BIN"
+  say "  version: ${RAPTOR_WINE_VERSION:-unknown}"
+  [[ -z "${RAPTOR_WINE_PROBE_FAILED:-}" ]] || say "  note: $RAPTOR_WINE_PROBE_FAILED"
   say "  WINEPREFIX: ${WINEPREFIX:-$HOME/.wine}"
 else
-  missing "wine (install Wine from the Raptor App Picker)"
+  if raptor_wine_pending_reboot; then
+    missing "wine is installed in the staged deployment; reboot to finish installing it"
+  else
+    missing "wine (not found on PATH, /opt/wine-*, /usr/lib*/wine or Flatpak org.winehq.Wine; run raptor-wine-install to install it)"
+  fi
 fi
 if command -v winetricks >/dev/null 2>&1; then
   say "  [ok] winetricks: $(command -v winetricks)"
@@ -1096,16 +1297,27 @@ case "$action" in
   *) exit 0 ;;
 esac
 
+# Hydrate the shared Wine detector when the Wine manager runs from a menu.
+. /usr/lib/raptor/wine-common.sh
+if ! raptor_find_wine && ! raptor_wine_pending_reboot; then
+  raptor_wine_ensure >/dev/null 2>&1 || true
+fi
+
+use_wine_fallback=0
 if ! command -v umu-run >/dev/null 2>&1; then
-  message="UMU (the Proton runner) isn't installed yet. Install the Wine bundle from the Raptor App Picker to launch or install new apps. Raptor Proton Tools and Raptor Wine still work without it."
-  if command -v kdialog >/dev/null 2>&1; then
-    kdialog --error "$message"
-  elif command -v zenity >/dev/null 2>&1; then
-    zenity --error --title="Raptor Proton" --text="$message"
+  if raptor_find_wine; then
+    use_wine_fallback=1
   else
-    echo "Raptor Proton: $message" >&2
+    message="UMU (the Proton runner) and Wine aren't installed yet. Raptor OS tried to install Wine automatically but could not.${RAPTOR_WINE_ENSURE_DETAIL:+ $RAPTOR_WINE_ENSURE_DETAIL} Install Wine from the Raptor App Picker, then try again."
+    if command -v kdialog >/dev/null 2>&1; then
+      kdialog --error "$message"
+    elif command -v zenity >/dev/null 2>&1; then
+      zenity --error --title="Raptor Proton" --text="$message"
+    else
+      echo "Raptor Proton: $message" >&2
+    fi
+    exit 1
   fi
-  exit 1
 fi
 
 if command -v kdialog >/dev/null 2>&1; then
@@ -1116,6 +1328,11 @@ else
     --file-filter="Windows programs | *.exe *.msi *.com *.bat")" || exit 0
 fi
 [[ -n "$file" && -f "$file" ]] || exit 0
+
+if [[ "$use_wine_fallback" == "1" ]]; then
+  echo "Raptor Proton: UMU is not installed; opening the program with Wine instead." >&2
+  exec /usr/bin/raptor-wine "$file"
+fi
 
 if [[ "$action" == "install" ]]; then
   export RAPTOR_PROTON_REGISTER_AFTER=1
@@ -1198,6 +1415,8 @@ import traceback
 from pathlib import Path
 
 LAUNCHER = "/usr/bin/raptor-proton-prefix-open"
+WINE_DETECT = "/usr/bin/raptor-wine-detect"
+WINE_INSTALL = "/usr/bin/raptor-wine-install"
 VDF_PATH_RE = re.compile(r'"path"\s+"((?:[^"\\]|\\.)*)"')
 MANIFEST_NAME_RE = re.compile(r'"name"\s+"((?:[^"\\]|\\.)*)"')
 MANIFEST_APPID_RE = re.compile(r'"appid"\s+"(\d+)"')
@@ -1216,6 +1435,44 @@ SKIP_EXE = re.compile(
 
 def home_dir():
     return Path(os.path.expanduser("~"))
+
+
+def detect_wine():
+    """Return the Wine installation reported by the shared Raptor detector."""
+    empty = {"ok": False, "kind": "", "binary": "", "version": "", "note": ""}
+    try:
+        proc = subprocess.run(
+            [WINE_DETECT, "--json"], capture_output=True, text=True, timeout=45,
+            check=False)
+        raw = (proc.stdout or "").strip()
+        if raw:
+            data = json.loads(raw.splitlines()[-1])
+            if isinstance(data, dict):
+                return {
+                    "ok": bool(data.get("ok")),
+                    "kind": str(data.get("kind") or ""),
+                    "binary": str(data.get("binary") or ""),
+                    "version": str(data.get("version") or ""),
+                    "note": str(data.get("probe_note") or data.get("note") or ""),
+                }
+    except (OSError, ValueError, subprocess.SubprocessError):
+        pass
+    return empty
+
+
+def install_wine(timeout=900):
+    """Run the shared Wine installer; return (exit code, last output line)."""
+    try:
+        proc = subprocess.run(
+            [WINE_INSTALL], capture_output=True, text=True, timeout=timeout,
+            check=False)
+    except subprocess.TimeoutExpired:
+        return 1, "Installing Wine took too long. Check your connection and try again."
+    except OSError as exc:
+        return 1, str(exc)
+    output = ((proc.stdout or "") + "\n" + (proc.stderr or "")).strip()
+    lines = [line.strip() for line in output.splitlines() if line.strip()]
+    return proc.returncode, (lines[-1] if lines else "")
 
 
 def data_dir():
@@ -1892,6 +2149,8 @@ def run_gui():
             self._search_text = ""
             self._kind_filter = "all"
             self._loaded_once = False
+            self._wine_info = None
+            self._wine_installing = False
             self.connect("close-request", self._on_close_request)
             self.set_title("Raptor Proton Tools")
             self.set_default_size(1040, 760)
@@ -2090,25 +2349,29 @@ def run_gui():
                         prefix["prefix"]: find_apps(prefix["prefix"])
                         for prefix in prefixes
                     }
+                    wine_info = detect_wine()
                     error = ""
                 except Exception as exc:  # noqa: BLE001
                     tools, prefixes, apps_by_prefix = [], [], {}
+                    wine_info = None
                     error = f"{type(exc).__name__}: {exc}"
 
                 def deliver():
                     if not self._alive or generation != self._scan_generation:
                         return False
-                    self._apply_scan(message, tools, prefixes, apps_by_prefix, error)
+                    self._apply_scan(message, tools, prefixes, apps_by_prefix, error, wine_info)
                     return False
 
                 GLib.idle_add(deliver)
 
             threading.Thread(target=worker, name="raptor-proton-scan", daemon=True).start()
 
-        def _apply_scan(self, message, tools, prefixes, apps_by_prefix, error=""):
+        def _apply_scan(self, message, tools, prefixes, apps_by_prefix, error="", wine_info=None):
             self._tools = tools
             self._prefixes = prefixes
             self._apps_by_prefix = apps_by_prefix
+            if wine_info is not None:
+                self._wine_info = wine_info
             self._loaded_once = True
             self.spinner.stop()
             self.spinner.set_visible(False)
@@ -2178,8 +2441,11 @@ def run_gui():
                         "Start a game through Steam, or run a Windows program with "
                         "Raptor Proton, then press Refresh."
                     )
+                self._append_wine_group()
                 self.content.append(empty)
                 return
+
+            self._append_wine_group()
 
             if tools or (not terms and self._kind_filter == "all"):
                 group = Adw.PreferencesGroup(title="Your tools")
@@ -2295,6 +2561,91 @@ def run_gui():
                 browse_row.add_suffix(browse_btn)
                 group.add(browse_row)
                 self.content.append(group)
+
+        def _append_wine_group(self):
+            self.wine_install_btn = None
+            wine_group = Adw.PreferencesGroup(title="Wine")
+            wine_group.set_description(
+                "Wine runs Windows programs. Raptor finds Wine from your package "
+                "manager, WineHQ or Flatpak, and can install it when it is missing."
+            )
+            info = self._wine_info
+            if info is None:
+                wine_title = "Checking Wine…"
+                wine_subtitle = "Looking for an existing Wine installation."
+                wine_ok = False
+                show_button = False
+            elif info.get("ok"):
+                kind = info.get("kind") or "native"
+                where = "Flatpak org.winehq.Wine" if kind == "flatpak" else human_path(info.get("binary") or "")
+                version = info.get("version") or "version unknown"
+                wine_title = "Wine detected"
+                wine_subtitle = f"{version} · {kind} · {where}"
+                wine_ok = True
+                show_button = True
+            elif info.get("note"):
+                wine_title = "Wine needs attention"
+                wine_subtitle = info.get("note") or ""
+                wine_ok = False
+                show_button = True
+            else:
+                wine_title = "Wine not installed"
+                wine_subtitle = (
+                    "Install Wine to run Windows programs. Flatpak Wine is used when "
+                    "available, with a system package as fallback."
+                )
+                wine_ok = False
+                show_button = True
+            wine_row = Adw.ActionRow(title=esc(wine_title), subtitle=esc(wine_subtitle))
+            wine_icon = Gtk.Image.new_from_icon_name(
+                "emblem-ok-symbolic" if wine_ok else "applications-games-symbolic")
+            wine_icon.set_pixel_size(20)
+            wine_row.add_prefix(wine_icon)
+            if show_button:
+                self.wine_install_btn = Gtk.Button(
+                    label="Install Wine" if not wine_ok else "Check Wine")
+                if not wine_ok:
+                    self.wine_install_btn.add_css_class("suggested-action")
+                self.wine_install_btn.set_valign(Gtk.Align.CENTER)
+                if self._wine_installing:
+                    self.wine_install_btn.set_sensitive(False)
+                    self.wine_install_btn.set_label("Installing…")
+                self.wine_install_btn.connect("clicked", self._on_install_wine)
+                wine_row.add_suffix(self.wine_install_btn)
+            wine_group.add(wine_row)
+            self.content.append(wine_group)
+
+        def _on_install_wine(self, _button=None):
+            if self._wine_installing:
+                return
+            self._wine_installing = True
+            if self.wine_install_btn is not None:
+                self.wine_install_btn.set_sensitive(False)
+                self.wine_install_btn.set_label("Installing…")
+            self._toast("Installing Wine. This can take a few minutes…")
+
+            def worker():
+                status, detail = install_wine()
+                info = detect_wine()
+
+                def deliver():
+                    self._wine_installing = False
+                    if not self._alive:
+                        return False
+                    self._wine_info = info
+                    if status == 0 and info.get("ok"):
+                        self._toast("Wine is ready.")
+                    elif status == 2 or info.get("note"):
+                        self._toast(detail or info.get("note") or "Reboot to finish installing Wine.")
+                    else:
+                        self._toast(detail or "Wine could not be installed automatically.")
+                    self._rebuild()
+                    return False
+
+                GLib.idle_add(deliver)
+
+            threading.Thread(
+                target=worker, name="raptor-wine-install", daemon=True).start()
 
         def _tool_menu_button(self, tool):
             menu_btn = Gtk.MenuButton()
@@ -2688,10 +3039,12 @@ SERVICE
 
 update-desktop-database /usr/share/applications >/dev/null 2>&1 || true
 
-for required in /usr/lib/raptor/wine-common.sh /usr/bin/raptor-wine /usr/bin/raptor-wine-proton /usr/bin/raptor-wine-open /usr/bin/raptor-proton-open /usr/bin/raptor-wine-doctor /usr/bin/raptor-proton-tools /usr/bin/raptor-proton-register-apps /usr/bin/raptor-proton-launch-installed /usr/bin/raptor-proton-prefix-manager /usr/bin/raptor-proton-prefix-open /usr/lib/raptor/launch-windows-app /usr/bin/raptor-wine-associations /usr/lib/systemd/user/raptor-wine-associations.service /usr/share/applications/raptor-wine-manager.desktop /usr/share/applications/raptor-proton-manager.desktop /usr/share/applications/raptor-proton-tools.desktop /usr/share/applications/raptor-wine-open.desktop /usr/share/applications/raptor-proton-open.desktop /usr/share/kio/servicemenus/raptor-wine.desktop; do
+for required in /usr/lib/raptor/wine-common.sh /usr/bin/raptor-wine-detect /usr/bin/raptor-wine-install /usr/bin/raptor-wine /usr/bin/raptor-wine-proton /usr/bin/raptor-wine-open /usr/bin/raptor-proton-open /usr/bin/raptor-wine-doctor /usr/bin/raptor-proton-tools /usr/bin/raptor-proton-register-apps /usr/bin/raptor-proton-launch-installed /usr/bin/raptor-proton-prefix-manager /usr/bin/raptor-proton-prefix-open /usr/lib/raptor/launch-windows-app /usr/bin/raptor-wine-associations /usr/lib/systemd/user/raptor-wine-associations.service /usr/share/applications/raptor-wine-manager.desktop /usr/share/applications/raptor-proton-manager.desktop /usr/share/applications/raptor-proton-tools.desktop /usr/share/applications/raptor-wine-open.desktop /usr/share/applications/raptor-proton-open.desktop /usr/share/kio/servicemenus/raptor-wine.desktop; do
   [[ -s "$required" ]] || { echo "RAPTOR_WINE_PAYLOAD_MISSING:$required" >&2; exit 1; }
 done
 bash -n /usr/lib/raptor/wine-common.sh
+bash -n /usr/bin/raptor-wine-detect
+bash -n /usr/bin/raptor-wine-install
 bash -n /usr/bin/raptor-wine
 bash -n /usr/bin/raptor-wine-proton
 bash -n /usr/bin/raptor-wine-doctor

@@ -113,10 +113,27 @@ pub fn convert_channels(
             }
         }
         _ => {
-            return Err(format!(
-                "Unsupported channel conversion layout: {} -> {}",
-                in_channels, out_channels
-            ));
+            // Any remaining layout (for example stereo to 3, 5 or 7 channels,
+            // or a surround file on a stereo device) is mapped generically so
+            // an unusual output device never stops playback. Extra device
+            // channels stay silent.
+            for frame in input.chunks_exact(in_channels) {
+                if out_channels == 1 {
+                    let sum: f32 = frame.iter().copied().sum();
+                    output.push(sum / in_channels as f32);
+                    continue;
+                }
+                let left = frame[0];
+                let right = if in_channels >= 2 { frame[1] } else { frame[0] };
+                for channel in 0..out_channels {
+                    let sample = match channel {
+                        0 => left,
+                        1 => right,
+                        _ => 0.0,
+                    };
+                    output.push(sample);
+                }
+            }
         }
     }
 

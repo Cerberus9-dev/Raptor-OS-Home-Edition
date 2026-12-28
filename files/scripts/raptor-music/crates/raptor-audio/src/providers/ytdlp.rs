@@ -126,15 +126,19 @@ fn resolve_ytdlp_binary() -> String {
     "yt-dlp".to_string()
 }
 
-/// Parses a yt-dlp version string like "2026.12.06" into (year, month, day).
+/// Parses a yt-dlp version string like "2026.12.06" or a nightly such as
+/// "2026.12.06.123456" into (year, month, day). Nightly builds only add a
+/// fourth component, so only the first three are compared.
 fn parse_ytdlp_version(version: &str) -> Option<(u32, u32, u32)> {
-    let parts: Vec<&str> = version.split('.').collect();
-    if parts.len() != 3 {
-        return None;
-    }
-    let y = parts[0].parse().ok()?;
-    let m = parts[1].parse().ok()?;
-    let d = parts[2].parse().ok()?;
+    let mut parts = version.trim().trim_start_matches('v').split('.');
+    let y = parts.next()?.parse().ok()?;
+    let m = parts.next()?.parse().ok()?;
+    let day_text = parts.next()?;
+    let day_digits: String = day_text
+        .chars()
+        .take_while(|ch| ch.is_ascii_digit())
+        .collect();
+    let d = day_digits.parse().ok()?;
     Some((y, m, d))
 }
 
@@ -281,6 +285,40 @@ pub fn check_media_dependencies() -> MediaDependencies {
 /// Runs yt-dlp with the given arguments and returns success, standard output
 /// and error output. The process is killed if it runs longer than the timeout
 /// or the cancellation token is triggered.
+/// True when `binary` is found on PATH. Used to choose JavaScript runtimes
+/// that yt-dlp can actually start instead of assuming one specific binary.
+fn executable_on_path(binary: &str) -> bool {
+    let Some(path) = std::env::var_os("PATH") else {
+        return false;
+    };
+    std::env::split_paths(&path).any(|directory| directory.join(binary).is_file())
+}
+
+/// Arguments that enable every JavaScript runtime installed on this system.
+/// yt-dlp enables only Deno by default; Raptor OS ships Node.js, so it has to
+/// be named explicitly or YouTube's player challenge cannot be solved. The
+/// list is cached once because PATH does not change while the app runs.
+fn js_runtime_args() -> Vec<&'static str> {
+    static RUNTIMES: std::sync::OnceLock<Vec<&'static str>> = std::sync::OnceLock::new();
+    RUNTIMES
+        .get_or_init(|| {
+            let mut args = Vec::new();
+            for (runtime, binary) in [
+                ("node", "node"),
+                ("deno", "deno"),
+                ("bun", "bun"),
+                ("quickjs", "qjs"),
+            ] {
+                if executable_on_path(binary) {
+                    args.push("--js-runtimes");
+                    args.push(runtime);
+                }
+            }
+            args
+        })
+        .clone()
+}
+
 fn run_ytdlp_raw(
     args: &[&str],
     timeout: Duration,
@@ -288,10 +326,10 @@ fn run_ytdlp_raw(
 ) -> Result<(bool, String, String), String> {
     ytdlp_version_check();
     cancel.check()?;
-    // Fedora's yt-dlp package does not ship yt-dlp-ejs, and since the
-    // 2025.11 YouTube changes a JavaScript runtime is required for full
-    // format support. Node is packaged, so point yt-dlp at it and let it
-    // fetch the EJS solver component when the local package lacks it.
+    // Fedora's distro yt-dlp package does not always ship the EJS solver,
+    // and since the 2025.11 YouTube changes a JavaScript runtime is required
+    // for full format support. Raptor OS installs yt-dlp-ejs locally and
+    // packages Node.js; enable every runtime that is actually present.
     match run_ytdlp_once(args, timeout, cancel, true)? {
         (false, _stdout, stderr)
             if stderr.contains("unrecognized arguments")
@@ -318,8 +356,8 @@ fn run_ytdlp_once(
         // yt-dlp-ejs is installed locally as a Python package by the Raptor
         // Music installer. Asking yt-dlp to download the EJS component from
         // GitHub on every search is slow and fails offline, so only select
-        // the local Node runtime here.
-        command.args(["--js-runtimes", "node"]);
+        // locally installed runtimes here.
+        command.args(js_runtime_args());
     }
     if let Some(cookie_file) = saved_youtube_cookie_file() {
         command.arg("--cookies").arg(cookie_file);
@@ -427,6 +465,68 @@ fn run_ytdlp(args: &[&str], timeout: Duration, cancel: &CancelToken) -> Result<S
     Ok(stdout)
 }
 
+/// Runs one complete download attempt with the shared base flags and returns
+/// yt-dlp's exit status, stdout and stderr. Timeout errors become a clear
+/// message instead of a raw process error.
+fn run_download_once(
+    base_args: &[&str],
+    format_args: &[&str],
+    template: &str,
+    page_url: &str,
+    timeout: Duration,
+    cancel: &CancelToken,
+) -> Result<(bool, String, String), String> {
+    let mut args: Vec<&str> = Vec::with_capacity(base_args.len() + format_args.len() + 5);
+    args.extend_from_slice(base_args);
+    args.extend_from_slice(format_args);
+    args.extend_from_slice(&["-o", template, "--", page_url]);
+    run_ytdlp_raw(&args, timeout, cancel).map_err(|error| {
+        if error.contains("took too long") {
+            "This track's download stalled and was stopped. Check your connection and try again.".to_string()
+        } else {
+            error
+        }
+    })
+}
+
+fn format_unavailable(stderr: &str) -> bool {
+    let lower = stderr.to_ascii_lowercase();
+    lower.contains("requested format is not available")
+        || lower.contains("no video formats found")
+        || lower.contains("no such format")
+}
+
+/// Turns yt-dlp's technical stderr into a short, actionable playback error.
+fn download_error_message(stderr: &str) -> String {
+    let detail = short_ytdlp_error(stderr);
+    let lower = detail.to_ascii_lowercase();
+    if lower.contains("ffmpeg") {
+        return "yt-dlp needs ffmpeg to save this track. It ships with the Raptor OS image — update the image and try again.".into();
+    }
+    if lower.contains("requested format is not available") || lower.contains("no video formats found") {
+        return "This track has no audio format that Raptor Music can play. Try another version of the track.".into();
+    }
+    if lower.contains("sign in to confirm") || lower.contains("not a bot") {
+        return "YouTube asked for sign-in verification for this track. Connect YouTube in Raptor Music or try another source.".into();
+    }
+    if lower.contains("video unavailable")
+        || lower.contains("private video")
+        || lower.contains("members-only")
+        || lower.contains("age-restricted")
+    {
+        return "This track is not available on YouTube (it may be private, removed or restricted). Try another source.".into();
+    }
+    if lower.contains("javascript runtime")
+        || lower.contains("js runtime")
+        || lower.contains("ejs")
+        || lower.contains("nsig")
+        || lower.contains("n challenge")
+    {
+        return "yt-dlp could not solve YouTube's player challenge. Make sure Node.js is installed (it ships with Raptor OS) and the image is up to date.".into();
+    }
+    format!("yt-dlp failed: {detail}")
+}
+
 /// Lets yt-dlp itself save the audio behind a page to `output_template`.
 /// Used when a track cannot be played through a direct stream: YouTube
 /// sometimes rejects its own extracted CDN URLs for third-party clients, and
@@ -437,6 +537,11 @@ fn run_ytdlp(args: &[&str], timeout: Duration, cancel: &CancelToken) -> Result<S
 /// yt-dlp treats an existing destination as "already downloaded", exits
 /// successfully and writes nothing. The destination is always a fresh
 /// temporary directory.
+///
+/// Playable M4A or MP3 audio is preferred. When an upload only offers a
+/// codec the native decoder cannot read (for example Opus in WebM), a second
+/// attempt lets yt-dlp pick any audio and convert it to AAC in M4A with
+/// ffmpeg, so playback never ends on a format-selection error.
 pub fn download_to_file(
     page_url: &str,
     output_template: &Path,
@@ -445,45 +550,53 @@ pub fn download_to_file(
     let template = output_template.to_string_lossy().into_owned();
     // A music track should finish in seconds or a minute or two. Cap the
     // download so a stalled stream fails with a clear error instead of
-    // leaving the interface on Loading for minutes.
-    let (success, stdout, stderr) = run_ytdlp_raw(
-        &[
-            "--force-overwrites",
-            "--print",
-            "after_move:filepath",
-            "-f",
-            DECODABLE_AUDIO_FORMAT,
-            // Never let a multi-hour stream fill the cache directory.
-            "--max-filesize",
-            "512M",
-            "--no-playlist",
-            "--no-warnings",
-            "--no-progress",
-            "--socket-timeout",
-            "15",
-            "-o",
-            &template,
-            "--",
-            page_url,
-        ],
+    // leaving the interface on Loading for minutes. Never let a multi-hour
+    // stream fill the cache directory.
+    let base_args = [
+        "--force-overwrites",
+        "--print",
+        "after_move:filepath",
+        "--max-filesize",
+        "512M",
+        "--no-playlist",
+        "--no-warnings",
+        "--no-progress",
+        "--socket-timeout",
+        "15",
+    ];
+    let direct_format = ["-f", DECODABLE_AUDIO_FORMAT];
+    let (mut success, mut stdout, mut stderr) = run_download_once(
+        &base_args,
+        &direct_format,
+        &template,
+        page_url,
         Duration::from_secs(90),
         cancel,
-    ).map_err(|error| {
-        if error.contains("took too long") {
-            "This track's download stalled and was stopped. Check your connection and try again.".to_string()
-        } else {
-            error
-        }
-    })?;
+    )?;
+    if !success && format_unavailable(&stderr) {
+        let convert_format = [
+            "-f",
+            "bestaudio/best",
+            "--extract-audio",
+            "--audio-format",
+            "m4a",
+            "--audio-quality",
+            "0",
+        ];
+        let retry = run_download_once(
+            &base_args,
+            &convert_format,
+            &template,
+            page_url,
+            Duration::from_secs(180),
+            cancel,
+        )?;
+        success = retry.0;
+        stdout = retry.1;
+        stderr = retry.2;
+    }
     if !success {
-        let detail = short_ytdlp_error(&stderr);
-        if detail.contains("ffmpeg") {
-            return Err("yt-dlp needs ffmpeg to save this track. It ships with the Raptor OS image — update the image and try again.".into());
-        }
-        if detail.contains("Requested format is not available") {
-            return Err("This track's audio is in a format Raptor Music cannot play (Opus/WebM). Try another version of the track.".into());
-        }
-        return Err(format!("yt-dlp failed: {detail}"));
+        return Err(download_error_message(&stderr));
     }
     let directory = output_template.parent().unwrap_or_else(|| Path::new("."));
     locate_downloaded_file(&stdout, directory)
