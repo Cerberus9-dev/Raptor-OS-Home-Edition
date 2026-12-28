@@ -477,13 +477,24 @@ cat > /usr/lib/raptor/resource-guard <<'EOF'
 #!/usr/bin/env python3
 """Reclaim memory from this user's heavy apps only under real RAM pressure.
 
-Eligible cgroups are Firefox-family browsers, Chromium-family browsers, chat
-clients, Spotify and Steam. The guard never touches the desktop, the game, or
-system services. It writes only memory.reclaim when MemAvailable is low.
+Eligible apps are Firefox-family browsers, Chromium-family browsers, chat
+clients, Spotify and Steam. They are found both from systemd .scope units and
+from /proc, so native apps started by Xfce or another launcher outside their
+own scope are seen too. When an eligible app shares a cgroup with the desktop
+(for example a stock systemd-logind session scope), the guard first tries to
+move only the eligible processes into a child cgroup it owns. When the kernel
+or file permissions refuse that, it asks the socket-activated privileged
+helper to split the session scope into a desktop group and an apps group. The
+helper pages out the apps' existing memory too, because cgroup v2 keeps memory
+charges in the old group when a process moves. It hands back the files the
+guard needs, so later runs can move new apps, ask the helper to page them out,
+and reclaim memory even without it. The guard never touches the desktop, the
+game, or system services. It reclaims only when MemAvailable is low.
 """
 import json
 import os
 import re
+import socket
 import subprocess
 import sys
 import time
@@ -495,6 +506,18 @@ CONFIG = os.environ.get(
 )
 MEMINFO = os.environ.get("RAPTOR_MEMINFO_FILE", "/proc/meminfo")
 DRY_RUN = os.environ.get("RAPTOR_GUARD_DRY_RUN", "") == "1"
+PROC_ROOT = os.environ.get("RAPTOR_PROC_ROOT", "/proc")
+UID_OVERRIDE = os.environ.get("RAPTOR_UID", "")
+GUARD_SUBGROUP = "raptor-guard"
+GUARD_KEEP = "keep"
+GUARD_APPS = "apps"
+HELPER_SOCKET = os.environ.get(
+    "RAPTOR_GUARD_HELPER_SOCKET", "/run/raptor/resource-guard-helper.sock"
+)
+HELPER_NAME = "raptor-resource-guard-helper"
+SESSION_SCOPE_RE = re.compile(r"session-\d+\.scope")
+# Helpers that live in the same app cgroup as a main process.
+NATIVE_APP_HELPERS = ("steamwebhelper", "steamwebhelper.sh")
 
 FLATPAK_APPS = (
     "org.mozilla.firefox",
@@ -561,10 +584,10 @@ def read_tier():
         try:
             proc = subprocess.run(
                 ["/usr/lib/raptor/resource-tier"],
-                capture_output=True, text=True, timeout=10,
+                capture_output=True, text=True, timeout=10, check=False,
             )
             data = proc.stdout or ""
-        except Exception:
+        except (OSError, subprocess.SubprocessError):
             data = ""
     for line in data.splitlines():
         key, sep, value = line.partition("=")
@@ -588,10 +611,10 @@ def config_enabled(tier):
     try:
         with open(CONFIG, encoding="utf-8") as handle:
             data = json.load(handle)
-        if isinstance(data, dict) and "memory_guard_enabled" in data:
-            enabled = bool(data["memory_guard_enabled"])
-    except Exception:
-        pass
+    except (OSError, ValueError):
+        return enabled
+    if isinstance(data, dict) and "memory_guard_enabled" in data:
+        enabled = bool(data["memory_guard_enabled"])
     return enabled
 
 
@@ -640,7 +663,7 @@ def cgroup_base():
 
 
 def scope_allowed(name):
-    base = name[:-6] if name.endswith(".scope") else name
+    base = name.removesuffix(".scope")
     if base.startswith("app-flatpak-"):
         return any(f"-{app_id}-" in base or base.endswith(f"-{app_id}") for app_id in FLATPAK_APPS)
     if base.startswith("app-"):
@@ -664,6 +687,301 @@ def find_scopes(base):
             if name.endswith(".scope") and scope_allowed(name):
                 scopes.append(os.path.join(root, name))
     return sorted(scopes)
+
+
+def guard_uid():
+    raw = UID_OVERRIDE.strip()
+    if raw.isdigit():
+        return int(raw)
+    return os.getuid()
+
+
+def cgroup_root():
+    return os.environ.get("RAPTOR_CGROUP_ROOT", "") or "/sys/fs/cgroup"
+
+
+def cgroup_dir(relative):
+    parts = [part for part in relative.split("/") if part]
+    if not parts or any(part in (".", "..") for part in parts):
+        return None
+    root_real = os.path.realpath(cgroup_root())
+    path = os.path.join(root_real, *parts)
+    return path
+
+
+def cgroup_relative(path):
+    root = os.path.realpath(cgroup_root())
+    path = os.path.normpath(path)
+    prefix = root.rstrip(os.sep) + os.sep
+    if not path.startswith(prefix):
+        return None
+    return "/" + path[len(prefix):].replace(os.sep, "/")
+
+
+def in_user_slice(relative, uid):
+    prefix = f"/user.slice/user-{uid}.slice"
+    return relative == prefix or relative.startswith(prefix + "/")
+
+
+def guard_role(path):
+    """Return "keep" or "apps" for the guard groups under a session scope."""
+    norm = os.path.normpath(path)
+    if os.path.basename(os.path.dirname(norm)) != GUARD_SUBGROUP:
+        return None
+    name = os.path.basename(norm)
+    if name in (GUARD_KEEP, GUARD_APPS):
+        return name
+    return None
+
+
+def is_guard_apps(path):
+    return guard_role(path) == GUARD_APPS
+
+
+def guard_apps_label(scope_cg):
+    return f"{os.path.basename(os.path.normpath(scope_cg))}/{GUARD_SUBGROUP}/{GUARD_APPS}"
+
+
+def guard_apps_name(path):
+    scope_cg = os.path.dirname(os.path.dirname(os.path.normpath(path)))
+    return guard_apps_label(scope_cg)
+
+
+def enclosing_session_relative(path, uid):
+    relative = cgroup_relative(path)
+    if not relative:
+        return None
+    parts = relative.strip("/").split("/")
+    if len(parts) < 3:
+        return None
+    if parts[0] != "user.slice" or parts[1] != f"user-{uid}.slice":
+        return None
+    if not SESSION_SCOPE_RE.fullmatch(parts[2]):
+        return None
+    return "/" + "/".join(parts[:3])
+
+
+def read_memory_current(cg):
+    try:
+        with open(os.path.join(cg, "memory.current"), encoding="utf-8") as handle:
+            return int(handle.read().strip())
+    except (OSError, ValueError):
+        return 64 * 1024 * 1024
+
+
+def process_allowed(pid_dir):
+    names = set()
+    try:
+        target = os.readlink(os.path.join(pid_dir, "exe")).removesuffix(" (deleted)")
+        name = os.path.basename(target)
+        if name:
+            names.add(name)
+    except OSError:
+        pass
+    try:
+        with open(os.path.join(pid_dir, "comm"), encoding="utf-8", errors="replace") as handle:
+            comm = handle.read().strip()
+        if comm:
+            names.add(comm)
+    except OSError:
+        pass
+    try:
+        with open(os.path.join(pid_dir, "cmdline"), "rb") as handle:
+            argv0 = handle.read(4096).split(b"\0", 1)[0].decode("utf-8", "replace")
+        name = os.path.basename(argv0)
+        if name:
+            names.add(name)
+    except OSError:
+        pass
+    allowed = {name.casefold() for name in NATIVE_APPS + NATIVE_APP_HELPERS}
+    for raw in names:
+        name = raw.casefold()
+        if name in allowed:
+            return True
+        # The kernel truncates comm to 15 characters (for example
+        # "telegram-deskt"); accept a truncated prefix of a known app.
+        if len(name) == 15 and any(app.startswith(name) for app in allowed):
+            return True
+    return False
+
+
+def process_uid(pid_dir):
+    try:
+        with open(os.path.join(pid_dir, "status"), encoding="utf-8", errors="replace") as handle:
+            for line in handle:
+                if line.startswith("Uid:"):
+                    parts = line.split()
+                    if len(parts) >= 2 and parts[1].isdigit():
+                        return int(parts[1])
+    except OSError:
+        pass
+    return None
+
+
+def process_cgroup(pid_dir):
+    try:
+        with open(os.path.join(pid_dir, "cgroup"), encoding="utf-8", errors="replace") as handle:
+            for line in handle:
+                parts = line.rstrip("\n").split(":", 2)
+                if len(parts) == 3 and parts[0] == "0" and parts[1] == "":
+                    path = parts[2].strip()
+                    if path.startswith("/"):
+                        return path
+    except OSError:
+        pass
+    return None
+
+
+def discover_processes(uid):
+    """Group this user's processes by cgroup and mark eligible app PIDs."""
+    all_pids = {}
+    matched = {}
+    try:
+        entries = os.listdir(PROC_ROOT)
+    except OSError:
+        return all_pids, matched
+    for entry in entries:
+        if not entry.isdigit() or int(entry) <= 0:
+            continue
+        pid_dir = os.path.join(PROC_ROOT, entry)
+        if process_uid(pid_dir) != uid:
+            continue
+        relative = process_cgroup(pid_dir)
+        if not relative or not in_user_slice(relative, uid):
+            continue
+        cg = cgroup_dir(relative)
+        if not cg or not os.path.isdir(cg) or os.path.islink(cg):
+            continue
+        cg = os.path.normpath(cg)
+        all_pids.setdefault(cg, set()).add(int(entry))
+        if process_allowed(pid_dir):
+            matched.setdefault(cg, set()).add(int(entry))
+    return all_pids, matched
+
+
+def move_pids(src_cg, dst_cg, pids):
+    """Move PIDs into dst_cg and put them back in src_cg if a move fails."""
+    if os.path.islink(src_cg) or os.path.islink(dst_cg):
+        raise OSError("cgroup path is a symlink")
+    moved = []
+    try:
+        for pid in sorted(pids):
+            with open(os.path.join(dst_cg, "cgroup.procs"), "a", encoding="utf-8") as handle:
+                handle.write(f"{pid}\n")
+            moved.append(pid)
+    except OSError:
+        for pid in moved:
+            try:
+                with open(os.path.join(src_cg, "cgroup.procs"), "a", encoding="utf-8") as handle:
+                    handle.write(f"{pid}\n")
+            except OSError:
+                pass
+        raise
+    return moved
+
+
+def isolate_shared_cgroup(cg, pids):
+    """Move eligible PIDs into a child cgroup so the parent stays untouched.
+
+    cgroup v2 does not let a populated cgroup enable a controller in its
+    subtree_control, so the PIDs move out first. If other processes still
+    hold the parent, enabling fails and the moved PIDs go back.
+    """
+    child = os.path.join(cg, GUARD_SUBGROUP)
+    moved = []
+    try:
+        if os.path.islink(cg) or os.path.islink(child):
+            raise OSError("shared cgroup path is a symlink")
+        os.makedirs(child, exist_ok=True)
+        if not os.path.exists(os.path.join(child, "memory.reclaim")):
+            moved = move_pids(cg, child, pids)
+            try:
+                with open(
+                    os.path.join(cg, "cgroup.subtree_control"),
+                    "w",
+                    encoding="utf-8",
+                ) as handle:
+                    handle.write("+memory")
+            except OSError:
+                move_pids(child, cg, moved)
+                raise
+        if not os.path.exists(os.path.join(child, "memory.reclaim")):
+            if moved:
+                try:
+                    with open(
+                        os.path.join(cg, "cgroup.subtree_control"),
+                        "w",
+                        encoding="utf-8",
+                    ) as handle:
+                        handle.write("-memory")
+                except OSError:
+                    pass
+                try:
+                    move_pids(child, cg, moved)
+                except OSError:
+                    pass
+            raise OSError("memory controller is not delegated to the shared cgroup")
+        if not moved:
+            moved = move_pids(cg, child, pids)
+        return child, moved
+    except OSError as exc:
+        return None, exc
+
+
+def call_guard_helper(request):
+    """Ask the socket-activated root helper to split or page out session apps."""
+    payload = (json.dumps(request, sort_keys=True) + "\n").encode("utf-8")
+    sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    sock.settimeout(120)
+    chunks = []
+    try:
+        sock.connect(HELPER_SOCKET)
+        sock.sendall(payload)
+        sock.shutdown(socket.SHUT_WR)
+        size = 0
+        while True:
+            chunk = sock.recv(65536)
+            if not chunk:
+                break
+            chunks.append(chunk)
+            size += len(chunk)
+            if b"\n" in chunk or size > 1024 * 1024:
+                break
+    except OSError as exc:
+        return None, f"privileged helper unavailable: {exc}"
+    finally:
+        sock.close()
+    data = b"".join(chunks).split(b"\n", 1)[0]
+    if not data:
+        return None, "privileged helper returned no response"
+    try:
+        response = json.loads(data.decode("utf-8", "replace"))
+    except ValueError as exc:
+        return None, f"privileged helper returned invalid JSON: {exc}"
+    if not isinstance(response, dict):
+        return None, "privileged helper returned an invalid response"
+    return response, None
+
+
+def helper_reclaim_entry(item, cg, response, fallback_want):
+    """Build the guard state entry for a successful helper response."""
+    raw_target = response.get("target_bytes")
+    entry = {
+        "scope": item.get("name") or os.path.basename(cg),
+        "target_bytes": int(raw_target) if raw_target is not None else fallback_want,
+        "reclaimed": bool(response.get("reclaimed")),
+        "pids": item["pids"],
+        "source": item["source"],
+        "cgroup": cg,
+        "helper": HELPER_NAME,
+    }
+    if item.get("isolated_from"):
+        entry["isolated_from"] = item["isolated_from"]
+    if response.get("advised_bytes") is not None:
+        entry["advised_bytes"] = int(response["advised_bytes"])
+    if response.get("error"):
+        entry["error"] = str(response["error"])
+    return entry
 
 
 def state_path():
@@ -710,36 +1028,292 @@ def main():
     if not low_pressure:
         write_state(payload)
         return 0
-    scopes = find_scopes(cgroup_base())
+    uid = guard_uid()
+    all_pids, matched_pids = discover_processes(uid)
+    dedicated = {}
+    for scope in find_scopes(cgroup_base()):
+        path = os.path.normpath(scope)
+        dedicated[path] = {
+            "cg": path,
+            "source": "cgroup",
+            "pids": [],
+        }
+    # Apps started outside a named systemd scope (Xfce session, direct launch)
+    # are found through /proc. Apps the privileged helper already split out
+    # stay eligible as dedicated groups so later runs reclaim without root.
+    for cg, pids in matched_pids.items():
+        if scope_allowed(os.path.basename(cg)) or is_guard_apps(cg):
+            item = dedicated.setdefault(
+                cg,
+                {
+                    "cg": cg,
+                    "source": "proc",
+                    "pids": [],
+                    "name": guard_apps_name(cg) if is_guard_apps(cg) else None,
+                    "isolated_from": (
+                        os.path.dirname(os.path.dirname(cg))
+                        if is_guard_apps(cg)
+                        else None
+                    ),
+                },
+            )
+            item["pids"] = sorted(set(item["pids"]) | pids)
+    for cg, pids in all_pids.items():
+        if is_guard_apps(cg):
+            item = dedicated.setdefault(
+                cg,
+                {
+                    "cg": cg,
+                    "source": "proc",
+                    "pids": [],
+                    "name": guard_apps_name(cg),
+                    "isolated_from": os.path.dirname(os.path.dirname(cg)),
+                },
+            )
+            item["pids"] = sorted(set(item["pids"]) | pids)
+    entries = []
+    budget = min(int(total * 0.04), 256 * 1024 * 1024)
+    shared = [
+        cg
+        for cg in sorted(matched_pids)
+        if cg not in dedicated and os.path.basename(cg) and not is_guard_apps(cg)
+    ]
+    helper_share = max(
+        budget // max(len(shared) + len(dedicated), 1), 4 * 1024 * 1024
+    )
+    for cg in sorted(matched_pids):
+        if cg in dedicated or not os.path.basename(cg) or is_guard_apps(cg):
+            continue
+        pids = sorted(matched_pids[cg])
+        name = os.path.basename(cg)
+        if DRY_RUN:
+            entries.append({
+                "scope": name,
+                "target_bytes": 0,
+                "reclaimed": False,
+                "pids": pids,
+                "source": "proc",
+                "cgroup": cg,
+                "would_isolate": True,
+            })
+            continue
+        direct_error = None
+        child = None
+        role = guard_role(cg)
+        scope_rel = enclosing_session_relative(cg, uid)
+        scope_cg = cgroup_dir(scope_rel) if scope_rel else None
+        if role == GUARD_KEEP:
+            apps_cg = os.path.join(os.path.dirname(cg), GUARD_APPS)
+            # New apps inherit keep from the desktop. Use the root helper when
+            # it is available so their already-charged pages are paged out too.
+            if (
+                scope_rel
+                and scope_cg
+                and os.path.isdir(apps_cg)
+                and not os.path.islink(apps_cg)
+            ):
+                response, _helper_error = call_guard_helper({
+                    "cgroup": scope_rel,
+                    "pids": pids,
+                    "target_bytes": helper_share,
+                })
+                if response and response.get("ok"):
+                    item = dedicated.setdefault(
+                        apps_cg,
+                        {
+                            "cg": apps_cg,
+                            "name": guard_apps_label(scope_cg),
+                            "source": "proc",
+                            "pids": [],
+                            "isolated_from": scope_cg,
+                        },
+                    )
+                    item["pids"] = sorted(set(item["pids"]) | set(pids))
+                    item["isolated_from"] = scope_cg
+                    item["helper_pending"] = response
+                    continue
+            try:
+                if not os.path.isdir(apps_cg) or os.path.islink(apps_cg):
+                    raise OSError("guard apps cgroup is missing")
+                move_pids(cg, apps_cg, pids)
+                child = apps_cg
+            except OSError as exc:
+                direct_error = exc
+        elif scope_rel and scope_cg:
+            # A stock logind session scope is root-owned and populated. The
+            # privileged helper does the split in the kernel's required order.
+            child = None
+            direct_error = None
+        else:
+            child, direct_error = isolate_shared_cgroup(cg, pids)
+        if child is not None:
+            child = os.path.normpath(child)
+            if role == GUARD_KEEP:
+                item_name = guard_apps_label(scope_cg)
+                isolated_from = scope_cg
+            else:
+                item_name = f"{name}/{GUARD_SUBGROUP}"
+                isolated_from = cg
+            item = dedicated.setdefault(
+                child,
+                {
+                    "cg": child,
+                    "name": item_name,
+                    "source": "proc",
+                    "pids": [],
+                    "isolated_from": isolated_from,
+                },
+            )
+            item["pids"] = sorted(set(item["pids"]) | set(pids))
+            continue
+        # Stock systemd-logind session scopes are root-owned and hold the
+        # desktop. The socket-activated helper splits the scope safely.
+        if scope_rel and scope_cg:
+            response, helper_error = call_guard_helper({
+                "cgroup": scope_rel,
+                "pids": pids,
+                "target_bytes": helper_share,
+            })
+            if response and response.get("ok"):
+                entry = {
+                    "scope": guard_apps_label(scope_cg),
+                    "target_bytes": int(response.get("target_bytes") or 0),
+                    "reclaimed": bool(response.get("reclaimed")),
+                    "pids": pids,
+                    "source": "proc",
+                    "cgroup": os.path.join(scope_cg, GUARD_SUBGROUP, GUARD_APPS),
+                    "isolated_from": scope_cg,
+                    "helper": HELPER_NAME,
+                }
+                if response.get("advised_bytes") is not None:
+                    entry["advised_bytes"] = int(response["advised_bytes"])
+                if response.get("reclaimed"):
+                    got = int(response.get("reclaim_bytes") or 0)
+                    if got > 0:
+                        entry["reclaim_bytes"] = got
+                        payload["reclaim_bytes"] += got
+                if response.get("error"):
+                    entry["error"] = str(response["error"])
+                entries.append(entry)
+                continue
+            helper_message = helper_error
+            if not helper_message:
+                helper_message = (response or {}).get("error") or "privileged helper failed"
+            detail = helper_message
+            if direct_error is not None:
+                detail = f"{direct_error}; {helper_message}"
+            entries.append({
+                "scope": name,
+                "target_bytes": 0,
+                "reclaimed": False,
+                "pids": pids,
+                "source": "proc",
+                "cgroup": cg,
+                "blocked": "shared-cgroup",
+                "error": detail,
+            })
+            continue
+        entries.append({
+            "scope": name,
+            "target_bytes": 0,
+            "reclaimed": False,
+            "pids": pids,
+            "source": "proc",
+            "cgroup": cg,
+            "blocked": "shared-cgroup",
+            "error": str(direct_error),
+        })
     eligible = []
-    for scope in scopes:
-        try:
-            current = int(open(os.path.join(scope, "memory.current"), encoding="utf-8").read().strip())
-        except Exception:
-            current = 64 * 1024 * 1024
+    for key in sorted(dedicated):
+        item = dedicated[key]
+        cg = item["cg"]
+        if not os.path.isdir(cg) or os.path.islink(cg):
+            continue
+        eligible.append((item, read_memory_current(cg), cg))
+    if not eligible:
+        payload["scopes"] = entries
+        write_state(payload)
+        if DRY_RUN:
+            print(json.dumps(payload, sort_keys=True))
+        return 0
+    share = max(budget // len(eligible), 4 * 1024 * 1024)
+    for item, current, cg in eligible:
+        pending = item.get("helper_pending")
+        if pending:
+            entry = helper_reclaim_entry(item, cg, pending, 0)
+            if entry["reclaimed"]:
+                got = int(pending.get("reclaim_bytes") or 0)
+                if got > 0:
+                    entry["reclaim_bytes"] = got
+                    payload["reclaim_bytes"] += got
+            entries.append(entry)
+            continue
+        is_apps = is_guard_apps(cg)
+        scope_rel = enclosing_session_relative(cg, uid) if is_apps else None
+        scope_cg = cgroup_dir(scope_rel) if scope_rel else None
+        if DRY_RUN:
+            if current < 24 * 1024 * 1024:
+                continue
+            want = min(share, max(current // 4, 4 * 1024 * 1024))
+            entry = {
+                "scope": item.get("name") or os.path.basename(cg),
+                "target_bytes": want,
+                "reclaimed": False,
+                "pids": item["pids"],
+                "source": item["source"],
+                "cgroup": cg,
+            }
+            if item.get("isolated_from"):
+                entry["isolated_from"] = item["isolated_from"]
+            entries.append(entry)
+            payload["reclaim_bytes"] += want
+            continue
+        helper_note = None
+        # Existing app pages stay charged to the old group after a cgroup move.
+        # Ask the root helper to page them out before falling back to a plain
+        # unprivileged memory.reclaim on the apps group.
+        if is_apps and scope_rel and scope_cg and item["pids"]:
+            want = share
+            response, helper_error = call_guard_helper({
+                "cgroup": scope_rel,
+                "pids": [],
+                "target_bytes": want,
+            })
+            if response and response.get("ok") and response.get("reclaimed"):
+                entry = helper_reclaim_entry(item, cg, response, want)
+                got = int(response.get("reclaim_bytes") or 0)
+                if got > 0:
+                    entry["reclaim_bytes"] = got
+                    payload["reclaim_bytes"] += got
+                entries.append(entry)
+                continue
+            if response and response.get("ok") and current < 24 * 1024 * 1024:
+                entries.append(helper_reclaim_entry(item, cg, response, want))
+                continue
+            helper_note = helper_error or (response or {}).get("error")
         if current < 24 * 1024 * 1024:
             continue
-        eligible.append((scope, os.path.basename(scope), current))
-    if not eligible:
-        write_state(payload)
-        return 0
-    budget = min(int(total * 0.04), 256 * 1024 * 1024)
-    share = max(budget // len(eligible), 4 * 1024 * 1024)
-    for scope, name, current in eligible:
         want = min(share, max(current // 4, 4 * 1024 * 1024))
-        entry = {"scope": name, "target_bytes": want, "reclaimed": False}
-        if DRY_RUN:
-            payload["scopes"].append(entry)
-            payload["reclaim_bytes"] += want
-            continue
+        entry = {
+            "scope": item.get("name") or os.path.basename(cg),
+            "target_bytes": want,
+            "reclaimed": False,
+            "pids": item["pids"],
+            "source": item["source"],
+            "cgroup": cg,
+        }
+        if item.get("isolated_from"):
+            entry["isolated_from"] = item["isolated_from"]
         try:
-            with open(os.path.join(scope, "memory.reclaim"), "w", encoding="utf-8") as handle:
+            with open(os.path.join(cg, "memory.reclaim"), "w", encoding="utf-8") as handle:
                 handle.write(str(want))
             entry["reclaimed"] = True
+            entry["reclaim_bytes"] = want
             payload["reclaim_bytes"] += want
         except OSError as exc:
-            entry["error"] = str(exc)
-        payload["scopes"].append(entry)
+            entry["error"] = f"{exc}; {helper_note}" if helper_note else str(exc)
+        entries.append(entry)
+    payload["scopes"] = entries
     write_state(payload)
     if DRY_RUN:
         print(json.dumps(payload, sort_keys=True))
@@ -749,11 +1323,592 @@ def main():
 if __name__ == "__main__":
     try:
         sys.exit(main())
-    except Exception as exc:  # never fail the timer unit noisily
+    except Exception as exc:  # noqa: BLE001 - never fail the timer unit noisily
         print(f"raptor-resource-guard: {exc}", file=sys.stderr)
         sys.exit(0)
 EOF
 chmod 0755 /usr/lib/raptor/resource-guard
+
+# Stock systemd-logind creates session-N.scope as a root-owned cgroup that
+# holds the desktop and every app Xfce starts. Delegate=memory lets systemd
+# hand the memory controller to the session and stop managing the subtree so
+# the helper can split it into desktop and app groups without fighting PID 1.
+mkdir -p /etc/systemd/system/session-.scope.d
+cat > /etc/systemd/system/session-.scope.d/99-raptor-resource-guard.conf <<'EOF'
+[Scope]
+Delegate=memory
+EOF
+chmod 0644 /etc/systemd/system/session-.scope.d/99-raptor-resource-guard.conf
+
+cat > /usr/lib/raptor/resource-guard-helper <<'EOF'
+#!/usr/bin/env python3
+"""Privileged half of the Raptor memory guard for shared session scopes.
+
+Systemd socket activation starts one short-lived instance per request
+(raptor-resource-guard-helper@.service). The caller is identified with
+SO_PEERCRED, never by the request body. The helper accepts only PIDs that
+belong to that user, live in that user's own systemd-logind session scope,
+and are eligible heavy apps.
+
+Stock systemd-logind creates session-N.scope as a root-owned cgroup that
+holds the desktop and every app Xfce starts. cgroup v2 does not let an
+unprivileged process move the user's apps out of it, and memory.reclaim
+needs an empty parent before the memory controller can be enabled. The
+helper moves every process in the scope's own group into raptor-guard/keep
+(same session scope, same processes), enables the memory controller on the
+scope and on raptor-guard, moves the eligible apps into raptor-guard/apps,
+and reclaims only from that apps group. The desktop group is never
+reclaimed. cgroup v2 keeps memory charges in the old cgroup when a process
+moves, so the helper also pages out the apps' existing private memory with
+process_madvise(2). Later allocations are charged to the apps group and are
+reclaimed there. The helper then hands the user guard write access to the
+cgroup files it needs for later moves and reclaims:
+raptor-guard/cgroup.procs, keep/cgroup.procs, apps/cgroup.procs and
+apps/memory.reclaim.
+"""
+import ctypes
+import errno
+import importlib.util
+import json
+import os
+import re
+import socket
+import stat
+import struct
+import sys
+from importlib.machinery import SourceFileLoader
+
+CGROUP_ROOT = os.environ.get("RAPTOR_CGROUP_ROOT", "") or "/sys/fs/cgroup"
+PROC_ROOT = os.environ.get("RAPTOR_PROC_ROOT", "/proc")
+MAX_REQUEST_BYTES = 64 * 1024
+MAX_PIDS = 4096
+MAX_RECLAIM_BYTES = 256 * 1024 * 1024
+MAX_IOVEC = 256
+MADV_PAGEOUT = 21
+SYS_PROCESS_MADVISE = 440
+SESSION_SCOPE_RE = re.compile(r"session-\d+\.scope")
+
+
+def load_guard_module():
+    here = os.path.dirname(os.path.realpath(__file__))
+    candidates = [
+        os.environ.get("RAPTOR_GUARD_MODULE", ""),
+        os.path.join(here, "resource-guard"),
+        "/usr/lib/raptor/resource-guard",
+    ]
+    for path in candidates:
+        if path and os.path.isfile(path):
+            loader = SourceFileLoader("raptor_resource_guard", path)
+            spec = importlib.util.spec_from_loader(loader.name, loader)
+            module = importlib.util.module_from_spec(spec)
+            loader.exec_module(module)
+            return module
+    raise RuntimeError("resource-guard module is not installed")
+
+
+def peer_credentials():
+    try:
+        with socket.fromfd(0, socket.AF_UNIX, socket.SOCK_STREAM) as sock:
+            raw = sock.getsockopt(
+                socket.SOL_SOCKET, socket.SO_PEERCRED, struct.calcsize("3i")
+            )
+    except OSError as exc:
+        raise RuntimeError(f"cannot read caller credentials: {exc}") from exc
+    _pid, uid, gid = struct.unpack("3i", raw)
+    if uid <= 0:
+        raise RuntimeError("requests must come from a logged-in user")
+    return uid, gid
+
+
+def cgroup_dir(cgroup_root, relative):
+    parts = [part for part in str(relative).split("/") if part]
+    if not parts or any(part in (".", "..") for part in parts):
+        return None
+    root_real = os.path.realpath(cgroup_root)
+    path = os.path.normpath(os.path.join(root_real, *parts))
+    if not path.startswith(root_real.rstrip(os.sep) + os.sep):
+        return None
+    return path
+
+
+def scope_relative_for(relative, uid):
+    if not isinstance(relative, str):
+        return None
+    parts = [part for part in relative.split("/") if part]
+    if len(parts) < 3 or parts[0] != "user.slice" or parts[1] != f"user-{uid}.slice":
+        return None
+    if any(part in (".", "..") for part in parts):
+        return None
+    if not SESSION_SCOPE_RE.fullmatch(parts[2]):
+        return None
+    allowed_tail = (["raptor-guard"], ["raptor-guard", "keep"], ["raptor-guard", "apps"])
+    if len(parts) > 3 and parts[3:] not in allowed_tail:
+        return None
+    return "/" + "/".join(parts[:3])
+
+
+def scope_delegated(scope):
+    """Return True when systemd marked this session scope as delegated."""
+    try:
+        info = os.lstat(scope)
+    except OSError:
+        return False
+    if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.geteuid():
+        return False
+    if info.st_mode & 0o022:
+        return False
+    for name in ("trusted.delegate", "user.delegate"):
+        try:
+            if os.getxattr(scope, name, follow_symlinks=False) == b"1":
+                return True
+        except OSError:
+            continue
+    return False
+
+
+def read_proc_file(path):
+    try:
+        with open(path, encoding="utf-8", errors="replace") as handle:
+            return handle.read()
+    except OSError:
+        return None
+
+
+def read_pids(path):
+    text = read_proc_file(path)
+    if not text:
+        return []
+    pids = []
+    for token in text.split():
+        if token.isdigit():
+            pid = int(token)
+            if pid > 1 and pid not in pids:
+                pids.append(pid)
+    return pids
+
+
+def write_pids(path, pids):
+    with open(path, "a", encoding="utf-8") as handle:
+        handle.writelines(f"{pid}\n" for pid in pids)
+
+
+def controller_enabled(cg, controller):
+    text = read_proc_file(os.path.join(cg, "cgroup.subtree_control")) or ""
+    return controller in text.split()
+
+
+def enable_memory(cg):
+    if controller_enabled(cg, "memory"):
+        return False
+    with open(os.path.join(cg, "cgroup.subtree_control"), "w", encoding="utf-8") as handle:
+        handle.write("+memory")
+    return True
+
+
+def disable_memory(cg):
+    if not controller_enabled(cg, "memory"):
+        return
+    try:
+        with open(os.path.join(cg, "cgroup.subtree_control"), "w", encoding="utf-8") as handle:
+            handle.write("-memory")
+    except OSError:
+        pass
+
+
+def read_current(cg):
+    text = read_proc_file(os.path.join(cg, "memory.current"))
+    try:
+        return int((text or "").strip())
+    except ValueError:
+        return 0
+
+
+class Iovec(ctypes.Structure):
+    _fields_ = [("iov_base", ctypes.c_void_p), ("iov_len", ctypes.c_size_t)]
+
+
+def mapping_span(line):
+    """Parse a maps or smaps header line into (start, length, perms)."""
+    fields = line.split(None, 5)
+    if len(fields) < 2 or len(fields[1]) < 4 or "-" not in fields[0]:
+        return None
+    perms = fields[1]
+    if perms[0] not in "rwx-":
+        return None
+    start_text, _sep, end_text = fields[0].partition("-")
+    try:
+        start = int(start_text, 16)
+        end = int(end_text, 16)
+    except ValueError:
+        return None
+    if end <= start:
+        return None
+    return start, end - start, perms
+
+
+def writable_ranges(pid, proc_root=None):
+    """Return private writable mappings of pid for page-out."""
+    root = proc_root or PROC_ROOT
+    ranges = []
+    try:
+        with open(
+            os.path.join(root, str(pid), "maps"),
+            encoding="utf-8",
+            errors="replace",
+        ) as handle:
+            for line in handle:
+                parsed = mapping_span(line)
+                if not parsed:
+                    continue
+                start, length, perms = parsed
+                if perms[1] == "w" and perms[3] == "p":
+                    ranges.append((start, length))
+    except OSError:
+        return []
+    return ranges
+
+
+def resident_writable_ranges(pid, proc_root=None):
+    """Return (start, length, rss) for private writable mappings in smaps."""
+    root = proc_root or PROC_ROOT
+    ranges = []
+    current = None
+    try:
+        with open(
+            os.path.join(root, str(pid), "smaps"),
+            encoding="utf-8",
+            errors="replace",
+        ) as handle:
+            for line in handle:
+                parsed = mapping_span(line)
+                if parsed:
+                    start, length, perms = parsed
+                    if perms[1] == "w" and perms[3] == "p":
+                        current = [start, length, 0]
+                        ranges.append(current)
+                    else:
+                        current = None
+                elif current is not None and line.startswith("Rss:"):
+                    parts = line.split()
+                    if len(parts) >= 2 and parts[1].isdigit():
+                        current[2] = int(parts[1]) * 1024
+    except OSError:
+        return None
+    return [(start, length, rss) for start, length, rss in ranges if rss > 0]
+
+
+def advise_process(pid, ranges):
+    """Page out ranges of pid with process_madvise(2). Return (bytes, error)."""
+    if not ranges:
+        return 0, None
+    try:
+        pidfd = os.pidfd_open(pid, 0)
+    except ProcessLookupError:
+        return 0, None
+    except (AttributeError, OSError) as exc:
+        return 0, f"pidfd_open({pid}): {exc}"
+    try:
+        libc = ctypes.CDLL(None, use_errno=True)
+        libc.syscall.restype = ctypes.c_long
+        total = 0
+        for start in range(0, len(ranges), MAX_IOVEC):
+            chunk = ranges[start:start + MAX_IOVEC]
+            iov = (Iovec * len(chunk))(*[
+                Iovec(address, length) for address, length in chunk
+            ])
+            ctypes.set_errno(0)
+            result = libc.syscall(
+                SYS_PROCESS_MADVISE,
+                ctypes.c_int(pidfd),
+                ctypes.c_void_p(ctypes.addressof(iov)),
+                ctypes.c_size_t(len(chunk)),
+                ctypes.c_int(MADV_PAGEOUT),
+                ctypes.c_ulong(0),
+            )
+            if result < 0:
+                err = ctypes.get_errno()
+                return total, f"process_madvise({pid}): {os.strerror(err)}"
+            total += int(result)
+        return total, None
+    finally:
+        os.close(pidfd)
+
+
+def advise_pids(pids, budget, uid, guard, proc_root=None):
+    """Page out up to budget bytes of private memory owned by pids."""
+    root = proc_root or PROC_ROOT
+    page = os.sysconf("SC_PAGE_SIZE")
+    remaining = max(int(budget), 0)
+    advised = 0
+    errors = []
+    for pid in pids:
+        if remaining <= 0:
+            break
+        if guard.process_uid(os.path.join(root, str(pid))) != uid:
+            continue
+        resident = resident_writable_ranges(pid, root)
+        if resident is None:
+            resident = [
+                (base, length, length) for base, length in writable_ranges(pid, root)
+            ]
+        selected = []
+        for base, length, rss in resident:
+            if remaining <= page:
+                break
+            if rss <= 0:
+                continue
+            take_rss = min(rss, remaining)
+            if take_rss < rss:
+                take = (take_rss * length) // rss
+                take = ((take + page - 1) // page) * page
+                take = min(length, take)
+            else:
+                take = length
+            selected.append((base, take))
+            remaining -= take_rss
+        if not selected:
+            continue
+        got, error = advise_process(pid, selected)
+        advised += got
+        if error and len(errors) < 4:
+            errors.append(error)
+    return advised, "; ".join(errors) if errors else None
+
+
+def validate_pids(request_pids, uid, scope_rel, guard):
+    if not isinstance(request_pids, list) or len(request_pids) > MAX_PIDS:
+        raise ValueError("pids must be a list")
+    pids = []
+    for raw in request_pids:
+        if isinstance(raw, bool) or not isinstance(raw, int) or raw <= 1:
+            raise ValueError("pid must be an integer greater than 1")
+        if raw not in pids:
+            pids.append(raw)
+    existing = []
+    for pid in pids:
+        pid_dir = os.path.join(PROC_ROOT, str(pid))
+        if not os.path.isdir(pid_dir):
+            continue
+        if guard.process_uid(pid_dir) != uid:
+            raise ValueError(f"pid {pid} does not belong to the caller")
+        relative = guard.process_cgroup(pid_dir)
+        if not relative or not (relative == scope_rel or relative.startswith(scope_rel + "/")):
+            raise ValueError(f"pid {pid} is not in the caller's session scope")
+        if not guard.process_allowed(pid_dir):
+            raise ValueError(f"pid {pid} is not an eligible app")
+        existing.append(pid)
+    return existing
+
+
+def handle_request(request, uid, gid, guard):
+    if not isinstance(request, dict):
+        return {"ok": False, "error": "request must be a JSON object"}
+    scope_rel = scope_relative_for(request.get("cgroup"), uid)
+    if not scope_rel:
+        return {"ok": False, "error": "cgroup is not one of the caller's session scopes"}
+    scope = cgroup_dir(CGROUP_ROOT, scope_rel)
+    leader_rel = scope_rel.rstrip("/") + "/raptor-leader"
+    guard_rel = scope_rel.rstrip("/") + "/" + guard.GUARD_SUBGROUP
+    keep_rel = guard_rel + "/" + guard.GUARD_KEEP
+    apps_rel = guard_rel + "/" + guard.GUARD_APPS
+    leader = cgroup_dir(CGROUP_ROOT, leader_rel)
+    guard_cg = cgroup_dir(CGROUP_ROOT, guard_rel)
+    keep = cgroup_dir(CGROUP_ROOT, keep_rel)
+    apps = cgroup_dir(CGROUP_ROOT, apps_rel)
+    if not scope or not leader or not guard_cg or not keep or not apps:
+        return {"ok": False, "error": "invalid session scope path"}
+    if not os.path.isdir(scope) or os.path.islink(scope):
+        return {"ok": False, "error": f"session scope {scope_rel} does not exist"}
+    if not scope_delegated(scope):
+        return {
+            "ok": False,
+            "error": (
+                f"session scope {scope_rel} is not delegated; the "
+                "session-.scope.d Delegate=memory drop-in is not in effect for this session"
+            ),
+        }
+    for path in (leader, guard_cg, keep, apps):
+        if os.path.islink(path):
+            return {"ok": False, "error": "guard cgroup path is a symlink"}
+    try:
+        pids = validate_pids(request.get("pids", []), uid, scope_rel, guard)
+        target = int(request.get("target_bytes") or 0)
+    except (TypeError, ValueError) as exc:
+        return {"ok": False, "error": str(exc)}
+    if target < 0:
+        return {"ok": False, "error": "target_bytes must not be negative"}
+    target = min(target, MAX_RECLAIM_BYTES)
+    for path in (leader, guard_cg, keep, apps):
+        os.makedirs(path, exist_ok=True)
+    enabled_scope = False
+    enabled_guard = False
+    moved_keep = []
+    moved_leader = []
+
+    def restore_scope():
+        if enabled_guard:
+            disable_memory(guard_cg)
+        if enabled_scope:
+            disable_memory(scope)
+        for pid in moved_keep + moved_leader:
+            try:
+                write_pids(os.path.join(scope, "cgroup.procs"), [pid])
+            except OSError:
+                pass
+
+    try:
+        for pid in read_pids(os.path.join(scope, "cgroup.procs")):
+            owner = guard.process_uid(os.path.join(PROC_ROOT, str(pid)))
+            # Only the caller's processes enter the user-writable keep group.
+            # Other owners stay in a root-owned child outside raptor-guard.
+            dest = keep if owner == uid else leader
+            try:
+                write_pids(os.path.join(dest, "cgroup.procs"), [pid])
+            except OSError as exc:
+                if exc.errno == errno.ESRCH:
+                    continue
+                raise
+            if dest == keep:
+                moved_keep.append(pid)
+            else:
+                moved_leader.append(pid)
+        enabled_scope = enable_memory(scope)
+        enabled_guard = enable_memory(guard_cg)
+    except OSError as exc:
+        restore_scope()
+        return {"ok": False, "error": f"cannot prepare {scope_rel}: {exc}"}
+    if not os.path.exists(os.path.join(apps, "memory.reclaim")):
+        restore_scope()
+        return {
+            "ok": False,
+            "error": "memory controller is not available in the guard apps cgroup",
+        }
+    moved_apps = []
+    for pid in pids:
+        try:
+            write_pids(os.path.join(apps, "cgroup.procs"), [pid])
+        except OSError as exc:
+            if exc.errno == errno.ESRCH:
+                continue
+            for moved in moved_apps:
+                try:
+                    write_pids(os.path.join(keep, "cgroup.procs"), [moved])
+                except OSError:
+                    pass
+            return {"ok": False, "error": f"cannot move eligible apps into {apps_rel}: {exc}"}
+        moved_apps.append(pid)
+    target_pids = []
+    for pid in read_pids(os.path.join(apps, "cgroup.procs")):
+        if guard.process_uid(os.path.join(PROC_ROOT, str(pid))) != uid:
+            continue
+        if pid not in target_pids:
+            target_pids.append(pid)
+    advised = 0
+    advice_error = None
+    if target > 0 and target_pids:
+        advised, advice_error = advise_pids(target_pids, target, uid, guard)
+    cgroup_budget = max(target - min(target, advised), 0)
+    cgroup_want = min(cgroup_budget, read_current(apps))
+    cgroup_reclaimed = 0
+    reclaimed = False
+    reclaim_error = None
+    if cgroup_want > 0:
+        try:
+            with open(os.path.join(apps, "memory.reclaim"), "w", encoding="utf-8") as handle:
+                handle.write(str(cgroup_want))
+            cgroup_reclaimed = cgroup_want
+            reclaimed = True
+        except OSError as exc:
+            reclaim_error = str(exc)
+    if advised > 0:
+        reclaimed = True
+    effective = min(target, advised + cgroup_reclaimed) if reclaimed else 0
+    chown_error = None
+    for name in (
+        os.path.join(guard_cg, "cgroup.procs"),
+        os.path.join(keep, "cgroup.procs"),
+        os.path.join(apps, "cgroup.procs"),
+        os.path.join(apps, "memory.reclaim"),
+    ):
+        if not os.path.exists(name):
+            continue
+        try:
+            os.chown(name, uid, gid, follow_symlinks=False)
+        except OSError as exc:
+            chown_error = str(exc)
+    result = {
+        "ok": True,
+        "cgroup": apps_rel,
+        "isolated_from": scope_rel,
+        "pids": pids,
+        "moved_session_pids": moved_keep + moved_leader,
+        "target_bytes": effective,
+        "reclaimed": reclaimed,
+        "reclaim_bytes": effective if reclaimed else 0,
+        "advised_bytes": advised,
+    }
+    if advice_error:
+        result["advice_error"] = advice_error
+    if reclaim_error:
+        result["error"] = f"memory.reclaim failed: {reclaim_error}"
+    elif chown_error:
+        result["error"] = f"cannot hand guard files to the user: {chown_error}"
+    elif advice_error and not reclaimed:
+        result["error"] = f"process_madvise failed: {advice_error}"
+    return result
+
+
+def main():
+    guard = load_guard_module()
+    try:
+        raw = sys.stdin.buffer.readline(MAX_REQUEST_BYTES + 1)
+        if not raw or len(raw) > MAX_REQUEST_BYTES:
+            raise ValueError("request is missing or too large")
+        request = json.loads(raw.decode("utf-8", "replace"))
+        uid, gid = peer_credentials()
+        result = handle_request(request, uid, gid, guard)
+    except Exception as exc:  # noqa: BLE001 - report every failure to the caller
+        result = {"ok": False, "error": str(exc)}
+    sys.stdout.write(json.dumps(result, sort_keys=True) + "\n")
+    sys.stdout.flush()
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
+EOF
+chmod 0755 /usr/lib/raptor/resource-guard-helper
+
+cat > /usr/lib/systemd/system/raptor-resource-guard-helper.socket <<'EOF'
+[Unit]
+Description=Raptor OS memory guard privileged helper socket
+
+[Socket]
+ListenStream=/run/raptor/resource-guard-helper.sock
+SocketMode=0666
+Accept=yes
+MaxConnections=64
+
+[Install]
+WantedBy=sockets.target
+EOF
+chmod 0644 /usr/lib/systemd/system/raptor-resource-guard-helper.socket
+
+cat > /usr/lib/systemd/system/raptor-resource-guard-helper@.service <<'EOF'
+[Unit]
+Description=Raptor OS memory guard privileged helper for one request
+Documentation=https://github.com/Cerberus9-dev/Raptor-OS-Home-Edition
+Requires=raptor-resource-guard-helper.socket
+After=raptor-resource-guard-helper.socket
+
+[Service]
+ExecStart=/usr/lib/raptor/resource-guard-helper
+StandardInput=socket
+StandardOutput=socket
+NoNewPrivileges=yes
+PrivateTmp=yes
+EOF
+chmod 0644 /usr/lib/systemd/system/raptor-resource-guard-helper@.service
 
 cat > /usr/lib/systemd/user/raptor-resource-guard.service <<'EOF'
 [Unit]
@@ -926,8 +2081,10 @@ if [ -n "$STEAM_DESKTOP" ]; then
     fi
 fi
 
-# Enable the user units for every user at image build time.
+# Enable the user units for every user at image build time, and the privileged
+# helper socket that lets the guard split a stock logind session scope.
 systemctl --global enable raptor-resource-tune.service raptor-resource-guard.timer 2>/dev/null || true
+systemctl enable raptor-resource-guard-helper.socket 2>/dev/null || true
 
 # ── Self-check ────────────────────────────────────────────────────────────────
 RAPTOR_EXPECTED_PAYLOAD="
@@ -935,12 +2092,16 @@ RAPTOR_EXPECTED_PAYLOAD="
 /usr/lib/raptor/raptor-resource-detect
 /usr/lib/raptor/resource-tune
 /usr/lib/raptor/resource-guard
+/usr/lib/raptor/resource-guard-helper
 /usr/lib/raptor/resource-game-trim
 /usr/lib/raptor/raptor-steam-launch
 /usr/lib/systemd/system/raptor-resource-detect.service
+/usr/lib/systemd/system/raptor-resource-guard-helper.socket
+/usr/lib/systemd/system/raptor-resource-guard-helper@.service
 /usr/lib/systemd/user/raptor-resource-tune.service
 /usr/lib/systemd/user/raptor-resource-guard.service
 /usr/lib/systemd/user/raptor-resource-guard.timer
+/etc/systemd/system/session-.scope.d/99-raptor-resource-guard.conf
 "
 raptor_missing=""
 for raptor_f in $RAPTOR_EXPECTED_PAYLOAD; do
@@ -963,11 +2124,12 @@ for raptor_shell in \
 done
 if ! python3 - <<'PY'
 import ast
-with open("/usr/lib/raptor/resource-guard", encoding="utf-8") as source:
-    ast.parse(source.read(), filename="/usr/lib/raptor/resource-guard")
+for path in ("/usr/lib/raptor/resource-guard", "/usr/lib/raptor/resource-guard-helper"):
+    with open(path, encoding="utf-8") as source:
+        ast.parse(source.read(), filename=path)
 PY
 then
-    echo "RAPTOR_RESOURCES_PYTHON_SYNTAX_ERROR:/usr/lib/raptor/resource-guard" >&2
+    echo "RAPTOR_RESOURCES_PYTHON_SYNTAX_ERROR: memory guard" >&2
     exit 1
 fi
 echo "RAPTOR_RESOURCES_READY: resource tiers, per-login tuning, memory guard and game-mode trim installed"

@@ -445,6 +445,7 @@ modules:
         - power-profiles-daemon.service
         - raptor-gpu-profile.service
         - raptor-resource-detect.service
+        - raptor-resource-guard-helper.socket
         - raptor-bt-name.service
       masked:
         # systemd-oomd kills processes under memory pressure. Permanently

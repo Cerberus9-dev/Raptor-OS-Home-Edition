@@ -320,6 +320,7 @@ modules:
         - power-profiles-daemon.service
         - raptor-gpu-profile.service
         - raptor-resource-detect.service
+        - raptor-resource-guard-helper.socket
         - raptor-bt-name.service
         # Flatpak display sockets (Wayland + fallback-X11) system-wide, so
         # sandboxed Flatpak apps like Prism Launcher can open a window without

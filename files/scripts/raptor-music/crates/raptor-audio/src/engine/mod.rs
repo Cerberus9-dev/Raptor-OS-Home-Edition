@@ -80,6 +80,9 @@ pub struct EngineChannels {
     pub event_rx: Receiver<PlayerEvent>,
     pub state: Arc<Mutex<PlayerState>>,
     pub position_secs: Arc<AtomicU64>,
+    /// Playback position in milliseconds, for relative skips that must not
+    /// drop the fractional second of the current position.
+    pub position_millis: Arc<AtomicU64>,
     pub duration_secs: Arc<Mutex<Option<u64>>>,
     pub settings: AudioSettings,
 }
@@ -91,6 +94,7 @@ pub fn spawn_engine(factory: Arc<dyn OutputFactory>) -> EngineChannels {
     let (worker_tx, worker_rx) = bounded(worker::CHUNK_CHANNEL_CAPACITY);
     let state = Arc::new(Mutex::new(PlayerState::Idle));
     let position_secs = Arc::new(AtomicU64::new(0));
+    let position_millis = Arc::new(AtomicU64::new(0));
     let duration_secs = Arc::new(Mutex::new(None));
     let settings = AudioSettings::default();
     let engine = Engine {
@@ -101,6 +105,7 @@ pub fn spawn_engine(factory: Arc<dyn OutputFactory>) -> EngineChannels {
         worker_rx,
         state: Arc::clone(&state),
         position_secs: Arc::clone(&position_secs),
+        position_millis: Arc::clone(&position_millis),
         duration_secs: Arc::clone(&duration_secs),
         settings: settings.clone(),
         session: None,
@@ -114,6 +119,7 @@ pub fn spawn_engine(factory: Arc<dyn OutputFactory>) -> EngineChannels {
         event_rx,
         state,
         position_secs,
+        position_millis,
         duration_secs,
         settings,
     }
@@ -157,6 +163,7 @@ struct Engine {
     worker_rx: Receiver<GenerationEvent>,
     state: Arc<Mutex<PlayerState>>,
     position_secs: Arc<AtomicU64>,
+    position_millis: Arc<AtomicU64>,
     duration_secs: Arc<Mutex<Option<u64>>>,
     settings: AudioSettings,
     session: Option<Session>,
@@ -315,6 +322,7 @@ impl Engine {
         };
         self.set_state(PlayerState::Loading);
         self.position_secs.store(0, Ordering::Relaxed);
+        self.position_millis.store(0, Ordering::Relaxed);
         if let Ok(mut duration) = self.duration_secs.lock() {
             *duration = None;
         }
@@ -410,6 +418,7 @@ impl Engine {
         drop(session.output.take());
         self.set_state(PlayerState::Idle);
         self.position_secs.store(0, Ordering::Relaxed);
+        self.position_millis.store(0, Ordering::Relaxed);
         if let Ok(mut duration) = self.duration_secs.lock() {
             *duration = None;
         }
@@ -468,6 +477,8 @@ impl Engine {
             let position = (session.base_secs + played as f64 / rate as f64).max(0.0);
             self.position_secs
                 .store(position.floor() as u64, Ordering::Relaxed);
+            self.position_millis
+                .store((position * 1000.0).floor() as u64, Ordering::Relaxed);
         }
 
         // Report Playing only after the output callback has consumed real
@@ -671,6 +682,8 @@ impl Engine {
         session.loading_since = Instant::now();
         self.position_secs
             .store(position.max(0.0).floor() as u64, Ordering::Relaxed);
+        self.position_millis
+            .store((position.max(0.0) * 1000.0).floor() as u64, Ordering::Relaxed);
         self.set_state(if was_paused {
             PlayerState::Paused
         } else {
@@ -824,6 +837,7 @@ mod tests {
             worker_rx,
             state: Arc::new(Mutex::new(PlayerState::Loading)),
             position_secs: Arc::new(AtomicU64::new(10)),
+            position_millis: Arc::new(AtomicU64::new(10_000)),
             duration_secs: Arc::new(Mutex::new(Some(100))),
             settings: AudioSettings::default(),
             session: Some(session),
@@ -842,6 +856,7 @@ mod tests {
         assert_eq!(session.generation, 2);
         assert_eq!(session.base_secs, 15.0);
         assert_eq!(engine.position_secs.load(Ordering::Relaxed), 15);
+        assert_eq!(engine.position_millis.load(Ordering::Relaxed), 15_000);
         assert_eq!(engine.current_state(), PlayerState::Loading);
         assert!(!session.ready);
         assert!(session.started_emitted);

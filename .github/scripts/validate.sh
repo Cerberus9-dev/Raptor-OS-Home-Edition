@@ -429,6 +429,14 @@ fi
 assert_contains files/scripts/raptor-music/crates/raptor-audio/src/engine/channel.rs '(2, 8) =>'
 assert_contains files/scripts/raptor-music/crates/raptor-audio/src/engine/channel.rs 'stereo_to_seven_one_plays_on_eight_channel_outputs'
 assert_not_contains files/scripts/raptor-music/crates/raptor-audio/Cargo.toml 'rodio'
+# Playback offsets: gapless MP3/AAC trimming, MP4 edit-list priming, Vorbis
+# seek pre-roll, decoder-derived channel count and millisecond skip position.
+assert_contains files/scripts/raptor-music/crates/raptor-audio/src/engine/decoder.rs 'enable_gapless: true'
+assert_contains files/scripts/raptor-music/crates/raptor-audio/src/engine/decoder.rs 'fn prime_first_packet'
+assert_contains files/scripts/raptor-music/crates/raptor-audio/src/engine/decoder.rs 'mp4_audio_trak_priming'
+assert_contains files/scripts/raptor-music/crates/raptor-audio/src/player.rs 'position_millis'
+assert_contains files/scripts/raptor-music/crates/raptor-audio/tests/playback_offsets.rs 'fn m4a_playback_starts_and_seeks_without_priming_offset'
+assert_contains files/scripts/raptor-music/crates/raptor-audio/tests/playback_offsets.rs 'fn ogg_playback_starts_and_seeks_without_overlap_offset'
 
 echo "=== Checking Raptor Music provider authorization contracts ==="
 assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/provider_auth.rs "fetch_spotify_playlist_pages"
@@ -4119,6 +4127,36 @@ assert_contains files/scripts/raptor-resources/install.sh '/usr/lib/raptor/resou
 assert_contains files/scripts/raptor-resources/install.sh '/usr/lib/raptor/resource-game-trim'
 assert_contains files/scripts/raptor-resources/install.sh '/usr/lib/raptor/raptor-steam-launch'
 assert_contains files/scripts/raptor-resources/install.sh 'raptor-resource-guard.timer'
+# Memory guard finds native apps through /proc and isolates them safely from
+# shared desktop session cgroups such as Xfce's session-N.scope. Stock logind
+# keeps that scope root-owned, so a socket-activated root helper splits it
+# into desktop and apps groups, enables memory control and hands the guard
+# the files it needs for later moves and reclaims.
+assert_contains files/scripts/raptor-resources/install.sh 'RAPTOR_PROC_ROOT'
+assert_contains files/scripts/raptor-resources/install.sh 'def discover_processes(uid):'
+assert_contains files/scripts/raptor-resources/install.sh 'def isolate_shared_cgroup(cg, pids):'
+assert_contains files/scripts/raptor-resources/install.sh '"blocked": "shared-cgroup"'
+assert_contains files/scripts/raptor-resources/install.sh 'NATIVE_APP_HELPERS'
+assert_contains files/scripts/raptor-resources/install.sh 'def guard_role(path):'
+assert_contains files/scripts/raptor-resources/install.sh 'def call_guard_helper(request):'
+assert_contains files/scripts/raptor-resources/install.sh '/usr/lib/raptor/resource-guard-helper'
+assert_contains files/scripts/raptor-resources/install.sh 'raptor-resource-guard-helper.socket'
+assert_contains files/scripts/raptor-resources/install.sh 'raptor-resource-guard-helper@.service'
+assert_contains files/scripts/raptor-resources/install.sh 'SO_PEERCRED'
+assert_contains files/scripts/raptor-resources/install.sh 'def scope_delegated(scope):'
+assert_contains files/scripts/raptor-resources/install.sh 'trusted.delegate'
+assert_contains files/scripts/raptor-resources/install.sh 'user.delegate'
+assert_contains files/scripts/raptor-resources/install.sh 'raptor-leader'
+assert_contains files/scripts/raptor-resources/install.sh 'cgroup v2 keeps memory charges in the old cgroup'
+assert_contains files/scripts/raptor-resources/install.sh 'def advise_pids(pids, budget, uid, guard, proc_root=None):'
+assert_contains files/scripts/raptor-resources/install.sh 'MADV_PAGEOUT'
+assert_contains files/scripts/raptor-resources/install.sh '"advised_bytes"'
+assert_contains files/scripts/raptor-resources/install.sh '/etc/systemd/system/session-.scope.d/99-raptor-resource-guard.conf'
+assert_contains files/scripts/raptor-resources/install.sh 'Delegate=memory'
+assert_contains files/scripts/raptor-resources/install.sh 'systemctl enable raptor-resource-guard-helper.socket'
+for _recipe in recipes/recipe.yml recipes/recipe-xfce.yml; do
+    assert_contains "$_recipe" "raptor-resource-guard-helper.socket"
+done
 assert_contains files/scripts/raptor-resources/install.sh 'raptor-resource-tune.service'
 assert_contains files/scripts/raptor-resources/install.sh 'brave-flags.conf'
 assert_contains files/scripts/raptor-resources/install.sh 'if [ "${real##*/}" = "flatpak" ]; then'
