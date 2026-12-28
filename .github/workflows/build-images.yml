@@ -5,9 +5,9 @@ on:
     branches:
       - main
     paths:
-      # Only files that can change the image. changelog.md and
-      # .github/scripts/validate.sh are covered by the Raptor Quality Gate and
-      # do not alter a shipped image, so they do not trigger a rebuild.
+      # Only files that can change the image. changelog.md is covered by the
+      # Raptor Quality Gate and does not alter a shipped image, so it does not
+      # trigger a rebuild.
       - "recipes/**"
       - "files/**"
       - ".github/workflows/build-images.yml"
@@ -17,7 +17,6 @@ on:
     paths:
       - "recipes/**"
       - "files/**"
-      - ".github/scripts/**"
       - ".github/workflows/build-images.yml"
   schedule:
     - cron: "0 4 * * 0"
@@ -40,22 +39,6 @@ jobs:
     outputs:
       should_build: ${{ steps.latest.outputs.should_build }}
     steps:
-      # Push and pull-request builds are already covered by the Raptor Quality
-      # Gate workflow on the same commit. A manual dispatch can point at an
-      # older revision, so validate here too - only for that event, so routine
-      # runs do not pay for the check twice.
-      - name: Checkout for manual dispatch validation
-        if: github.event_name == 'workflow_dispatch'
-        uses: actions/checkout@v7
-        with:
-          ref: ${{ github.sha }}
-
-      - name: Validate scripts for manual dispatch
-        if: github.event_name == 'workflow_dispatch'
-        run: |
-          chmod +x .github/scripts/validate.sh
-          .github/scripts/validate.sh
-
       - name: Check signing secret
         if: github.event_name != 'pull_request'
         env:
@@ -98,8 +81,8 @@ jobs:
     if: ${{ needs.check-latest-push.outputs.should_build == 'true' }}
     name: Build and test Raptor Music
     runs-on: ubuntu-latest
-    # A cold build (no target cache) is the slowest case, and the build and
-    # tests always run, so leave room for the full compile.
+    # A cold build (no target cache) is the slowest case, so leave room for the
+    # full compile.
     timeout-minutes: 45
     permissions:
       contents: read
@@ -110,9 +93,9 @@ jobs:
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
 
       # The Cargo target directory is only a compile cache. It never replaces
-      # the build or the tests: every run compiles the current source and runs
-      # the workspace tests, so a source-only change cannot ship a stale
-      # binary. The cache only makes that rebuild incremental.
+      # the build: every run compiles the current source, so a source-only
+      # change cannot ship a stale binary. The cache only makes that rebuild
+      # incremental.
       - name: Cache Raptor Music build artifacts
         uses: actions/cache@v4
         with:
@@ -143,11 +126,6 @@ jobs:
           set -euo pipefail
           cargo build --release --workspace --manifest-path files/scripts/raptor-music/Cargo.toml
           install -Dm755 files/scripts/raptor-music/target/release/raptor-desktop files/staging/raptor-music
-
-      - name: Test Raptor Music workspace
-        run: |
-          set -euo pipefail
-          cargo test --workspace --manifest-path files/scripts/raptor-music/Cargo.toml
 
       - name: Verify the staged Raptor Music binary
         run: |

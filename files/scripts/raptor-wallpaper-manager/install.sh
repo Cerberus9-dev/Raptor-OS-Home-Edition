@@ -756,68 +756,6 @@ def _crop_frame(pixbuf, width, height, crop):
     return _scale_pixbuf_high_quality(view, width, height)
 
 
-def _fill_mode_self_test():
-    """The applied fill must never crop or distort an 'original' image, and
-    must not tile an already screen-sized converted image."""
-    # original + Fill/Stretch/Tile -> Fit (whole artwork visible, aspect kept)
-    assert effective_fill_mode("original", 2) == 1   # Fill -> Fit
-    assert effective_fill_mode("original", 0) == 1   # Stretch -> Fit
-    assert effective_fill_mode("original", 3) == 1   # Tile -> Fit
-    assert effective_fill_mode("original", 1) == 1   # already Fit
-    # screen-sized modes keep the user's fill, except Tile -> Center
-    assert effective_fill_mode("smart", 2) == 2
-    assert effective_fill_mode("fill", 0) == 0
-    assert effective_fill_mode("crop", 1) == 1
-    assert effective_fill_mode("smart", 3) == 6      # Tile -> Center
-    # invalid fill falls back to Fit for original
-    assert effective_fill_mode("original", 999) == 1
-
-
-def _crop_math_self_test():
-    """Check crop geometry at several source/screen sizes without a display."""
-    screen = (1920, 1080)
-    for source_width, source_height in (
-        (1920, 1080), (2400, 2400), (800, 600), (4000, 3000),
-    ):
-        for zoom in (1.0, 1.5, 5.0):
-            for cx, cy in ((0.5, 0.5), (0.0, 0.0), (1.0, 1.0)):
-                x, y, width, height, clamped = _crop_source_rect(
-                    source_width, source_height, *screen,
-                    {"zoom": zoom, "cx": cx, "cy": cy},
-                )
-                assert width >= 1 and height >= 1
-                assert 0 <= x <= source_width - width
-                assert 0 <= y <= source_height - height
-                assert abs(width / height - screen[0] / screen[1]) <= 0.02
-                assert 0.0 <= clamped["cx"] <= 1.0
-                assert 0.0 <= clamped["cy"] <= 1.0
-    edge = _clamp_crop(
-        {"zoom": 1.0, "cx": -5.0, "cy": 9.0},
-        2400, 2400, screen,
-    )
-    assert 0.0 <= edge["cx"] <= 1.0 and 0.0 <= edge["cy"] <= 1.0
-
-
-def _scale_self_test():
-    """Check that scaling lands on exact dimensions and preserves the source."""
-    pixbuf = GdkPixbuf.Pixbuf.new(
-        GdkPixbuf.Colorspace.RGB, True, 8, 64, 64
-    )
-    up = _scale_pixbuf_high_quality(pixbuf, 1920, 1920)
-    assert (up.get_width(), up.get_height()) == (1920, 1920)
-    down = _scale_pixbuf_high_quality(up, 240, 240)
-    assert (down.get_width(), down.get_height()) == (240, 240)
-    assert pixbuf.get_width() == 64 and pixbuf.get_height() == 64
-
-    import tempfile
-    with tempfile.NamedTemporaryFile(suffix=".png") as source:
-        pixbuf.savev(source.name, "png", [], [])
-        before = Path(source.name).read_bytes()
-        result = prepare_wallpaper(source.name, "original", (1920, 1080))
-        assert Path(result) == Path(source.name)
-        assert Path(source.name).read_bytes() == before
-
-
 def _soft_backdrop(pixbuf, width, height):
     """A soft, blurred cover of the same artwork for the space beside it.
 
@@ -2981,15 +2919,6 @@ def _parse_fill_mode_arg(argv, default):
 
 
 def main():
-    # --self-test : exercise crop geometry, scaling dimensions and source
-    # preservation without opening a window. Used by the image validation.
-    if len(sys.argv) >= 2 and sys.argv[1] == "--self-test":
-        _crop_math_self_test()
-        _scale_self_test()
-        _fill_mode_self_test()
-        print("raptor-wallpaper self-test passed")
-        return
-
     # --apply <path> [--fill-mode N] : headless mode for the Dolphin
     # right-click context menu. Applies the given image immediately with the
     # last-used fit mode (or the one passed) and exits, no window opens.

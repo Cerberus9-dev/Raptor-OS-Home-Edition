@@ -165,7 +165,7 @@ cmd_apply() {
 
 cmd_list() { load_catalog; printf '%s\n' "${APP_CATALOGUE[@]}"; }
 
-# Only run the dispatch when executed directly (not when sourced for tests).
+# Only run the dispatch when executed directly.
 if [[ "${BASH_SOURCE[0]}" == "${0}" ]]; then
     case "${1:-}" in
         select) shift; cmd_select "${1:-}" ;;

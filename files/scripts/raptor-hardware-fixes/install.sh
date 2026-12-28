@@ -452,7 +452,7 @@ mkdir -p "$STATE_DIR"
 log() { logger -t raptor-bt "$*" 2>/dev/null || echo "raptor-bt: $*" >&2; }
 command -v bluetoothctl >/dev/null 2>&1 || exit 0
 
-# Tests set this to 0 so the recovery steps run without real waits.
+# Set this to 0 to run the recovery steps without real waits.
 NAP="${RAPTOR_BT_SLEEP:-1}"
 nap() { if (( NAP > 0 )); then sleep "$NAP"; fi; return 0; }
 

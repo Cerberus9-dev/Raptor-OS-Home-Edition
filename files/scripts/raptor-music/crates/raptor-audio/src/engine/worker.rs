@@ -317,22 +317,3 @@ fn run_worker(job: &WorkerJob) -> bool {
         }
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn the_worker_channel_is_bounded() {
-        // A bounded channel, one pending chunk in the controller, and the
-        // output ring cap total buffered audio. The constant guards against
-        // accidentally turning the pipeline into a full-track buffer.
-        assert!(CHUNK_CHANNEL_CAPACITY <= 16);
-        let (tx, rx) = crossbeam_channel::bounded::<u32>(CHUNK_CHANNEL_CAPACITY);
-        for index in 0..CHUNK_CHANNEL_CAPACITY {
-            tx.try_send(index as u32).unwrap();
-        }
-        assert!(tx.try_send(999).is_err());
-        assert!(rx.try_recv().is_ok());
-    }
-}

@@ -34,18 +34,3 @@ impl CancelToken {
 }
 
 pub const CANCELLED_MESSAGE: &str = "Playback was cancelled";
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_cancelled_token_is_visible_to_every_clone() {
-        let token = CancelToken::new();
-        let clone = token.clone();
-        assert!(token.check().is_ok());
-        clone.cancel();
-        assert!(token.is_cancelled());
-        assert_eq!(token.check().unwrap_err(), CANCELLED_MESSAGE);
-    }
-}

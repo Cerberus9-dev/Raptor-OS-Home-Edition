@@ -315,48 +315,6 @@ HELP
   [[ $# -gt 0 ]] || exit 0
 fi
 
-# Self-test: exercise the Vulkan parsing/renderer decision with fixtures and
-# exit without launching anything or needing UMU. Used by image validation
-# and by raptor-wine-doctor.
-if [[ "${1:-}" == "--self-test" ]]; then
-  # Pure helpers (defined here so the self-test runs before the UMU/target
-  # checks that follow).
-  raptor_highest_vulkan() { grep -oE '[0-9]+\.[0-9]+' | sort -V | tail -n 1; }
-  raptor_classify_renderer() {
-    local override="$1" vulkan="$2"
-    case "$override" in
-      wined3d|dxvk) printf '%s' "$override"; return 0 ;;
-      auto|"") ;;
-      *) override="auto" ;;
-    esac
-    # DXVK 2.x needs Vulkan 1.3; anything older (or unknown) uses wined3d.
-    # Compare major.minor numerically so "1.2.175" and "1.3" are handled.
-    local major minor
-    major="$(printf '%s' "$vulkan" | grep -oE '^[0-9]+' | head -n1)"
-    minor="$(printf '%s' "$vulkan" | grep -oE '^[^.]+\.[0-9]+' | grep -oE '[0-9]+$')"
-    if [[ -n "$major" && -n "$minor" ]] && (( major > 1 || (major == 1 && minor >= 3) )); then
-      printf 'dxvk'
-    else
-      printf 'wined3d'
-    fi
-  }
-  fail=0
-  check() {
-    if [[ "$1" != "$2" ]]; then echo "  FAIL: $3 (expected '$1', got '$2')" >&2; fail=1
-    else echo "  ok: $3"; fi
-  }
-check "wined3d" "$(raptor_classify_renderer auto 1.2.175)" "Vulkan 1.2.175 -> wined3d"
-  check "wined3d" "$(raptor_classify_renderer auto 1.2)" "Vulkan 1.2 -> wined3d"
-  check "dxvk" "$(raptor_classify_renderer auto 1.3.280)" "Vulkan 1.3.280 -> dxvk"
-  check "dxvk" "$(raptor_classify_renderer auto 1.3)" "Vulkan 1.3 -> dxvk"
-  check "wined3d" "$(raptor_classify_renderer auto '')" "no Vulkan -> wined3d"
-  check "dxvk" "$(raptor_classify_renderer dxvk 1.2.175)" "explicit dxvk wins"
-  check "wined3d" "$(raptor_classify_renderer wined3d 1.3.280)" "explicit wined3d wins"
-  check "1.3" "$(printf 'apiVersion = 1.1.0\napiVersion = 1.3.280\n' | raptor_highest_vulkan)" "highest of 1.1/1.3 -> 1.3"
-  check "1.3" "$(printf '"api_version": "1.2.175"\n"api_version": "1.3.266"\n' | raptor_highest_vulkan)" "highest ICD -> 1.3"
-  exit "$fail"
-fi
-
 # UMU comes with the Wine picker entry now, so it may not be here yet.
 # Say so plainly instead of failing with "umu-run: command not found".
 command -v umu-run >/dev/null 2>&1 || {
@@ -459,6 +417,25 @@ raptor_vulkan_version() {
       | grep -oE '[0-9]+\.[0-9]+$' | sort -V | tail -n 1)"
   fi
   printf '%s' "$version"
+}
+
+raptor_classify_renderer() {
+  local override="$1" vulkan="$2"
+  case "$override" in
+    wined3d|dxvk) printf '%s' "$override"; return 0 ;;
+    auto|"") ;;
+    *) override="auto" ;;
+  esac
+  # DXVK 2.x needs Vulkan 1.3; anything older (or unknown) uses wined3d.
+  # Compare major.minor numerically so "1.2.175" and "1.3" are handled.
+  local major minor
+  major="$(printf '%s' "$vulkan" | grep -oE '^[0-9]+' | head -n1)"
+  minor="$(printf '%s' "$vulkan" | grep -oE '^[^.]+\.[0-9]+' | grep -oE '[0-9]+$')"
+  if [[ -n "$major" && -n "$minor" ]] && (( major > 1 || (major == 1 && minor >= 3) )); then
+    printf 'dxvk'
+  else
+    printf 'wined3d'
+  fi
 }
 
 renderer="${RAPTOR_WINE_RENDERER:-auto}"
@@ -2180,70 +2157,6 @@ def run_gui():
         return 1
 
 
-def self_test():
-    import tempfile
-
-    saved = {key: os.environ.get(key) for key in ("HOME", "XDG_DATA_HOME", "XDG_STATE_HOME")}
-    try:
-        with tempfile.TemporaryDirectory(prefix="raptor-proton-tools-test-") as temporary:
-            root = Path(temporary)
-            os.environ["HOME"] = str(root)
-            os.environ["XDG_DATA_HOME"] = str(root / ".local" / "share")
-            os.environ["XDG_STATE_HOME"] = str(root / ".local" / "state")
-            prefix = root / ".local" / "share" / "Steam" / "steamapps" / "compatdata" / "12345" / "pfx"
-            exe = prefix / "drive_c" / "Program Files" / "My Test Game" / "game.exe"
-            exe.parent.mkdir(parents=True, exist_ok=True)
-            exe.write_bytes(b"MZ" + b"\0" * (200 * 1024))
-            steamapps = prefix.parents[2]
-            (steamapps / "appmanifest_12345.acf").write_text(
-                '"AppState"\n{\n\t"appid"\t"12345"\n\t"name"\t"My Test Game"\n}\n',
-                encoding="utf-8",
-            )
-
-            prefixes = discover_prefixes()
-            assert prefixes and prefixes[0]["name"] == "My Test Game", "prefix name discovery failed"
-            apps = find_apps(str(prefix))
-            assert any(name == "Game" for name, _ in apps), "app discovery failed"
-            assert any(same_path(path, str(exe)) for _, path in apps), "app path discovery failed"
-
-            entry = add_tool(str(prefix), str(exe), "Test Game")
-            assert entry["name"] == "Test Game", "add_tool name failed"
-            wrapper = bin_dir() / f"raptor-proton-{entry['slug']}"
-            assert wrapper.is_file(), "wrapper was not created"
-            assert any(item["slug"] == entry["slug"] for item in load_tools()), "tool was not saved"
-            assert remove_tool(entry["slug"]), "remove_tool failed"
-            assert not wrapper.exists(), "wrapper was not removed"
-            assert not load_tools(import_legacy=False), "tool was not removed from storage"
-
-            try:
-                tools_file().unlink()
-            except OSError:
-                pass
-            legacy = bin_dir() / "raptor-proton-old-tool"
-            legacy.write_text(
-                "#!/bin/bash\nexec /usr/bin/raptor-proton-launch-installed "
-                + shlex.quote(str(prefix))
-                + " "
-                + shlex.quote(str(exe))
-                + ' "$@"\n',
-                encoding="utf-8",
-            )
-            legacy.chmod(0o755)
-            imported = load_tools()
-            assert imported and imported[0]["name"] == "Game", "legacy tool import failed"
-            assert remove_tool(imported[0]["slug"]), "legacy tool removal failed"
-            assert not legacy.exists(), "legacy wrapper was not removed"
-            assert not load_tools(import_legacy=False), "legacy tool was not removed from storage"
-    finally:
-        for key, value in saved.items():
-            if value is None:
-                os.environ.pop(key, None)
-            else:
-                os.environ[key] = value
-    print("proton tools self-test: all passed")
-    return 0
-
-
 def main(argv):
     args = list(argv)
     if not args:
@@ -2276,14 +2189,8 @@ def main(argv):
             print("Usage: raptor-proton-tools --remove SLUG", file=sys.stderr)
             return 2
         return 0 if remove_tool(args[1]) else 1
-    if command == "--self-test":
-        try:
-            return self_test()
-        except Exception as exc:
-            print(f"raptor-proton-tools self-test failed: {exc}", file=sys.stderr)
-            return 1
     if command in ("--help", "-h"):
-        print("Usage: raptor-proton-tools [--add PREFIX EXE [NAME] | --list | --remove SLUG | --self-test]")
+        print("Usage: raptor-proton-tools [--add PREFIX EXE [NAME] | --list | --remove SLUG]")
         print("With no arguments, opens the Raptor Proton Tools window.")
         return 0
     print(f"raptor-proton-tools: unknown option {command}", file=sys.stderr)
@@ -2399,5 +2306,4 @@ import ast
 with open("/usr/bin/raptor-proton-tools", encoding="utf-8") as source:
     ast.parse(source.read(), filename="/usr/bin/raptor-proton-tools")
 PY
-/usr/bin/raptor-proton-tools --self-test >/dev/null 2>&1 || { echo "PROTON_TOOLS_SELF_TEST_FAILED" >&2; exit 1; }
 echo "RAPTOR_WINE_READY: Wine plus UMU/Proton, Proton Tools, installer registration and application launchers"

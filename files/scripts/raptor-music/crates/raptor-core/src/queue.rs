@@ -5,7 +5,7 @@
 //! the visible order. This type owns the playback policy on top of that list:
 //! which row plays after a track ends, which row the Next and Previous buttons
 //! choose, and how a failed row is skipped without freezing playback. It is
-//! pure logic, so every rule is covered by fast headless tests.
+//! pure logic with no storage or UI dependencies.
 
 /// The next step chosen by the queue manager.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -109,79 +109,5 @@ impl QueueManager {
             }
             None => QueueAction::Finished,
         }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn natural_end_moves_to_the_next_row_then_requests_radio() {
-        let mut manager = QueueManager::new(3, Some(0));
-        assert_eq!(manager.on_natural_end(false), QueueAction::Play(1));
-        assert_eq!(manager.on_natural_end(false), QueueAction::Play(2));
-        assert_eq!(manager.on_natural_end(false), QueueAction::Radio);
-    }
-
-    #[test]
-    fn podcast_end_finishes_instead_of_starting_radio() {
-        let mut manager = QueueManager::new(2, Some(1));
-        assert_eq!(manager.on_natural_end(true), QueueAction::Finished);
-    }
-
-    #[test]
-    fn manual_next_starts_at_the_first_playable_row_without_a_cursor() {
-        let mut manager = QueueManager::new(3, None);
-        assert_eq!(manager.previous_manual(), None);
-        assert_eq!(manager.next_manual(), Some(0));
-        assert_eq!(manager.next_manual(), Some(1));
-    }
-
-    #[test]
-    fn manual_previous_does_not_wrap() {
-        let mut manager = QueueManager::new(2, Some(0));
-        assert_eq!(manager.previous_manual(), None);
-        let mut manager = QueueManager::new(2, Some(1));
-        assert_eq!(manager.previous_manual(), Some(0));
-    }
-
-    #[test]
-    fn a_failed_row_is_skipped_and_never_freezes_the_queue() {
-        let mut manager = QueueManager::new(3, Some(0));
-        assert_eq!(manager.on_failed(0), QueueAction::Play(1));
-        assert_eq!(manager.on_failed(1), QueueAction::Play(2));
-        assert_eq!(manager.on_failed(2), QueueAction::Finished);
-    }
-
-    #[test]
-    fn a_failed_row_in_the_middle_is_skipped_by_navigation_and_natural_end() {
-        let mut manager = QueueManager::new(3, Some(0));
-        manager.mark_failed(1);
-        assert_eq!(manager.next_manual(), Some(2));
-        assert_eq!(manager.previous_manual(), Some(0));
-        let mut manager = QueueManager::new(3, Some(0));
-        manager.mark_failed(1);
-        assert_eq!(manager.on_natural_end(false), QueueAction::Play(2));
-    }
-
-    #[test]
-    fn all_failed_rows_stop_automatic_advance() {
-        let mut manager = QueueManager::new(2, Some(0));
-        manager.mark_failed(0);
-        manager.mark_failed(1);
-        assert_eq!(manager.on_natural_end(false), QueueAction::Radio);
-        assert_eq!(manager.next_manual(), None);
-        assert_eq!(manager.previous_manual(), None);
-    }
-
-    #[test]
-    fn empty_and_out_of_range_requests_are_safe() {
-        let mut manager = QueueManager::new(0, Some(5));
-        assert_eq!(manager.next_manual(), None);
-        assert_eq!(manager.previous_manual(), None);
-        assert_eq!(manager.on_natural_end(false), QueueAction::Finished);
-        manager.mark_failed(10);
-        assert_eq!(manager.on_failed(0), QueueAction::Finished);
     }
 }

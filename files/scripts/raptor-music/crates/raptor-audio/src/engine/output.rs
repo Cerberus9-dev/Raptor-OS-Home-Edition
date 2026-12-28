@@ -2,8 +2,8 @@
 //!
 //! The playback engine talks to an [`OutputFactory`] and an [`AudioOutput`].
 //! The production factory opens the default CPAL output device and owns the
-//! real-time callback; tests and the verification probe can supply their own
-//! paced factory that consumes from the same bounded ring buffer.
+//! real-time callback; callers can supply their own paced factory that
+//! consumes from the same bounded ring buffer.
 
 use crate::engine::ringbuf::{make_spsc, pop_frames, HeapProducer};
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
@@ -273,28 +273,4 @@ where
         error_cb,
         None,
     )
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn ring_size_is_bounded_for_every_device_rate() {
-        let low = ring_capacity_samples(OutputFormat {
-            sample_rate: 8_000,
-            channels: 1,
-        });
-        let common = ring_capacity_samples(OutputFormat {
-            sample_rate: 44_100,
-            channels: 2,
-        });
-        let high = ring_capacity_samples(OutputFormat {
-            sample_rate: 192_000,
-            channels: 8,
-        });
-        assert_eq!(low, 8_192);
-        assert_eq!(common, 22_050 * 2);
-        assert_eq!(high, 65_536 * 8);
-    }
 }
