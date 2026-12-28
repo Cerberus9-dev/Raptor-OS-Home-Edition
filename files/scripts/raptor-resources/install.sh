@@ -172,6 +172,12 @@ for home in /home/* /root; do
         [ -n "$owner" ] && chown "$owner" "$home/.config/environment.d/90-raptor-resource-tier.conf" 2>/dev/null || true
     fi
 done
+
+# Game launch-option hints scale heap caps to the detected RAM tier. The
+# gaming module owns the generator; skip this until it is installed.
+if [ -x /usr/lib/raptor/game-launch-options ]; then
+    /usr/lib/raptor/game-launch-options >/dev/null || true
+fi
 exit 0
 EOF
 chmod 0755 /usr/lib/raptor/raptor-resource-detect

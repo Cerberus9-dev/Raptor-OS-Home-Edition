@@ -17,20 +17,22 @@ cleanup() {
 trap cleanup EXIT
 
 extract() {
-    local marker="$1" out="$2"
+    local marker="$1" out="$2" source="${3:-$SOURCE}"
     awk -v marker="$marker" '
         $0 == "cat > " marker " <<\047EOF\047" { inside=1; next }
         inside && $0 == "EOF" { exit }
         inside { print }
-    ' "$SOURCE" > "$out"
+    ' "$source" > "$out"
     test -s "$out"
 }
+GAMING_SOURCE="$ROOT/files/scripts/raptor-gaming/install.sh"
 extract /usr/lib/raptor/resource-tier "$TMP/resource-tier"
 extract /usr/lib/raptor/resource-guard "$TMP/resource-guard"
 extract /usr/lib/raptor/resource-guard-helper "$TMP/resource-guard-helper"
 extract /usr/lib/raptor/resource-tune "$TMP/resource-tune"
 extract /usr/lib/raptor/resource-game-trim "$TMP/resource-game-trim"
 extract /usr/lib/raptor/raptor-steam-launch "$TMP/raptor-steam-launch"
+extract /usr/lib/raptor/game-launch-options "$TMP/game-launch-options" "$GAMING_SOURCE"
 chmod +x "$TMP"/*
 
 fail() { echo "FAIL: $*" >&2; exit 1; }
@@ -991,5 +993,76 @@ test "$(head -n 1 <<<"$steam_flatpak")" = "run" || fail "Flatpak wrapper put a f
 test "$(tail -n 1 <<<"$steam_flatpak")" = "-cef-disable-gpu" || fail "Flatpak wrapper did not append the Steam flag"
 grep -Fxq -- 'com.valvesoftware.Steam' <<<"$steam_flatpak" || fail "Flatpak wrapper dropped the app id"
 ok "Steam wrapper adds the CEF GPU flag only on integrated or old GPUs"
+
+# ── Game launch-option hints scale heap caps with the RAM tier ───────────────
+check_hints() {
+    local dir="$1" tier="$2" xmx="$3" gc="$4"
+    grep -Fq "RAM tier: $tier," "$dir/zomboid-launch-options.txt" \
+        || fail "Zomboid hint does not name the $tier RAM tier"
+    test "$(grep -oE -- '-Xmx[0-9]+m' "$dir/zomboid-launch-options.txt" | sort -u)" = "-Xmx${xmx}m" \
+        || fail "Zomboid heap must be -Xmx${xmx}m on the $tier tier"
+    grep -Fq -- '-Xms512m' "$dir/zomboid-launch-options.txt" || fail "Zomboid hint lost -Xms512m"
+    grep -Fq -- '-XX:+UseG1GC' "$dir/zomboid-launch-options.txt" || fail "Zomboid hint lost its GC flags"
+    grep -Fq "RAM tier: $tier," "$dir/unturned-launch-options.txt" \
+        || fail "Unturned hint does not name the $tier RAM tier"
+    test "$(grep -oE -- '-gc.maxreserved [0-9]+' "$dir/unturned-launch-options.txt" | sort -u)" = "-gc.maxreserved $gc" \
+        || fail "Unturned GC cap must be -gc.maxreserved $gc on the $tier tier"
+    grep -Fq -- '-force-vulkan' "$dir/unturned-launch-options.txt" || fail "Unturned hint lost its flags"
+}
+for spec in "low:3900:1536:128" "medium:7900:3072:256" "high:15800:4096:512"; do
+    IFS=: read -r tier mb xmx gc <<<"$spec"
+    printf 'ram_mb=%s\nram_tier=%s\nlow_memory=1\n' "$mb" "$tier" > "$TMP/tier-$tier"
+    out="$TMP/launch-$tier"
+    RAPTOR_TIER_FILE="$TMP/tier-$tier" RAPTOR_LAUNCH_OPTIONS_DIR="$out" \
+        bash "$TMP/game-launch-options" || fail "game launch-option generator failed for $tier"
+    check_hints "$out" "$tier" "$xmx" "$gc"
+done
+if grep -Fq -- '-Xmx4096m' "$TMP/launch-low/zomboid-launch-options.txt" \
+    || grep -Fq -- '-Xmx4096m' "$TMP/launch-medium/zomboid-launch-options.txt"; then
+    fail "4 GB and 8 GB machines must not get the 4 GB heap recommendation"
+fi
+# Without a tier file the generator asks the shared resource detector, so the
+# RAM thresholds have one owner.
+for spec in "mem-4g:low:1536:128" "mem-8g:medium:3072:256" "mem-16g:high:4096:512"; do
+    IFS=: read -r mem tier xmx gc <<<"$spec"
+    out="$TMP/launch-fallback-$tier"
+    RAPTOR_TIER_FILE="$TMP/missing-tier" RAPTOR_RESOURCE_TIER_BIN="$TMP/resource-tier" \
+        RAPTOR_MEMINFO_FILE="$TMP/$mem" RAPTOR_PCI_ROOT="$TMP/pci-intel" \
+        RAPTOR_DRM_ROOT="$TMP/drm-amd" RAPTOR_LAUNCH_OPTIONS_DIR="$out" \
+        bash "$TMP/game-launch-options" \
+        || fail "game launch-option generator fallback failed for $mem"
+    check_hints "$out" "$tier" "$xmx" "$gc"
+done
+# A tier file without a trailing newline is read, and a missing tier source
+# falls back to the middle tier instead of the 4 GB heap.
+printf 'ram_tier=low' > "$TMP/tier-no-newline"
+RAPTOR_TIER_FILE="$TMP/tier-no-newline" RAPTOR_LAUNCH_OPTIONS_DIR="$TMP/launch-no-newline" \
+    bash "$TMP/game-launch-options" || fail "generator rejected a tier file without a newline"
+check_hints "$TMP/launch-no-newline" low 1536 128
+RAPTOR_TIER_FILE="$TMP/missing-tier" RAPTOR_RESOURCE_TIER_BIN="$TMP/missing-tier-bin" \
+    RAPTOR_LAUNCH_OPTIONS_DIR="$TMP/launch-default" bash "$TMP/game-launch-options" \
+    || fail "generator failed without a tier source"
+check_hints "$TMP/launch-default" medium 3072 256
+# Boot path: raptor-resource-detect writes the tier file, then runs the
+# generator. Run a path-substituted copy in a temp tree to prove the order.
+mkdir -p "$TMP/binhook" "$TMP/boot-run"
+cp "$TMP/resource-tier" "$TMP/binhook/resource-tier"
+cp "$TMP/game-launch-options" "$TMP/binhook/game-launch-options"
+chmod +x "$TMP/binhook"/*
+extract /usr/lib/raptor/raptor-resource-detect "$TMP/resource-detect" "$SOURCE"
+sed -e "s|/run/raptor|$TMP/boot-run|g" \
+    -e "s|/etc/environment.d|$TMP/boot-env|g" \
+    -e "s|/home/|$TMP/boot-homes/|g" \
+    -e "s|/root|$TMP/boot-root|g" \
+    -e "s|/usr/lib/raptor|$TMP/binhook|g" \
+    "$TMP/resource-detect" > "$TMP/resource-detect-test"
+RAPTOR_MEMINFO_FILE="$TMP/mem-4g" RAPTOR_PCI_ROOT="$TMP/pci-intel" \
+    RAPTOR_DRM_ROOT="$TMP/drm-amd" RAPTOR_TIER_FILE="$TMP/boot-run/resource-tier" \
+    RAPTOR_LAUNCH_OPTIONS_DIR="$TMP/boot-hints" \
+    bash "$TMP/resource-detect-test" || fail "resource detector boot hook failed"
+grep -qx 'ram_tier=low' "$TMP/boot-run/resource-tier" \
+    || fail "boot detector did not write the low RAM tier"
+check_hints "$TMP/boot-hints" low 1536 128
+ok "game launch-option hints scale heap caps with the RAM tier"
 
 echo "Resource-aware subsystem checks passed."
