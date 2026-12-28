@@ -20,10 +20,21 @@ mkdir -p /usr/lib/raptor /usr/lib/systemd/user
 cat > /usr/lib/raptor/raptor-plasma-lowmem.sh <<'EOF'
 #!/bin/bash
 set -uo pipefail
-# Apply once per user. A marker stops this service from resetting effects that
-# the user re-enables later in System Settings on every login.
-STATE="${XDG_STATE_HOME:-$HOME/.local/state}/raptor/plasma-lowmem.v1"
-if [ -e "$STATE" ]; then
+# Apply once per detected tier and user. A marker stops this service from
+# resetting effects that the user re-enables later in System Settings on every
+# login, while still applying new lower-footprint values when the tier changes.
+STATE="${XDG_STATE_HOME:-$HOME/.local/state}/raptor/plasma-lowmem.v2"
+ram_tier="medium"
+gpu_tier="low"
+tier_file="${RAPTOR_TIER_FILE:-/run/raptor/resource-tier}"
+if [ -r "$tier_file" ]; then
+    value="$(awk -F= '$1=="ram_tier"{print $2; exit}' "$tier_file" 2>/dev/null || true)"
+    [ -n "$value" ] && ram_tier="$value"
+    value="$(awk -F= '$1=="gpu_tier"{print $2; exit}' "$tier_file" 2>/dev/null || true)"
+    [ -n "$value" ] && gpu_tier="$value"
+fi
+signature="${ram_tier}:${gpu_tier}"
+if [ -e "$STATE" ] && [ "$(cat "$STATE" 2>/dev/null || true)" = "$signature" ]; then
     exit 0
 fi
 # Only do anything inside a Plasma graphical session.
@@ -36,7 +47,22 @@ kwriteconfig6 --file kwinrc --group Compositing --key OpenGLIsUnsafe false 2>/de
 # Blur is the only heavy KWin 6.8 effect that is on by default; the old
 # per-effect groups were KDE 5 style and KWin ignored them.
 kwriteconfig6 --file kwinrc --group Plugins --key blurEnabled false 2>/dev/null || true
-kwriteconfig6 --file kdeglobals --group KDE --key AnimationDurationFactor 0.25 2>/dev/null || true
+if [ "$ram_tier" != "high" ] || [ "$gpu_tier" = "low" ]; then
+    # Extra compositor savings for 4/8 GB machines and integrated/old GPUs:
+    # no background contrast pass, no sliding popup animations and a 30 FPS
+    # compositor cap leave more GPU time and memory for apps and games.
+    kwriteconfig6 --file kwinrc --group Plugins --key backgroundcontrastEnabled false 2>/dev/null || true
+    kwriteconfig6 --file kwinrc --group Plugins --key slidingpopupsEnabled false 2>/dev/null || true
+    kwriteconfig6 --file kwinrc --group Compositing --key MaxFPS 30 2>/dev/null || true
+fi
+if [ "$ram_tier" = "low" ]; then
+    kwriteconfig6 --file kdeglobals --group KDE --key AnimationDurationFactor 0 2>/dev/null || true
+    # Low-RAM systems keep the lightweight X11 session tidy: no automatic
+    # toolkit/Qt6 window effect pass on the desktop shell itself.
+    kwriteconfig6 --file kdeglobals --group KDE --key MenuBarIndependent false 2>/dev/null || true
+elif [ "$ram_tier" = "medium" ] || [ "$gpu_tier" = "low" ]; then
+    kwriteconfig6 --file kdeglobals --group KDE --key AnimationDurationFactor 0.25 2>/dev/null || true
+fi
 # Ask the running compositor to reload kwinrc now; otherwise the changes only
 # apply after the next login.
 if command -v qdbus6 >/dev/null 2>&1; then
@@ -49,7 +75,7 @@ elif command -v dbus-send >/dev/null 2>&1; then
     dbus-send --session --type=method_call --dest=org.kde.KWin /KWin org.kde.KWin.reconfigure >/dev/null 2>&1 || true
 fi
 mkdir -p "${STATE%/*}" 2>/dev/null || true
-: > "$STATE" 2>/dev/null || true
+printf '%s\n' "$signature" > "$STATE" 2>/dev/null || true
 EOF
 chmod 0755 /usr/lib/raptor/raptor-plasma-lowmem.sh
 

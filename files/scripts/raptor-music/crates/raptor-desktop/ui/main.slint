@@ -182,7 +182,7 @@ component TrackRow inherits Rectangle {
     HorizontalLayout {
         padding-left: 10px;
         padding-right: 8px;
-        spacing: 12px;
+        spacing: 10px;
         Cover { size: 38px; source: root.cover; has-cover: root.has-cover; fallback: root.initial; }
         VerticalLayout {
             horizontal-stretch: 1;
@@ -203,11 +203,14 @@ component TrackRow inherits Rectangle {
             }
         }
         Text {
-            visible: root.show-album && root.album != "";
+            // The album column is useful on a wide window but squeezes the
+            // title, duration and buttons when the queue panel is open on a
+            // small screen. Hide it only on narrow rows.
+            visible: root.show-album && root.album != "" && root.width >= 560px;
             text: root.album;
             color: #8e9b8d;
             font-size: 11px;
-            width: 150px;
+            width: 140px;
             vertical-alignment: center;
             overflow: elide;
         }
@@ -216,7 +219,7 @@ component TrackRow inherits Rectangle {
             text: "▶";
             color: #b4d66d;
             font-size: 12px;
-            width: 14px;
+            width: 12px;
             horizontal-alignment: center;
             vertical-alignment: center;
         }
@@ -224,7 +227,7 @@ component TrackRow inherits Rectangle {
             text: root.duration;
             color: #8e9b8d;
             font-size: 11px;
-            width: 46px;
+            width: 40px;
             horizontal-alignment: right;
             vertical-alignment: center;
         }
@@ -535,7 +538,7 @@ export component MainWindow inherits Window {
 
             // Sidebar
             Rectangle {
-                width: 236px;
+                width: 216px;
                 background: #080b08;
                 border-width: 1px;
                 border-color: #1c241c;
@@ -673,8 +676,8 @@ export component MainWindow inherits Window {
                     height: parent.height;
                     content := VerticalLayout {
                         width: content-scroll.visible-width;
-                        padding-left: 30px;
-                        padding-right: 30px;
+                        padding-left: 22px;
+                        padding-right: 22px;
                         padding-top: 20px;
                         padding-bottom: 28px;
                         spacing: 16px;
@@ -995,17 +998,20 @@ export component MainWindow inherits Window {
                                     active: root.active_search_filter == "podcasts";
                                     clicked => { root.active_search_filter = "podcasts"; }
                                 }
-                                Rectangle { horizontal-stretch: 1; }
-                                Text {
-                                    text: root.online_search_status;
-                                    color: #8f9c8e;
-                                    font-size: 10px;
-                                    vertical-alignment: center;
-                                }
+                            }
+                            // Keep the status on its own row with a stretch and
+                            // elide so long counts never widen the content and
+                            // push the queue panel or sort chips off-screen.
+                            Text {
+                                text: root.online_search_status;
+                                color: #8f9c8e;
+                                font-size: 10px;
+                                horizontal-stretch: 1;
+                                overflow: elide;
                             }
                             if root.search_query != "" : HorizontalLayout {
-                                spacing: 8px;
-                                Text { text: "Sort"; color: #8f9c8e; font-size: 11px; vertical-alignment: center; }
+                                spacing: 6px;
+                                Text { text: "Sort"; color: #8f9c8e; font-size: 10px; vertical-alignment: center; }
                                 Chip { text: "Relevant"; active: root.online_sort_method == "relevant"; clicked => { root.online_sort_method = "relevant"; root.search_changed(root.search_query); } }
                                 Chip { text: "Popular"; active: root.online_sort_method == "popular"; clicked => { root.online_sort_method = "popular"; root.search_changed(root.search_query); } }
                                 Chip { text: "Recent"; active: root.online_sort_method == "recent"; clicked => { root.online_sort_method = "recent"; root.search_changed(root.search_query); } }
@@ -1607,7 +1613,8 @@ export component MainWindow inherits Window {
 
             // Queue panel
             if root.queue_open : Rectangle {
-                width: 300px;
+                width: 280px;
+                clip: true;
                 background: #0b0f0b;
                 border-width: 1px;
                 border-color: #1e261e;
@@ -1701,17 +1708,17 @@ export component MainWindow inherits Window {
             border-width: 1px;
             border-color: #222b22;
             HorizontalLayout {
-                padding-left: 16px;
-                padding-right: 16px;
-                spacing: 16px;
+                padding-left: 14px;
+                padding-right: 14px;
+                spacing: 12px;
                 Cover {
-                    size: 58px;
+                    size: 54px;
                     source: root.current_track_cover;
                     has-cover: root.has_current_cover;
                     fallback: "♫";
                 }
                 VerticalLayout {
-                    width: 210px;
+                    width: 170px;
                     spacing: 2px;
                     alignment: center;
                     Text { text: root.current_track_title; color: #f4f8ef; font-size: 13px; font-weight: 700; overflow: elide; }
@@ -1745,7 +1752,7 @@ export component MainWindow inherits Window {
                     }
                 }
                 VerticalLayout {
-                    width: 130px;
+                    width: 110px;
                     spacing: 3px;
                     alignment: center;
                     Text { text: "Volume"; color: #8f9c8e; font-size: 9px; }

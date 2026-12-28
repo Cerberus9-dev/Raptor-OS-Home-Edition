@@ -294,6 +294,7 @@ modules:
       - raptor-hud/install.sh
       - raptor-cortex/install.sh
       - raptor-gpu-profile/install.sh
+      - raptor-resources/install.sh
       - raptor-gaming/install.sh
       - raptor-update/install.sh
       - raptor-wallpaper-manager/install.sh
@@ -318,6 +319,7 @@ modules:
         # Wants= relationship from the initial-profile unit.
         - power-profiles-daemon.service
         - raptor-gpu-profile.service
+        - raptor-resource-detect.service
         - raptor-bt-name.service
         # Flatpak display sockets (Wayland + fallback-X11) system-wide, so
         # sandboxed Flatpak apps like Prism Launcher can open a window without

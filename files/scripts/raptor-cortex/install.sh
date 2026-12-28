@@ -767,6 +767,9 @@ cat << 'EOF' > /usr/lib/raptor/gamemode-desktop-start
 # Keep KDE quiet while a GameMode session is active. These are per-user
 # settings and are restored to their exact previous values on gamemode-end.
 set -u
+# On 4/8 GB systems, close browsers and chat clients so the game gets the RAM.
+# Cortex has a switch for this; the helper is a no-op when it is off.
+/usr/lib/raptor/resource-game-trim start || true
 STATE_DIR="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/raptor-game-mode-desktop"
 mkdir -p "$STATE_DIR" || exit 0
 [ -f "$STATE_DIR/active" ] && exit 0
@@ -817,6 +820,7 @@ cat << 'EOF' > /usr/lib/raptor/gamemode-desktop-end
 set -u
 STATE_DIR="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/raptor-game-mode-desktop"
 [[ -f "$STATE_DIR/active" ]] || exit 0
+/usr/lib/raptor/resource-game-trim stop || true
 
 QDBUS="$(command -v qdbus6 || command -v qdbus || true)"
 if [[ -s "$STATE_DIR/notification-cookie" ]]; then
@@ -1943,6 +1947,92 @@ BACKUP_CATEGORY_LABELS = {
 }
 
 
+def resource_config_path():
+    """Shared resource mode file used by resource-tune, resource-guard and game trim."""
+    return (os.environ.get("RAPTOR_RESOURCE_CONFIG")
+            or os.path.expanduser("~/.config/raptor-resource-mode.json"))
+
+
+def read_resource_tier_facts():
+    """Read RAM/GPU tiers written by raptor-resource-detect at boot."""
+    facts = {"ram_tier": "medium", "gpu_tier": "low", "gpu_kind": "unknown", "ram_mb": 0}
+    data = ""
+    try:
+        with open("/run/raptor/resource-tier", encoding="utf-8") as handle:
+            data = handle.read()
+    except OSError:
+        data = ""
+    if not data and os.path.isfile("/usr/lib/raptor/resource-tier"):
+        try:
+            proc = subprocess.run(
+                ["/usr/lib/raptor/resource-tier"], capture_output=True, text=True, timeout=8)
+            data = proc.stdout or ""
+        except Exception:
+            data = ""
+    for line in data.splitlines():
+        key, sep, value = line.partition("=")
+        if not sep:
+            continue
+        key, value = key.strip(), value.strip()
+        if key == "ram_tier" and value in ("low", "medium", "high"):
+            facts["ram_tier"] = value
+        elif key == "gpu_tier" and value in ("low", "high"):
+            facts["gpu_tier"] = value
+        elif key == "gpu_kind":
+            facts["gpu_kind"] = value
+        elif key == "ram_mb":
+            try:
+                facts["ram_mb"] = int(value)
+            except ValueError:
+                pass
+    return facts
+
+
+def load_resource_settings(tier=None):
+    """Load resource-aware limits, defaulting heavy-app closing by RAM tier."""
+    if not isinstance(tier, dict):
+        tier = read_resource_tier_facts()
+    settings = {
+        "memory_guard_enabled": True,
+        "close_heavy_apps_on_game": tier.get("ram_tier", "medium") != "high",
+    }
+    try:
+        with open(resource_config_path(), encoding="utf-8") as handle:
+            loaded = json.load(handle)
+        if isinstance(loaded, dict):
+            if "memory_guard_enabled" in loaded:
+                settings["memory_guard_enabled"] = bool(loaded["memory_guard_enabled"])
+            if "close_heavy_apps_on_game" in loaded:
+                settings["close_heavy_apps_on_game"] = bool(loaded["close_heavy_apps_on_game"])
+    except Exception:
+        pass
+    return settings
+
+
+def save_resource_settings(settings):
+    """Save resource-aware limits, keeping any unrelated keys in the file."""
+    path = resource_config_path()
+    try:
+        data = {}
+        try:
+            with open(path, encoding="utf-8") as handle:
+                loaded = json.load(handle)
+            if isinstance(loaded, dict):
+                data = loaded
+        except Exception:
+            pass
+        data["memory_guard_enabled"] = bool(settings.get("memory_guard_enabled", True))
+        data["close_heavy_apps_on_game"] = bool(settings.get("close_heavy_apps_on_game", True))
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        tmp = path + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as handle:
+            json.dump(data, handle, indent=2, sort_keys=True)
+            handle.write("\n")
+        os.replace(tmp, path)
+    except Exception as exc:
+        print(f"[cortex] Could not save resource settings: {exc}", file=sys.stderr)
+
+
 def load_persistent_settings():
     """Load persistent Cortex settings from ~/.config/raptor-cortex-settings.json."""
     defaults = {
@@ -2447,6 +2537,52 @@ class RaptorCortexWindow(Adw.ApplicationWindow):
         # different ways. Cortex now picks the safe policy itself (see
         # AUTO_MEMORY_ARGS) and every control on this page is one tap.
 
+        # ── Resource-aware limits (shared with raptor-resources) ─────────────
+        resource_tier = read_resource_tier_facts()
+        resource_settings = load_resource_settings(resource_tier)
+        ram_tier = resource_tier.get("ram_tier", "medium")
+        gpu_tier = resource_tier.get("gpu_tier", "low")
+        ram_mb = resource_tier.get("ram_mb", 0)
+        ram_text = f"{ram_mb / 1024:.1f} GB" if ram_mb else "unknown RAM"
+        if gpu_tier == "low":
+            gpu_text = "integrated or old GPU"
+        else:
+            gpu_text = f"{resource_tier.get('gpu_kind', 'discrete')} GPU"
+        resource_group = Adw.PreferencesGroup(title="Resource-aware limits")
+        resource_group.set_description(
+            f"This computer: {ram_tier} memory tier ({ram_text}), {gpu_text}. "
+            "Raptor OS tunes Firefox-family browsers, chat clients, Steam and desktop "
+            "effects to match. 4 GB systems get the strictest limits."
+        )
+        memory_content.append(resource_group)
+
+        self.resource_guard_row = self._switch_row(
+            "Memory guard",
+            "Reclaim memory from browsers, chat apps and Steam only when free RAM is low",
+            bool(resource_settings.get("memory_guard_enabled", True)))
+        self.resource_guard_row.connect(
+            "notify::active", self._on_resource_setting_toggle, "memory_guard_enabled")
+        resource_group.add(self.resource_guard_row)
+
+        self.resource_game_trim_row = self._switch_row(
+            "Close heavy apps when a game starts",
+            "On 4 GB and 8 GB systems, close browsers, chat and music apps to give the game their RAM",
+            bool(resource_settings.get("close_heavy_apps_on_game", ram_tier != "high")))
+        self.resource_game_trim_row.connect(
+            "notify::active", self._on_resource_setting_toggle, "close_heavy_apps_on_game")
+        resource_group.add(self.resource_game_trim_row)
+
+        guard_row = Adw.ActionRow(title="Run memory guard now")
+        guard_row.set_subtitle(
+            "Reclaim memory now if RAM is under pressure; otherwise nothing changes")
+        run_guard_btn = Gtk.Button(label="Run Now")
+        run_guard_btn.add_css_class("pill")
+        run_guard_btn.set_valign(Gtk.Align.CENTER)
+        run_guard_btn.connect("clicked", self._on_run_resource_guard)
+        guard_row.add_suffix(run_guard_btn)
+        resource_group.add(guard_row)
+        self._resource_settings = resource_settings
+
         cortex_group = Adw.PreferencesGroup(title="Raptor Cortex, Game Mode")
         cortex_group.set_description(
             "Selected services are suspended when any game launches and resumed when it exits. "
@@ -2623,6 +2759,7 @@ class RaptorCortexWindow(Adw.ApplicationWindow):
         self._steam_repair_running = False
         self._backup_switches = {}
         self._storage_usage_rows = {}
+        self._storage_delete_btns = {}
         self._backup_base_subtitles = {
             "steam_games": "Optional. Lets Backup Manager copy selected Steam games.",
             "steam_config": "Optional. Lets Backup Manager copy Steam saves and configuration.",
@@ -2667,6 +2804,15 @@ class RaptorCortexWindow(Adw.ApplicationWindow):
             row = Adw.ActionRow()
             row.set_title(BACKUP_CATEGORY_LABELS[key])
             row.set_subtitle("Off")
+            delete_btn = Gtk.Button(label="Delete…")
+            delete_btn.add_css_class("pill")
+            delete_btn.set_valign(Gtk.Align.CENTER)
+            delete_btn.set_sensitive(False)
+            delete_btn.set_tooltip_text(
+                f"Delete all saved {BACKUP_CATEGORY_LABELS[key].lower()} backups")
+            delete_btn.connect("clicked", self._on_storage_delete_clicked, key)
+            row.add_suffix(delete_btn)
+            self._storage_delete_btns[key] = delete_btn
             self._storage_usage_rows[key] = row
             storage_group.add(row)
 
@@ -2814,6 +2960,111 @@ class RaptorCortexWindow(Adw.ApplicationWindow):
             if section.get("destination_exists") is False:
                 parts.append("folder not created yet")
         row.set_subtitle(" · ".join(parts))
+        button = getattr(self, "_storage_delete_btns", {}).get(key)
+        if button is not None:
+            button.set_sensitive(count > 0)
+            button.set_tooltip_text(
+                f"Delete all {count} saved {BACKUP_CATEGORY_LABELS[key].lower()} "
+                f"backup{'' if count == 1 else 's'}" if count > 0
+                else f"No {BACKUP_CATEGORY_LABELS[key].lower()} backups to delete")
+
+    def _on_storage_delete_clicked(self, _button, key):
+        if getattr(self, "_destroyed", False):
+            return
+        section = self._storage_status.get(key)
+        if not isinstance(section, dict):
+            section = {}
+        backups = section.get("backups")
+        backups = backups if isinstance(backups, list) else []
+        if not backups:
+            self._show_toast("There are no backups to delete.")
+            return
+        label = BACKUP_CATEGORY_LABELS[key].lower()
+        count = len(backups)
+        heading = f"Delete all {label}?"
+        body = (
+            f"This permanently deletes {count} saved backup{'' if count == 1 else 's'} "
+            f"and frees {section.get('bytes_text') or '0 B'}. This cannot be undone."
+        )
+        try:
+            dialog = Adw.AlertDialog(heading=heading, body=body)
+            dialog.add_response("cancel", "Cancel")
+            dialog.add_response("delete", "Delete")
+            dialog.set_response_appearance("delete", Adw.ResponseAppearance.DESTRUCTIVE)
+            dialog.set_close_response("cancel")
+            dialog.connect("response", self._on_storage_delete_response,
+                           key, list(backups))
+            dialog.present(self)
+        except Exception:
+            try:
+                dialog = Adw.MessageDialog(transient_for=self, heading=heading, body=body)
+                dialog.add_response("cancel", "Cancel")
+                dialog.add_response("delete", "Delete")
+                dialog.set_response_appearance("delete", Adw.ResponseAppearance.DESTRUCTIVE)
+                dialog.set_close_response("cancel")
+                dialog.connect("response", self._on_storage_delete_response,
+                               key, list(backups))
+                dialog.present()
+            except Exception as exc:
+                self._show_toast(f"Could not open the delete dialog: {exc}")
+
+    def _on_storage_delete_response(self, _dialog, response, key, backups):
+        if response != "delete":
+            return
+        ids = [str(item.get("id")) for item in backups
+               if isinstance(item, dict) and item.get("id")]
+        if not ids:
+            self._show_toast("There are no backups to delete.")
+            return
+        button = getattr(self, "_storage_delete_btns", {}).get(key)
+        if button is not None:
+            button.set_sensitive(False)
+        threading.Thread(
+            target=self._delete_storage_backups_worker, args=(key, ids), daemon=True).start()
+
+    def _delete_storage_backup(self, key, backup_id):
+        """Delete one backup through backup-helper; return an error string."""
+        if key == "system":
+            ok, detail = self._run_backup_helper_privileged(
+                ["system-delete", "--id", backup_id, "--confirm", "--force-last-recovery"])
+            return "" if ok else (detail or "Could not delete the system image backup.")
+        command = "steam-delete" if key in ("steam_games", "steam_config") else "apps-delete"
+        try:
+            proc = subprocess.run(
+                [BACKUP_HELPER, command, "--id", backup_id, "--confirm"],
+                capture_output=True, text=True, timeout=300)
+        except Exception as exc:
+            return str(exc)
+        if proc.returncode == 0:
+            return ""
+        return ((proc.stderr or proc.stdout or "").strip()
+                or f"Backup helper failed with exit code {proc.returncode}.")
+
+    def _delete_storage_backups_worker(self, key, ids):
+        deleted = 0
+        errors = []
+        for backup_id in ids:
+            error = self._delete_storage_backup(key, backup_id)
+            if error:
+                errors.append(error)
+            else:
+                deleted += 1
+        GLib.idle_add(self._finish_storage_delete, key, deleted, len(ids), errors)
+
+    def _finish_storage_delete(self, key, deleted, total, errors):
+        if getattr(self, "_destroyed", False):
+            return False
+        label = BACKUP_CATEGORY_LABELS.get(key, "Backup")
+        if errors and not deleted:
+            self._show_toast(f"Could not delete {label}: {errors[0]}")
+        elif errors:
+            self._show_toast(f"Deleted {deleted} of {total} {label} backups. {errors[0]}")
+        else:
+            self._show_toast(
+                f"Deleted {deleted} {label} backup{'' if deleted == 1 else 's'}.")
+        self._storage_status_generation += 1
+        self._load_storage_status_async(force=True)
+        return False
 
     def _refresh_storage_subtitles(self):
         for key, row in self._backup_switches.items():
@@ -3214,6 +3465,45 @@ class RaptorCortexWindow(Adw.ApplicationWindow):
         toast.set_timeout(4)
         self._toast_overlay.add_toast(toast)
 
+    # ── Resource-aware limits handlers ────────────────────────────────────────
+
+    def _on_resource_setting_toggle(self, row, _param, key):
+        settings = getattr(self, "_resource_settings", None)
+        if not isinstance(settings, dict):
+            settings = load_resource_settings()
+        settings[key] = bool(row.get_active())
+        self._resource_settings = settings
+        threading.Thread(
+            target=save_resource_settings, args=(settings,), daemon=True).start()
+
+    def _on_run_resource_guard(self, _button):
+        guard = "/usr/lib/raptor/resource-guard"
+        if not os.path.isfile(guard):
+            self._show_toast("Resource guard is not installed on this system.")
+            return
+
+        def worker():
+            try:
+                proc = subprocess.run(
+                    [guard], capture_output=True, text=True, timeout=30)
+                ok = proc.returncode == 0
+                detail = (proc.stdout or proc.stderr or "").strip()
+            except Exception as exc:
+                ok, detail = False, str(exc)
+            GLib.idle_add(self._finish_resource_guard, ok, detail)
+
+        threading.Thread(target=worker, daemon=True).start()
+
+    def _finish_resource_guard(self, ok, detail):
+        if getattr(self, "_destroyed", False):
+            return False
+        if ok:
+            self._show_toast(
+                "Memory guard checked this system. Memory was reclaimed only if RAM was low.")
+        else:
+            self._show_toast(f"Memory guard could not run: {detail[:160]}")
+        return False
+
     # ── Persistent Settings handlers ───────────────────────────────────────────
 
     def _on_setting_toggle(self, row, _param, key):
@@ -3452,10 +3742,25 @@ class RaptorCortexWindow(Adw.ApplicationWindow):
 
         threading.Thread(target=self._launch_and_track, args=(game,), daemon=True).start()
 
+    def _resource_game_trim(self, action):
+        """Close or release heavy apps around a Cortex Game Library launch."""
+        helper = "/usr/lib/raptor/resource-game-trim"
+        if not os.path.isfile(helper):
+            return
+        try:
+            subprocess.run(
+                [helper, action], stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL, timeout=15, check=False)
+        except Exception:
+            pass
+
     def _launch_and_track(self, game: dict):
         launch_type = game.get("launch_type", "direct")
         pid = None
 
+        # Runs on the worker thread before the game starts, so browsers and
+        # chat clients release RAM before the game needs it.
+        self._resource_game_trim("start")
         try:
             if launch_type == "steam":
                 appid = game.get("target", "")
@@ -3485,6 +3790,7 @@ class RaptorCortexWindow(Adw.ApplicationWindow):
         GLib.idle_add(self._start_monitoring, game, pid)
 
     def _on_launch_failed(self, game, err_msg):
+        self._resource_game_trim("stop")
         row, _ = self._game_rows.get(game["id"], (None, None))
         if row is not None:
             row.set_subtitle("Not running")
@@ -3533,6 +3839,7 @@ class RaptorCortexWindow(Adw.ApplicationWindow):
         return True  # keep the timer running
 
     def _on_game_exited(self, game):
+        self._resource_game_trim("stop")
         row, _ = self._game_rows.get(game["id"], (None, None))
         if row is not None:
             row.set_subtitle("Not running")
@@ -4194,6 +4501,7 @@ for raptor_shell in \
     /usr/lib/raptor/gamemode-end \
     /usr/lib/raptor/gamemode-desktop-start \
     /usr/lib/raptor/gamemode-desktop-end; do
+    :
     if ! bash -n "$raptor_shell"; then
         echo "CORTEX_SHELL_SYNTAX_ERROR:$raptor_shell" >&2
         exit 1
