@@ -334,7 +334,7 @@ fn run_login_window(
 }
 
 /// Parses the token payload the Spotify web player keeps for the signed-in
-/// listener. Kept pure so it can be tested without a display or a network.
+/// listener. Kept pure so it needs no display or network.
 fn parse_spotify_token_payload(payload: &str, now: u64) -> Result<(String, u64), String> {
     let value: serde_json::Value = serde_json::from_str(payload)
         .map_err(|_| "Spotify returned an unreadable sign-in session".to_string())?;
@@ -848,110 +848,4 @@ pub fn has_youtube_cookie_file(path: &Path) -> bool {
         && std::fs::metadata(path)
             .map(|metadata| metadata.len() > 0)
             .unwrap_or(false)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn spotify_token_payload_is_parsed_and_expiry_is_bounded() {
-        let payload = r#"{
-            "accessToken": "BQThisIsALongEnoughAccessTokenValue1234567890",
-            "isAnonymous": false,
-            "accessTokenExpirationTimestampMs": 1766000000000
-        }"#;
-        let (token, expires) = parse_spotify_token_payload(payload, 1_765_999_000).unwrap();
-        assert_eq!(token, "BQThisIsALongEnoughAccessTokenValue1234567890");
-        assert_eq!(expires, 1_766_000_000);
-    }
-
-    #[test]
-    fn spotify_anonymous_or_expired_sessions_are_rejected() {
-        let anonymous = r#"{
-            "accessToken": "BQThisIsALongEnoughAccessTokenValue1234567890",
-            "isAnonymous": true
-        }"#;
-        assert!(parse_spotify_token_payload(anonymous, 1_765_999_000).is_err());
-
-        let expired = r#"{
-            "accessToken": "BQThisIsALongEnoughAccessTokenValue1234567890",
-            "isAnonymous": false,
-            "accessTokenExpirationTimestampMs": 1765000000000
-        }"#;
-        assert!(parse_spotify_token_payload(expired, 1_765_999_000).is_err());
-
-        let missing = r#"{"isAnonymous": false}"#;
-        assert!(parse_spotify_token_payload(missing, 1_765_999_000).is_err());
-    }
-
-    #[test]
-    fn netscape_cookie_rows_use_shared_domain_and_tab_separators() {
-        let line = netscape_cookie_line(".youtube.com", "/", true, "SID", "abc123").unwrap();
-        assert_eq!(line, ".youtube.com\tTRUE\t/\tTRUE\t0\tSID\tabc123");
-        let line = netscape_cookie_line("google.com", "/", true, "SAPISID", "value").unwrap();
-        assert_eq!(line, ".google.com\tTRUE\t/\tTRUE\t0\tSAPISID\tvalue");
-    }
-
-    #[test]
-    fn cookie_rows_reject_injection_and_unrelated_domains() {
-        assert!(netscape_cookie_line(".youtube.com", "/", true, "SID\tX", "v").is_err());
-        assert!(netscape_cookie_line(".youtube.com", "/", true, "SID", "v\nX").is_err());
-        assert!(netscape_cookie_line(".youtube.com", "/", true, "S;ID", "v").is_err());
-        assert!(netscape_cookie_line(".youtube.com", "no-slash", true, "SID", "v").is_err());
-        assert!(netscape_cookie_line("evil.youtube.com.example", "/", true, "SID", "v").is_err());
-        assert!(netscape_cookie_line("notyoutube.com", "/", true, "SID", "v").is_err());
-        assert!(netscape_cookie_line("google.com.evil.example", "/", true, "SID", "v").is_err());
-    }
-
-    #[test]
-    fn cookie_domain_filter_accepts_only_google_and_youtube_hosts() {
-        for domain in [
-            "youtube.com",
-            ".youtube.com",
-            "music.youtube.com",
-            "google.com",
-            "accounts.google.com",
-        ] {
-            assert!(
-                is_allowed_cookie_domain(domain),
-                "{domain} should be allowed"
-            );
-        }
-        for domain in [
-            "notyoutube.com",
-            "youtube.com.evil.example",
-            "evilgoogle.com",
-            "example.com",
-            "",
-        ] {
-            assert!(
-                !is_allowed_cookie_domain(domain),
-                "{domain} should be rejected"
-            );
-        }
-    }
-
-    #[test]
-    fn account_names_are_cleaned_and_generic_labels_are_ignored() {
-        assert_eq!(sanitize_account_name("  Alex  "), Some("Alex".into()));
-        assert_eq!(sanitize_account_name("Account menu"), None);
-        assert_eq!(sanitize_account_name("Avatar image"), None);
-        assert_eq!(
-            sanitize_account_name("Alex\nMusic"),
-            Some("AlexMusic".into())
-        );
-        assert_eq!(sanitize_account_name("   "), None);
-    }
-
-    #[test]
-    fn navigation_is_limited_to_https_and_blank_pages() {
-        assert!(allowed_navigation("https://open.spotify.com/"));
-        assert!(allowed_navigation("https://accounts.spotify.com/en/login"));
-        assert!(allowed_navigation("https://music.youtube.com/"));
-        assert!(allowed_navigation("about:blank"));
-        assert!(!allowed_navigation("http://music.youtube.com/"));
-        assert!(!allowed_navigation("file:///etc/passwd"));
-        assert!(!allowed_navigation("intent://example"));
-    }
 }

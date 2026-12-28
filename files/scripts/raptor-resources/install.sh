@@ -25,7 +25,7 @@ mkdir -p /usr/lib/raptor /usr/lib/systemd/system /usr/lib/systemd/user /usr/loca
 # ── Tier detection ────────────────────────────────────────────────────────────
 cat > /usr/lib/raptor/resource-tier <<'EOF'
 #!/bin/bash
-# Print key=value resource tier facts. All inputs can be overridden for tests.
+# Print key=value resource tier facts. All inputs can be overridden for diagnostics.
 set -u
 MEMINFO="${RAPTOR_MEMINFO_FILE:-/proc/meminfo}"
 PCI_ROOT="${RAPTOR_PCI_ROOT:-/sys/bus/pci/devices}"

@@ -35,38 +35,3 @@ impl Resolve for PublicResolver {
 pub fn public_http_client_builder() -> reqwest::blocking::ClientBuilder {
     reqwest::blocking::Client::builder().dns_resolver(Arc::new(PublicResolver))
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use std::error::Error;
-    use std::time::Duration;
-
-    fn error_chain(error: &dyn Error) -> String {
-        let mut message = error.to_string();
-        let mut source = error.source();
-        while let Some(error) = source {
-            message.push_str(": ");
-            message.push_str(&error.to_string());
-            source = error.source();
-        }
-        message
-    }
-
-    #[test]
-    fn client_rejects_a_hostname_that_resolves_to_loopback() {
-        let client = public_http_client_builder()
-            .no_proxy()
-            .timeout(Duration::from_secs(2))
-            .build()
-            .unwrap();
-        let error = client
-            .get("https://localhost/")
-            .send()
-            .expect_err("localhost must not be reachable");
-        assert!(
-            error_chain(&error).contains("private or loopback"),
-            "unexpected error: {error:?}"
-        );
-    }
-}

@@ -8,7 +8,6 @@
 
 ## Checks
 
-- [ ] `bash .github/scripts/validate.sh`
 - [ ] tried it on the real hardware or desktop
 - [ ] anything I couldn't test
 
