@@ -949,29 +949,32 @@ def _scan_system_backups(destination=None, deployments=None, booted=None):
             continue
         if status_error:
             invalid.append({"name": entry.name, "reason": status_error})
-            total_bytes += _dir_usage(entry)
             continue
         record, error = _validate_system_backup(entry, deployments, booted)
         if error:
             invalid.append({"name": entry.name, "reason": error})
-        else:
-            backups.append(
-                {
-                    "id": record["id"],
-                    "directory": str(entry),
-                    "directory_name": entry.name,
-                    "created_at": record.get("created_at", ""),
-                    "version": record.get("version", ""),
-                    "image_date": record.get("image_date", ""),
-                    "checksum": record["checksum"],
-                    "osname": record.get("osname", ""),
-                    "image_ref": record.get("image_ref", ""),
-                    "image_name": record.get("image_name", ""),
-                    "active": record["active"],
-                    "pinned": record["pinned"],
-                }
-            )
-        total_bytes += _dir_usage(entry)
+            continue
+        backups.append(
+            {
+                "id": record["id"],
+                "directory": str(entry),
+                "directory_name": entry.name,
+                "created_at": record.get("created_at", ""),
+                "version": record.get("version", ""),
+                "image_date": record.get("image_date", ""),
+                "checksum": record["checksum"],
+                "osname": record.get("osname", ""),
+                "image_ref": record.get("image_ref", ""),
+                "image_name": record.get("image_name", ""),
+                "active": record["active"],
+                "pinned": record["pinned"],
+            }
+        )
+        # Only the small manifest lives here; deployment data stays in OSTree.
+        try:
+            total_bytes += (entry / "manifest.json").stat().st_size
+        except OSError:
+            pass
     backups.sort(key=lambda item: (item.get("created_at") or "", item.get("id") or ""), reverse=True)
     return {
         "config": config,
@@ -1133,7 +1136,13 @@ def _copy_collected_files(collected, data_root, label):
     return files, total_bytes
 
 
-def _validate_files_payload(data_root, files, verify_hashes=True):
+def _validate_files_payload(data_root, files, verify_hashes=True, verify_files=True):
+    """Validate a manifest file list.
+
+    With verify_files=False only the manifest structure and path safety are
+    checked (no stat, readlink or hash work), so live status stays fast on
+    multi-gigabyte backups. Restores always pass verify_files=True.
+    """
     data_root = Path(data_root)
     if not isinstance(files, list) or not files:
         raise BackupError("Backup contains no file data.")
@@ -1154,11 +1163,16 @@ def _validate_files_payload(data_root, files, verify_hashes=True):
             normalized = os.path.normpath(target_text)
             if normalized.startswith(".."):
                 raise BackupError(f"Backup has an unsafe symlink: {rel}.")
-            if not target.is_symlink() or os.readlink(target) != target_text:
+            if verify_files and (not target.is_symlink() or os.readlink(target) != target_text):
                 raise BackupError(f"Backup symlink is missing or changed: {rel}.")
             continue
         if kind != "file":
             raise BackupError(f"Backup has an unknown file type for {rel}.")
+        expected = item.get("sha256")
+        if not isinstance(expected, str) or len(expected) != 64:
+            raise BackupError(f"Backup hash is missing for {rel}.")
+        if not verify_files:
+            continue
         if target.is_symlink() or not target.is_file():
             raise BackupError(f"Backup file is missing: {rel}.")
         try:
@@ -1167,9 +1181,6 @@ def _validate_files_payload(data_root, files, verify_hashes=True):
             raise BackupError(f"Backup file cannot be read: {rel}: {exc}.") from exc
         if info.st_size != item.get("size"):
             raise BackupError(f"Backup file size does not match for {rel}.")
-        expected = item.get("sha256")
-        if not isinstance(expected, str) or len(expected) != 64:
-            raise BackupError(f"Backup hash is missing for {rel}.")
         if verify_hashes:
             actual = _sha256_file(target)
             if actual != expected:
@@ -1274,8 +1285,9 @@ def _backup_manifest_documents(destination, category, verify_hashes=False):
     """Scan one destination folder for backups of a user category.
 
     Sizes come from the validated manifest, so status stays fast even when the
-    backup folder holds multi-gigabyte Steam games. The folder is only walked
-    for entries whose manifest is missing or invalid.
+    backup folder holds multi-gigabyte Steam games. Manifests with invalid
+    structure or missing files are reported but never walked, so a non-Raptor
+    folder in Steam's backups directory cannot stall the live status timer.
     """
     destination = Path(destination)
     exists = destination.is_dir()
@@ -1299,7 +1311,6 @@ def _backup_manifest_documents(destination, category, verify_hashes=False):
         payload, error = _read_manifest(entry)
         if error:
             result["invalid"].append({"name": entry.name, "reason": error})
-            result["bytes"] += _dir_usage(entry)
             continue
         if payload.get("category") != category:
             continue
@@ -1310,17 +1321,18 @@ def _backup_manifest_documents(destination, category, verify_hashes=False):
                 _validate_game_manifest_shape(payload)
             elif payload.get("category") == "steam-saves":
                 _validate_saves_manifest_shape(payload)
-            _validate_files_payload(entry / "data", payload.get("files"), verify_hashes=verify_hashes)
+            # Only stat and hash files when a restore asks for full checks.
+            _validate_files_payload(
+                entry / "data", payload.get("files"),
+                verify_hashes=verify_hashes, verify_files=verify_hashes,
+            )
         except BackupError as exc:
             result["invalid"].append({"name": entry.name, "reason": str(exc)})
-            result["bytes"] += _dir_usage(entry)
             continue
         try:
             size_bytes = max(0, int(payload.get("size_bytes", 0)))
         except (TypeError, ValueError):
             size_bytes = 0
-        if size_bytes <= 0:
-            size_bytes = _dir_usage(entry)
         record = {
             "id": payload.get("id", ""),
             "directory": str(entry),
@@ -2080,6 +2092,7 @@ def _discover_app_rules(home=None):
         relative for rule in APP_RULES for relative in rule.get("paths", [])
     }
     curated_ids = {rule["id"] for rule in APP_RULES}
+    matched = set(curated_paths)
     rules = {}
     order = []
     for base_rel, is_flatpak in DESKTOP_ENTRY_DIRS:
@@ -2114,6 +2127,7 @@ def _discover_app_rules(home=None):
                             paths.append(rel)
             cleaned = []
             for rel in paths:
+                matched.add(rel)
                 if rel in cleaned or rel in curated_paths:
                     continue
                 cleaned.append(rel)
@@ -2136,6 +2150,49 @@ def _discover_app_rules(home=None):
                 "discovered": True,
             }
             order.append(rule_id)
+    # Apps without a matching desktop entry still keep user data in ~/.config
+    # or ~/.local/share (for example GIMP 3, games with their own launchers,
+    # and Java/Electron apps). Include those leftover top-level folders so
+    # every app with data can be backed up, skipping generic desktop plumbing.
+    generic_skip = {
+        "autostart", "dconf", "gtk-3.0", "gtk-4.0", "kde.org", "menus",
+        "systemd", "pulse", "pipewire", "fontconfig", "gconf", "ibus",
+        "fcitx", "fcitx5", "libaccounts-glib", "goa-1.0", "enchant",
+        "tracker", "tracker3", "applications", "desktop-directories",
+        "icons", "themes", "fonts", "locale", "man", "doc", "mime",
+        "sounds", "pixmaps", "policykit-1", "gvfs-metadata", "trash",
+        "flatpak", "containers", "waydroid", "baloo", "kio", "kxmlgui5",
+        "knotifications6", "plasma", "konsole", "dolphin", "kde",
+    }
+    for folder, index in top.items():
+        for lower_name in sorted(index):
+            actual = index[lower_name]
+            rel = f"{folder}/{actual}"
+            if rel in matched or lower_name in generic_skip:
+                continue
+            if not (home / rel).is_dir():
+                continue
+            rule_id = _slugify_app_id(actual)
+            if not rule_id or rule_id in curated_ids:
+                matched.add(rel)
+                continue
+            if rule_id in rules:
+                existing = rules[rule_id]
+                if rel not in existing["paths"]:
+                    existing["paths"].append(rel)
+                    existing["description"] = "Application data (" + ", ".join(existing["paths"]) + ")"
+                matched.add(rel)
+                continue
+            rules[rule_id] = {
+                "id": rule_id,
+                "name": actual,
+                "description": f"Application data ({rel})",
+                "paths": [rel],
+                "excludes": set(APP_CACHE_EXCLUDES),
+                "discovered": True,
+            }
+            order.append(rule_id)
+            matched.add(rel)
     return [rules[item] for item in order]
 
 

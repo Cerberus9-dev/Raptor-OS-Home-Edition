@@ -565,6 +565,14 @@ case "$ACTION" in
         # this same path, so GPU and battery settings always follow the mode.
         _apply_saved_charge_limit
         _apply_gpu_profile "$MODE"
+        # Keep Game Mode's optional background trim in step when the profile
+        # is changed outside Cortex (for example from the battery icon): pause
+        # selected indexers in Performance and resume them when leaving it.
+        if [ "$MODE" = "performance" ]; then
+            "$0" trim-background >/dev/null 2>&1 || true
+        else
+            "$0" restore-background >/dev/null 2>&1 || true
+        fi
         ;;
 
     # ── Background trimming for gaming ─────────────────────────────────────
@@ -2956,11 +2964,15 @@ class RaptorCortexWindow(Adw.ApplicationWindow):
             "and Performance mode keeps it off. Turn on normal power saving here if battery life matters more.")
         settings_content.append(network_group)
 
-        wifi_powersave_disabled = False
+        # The image ships wifi.powersave=2 (power saving off) globally, so the
+        # switch starts On unless the saved drop-in explicitly enables it (3).
+        wifi_powersave_disabled = True
         try:
             with open("/etc/NetworkManager/conf.d/91-raptor-wifi-powersave.conf",
                       encoding="utf-8") as wifi_conf:
-                wifi_powersave_disabled = "powersave=2" in wifi_conf.read().replace(" ", "")
+                wifi_text = wifi_conf.read().replace(" ", "")
+            if "powersave=3" in wifi_text and "powersave=2" not in wifi_text:
+                wifi_powersave_disabled = False
         except OSError:
             pass
         self.wifi_powersave_row = Adw.SwitchRow()

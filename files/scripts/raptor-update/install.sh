@@ -1207,11 +1207,29 @@ def _package_change_counts(payload):
         "downgraded": 0, "replaced": 0, "reinstalled": 0,
     }
     summary = str(payload.get("summary") or "")
-    for verb, _package in re.findall(
-            r"\b(upgraded-override|upgraded|downgraded|added|removed|replaced|reinstalled)\s*:\s*([^\s(]+)",
-            summary, flags=re.IGNORECASE):
-        key = "upgraded" if verb.lower().startswith("upgraded") else verb.lower()
-        counts[key] = counts.get(key, 0) + 1
+    verb_re = r"(upgraded-override|upgraded|downgraded|added|removed|replaced|reinstalled)"
+    current = None
+    for raw_line in summary.splitlines():
+        line = raw_line.strip()
+        if not line:
+            continue
+        match = re.match(rf"^{verb_re}\s*:\s*(.*)$", line, flags=re.IGNORECASE)
+        if match:
+            verb = match.group(1).lower()
+            key = "upgraded" if verb.startswith("upgraded") else verb
+            rest = match.group(2).strip()
+            if rest:
+                # Single-line form: "upgraded: name (old -> new)".
+                counts[key] = counts.get(key, 0) + 1
+                current = None
+            else:
+                # Grouped rpm-ostree form: "Upgraded:" then indented entries.
+                current = key
+            continue
+        if current and not line.endswith(":"):
+            counts[current] = counts.get(current, 0) + 1
+            continue
+        current = None
     packages = payload.get("packages") or []
     if not any(counts.values()) and isinstance(packages, list) and packages:
         counts["upgraded"] = len(packages)
@@ -3256,7 +3274,8 @@ class RaptorUpdateWindow(Adw.ApplicationWindow):
             if (data.get(key) or {}).get("enabled"):
                 labels.append(label)
         enabled_text = ", ".join(labels) if labels else "none"
-        total = _fmt_backup_bytes(data.get("total_bytes", 0))
+        total = _fmt_backup_bytes(int((data.get("system") or {}).get("bytes", 0))
+                                  + int((data.get("apps") or {}).get("bytes", 0)))
         self.backup_summary_row.set_subtitle(
             f"Enabled here: {enabled_text} · Backup storage: {total} · Steam backups are in Raptor Cortex")
 
