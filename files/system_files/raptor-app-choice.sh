@@ -82,6 +82,12 @@ CHAT_LOW_MEMORY=0
 if [[ "$CHAT_RAM_KB" =~ ^[0-9]+$ ]] && (( CHAT_RAM_KB > 0 && CHAT_RAM_KB <= 8388608 )); then
     CHAT_LOW_MEMORY=1
 fi
+# Eight GB and below uses four renderers (--renderer-process-limit=4); the low
+# tier (4 GB) keeps two so Chromium chat clients leave more RAM for the desktop.
+CHAT_RENDERER_LIMIT=4
+if grep -qx 'ram_tier=low' /run/raptor/resource-tier 2>/dev/null; then
+    CHAT_RENDERER_LIMIT=2
+fi
 
 # Vesktop: on a Wayland session use native Wayland integration; on an
 # X11 session (including the Xfce image) let Electron pick its backend.
@@ -116,7 +122,7 @@ if flatpak info dev.vencord.Vesktop &>/dev/null 2>&1; then
         log "Vesktop: X11 session, Wayland forcing removed, Electron auto-selects."
     fi
     if [[ "$CHAT_LOW_MEMORY" == "1" ]] && ! grep -q '^--renderer-process-limit=' "$VESKTOP_FLAGS"; then
-        printf '\n%s\n' '# Raptor OS low-memory renderer default' '--renderer-process-limit=4' >> "$VESKTOP_FLAGS"
+        printf '\n%s\n' '# Raptor OS low-memory renderer default' "--renderer-process-limit=${CHAT_RENDERER_LIMIT}" >> "$VESKTOP_FLAGS"
     fi
 fi
 
@@ -127,7 +133,7 @@ if flatpak info org.equicord.equibop >/dev/null 2>&1; then
         mkdir -p "$(dirname "$EQUIBOP_CFG")"
         touch "$EQUIBOP_CFG"
         if ! grep -q '^--renderer-process-limit=' "$EQUIBOP_CFG"; then
-            printf '\n%s\n' '# Raptor OS low-memory profile. GPU acceleration and WebRTC remain enabled.' '--renderer-process-limit=4' >> "$EQUIBOP_CFG"
+            printf '\n%s\n' '# Raptor OS low-memory profile. GPU acceleration and WebRTC remain enabled.' "--renderer-process-limit=${CHAT_RENDERER_LIMIT}" >> "$EQUIBOP_CFG"
         fi
         log "Equibop: low-memory renderer limit configured."
     elif grep -q 'Raptor OS low-memory profile' "$EQUIBOP_CFG" 2>/dev/null; then
@@ -146,7 +152,7 @@ if flatpak info com.discordapp.Discord >/dev/null 2>&1 && [[ "$CHAT_LOW_MEMORY" 
     if [[ ! -f "$DISCORD_FLAGS" ]] || ! grep -q '^--renderer-process-limit=' "$DISCORD_FLAGS"; then
         {
             printf '%s\n' '# Raptor OS low-memory renderer default'
-            printf '%s\n' '--renderer-process-limit=4'
+            printf '%s\n' "--renderer-process-limit=${CHAT_RENDERER_LIMIT}"
         } >> "$DISCORD_FLAGS"
         log "Discord: low-memory renderer limit configured."
     fi

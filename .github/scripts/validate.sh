@@ -240,7 +240,8 @@ assert_contains files/scripts/raptor-wine/install.sh 'raptor-wine-proton program
 # Visible app-menu entries launch a file picker; hidden desktop handlers own MIME opens.
 assert_contains files/scripts/raptor-wine/install.sh 'Exec=raptor-wine-manager'
 assert_contains files/scripts/raptor-wine/install.sh 'Exec=raptor-proton-manager'
-assert_contains files/scripts/raptor-wine/install.sh 'Exec=raptor-proton-tools'
+assert_contains files/scripts/raptor-wine/install.sh 'Exec=/usr/bin/raptor-proton-tools'
+assert_contains files/scripts/raptor-wine/install.sh 'TryExec=/usr/bin/raptor-proton-tools'
 assert_contains files/scripts/raptor-wine/install.sh 'Exec=raptor-wine-open %f'
 assert_contains files/scripts/raptor-wine/install.sh 'Exec=raptor-proton-open %f'
 assert_contains files/scripts/raptor-wine/install.sh 'protontricks-launch --appid'
@@ -428,6 +429,14 @@ fi
 assert_contains files/scripts/raptor-music/crates/raptor-audio/src/engine/channel.rs '(2, 8) =>'
 assert_contains files/scripts/raptor-music/crates/raptor-audio/src/engine/channel.rs 'stereo_to_seven_one_plays_on_eight_channel_outputs'
 assert_not_contains files/scripts/raptor-music/crates/raptor-audio/Cargo.toml 'rodio'
+# Playback offsets: gapless MP3/AAC trimming, MP4 edit-list priming, Vorbis
+# seek pre-roll, decoder-derived channel count and millisecond skip position.
+assert_contains files/scripts/raptor-music/crates/raptor-audio/src/engine/decoder.rs 'enable_gapless: true'
+assert_contains files/scripts/raptor-music/crates/raptor-audio/src/engine/decoder.rs 'fn prime_first_packet'
+assert_contains files/scripts/raptor-music/crates/raptor-audio/src/engine/decoder.rs 'mp4_audio_trak_priming'
+assert_contains files/scripts/raptor-music/crates/raptor-audio/src/player.rs 'position_millis'
+assert_contains files/scripts/raptor-music/crates/raptor-audio/tests/playback_offsets.rs 'fn m4a_playback_starts_and_seeks_without_priming_offset'
+assert_contains files/scripts/raptor-music/crates/raptor-audio/tests/playback_offsets.rs 'fn ogg_playback_starts_and_seeks_without_overlap_offset'
 
 echo "=== Checking Raptor Music provider authorization contracts ==="
 assert_contains files/scripts/raptor-music/crates/raptor-desktop/src/provider_auth.rs "fetch_spotify_playlist_pages"
@@ -2816,7 +2825,11 @@ assert_contains files/system_files/raptor-windows-kdeglobals "AnimationDurationF
 assert_contains files/scripts/raptor-plasma-lowmem/install.sh 'kwriteconfig6 --file kwinrc --group Plugins --key blurEnabled false'
 assert_not_contains files/scripts/raptor-plasma-lowmem/install.sh 'for effect in'
 assert_contains files/scripts/raptor-plasma-lowmem/install.sh 'qdbus6 org.kde.KWin /KWin reconfigure'
-assert_contains files/scripts/raptor-plasma-lowmem/install.sh 'plasma-lowmem.v1'
+assert_contains files/scripts/raptor-plasma-lowmem/install.sh 'plasma-lowmem.v2'
+assert_contains files/scripts/raptor-plasma-lowmem/install.sh '--key backgroundcontrastEnabled false'
+assert_contains files/scripts/raptor-plasma-lowmem/install.sh '--key slidingpopupsEnabled false'
+assert_contains files/scripts/raptor-plasma-lowmem/install.sh '--key MaxFPS 30'
+assert_contains files/scripts/raptor-plasma-lowmem/install.sh '--key AnimationDurationFactor 0.25'
 assert_not_contains files/scripts/raptor-plasma-lowmem/install.sh 'Effect-'
 assert_not_contains files/scripts/raptor-plasma-lowmem/install.sh 'cube'
 assert_not_contains files/scripts/raptor-plasma-lowmem/install.sh '/etc/skel/.config/kwinrc'
@@ -4099,3 +4112,141 @@ rm -rf "$bt_fake" "$bt_broken" "$bt_stale"
 
 rm -f "$wifi_tmp" "$bt_recover_tmp" "$bt_prune_tmp" "$audio_tmp" "$btfix_tmp"
 echo "Wi-Fi weak-link, Bluetooth duplicate and headset audio contracts passed."
+
+echo "=== Resource-aware tuning and follow-up fixes ==="
+# Both editions install the resource-aware subsystem and enable boot detection.
+for _recipe in recipes/recipe.yml recipes/recipe-xfce.yml; do
+    assert_contains "$_recipe" "- raptor-resources/install.sh"
+    assert_contains "$_recipe" "raptor-resource-detect.service"
+done
+test -f files/scripts/raptor-resources/install.sh
+bash -n files/scripts/raptor-resources/install.sh
+assert_contains files/scripts/raptor-resources/install.sh '/usr/lib/raptor/resource-tier'
+assert_contains files/scripts/raptor-resources/install.sh '/usr/lib/raptor/resource-guard'
+assert_contains files/scripts/raptor-resources/install.sh '/usr/lib/raptor/resource-tune'
+assert_contains files/scripts/raptor-resources/install.sh '/usr/lib/raptor/resource-game-trim'
+assert_contains files/scripts/raptor-resources/install.sh '/usr/lib/raptor/raptor-steam-launch'
+assert_contains files/scripts/raptor-resources/install.sh 'raptor-resource-guard.timer'
+# Memory guard finds native apps through /proc and isolates them safely from
+# shared desktop session cgroups such as Xfce's session-N.scope. Stock logind
+# keeps that scope root-owned, so a socket-activated root helper splits it
+# into desktop and apps groups, enables memory control and hands the guard
+# the files it needs for later moves and reclaims.
+assert_contains files/scripts/raptor-resources/install.sh 'RAPTOR_PROC_ROOT'
+assert_contains files/scripts/raptor-resources/install.sh 'def discover_processes(uid):'
+assert_contains files/scripts/raptor-resources/install.sh 'def isolate_shared_cgroup(cg, pids):'
+assert_contains files/scripts/raptor-resources/install.sh '"blocked": "shared-cgroup"'
+assert_contains files/scripts/raptor-resources/install.sh 'NATIVE_APP_HELPERS'
+assert_contains files/scripts/raptor-resources/install.sh 'def guard_role(path):'
+assert_contains files/scripts/raptor-resources/install.sh 'def call_guard_helper(request):'
+assert_contains files/scripts/raptor-resources/install.sh '/usr/lib/raptor/resource-guard-helper'
+assert_contains files/scripts/raptor-resources/install.sh 'raptor-resource-guard-helper.socket'
+assert_contains files/scripts/raptor-resources/install.sh 'raptor-resource-guard-helper@.service'
+assert_contains files/scripts/raptor-resources/install.sh 'SO_PEERCRED'
+assert_contains files/scripts/raptor-resources/install.sh 'def scope_delegated(scope):'
+assert_contains files/scripts/raptor-resources/install.sh 'trusted.delegate'
+assert_contains files/scripts/raptor-resources/install.sh 'user.delegate'
+assert_contains files/scripts/raptor-resources/install.sh 'raptor-leader'
+assert_contains files/scripts/raptor-resources/install.sh 'cgroup v2 keeps memory charges in the old cgroup'
+assert_contains files/scripts/raptor-resources/install.sh 'def advise_pids(pids, budget, uid, guard, proc_root=None):'
+assert_contains files/scripts/raptor-resources/install.sh 'MADV_PAGEOUT'
+assert_contains files/scripts/raptor-resources/install.sh '"advised_bytes"'
+assert_contains files/scripts/raptor-resources/install.sh '"freed_bytes"'
+assert_contains files/scripts/raptor-resources/install.sh 'STEAM_GAME_SCOPE_RE'
+assert_contains files/scripts/raptor-resources/install.sh 'def scan_scopes(base):'
+assert_contains files/scripts/raptor-resources/install.sh '"protected_scopes"'
+assert_contains files/scripts/raptor-resources/install.sh 'steam-game'
+assert_contains README.md 'Manual check on a real Xfce login'
+assert_contains README.md 'Memory Shortage Avoided'
+assert_contains README.md 'freed_bytes'
+assert_contains README.md 'protected_scopes'
+assert_contains README.md 'app-steam-app'
+# Game launch-option hints are generated for the detected RAM tier, so a 4 GB
+# machine is never told to give Project Zomboid a 4 GB Java heap.
+assert_contains files/scripts/raptor-gaming/install.sh 'cat > /usr/lib/raptor/game-launch-options <<'
+assert_contains files/scripts/raptor-gaming/install.sh 'zombie_xmx=1536'
+assert_contains files/scripts/raptor-gaming/install.sh 'zombie_xmx=3072'
+assert_contains files/scripts/raptor-gaming/install.sh 'zombie_xmx=4096'
+assert_contains files/scripts/raptor-gaming/install.sh 'unturned_gc=128'
+assert_contains files/scripts/raptor-gaming/install.sh 'unturned_gc=512'
+assert_not_contains files/scripts/raptor-gaming/install.sh '-Xmx4096m'
+assert_contains files/scripts/raptor-resources/install.sh 'if [ -x /usr/lib/raptor/game-launch-options ]; then'
+assert_contains files/scripts/raptor-resources/install.sh '/usr/lib/raptor/game-launch-options >/dev/null || true'
+assert_contains README.md 'launch-options'
+assert_contains files/scripts/raptor-resources/install.sh '/etc/systemd/system/session-.scope.d/99-raptor-resource-guard.conf'
+assert_contains files/scripts/raptor-resources/install.sh 'Delegate=memory'
+assert_contains files/scripts/raptor-resources/install.sh 'systemctl enable raptor-resource-guard-helper.socket'
+for _recipe in recipes/recipe.yml recipes/recipe-xfce.yml; do
+    assert_contains "$_recipe" "raptor-resource-guard-helper.socket"
+done
+assert_contains files/scripts/raptor-resources/install.sh 'raptor-resource-tune.service'
+assert_contains files/scripts/raptor-resources/install.sh 'brave-flags.conf'
+assert_contains files/scripts/raptor-resources/install.sh 'if [ "${real##*/}" = "flatpak" ]; then'
+assert_contains files/scripts/raptor-resources/install.sh '0x10de)'
+# Cortex GameMode hooks close heavy apps on limited-RAM systems during games.
+assert_contains files/scripts/raptor-cortex/install.sh '/usr/lib/raptor/resource-game-trim start'
+assert_contains files/scripts/raptor-cortex/install.sh '/usr/lib/raptor/resource-game-trim stop'
+assert_contains files/scripts/raptor-cortex/install.sh 'self._resource_game_trim("start")'
+assert_contains files/scripts/raptor-cortex/install.sh 'self._resource_game_trim("stop")'
+# Background cleanup also masks ABRT, Tracker/LocalSearch and Evolution extras.
+for _mask in abrtd.service localsearch-3.service tracker-miner-fs-3.service \
+    evolution-addressbook-factory.service tracker-miner-fs.desktop evolution-alarm-notify.desktop; do
+    assert_contains files/scripts/raptor-memory-cleanup/install.sh "$_mask"
+done
+# Chat clients get a stricter renderer cap on the 4 GB tier.
+assert_contains files/system_files/raptor-app-choice.sh 'CHAT_RENDERER_LIMIT=2'
+assert_contains files/system_files/raptor-app-choice.sh '--renderer-process-limit=${CHAT_RENDERER_LIMIT}'
+# Wine checks user Flatpaks, stages auto-install and explains a pending reboot.
+assert_contains files/scripts/raptor-wine/install.sh 'flatpak info --user org.winehq.Wine'
+assert_contains files/scripts/raptor-wine/install.sh 'raptor_wine_ensure()'
+assert_contains files/scripts/raptor-wine/install.sh 'raptor_wine_pending_reboot()'
+assert_contains files/scripts/raptor-wine/install.sh 'wine-install.log'
+assert_contains files/scripts/raptor-wine/install.sh "Wine is installed, but your system needs a reboot to finish installing it."
+# Proton Tools opens its window at once and scans in a worker thread.
+assert_contains files/scripts/raptor-wine/install.sh 'threading.Thread(target=worker, name="raptor-proton-scan", daemon=True).start()'
+assert_contains files/scripts/raptor-wine/install.sh 'def report_gui_error(message):'
+assert_contains files/scripts/raptor-wine/install.sh 'raptor-proton-tools.log'
+assert_contains .github/scripts/test-proton-tools-gui-smoke.py 'class ImmediateThread'
+# Update Manager: plain summaries, seen-on-boot only after the booted update,
+# metadata-only fallback check, combined system+Flatpak update, one action slot.
+assert_contains files/scripts/raptor-update/install.sh 'def _package_change_counts(payload):'
+assert_contains files/scripts/raptor-update/install.sh 'def _payload_is_booted(payload):'
+assert_contains files/scripts/raptor-update/install.sh 'def format_pending_whats_new():'
+assert_contains files/scripts/raptor-update/install.sh 'def _show_update_button(self, enabled=True):'
+assert_contains files/scripts/raptor-update/install.sh 'self.update_btn.set_visible(False)'
+assert_contains files/scripts/raptor-update/install.sh 'mark_seen = installed or not str(payload.get("commit") or "").strip()'
+assert_contains files/scripts/raptor-update/install.sh 'status, _status_error = _read_ostree_status()'
+assert_contains files/scripts/raptor-update/install.sh '_live_ostree_check(status if isinstance(status, dict) else None, emit)'
+assert_contains files/scripts/raptor-update/install.sh 'def _read_show_on_boot_setting(self):'
+assert_contains files/scripts/raptor-update/install.sh 'def _save_show_on_boot_setting(self, enabled):'
+assert_not_contains files/scripts/raptor-update/install.sh 'run_privileged(CHECK_HELPER)'
+assert_contains files/scripts/raptor-update/install.sh 'Confirming with a metadata-only rpm-ostree check'
+assert_contains files/scripts/raptor-update/install.sh 'GLib.idle_add(self._on_update_success, flatpak_rc, flatpak_error)'
+# Cortex Storage page has per-category Delete buttons with confirmation.
+assert_contains files/scripts/raptor-cortex/install.sh 'def _on_storage_delete_clicked(self, _button, key):'
+assert_contains files/scripts/raptor-cortex/install.sh 'def _delete_storage_backup(self, key, backup_id):'
+assert_contains files/scripts/raptor-cortex/install.sh '"system-delete", "--id", backup_id, "--confirm", "--force-last-recovery"'
+assert_contains files/scripts/raptor-cortex/install.sh '"steam-delete" if key in ("steam_games", "steam_config") else "apps-delete"'
+assert_contains files/scripts/raptor-cortex/install.sh 'Resource-aware limits'
+assert_contains files/scripts/raptor-cortex/install.sh 'memory_guard_enabled'
+assert_contains files/scripts/raptor-cortex/install.sh 'close_heavy_apps_on_game'
+# Raptor Music: more output formats, local yt-dlp JS runtime, metadata merges,
+# "Artist - Topic" dedup and FIFO cover prefetch.
+MUSIC_AUDIO=files/scripts/raptor-music/crates/raptor-audio/src/engine/output.rs
+assert_contains "$MUSIC_AUDIO" 'cpal::SampleFormat::F64'
+assert_contains "$MUSIC_AUDIO" 'cpal::SampleFormat::I64'
+assert_contains "$MUSIC_AUDIO" 'cpal::SampleFormat::U64'
+assert_contains "$MUSIC_AUDIO" 'cpal::SampleFormat::I8'
+assert_contains "$MUSIC_AUDIO" 'cpal::SampleFormat::U8'
+assert_contains "$MUSIC_AUDIO" 'cpal::SampleFormat::U32'
+assert_not_contains files/scripts/raptor-music/crates/raptor-audio/src/providers/ytdlp.rs '--remote-components'
+assert_contains files/scripts/raptor-music/crates/raptor-audio/src/providers/ytdlp.rs '.args(["--js-runtimes", "node"])'
+MUSIC_MAIN=files/scripts/raptor-music/crates/raptor-desktop/src/main.rs
+assert_contains "$MUSIC_MAIN" 'fn fill_track_metadata(target: &mut UnifiedTrack, incoming: &UnifiedTrack)'
+assert_contains "$MUSIC_MAIN" 'strip_suffix(" - Topic")'
+assert_contains "$MUSIC_MAIN" 'VecDeque::from(urls)'
+assert_contains "$MUSIC_MAIN" 'pop_front()'
+assert_contains files/scripts/raptor-music/crates/raptor-desktop/ui/main.slint 'root.width >= 560px'
+assert_contains files/scripts/raptor-music/crates/raptor-desktop/ui/main.slint 'horizontal-stretch: 1;'
+bash .github/scripts/test-raptor-resources.sh .
+echo "Resource-aware tuning and follow-up fix contracts passed."
