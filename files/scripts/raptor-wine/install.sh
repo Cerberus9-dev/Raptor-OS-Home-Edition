@@ -14,6 +14,17 @@ cat <<'WINECOMMON' > /usr/lib/raptor/wine-common.sh
 # Shared Wine discovery for Raptor Wine tools. There is one detector so the
 # manager, doctor, launcher and Raptor Wine never disagree about whether Wine
 # is installed.
+raptor_flatpak_has_wine() {
+  local user_data="${XDG_DATA_HOME:-${HOME:-}/.local/share}"
+  if command -v flatpak >/dev/null 2>&1; then
+    flatpak info org.winehq.Wine >/dev/null 2>&1 && return 0
+    flatpak info --user org.winehq.Wine >/dev/null 2>&1 && return 0
+  fi
+  [[ -d "$user_data/flatpak/app/org.winehq.Wine" ]] && return 0
+  [[ -d "/var/lib/flatpak/app/org.winehq.Wine" ]] && return 0
+  return 1
+}
+
 raptor_find_wine() {
   local c
   # Native Wine on PATH.
@@ -45,10 +56,11 @@ raptor_find_wine() {
       return 0
     fi
   done
-  # Flatpak Wine. `flatpak list` prints the display name first, so matching
-  # the application ID at the start of the line always failed. Ask Flatpak
-  # about the application ID directly instead.
-  if command -v flatpak >/dev/null 2>&1 && flatpak info org.winehq.Wine >/dev/null 2>&1; then
+  # Flatpak Wine. Check both the system and the per-user installation: the
+  # App Picker and the auto-install use --user, so a bare `flatpak info`
+  # reported a user-installed Wine as missing. Also accept the on-disk app
+  # folder when the Flatpak CLI is slow or unavailable.
+  if raptor_flatpak_has_wine; then
     RAPTOR_WINE_KIND="flatpak"
     RAPTOR_WINE_BIN="flatpak"
     return 0
@@ -61,6 +73,79 @@ raptor_find_wine() {
 raptor_wine_bin() {
   raptor_find_wine || return 1
   printf '/usr/bin/raptor-wine-bin'
+}
+
+# True when a staged rpm-ostree deployment includes Wine; the App Picker
+# layers Wine as an RPM, which only becomes available after a reboot.
+raptor_wine_pending_reboot() {
+  command -v rpm-ostree >/dev/null 2>&1 || return 1
+  if command -v python3 >/dev/null 2>&1; then
+    if rpm-ostree status --json 2>/dev/null | python3 -c '
+import json, sys
+try:
+    deps = json.load(sys.stdin).get("deployments", [])
+except Exception:
+    sys.exit(1)
+for item in deps:
+    if item.get("booted"):
+        continue
+    if not item.get("staged") and not item.get("staged-deployment"):
+        continue
+    for name in (item.get("requested-packages") or []):
+        if name == "wine" or name.startswith("wine-"):
+            sys.exit(0)
+sys.exit(1)
+' >/dev/null 2>&1; then
+      return 0
+    fi
+  fi
+  rpm-ostree status 2>/dev/null | awk 'BEGIN{RS=""} /State: staged/ {print}' \
+    | grep -Eq '(^|[[:space:]])wine(-[^[:space:]]*)?([[:space:]]|$)'
+}
+
+# Make sure Wine is usable. Return codes:
+#   0 ready, 2 installed but a reboot is needed, 1 not installed / install failed.
+# On failure or reboot-pending, RAPTOR_WINE_ENSURE_DETAIL explains it in plain
+# language for the CLI and for kdialog/zenity dialogs.
+raptor_wine_ensure() {
+  RAPTOR_WINE_ENSURE_DETAIL=""
+  if raptor_wine_bin >/dev/null 2>&1; then
+    return 0
+  fi
+  if raptor_wine_pending_reboot; then
+    RAPTOR_WINE_ENSURE_DETAIL="Wine is installed, but your system needs a reboot to finish installing it. Reboot, then try again."
+    return 2
+  fi
+  if command -v flatpak >/dev/null 2>&1; then
+    local log_dir="${XDG_STATE_HOME:-$HOME/.local/state}/raptor"
+    local log_file="$log_dir/wine-install.log"
+    local tail_line
+    mkdir -p "$log_dir" 2>/dev/null || true
+    echo "Raptor Wine: Wine not found; installing the Wine Flatpak (this can take a few minutes)..." >&2
+    if command -v notify-send >/dev/null 2>&1; then
+      notify-send --app-name="Raptor OS" --icon=wine "Installing Wine" \
+        "Wine was not found. Raptor OS is installing the Wine Flatpak now." >/dev/null 2>&1 || true
+    fi
+    {
+      echo "--- Raptor Wine auto-install ---"
+      flatpak remote-add --user --if-not-exists flathub \
+        https://dl.flathub.org/repo/flathub.flatpakrepo 2>&1 || true
+      flatpak install --user -y --noninteractive flathub org.winehq.Wine 2>&1
+    } >>"$log_file" 2>&1 || true
+    if raptor_wine_bin >/dev/null 2>&1; then
+      echo "Raptor Wine: Flatpak Wine installed." >&2
+      return 0
+    fi
+    if raptor_wine_pending_reboot; then
+      RAPTOR_WINE_ENSURE_DETAIL="Wine is installed, but your system needs a reboot to finish installing it. Reboot, then try again."
+      return 2
+    fi
+    tail_line="$(tail -n 2 "$log_file" 2>/dev/null | tr '\n' ' ' | cut -c1-200)"
+    RAPTOR_WINE_ENSURE_DETAIL="Wine isn't installed. Raptor OS tried to install it automatically, but that failed.${tail_line:+ ($tail_line)} Check your internet connection, or install Wine from the Raptor App Picker, then try again. Details: $log_file"
+    return 1
+  fi
+  RAPTOR_WINE_ENSURE_DETAIL="Wine isn't installed. Install Wine from the Raptor App Picker, then try again."
+  return 1
 }
 WINECOMMON
 chmod 0644 /usr/lib/raptor/wine-common.sh
@@ -97,22 +182,12 @@ set -euo pipefail
 . /usr/lib/raptor/wine-common.sh
 
 # Wine may come from the App Picker, so it may not be in this image yet.
-# Try a best-effort auto-install (Flatpak, works without reboot on atomic
-# systems) before reporting it missing.
-ensure_wine_installed() {
-  if raptor_wine_bin >/dev/null 2>&1; then return 0; fi
-  if command -v flatpak >/dev/null 2>&1; then
-    echo "Raptor Wine: Wine not found; attempting to install org.winehq.Wine (this may take a while)..." >&2
-    if flatpak install --user -y org.winehq.Wine >/dev/null 2>&1; then
-      echo "Raptor Wine: Flatpak Wine installed." >&2
-      if raptor_wine_bin >/dev/null 2>&1; then return 0; fi
-    fi
-  fi
-  return 1
-}
-
-if ! ensure_wine_installed; then
-  echo "Raptor Wine: Wine isn't installed." >&2
+# raptor_wine_ensure auto-installs Flatpak Wine (adding Flathub if needed),
+# reports a staged RPM install that needs a reboot, and logs install details.
+wine_status=0
+raptor_wine_ensure || wine_status=$?
+if [ "$wine_status" -ne 0 ]; then
+  echo "Raptor Wine: ${RAPTOR_WINE_ENSURE_DETAIL:-Wine could not be started.}" >&2
   echo "Checked: wine, wine64, wine-stable, wine8, wine-core in PATH, /usr/bin, /usr/games, ~/.local/bin, /opt/wine*/bin, /usr/lib*/wine and Flatpak org.winehq.Wine." >&2
   echo "Install Wine from the Raptor App Picker, or enable Flatpak and try again." >&2
   exit 1
@@ -926,26 +1001,22 @@ set -euo pipefail
 
 . /usr/lib/raptor/wine-common.sh
 
-ensure_wine_installed() {
-  if raptor_wine_bin >/dev/null 2>&1; then return 0; fi
-  if command -v flatpak >/dev/null 2>&1; then
-    echo "Raptor Wine: Wine not found; attempting to install org.winehq.Wine (this may take a while)..." >&2
-    if flatpak install --user -y org.winehq.Wine >/dev/null 2>&1; then
-      echo "Raptor Wine: Flatpak Wine installed." >&2
-      if raptor_wine_bin >/dev/null 2>&1; then return 0; fi
-    fi
-  fi
-  return 1
-}
-
 # Wine is installed from the App Picker now, so it may not be here yet.
-if ! ensure_wine_installed; then
+# The shared helper tries Flatpak auto-install, adds Flathub when needed and
+# explains when a staged RPM Wine only needs a reboot.
+wine_status=0
+raptor_wine_ensure || wine_status=$?
+if [ "$wine_status" -ne 0 ]; then
+  message="${RAPTOR_WINE_ENSURE_DETAIL:-}"
+  if [ -z "$message" ]; then
+    message="Wine isn't installed. Install Wine from the Raptor App Picker, then try again."
+  fi
   if command -v kdialog >/dev/null 2>&1; then
-    kdialog --error "Wine isn't installed. Install it from the Raptor App Picker (or enable Flatpak for auto-install), then try again."
+    kdialog --error "$message"
   elif command -v zenity >/dev/null 2>&1; then
-    zenity --error --title="Raptor Wine" --text="Wine isn't installed. Install it from the Raptor App Picker (or enable Flatpak for auto-install), then try again."
+    zenity --error --title="Raptor Wine" --text="$message"
   else
-    echo "Raptor Wine: Wine isn't installed. Checked wine/wine64/wine-stable/wine8/wine-core in PATH, /usr/bin, /usr/games, ~/.local/bin, /opt/wine/bin, and Flatpak. Install Wine from the Raptor App Picker, or enable Flatpak and try again." >&2
+    echo "Raptor Wine: $message" >&2
   fi
   exit 1
 fi
@@ -1144,6 +1215,9 @@ import re
 import shlex
 import subprocess
 import sys
+import threading
+import time
+import traceback
 from pathlib import Path
 
 LAUNCHER = "/usr/bin/raptor-proton-prefix-open"
@@ -1636,6 +1710,36 @@ def launch_tool(tool):
     return process, log_path
 
 
+def report_gui_error(message):
+    """Write details to the Proton Tools log and show a desktop error dialog.
+
+    A double-click on the launcher has no terminal, so a Python traceback used
+    to vanish with no feedback and the window never appeared. This makes the
+    failure visible and keeps the full details in the user's state folder.
+    """
+    log_path = state_dir() / "raptor-proton-tools.log"
+    try:
+        log_path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+        with open(log_path, "a", encoding="utf-8") as log:
+            log.write(f"\n--- {time.strftime('%Y-%m-%d %H:%M:%S')} ---\n{message}\n")
+    except OSError:
+        pass
+    text = " ".join(str(message).split())[:600]
+    for program, args in (
+        ("kdialog", ["--title", "Raptor Proton Tools", "--error", text]),
+        ("zenity", ["--error", "--title=Raptor Proton Tools", "--no-markup", "--text=" + text]),
+    ):
+        binary = shutil_which(program)
+        if not binary:
+            continue
+        try:
+            subprocess.run([binary] + args, timeout=120, check=False)
+            break
+        except Exception:
+            pass
+    return log_path
+
+
 def run_gui():
     clean_stale_desktop_entry()
     try:
@@ -1643,22 +1747,30 @@ def run_gui():
         gi.require_version("Gtk", "4.0")
         from gi.repository import GLib, Gio, Gtk
     except Exception as exc:
+        report_gui_error(f"The GTK 4 interface is unavailable: {exc}")
         print(f"Raptor Proton Tools: the GTK 4 interface is unavailable ({exc}).", file=sys.stderr)
         return 1
 
     class ToolsWindow(Gtk.ApplicationWindow):
         def __init__(self, app):
             super().__init__(application=app)
+            self._alive = True
+            self._scan_generation = 0
+            self.connect("close-request", self._on_close_request)
             self.set_title("Raptor Proton Tools")
             self.set_default_size(900, 680)
             self._build_ui()
             self.refresh()
 
+        def _on_close_request(self, _window):
+            self._alive = False
+            return False
+
         def _build_ui(self):
             header = Gtk.HeaderBar()
-            refresh_button = Gtk.Button(label="Refresh")
-            refresh_button.connect("clicked", lambda _button: self.refresh())
-            header.pack_end(refresh_button)
+            self.refresh_button = Gtk.Button(label="Refresh")
+            self.refresh_button.connect("clicked", lambda _button: self.refresh())
+            header.pack_end(self.refresh_button)
             self.set_titlebar(header)
 
             outer = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=0)
@@ -1746,9 +1858,56 @@ def run_gui():
             return row
 
         def refresh(self, message=None):
+            """Scan prefixes in a worker thread so the window appears at once.
+
+            Walking every Steam/Proton drive_c and matching game manifests can
+            take many seconds on a large library. The old synchronous scan ran
+            before the window was presented, so clicking the launcher looked
+            like nothing happened. The UI now opens immediately and fills in
+            when the scan finishes.
+            """
+            if not self._alive:
+                return
+            self._scan_generation += 1
+            generation = self._scan_generation
+            try:
+                self.refresh_button.set_sensitive(False)
+            except Exception:
+                pass
+            if self.content.get_first_child() is None:
+                self._set_status("Looking for Steam and Proton prefixes...")
+
+            def worker():
+                try:
+                    tools = load_tools()
+                    prefixes = discover_prefixes()
+                    apps_by_prefix = {
+                        prefix["prefix"]: find_apps(prefix["prefix"])
+                        for prefix in prefixes
+                    }
+                    error = ""
+                except Exception as exc:
+                    tools, prefixes, apps_by_prefix = [], [], {}
+                    error = f"{type(exc).__name__}: {exc}"
+
+                def deliver():
+                    if not self._alive or generation != self._scan_generation:
+                        return False
+                    self._apply_scan(message, tools, prefixes, apps_by_prefix, error)
+                    return False
+
+                GLib.idle_add(deliver)
+
+            threading.Thread(target=worker, name="raptor-proton-scan", daemon=True).start()
+
+        def _apply_scan(self, message, tools, prefixes, apps_by_prefix, error=""):
             self._clear()
-            tools = load_tools()
-            prefixes = discover_prefixes()
+            try:
+                self.refresh_button.set_sensitive(True)
+            except Exception:
+                pass
+            if error:
+                self._section("Could not finish scanning", error)
             tool_pairs = [(item["prefix"], item["exe"]) for item in tools]
 
             tools_section = self._section(
@@ -1804,7 +1963,7 @@ def run_gui():
                 meta_label.set_wrap(True)
                 box.append(meta_label)
                 app_list = self._list(box)
-                apps = find_apps(prefix["prefix"])
+                apps = apps_by_prefix.get(prefix["prefix"], [])
                 if not apps:
                     app_list.append(
                         self._row(
@@ -1853,11 +2012,12 @@ def run_gui():
                 )
                 prefixes_section.append(box)
 
-            self._set_status(
-                message
-                if message is not None
-                else "Choose Run to launch a tool, or add an app from a prefix."
-            )
+            if message is not None:
+                self._set_status(message)
+            elif error:
+                self._set_status(f"Scan finished with a problem: {error}")
+            else:
+                self._set_status("Choose Run to launch a tool, or add an app from a prefix.")
 
         def _dialog(self, title):
             dialog = Gtk.Dialog(title=title, transient_for=self, modal=True)
@@ -2009,8 +2169,15 @@ def run_gui():
                 self.window = ToolsWindow(self)
             self.window.present()
 
-    application = ToolsApplication()
-    return application.run([sys.argv[0]])
+    try:
+        application = ToolsApplication()
+        return application.run([sys.argv[0]])
+    except Exception:
+        detail = traceback.format_exc()
+        report_gui_error(detail)
+        print(f"Raptor Proton Tools: could not open the window:", file=sys.stderr)
+        print(detail, file=sys.stderr)
+        return 1
 
 
 def self_test():
@@ -2080,7 +2247,13 @@ def self_test():
 def main(argv):
     args = list(argv)
     if not args:
-        return run_gui()
+        try:
+            return run_gui()
+        except Exception:
+            detail = traceback.format_exc()
+            report_gui_error(detail)
+            print(detail, file=sys.stderr)
+            return 1
     command = args[0]
     if command == "--add":
         if len(args) < 3:
@@ -2154,8 +2327,8 @@ Version=1.1
 Name=Raptor Proton Tools
 GenericName=Steam and Proton prefix apps
 Comment=Manage and launch apps installed in Steam and Proton prefixes
-Exec=raptor-proton-tools
-TryExec=raptor-proton-tools
+Exec=/usr/bin/raptor-proton-tools
+TryExec=/usr/bin/raptor-proton-tools
 Icon=applications-games
 Terminal=false
 Categories=X-RaptorOS;Game;Utility;

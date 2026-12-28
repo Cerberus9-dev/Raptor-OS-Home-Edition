@@ -297,8 +297,27 @@ def make_stubs():
     def timeout_add(_milliseconds, _callback, *_args):
         return 1
 
-    glib = types.SimpleNamespace(timeout_add=timeout_add)
+    def idle_add(callback, *args):
+        callback(*args)
+        return 1
+
+    glib = types.SimpleNamespace(timeout_add=timeout_add, idle_add=idle_add)
     return Gtk, Gio, glib, APPLICATIONS, DIALOGS, FILE_DIALOGS
+
+
+class ImmediateThread:
+    """Runs the scan synchronously so the GUI smoke test stays deterministic."""
+
+    def __init__(self, target=None, args=(), kwargs=None, daemon=None, name=None):
+        self.target = target
+        self.args = args
+        self.kwargs = kwargs or {}
+        self.daemon = daemon
+        self.name = name
+
+    def start(self):
+        if self.target is not None:
+            self.target(*self.args, **self.kwargs)
 
 
 def main():
@@ -342,6 +361,7 @@ def main():
 
             ns = {"__name__": "raptor_proton_tools_gui_smoke"}
             exec(compile(extract_proton_tools(), str(INSTALL), "exec"), ns)  # noqa: S102
+            ns["threading"] = types.SimpleNamespace(Thread=ImmediateThread)
             entry = ns["add_tool"](str(prefix), str(exe), "Test Game")
             wrapper = ns["bin_dir"]() / f"raptor-proton-{entry['slug']}"
             check(wrapper.is_file(), "test fixture tool wrapper should exist before startup")

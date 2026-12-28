@@ -125,6 +125,64 @@ impl OutputFactory for CpalOutputFactory {
                 played_frames,
                 Arc::clone(&error_slot),
             ),
+            // Many USB DACs, HDMI sinks and PipeWire/PulseAudio bridges expose
+            // 24-bit-in-32-bit, 64-bit float, or 8/16-bit integer formats.
+            // Supporting each one avoids failing playback outright on those
+            // devices.
+            cpal::SampleFormat::I8 => build_stream::<i8>(
+                &device,
+                &config,
+                format.channels,
+                consumer,
+                paused,
+                played_frames,
+                Arc::clone(&error_slot),
+            ),
+            cpal::SampleFormat::U8 => build_stream::<u8>(
+                &device,
+                &config,
+                format.channels,
+                consumer,
+                paused,
+                played_frames,
+                Arc::clone(&error_slot),
+            ),
+            cpal::SampleFormat::U32 => build_stream::<u32>(
+                &device,
+                &config,
+                format.channels,
+                consumer,
+                paused,
+                played_frames,
+                Arc::clone(&error_slot),
+            ),
+            cpal::SampleFormat::I64 => build_stream::<i64>(
+                &device,
+                &config,
+                format.channels,
+                consumer,
+                paused,
+                played_frames,
+                Arc::clone(&error_slot),
+            ),
+            cpal::SampleFormat::U64 => build_stream::<u64>(
+                &device,
+                &config,
+                format.channels,
+                consumer,
+                paused,
+                played_frames,
+                Arc::clone(&error_slot),
+            ),
+            cpal::SampleFormat::F64 => build_stream::<f64>(
+                &device,
+                &config,
+                format.channels,
+                consumer,
+                paused,
+                played_frames,
+                Arc::clone(&error_slot),
+            ),
             other => {
                 return Err(format!(
                     "The audio output device uses an unsupported sample format ({other:?})"

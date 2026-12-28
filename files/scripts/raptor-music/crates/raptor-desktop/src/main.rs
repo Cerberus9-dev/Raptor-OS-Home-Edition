@@ -907,7 +907,7 @@ fn current_playback_intent() -> u64 {
     PLAYBACK_INTENT.load(Ordering::Acquire)
 }
 use std::sync::{Arc, Mutex, OnceLock};
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::io::{Read, Write};
 #[cfg(unix)]
@@ -4581,14 +4581,41 @@ fn entity_key(value: &str) -> String {
 fn merge_online_artists(existing: &mut Vec<AudiusArtist>, incoming: Vec<AudiusArtist>) {
     let mut merged: Vec<AudiusArtist> = Vec::new();
     let mut positions: HashMap<String, usize> = HashMap::new();
-    for artist in existing.drain(..).chain(incoming) {
+    for mut artist in existing.drain(..).chain(incoming) {
         if artist.name.trim().is_empty() {
             continue;
         }
         let key = entity_key(&artist.name);
         if let Some(&index) = positions.get(&key) {
             if artist_provider_rank(&artist) > artist_provider_rank(&merged[index]) {
+                // Prefer the better catalogue row, but keep artwork and links
+                // from the other provider when the winner has none.
+                if artist.artwork_url.is_none() {
+                    artist.artwork_url = merged[index].artwork_url.clone();
+                }
+                if artist.external_url.is_none() {
+                    artist.external_url = merged[index].external_url.clone();
+                }
+                if artist.followers.is_none() {
+                    artist.followers = merged[index].followers;
+                }
+                if artist.track_count.is_none() {
+                    artist.track_count = merged[index].track_count;
+                }
                 merged[index] = artist;
+            } else {
+                if merged[index].artwork_url.is_none() && artist.artwork_url.is_some() {
+                    merged[index].artwork_url = artist.artwork_url;
+                }
+                if merged[index].external_url.is_none() && artist.external_url.is_some() {
+                    merged[index].external_url = artist.external_url;
+                }
+                if merged[index].followers.is_none() {
+                    merged[index].followers = artist.followers;
+                }
+                if merged[index].track_count.is_none() {
+                    merged[index].track_count = artist.track_count;
+                }
             }
         } else if merged.len() < MAX_CATALOG_ARTISTS {
             positions.insert(key, merged.len());
@@ -4601,7 +4628,7 @@ fn merge_online_artists(existing: &mut Vec<AudiusArtist>, incoming: Vec<AudiusAr
 fn merge_online_collections(existing: &mut Vec<AudiusCollection>, incoming: Vec<AudiusCollection>) {
     let mut merged: Vec<AudiusCollection> = Vec::new();
     let mut positions: HashMap<String, usize> = HashMap::new();
-    for collection in existing.drain(..).chain(incoming) {
+    for mut collection in existing.drain(..).chain(incoming) {
         if collection.title.trim().is_empty() {
             continue;
         }
@@ -4614,7 +4641,22 @@ fn merge_online_collections(existing: &mut Vec<AudiusCollection>, incoming: Vec<
             if collection_provider_rank(&collection.provider)
                 > collection_provider_rank(&merged[index].provider)
             {
+                // Keep cover art and links when the higher-ranked provider did
+                // not return them; duplicates should gain data, not lose it.
+                if collection.artwork_url.is_none() {
+                    collection.artwork_url = merged[index].artwork_url.clone();
+                }
+                if collection.external_url.is_none() {
+                    collection.external_url = merged[index].external_url.clone();
+                }
                 merged[index] = collection;
+            } else {
+                if merged[index].artwork_url.is_none() && collection.artwork_url.is_some() {
+                    merged[index].artwork_url = collection.artwork_url;
+                }
+                if merged[index].external_url.is_none() && collection.external_url.is_some() {
+                    merged[index].external_url = collection.external_url;
+                }
             }
         } else if merged.len() < MAX_CATALOG_COLLECTIONS {
             positions.insert(key, merged.len());
@@ -4667,7 +4709,9 @@ impl TrackAccumulator {
             let new_rank = playback_access_rank(track.access);
             let old_rank = playback_access_rank(self.tracks[index].access);
             if new_rank > old_rank {
-                self.tracks[index] = track;
+                let mut replacement = track;
+                fill_track_metadata(&mut replacement, &self.tracks[index]);
+                self.tracks[index] = replacement;
                 if let Some(value) = self.tracks[index]
                     .isrc
                     .as_deref()
@@ -4677,12 +4721,7 @@ impl TrackAccumulator {
                     self.by_isrc.insert(value, index);
                 }
             } else {
-                if self.tracks[index].artwork_url.is_none() && track.artwork_url.is_some() {
-                    self.tracks[index].artwork_url = track.artwork_url;
-                }
-                if self.tracks[index].album.is_none() && track.album.is_some() {
-                    self.tracks[index].album = track.album;
-                }
+                fill_track_metadata(&mut self.tracks[index], &track);
             }
             return;
         }
@@ -5250,15 +5289,44 @@ fn dedup_key(track: &UnifiedTrack) -> String {
             .collect::<Vec<_>>()
             .join(" ")
     }
+    // YouTube auto-generated artist channels are named "Artist - Topic".
+    // They are the same artist as "Artist" on Spotify, SoundCloud, Audius and
+    // Bandcamp, so strip the suffix before comparing artist names.
+    let artists = track.artists.iter()
+        .map(|artist| {
+            let trimmed = artist.trim();
+            let name = trimmed.strip_suffix(" - Topic")
+                .or_else(|| trimmed.strip_suffix(" - topic"))
+                .unwrap_or(trimmed);
+            normalize(name)
+        })
+        .filter(|artist| !artist.is_empty())
+        .collect::<Vec<_>>()
+        .join(" ");
     let duration = track.duration_secs
         .map(|secs| secs.to_string())
         .unwrap_or_else(|| "?".to_string());
     format!(
         "{}\u{1f}{}\u{1f}{}",
         normalize(&track.title),
-        normalize(&track.artists.join(" ")),
+        artists,
         duration
     )
+}
+
+/// Fill gaps in the surviving track from a duplicate row on another provider.
+/// A better playable copy wins, but it must not erase cover art, album or ISRC
+/// that only the other provider supplied.
+fn fill_track_metadata(target: &mut UnifiedTrack, incoming: &UnifiedTrack) {
+    if target.artwork_url.is_none() && incoming.artwork_url.is_some() {
+        target.artwork_url = incoming.artwork_url.clone();
+    }
+    if target.album.is_none() && incoming.album.is_some() {
+        target.album = incoming.album.clone();
+    }
+    if target.isrc.is_none() && incoming.isrc.is_some() {
+        target.isrc = incoming.isrc.clone();
+    }
 }
 
 /// Merges one result list per provider into a single list, taking one track
@@ -5383,7 +5451,11 @@ fn merge_provider_tracks(lists: Vec<Vec<UnifiedTrack>>) -> Vec<UnifiedTrack> {
                     if playback_access_rank(track.access)
                         > playback_access_rank(merged[index].access)
                     {
-                        merged[index] = track.clone();
+                        let mut replacement = track.clone();
+                        fill_track_metadata(&mut replacement, &merged[index]);
+                        merged[index] = replacement;
+                    } else {
+                        fill_track_metadata(&mut merged[index], track);
                     }
                 }
                 None => {
@@ -7215,7 +7287,9 @@ fn prefetch_artwork_urls_until(urls: Vec<String>, deadline: Option<Instant>) -> 
     let mut urls = urls;
     urls.sort();
     urls.dedup();
-    let queue = Arc::new(Mutex::new(urls));
+    // Fetch in display order (FIFO). The old pop() took the last URL first,
+    // so the top result's cover arrived last and rows looked blank for longest.
+    let queue = Arc::new(Mutex::new(VecDeque::from(urls)));
     let mut handles = Vec::new();
     for _ in 0..4 {
         let queue = Arc::clone(&queue);
@@ -7224,7 +7298,7 @@ fn prefetch_artwork_urls_until(urls: Vec<String>, deadline: Option<Instant>) -> 
                 if deadline.is_some_and(|at| Instant::now() >= at) {
                     break;
                 }
-                let url = { queue.lock().unwrap().pop() };
+                let url = { queue.lock().unwrap().pop_front() };
                 let Some(url) = url else { break; };
                 // Prefetch is best effort: a slow CDN must not pin a worker
                 // (or a result list waiting on one) for the full request timeout.
@@ -7236,7 +7310,7 @@ fn prefetch_artwork_urls_until(urls: Vec<String>, deadline: Option<Instant>) -> 
         let _ = handle.join();
     }
     Arc::try_unwrap(queue)
-        .map(|queue| queue.into_inner().unwrap())
+        .map(|queue| queue.into_inner().unwrap().into_iter().collect())
         .unwrap_or_default()
 }
 
