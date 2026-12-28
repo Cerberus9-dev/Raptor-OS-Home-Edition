@@ -585,41 +585,130 @@ JOURNALD
 # cellular connectivity on devices that actually have a modem.
 
 # ── Game launch option hints ───────────────────────────────────────────────────
-cat << 'EOF' > /etc/raptor/unturned-launch-options.txt
-Recommended Steam launch options for Unturned (Unity / low-RAM systems):
+# The image runs on 4 GB and larger machines, so the heap caps cannot be baked
+# in at build time. This generator runs at boot after RAM tier detection (from
+# raptor-resource-detect) and writes the hint files for this machine.
+cat > /usr/lib/raptor/game-launch-options <<'EOF'
+#!/bin/bash
+# Write /etc/raptor/*-launch-options.txt with heap caps scaled to this
+# machine's RAM tier. Safe to run by hand; it rewrites the same files.
+set -u
 
-  PROTON_FORCE_LARGE_ADDRESS_AWARE=1 STAGING_SHARED_MEMORY=1 \
-  WINE_LARGE_ADDRESS_AWARE=1 DXVK_ASYNC=1 %command% \
-    -gc.maxreserved 128 \
-    -force-gfx-jobs native \
-    -disable-gpu-skinning \
-    -no-sandbox \
+TIER_FILE="${RAPTOR_TIER_FILE:-/run/raptor/resource-tier}"
+TIER_BIN="${RAPTOR_RESOURCE_TIER_BIN:-/usr/lib/raptor/resource-tier}"
+OUT_DIR="${RAPTOR_LAUNCH_OPTIONS_DIR:-/etc/raptor}"
+
+ram_tier=""
+
+load_tier() {
+    local src="$1" key value
+    while IFS='=' read -r key value || [ -n "$key" ]; do
+        case "$key" in
+            ram_tier) ram_tier="$value" ;;
+        esac
+    done < "$src"
+}
+
+if [ -r "$TIER_FILE" ]; then
+    load_tier "$TIER_FILE"
+fi
+if [ "$ram_tier" != "low" ] && [ "$ram_tier" != "medium" ] && [ "$ram_tier" != "high" ]; then
+    # One owner for the RAM thresholds: reuse the resource detector when the
+    # boot service has not written the tier file yet. If it is also missing,
+    # fall back to the middle tier so no machine gets a 4 GB heap by default.
+    ram_tier="medium"
+    if [ -x "$TIER_BIN" ]; then
+        tier_tmp="$(mktemp 2>/dev/null || true)"
+        if [ -n "$tier_tmp" ]; then
+            if "$TIER_BIN" > "$tier_tmp" 2>/dev/null; then
+                load_tier "$tier_tmp"
+            fi
+            rm -f "$tier_tmp"
+        fi
+    fi
+fi
+case "$ram_tier" in
+    low|medium|high) ;;
+    *) ram_tier="medium" ;;
+esac
+
+# Java heap for Project Zomboid and the Unity GC reservation for Unturned:
+# leave room for the desktop, ZRAM and the JVM/engine native memory.
+case "$ram_tier" in
+    low)
+        tier_note="4 GB class"
+        zombie_xmx=1536
+        unturned_gc=128
+        ;;
+    medium)
+        tier_note="8 GB class"
+        zombie_xmx=3072
+        unturned_gc=256
+        ;;
+    *)
+        tier_note="more than 8 GB"
+        zombie_xmx=4096
+        unturned_gc=512
+        ;;
+esac
+
+write_hint() {
+    local name="$1" tmp
+    tmp="$OUT_DIR/.$name.tmp.$$"
+    if ! cat > "$tmp"; then
+        rm -f "$tmp"
+        return 1
+    fi
+    chmod 0644 "$tmp" 2>/dev/null || true
+    if [ -f "$OUT_DIR/$name" ] && cmp -s "$tmp" "$OUT_DIR/$name"; then
+        rm -f "$tmp"
+        return 0
+    fi
+    mv -f "$tmp" "$OUT_DIR/$name"
+}
+
+mkdir -p "$OUT_DIR" 2>/dev/null || true
+
+write_hint unturned-launch-options.txt <<HINT || exit 1
+Recommended Steam launch options for Unturned (Unity, RAM tier: ${ram_tier}, ${tier_note}):
+
+  PROTON_FORCE_LARGE_ADDRESS_AWARE=1 STAGING_SHARED_MEMORY=1 \\
+  WINE_LARGE_ADDRESS_AWARE=1 DXVK_ASYNC=1 %command% \\
+    -gc.maxreserved ${unturned_gc} \\
+    -force-gfx-jobs native \\
+    -disable-gpu-skinning \\
+    -no-sandbox \\
     -force-vulkan
 
 Notes:
-  -gc.maxreserved 128     Cap Unity's reserved GC heap to 128 MB
+  -gc.maxreserved ${unturned_gc}     Cap Unity's reserved GC heap to ${unturned_gc} MB for this RAM tier
   -force-gfx-jobs native  Native threads for graphics jobs
   -disable-gpu-skinning   Moves skinning to CPU (frees iGPU VRAM)
   -no-sandbox             Removes Chromium sandbox (~40 MB address space savings)
   -force-vulkan           Use Vulkan renderer (better on Mesa/RADV)
   DXVK_ASYNC=1            Async shader compilation (reduces stutter)
-EOF
+  After a RAM change, run: sudo /usr/lib/raptor/game-launch-options
+HINT
 
-cat << 'EOF' > /etc/raptor/zomboid-launch-options.txt
-Recommended Steam launch options for Project Zomboid:
+write_hint zomboid-launch-options.txt <<HINT || exit 1
+Recommended Steam launch options for Project Zomboid (RAM tier: ${ram_tier}, ${tier_note}):
 
-  PROTON_FORCE_LARGE_ADDRESS_AWARE=1 STAGING_SHARED_MEMORY=1 \
-  WINE_LARGE_ADDRESS_AWARE=1 %command% \
-    -Xmx4096m \
-    -Xms512m \
-    -XX:+UseG1GC \
+  PROTON_FORCE_LARGE_ADDRESS_AWARE=1 STAGING_SHARED_MEMORY=1 \\
+  WINE_LARGE_ADDRESS_AWARE=1 %command% \\
+    -Xmx${zombie_xmx}m \\
+    -Xms512m \\
+    -XX:+UseG1GC \\
     -XX:MaxGCPauseMillis=20
 
 Notes:
-  -Xmx4096m     Cap Java heap at 4 GB (adjust to your RAM)
+  -Xmx${zombie_xmx}m     Cap Java heap at ${zombie_xmx} MB for this RAM tier
   -Xms512m      Start JVM heap small
   -XX:+UseG1GC  G1 GC, fewer long pauses vs default collector
+  The heap cap leaves memory for the desktop, ZRAM and the JVM's non-heap
+  memory. After a RAM change, run: sudo /usr/lib/raptor/game-launch-options
+HINT
 EOF
+chmod 0755 /usr/lib/raptor/game-launch-options
 
 # ── MangoHud: Raptor OS themed HUD config ─────────────────────────────────────
 mkdir -p /etc/mangohud
@@ -1069,6 +1158,7 @@ RAPTOR_EXPECTED_PAYLOAD="
 /usr/bin/raptor-restore-background.sh
 /usr/bin/raptor-zram-teardown.sh
 /usr/lib/raptor/steam-config-repair
+/usr/lib/raptor/game-launch-options
 /usr/lib/systemd/user/raptor-steam-config-repair.service
 "
 raptor_missing=""
@@ -1087,6 +1177,7 @@ for raptor_shell in \
     /usr/bin/raptor-trim-background.sh \
     /usr/bin/raptor-restore-background.sh \
     /usr/bin/raptor-zram-teardown.sh \
+    /usr/lib/raptor/game-launch-options \
     /usr/lib/raptor/steam-config-repair; do
     if ! bash -n "$raptor_shell"; then
         echo "GAMING_SHELL_SYNTAX_ERROR:$raptor_shell" >&2

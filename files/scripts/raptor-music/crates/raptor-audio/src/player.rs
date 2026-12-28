@@ -28,6 +28,15 @@ pub use crate::engine::LOAD_TIMEOUT;
 /// amount. The value is configurable at runtime through `set_skip_interval`.
 pub const DEFAULT_SKIP_INTERVAL_SECS: f64 = 15.0;
 
+/// Target of a relative skip: keeps the fractional current position and
+/// clamps to `[0, duration]` when the duration is known.
+fn skip_target_secs(current: f64, delta: f64, duration: Option<u64>) -> f64 {
+    let target = (current + delta).max(0.0);
+    duration
+        .map(|value| target.min(value as f64))
+        .unwrap_or(target)
+}
+
 /// Per-user offline library: downloaded music that stays on disk and can be
 /// played instantly without downloading again. Kept apart from the bounded
 /// prefetch cache so a saved track survives a reboot.
@@ -93,6 +102,7 @@ pub struct AudioPlayer {
     event_rx: Receiver<PlayerEvent>,
     state: Arc<Mutex<PlayerState>>,
     position_secs: Arc<std::sync::atomic::AtomicU64>,
+    position_millis: Arc<std::sync::atomic::AtomicU64>,
     duration_secs: Arc<Mutex<Option<u64>>>,
     settings: AudioSettings,
     skip_interval: Arc<Mutex<f64>>,
@@ -112,6 +122,7 @@ impl AudioPlayer {
             event_rx,
             state,
             position_secs,
+            position_millis,
             duration_secs,
             settings,
         } = spawn_engine(factory);
@@ -120,6 +131,7 @@ impl AudioPlayer {
             event_rx,
             state,
             position_secs,
+            position_millis,
             duration_secs,
             settings,
             skip_interval: Arc::new(Mutex::new(DEFAULT_SKIP_INTERVAL_SECS)),
@@ -149,10 +161,11 @@ impl AudioPlayer {
         if !delta_secs.is_finite() {
             return;
         }
-        let current = self.get_position_secs() as f64;
-        let duration = self.get_duration_secs().map(|value| value as f64);
-        let target = (current + delta_secs).max(0.0);
-        let target = duration.map(|value| target.min(value)).unwrap_or(target);
+        // Use milliseconds so a skip keeps the fractional part of the current
+        // position instead of dropping up to a second on every click.
+        let current = self.position_millis.load(Ordering::Relaxed) as f64 / 1000.0;
+        let duration = self.get_duration_secs();
+        let target = skip_target_secs(current, delta_secs, duration);
         self.seek(target, session_token);
     }
 
@@ -282,6 +295,12 @@ impl AudioPlayer {
         self.position_secs.load(Ordering::Relaxed)
     }
 
+    /// Playback position in milliseconds. Relative skips use this to avoid
+    /// losing the fractional second of the current position.
+    pub fn get_position_millis(&self) -> u64 {
+        self.position_millis.load(Ordering::Relaxed)
+    }
+
     pub fn get_duration_secs(&self) -> Option<u64> {
         self.duration_secs.lock().ok().and_then(|duration| *duration)
     }
@@ -401,15 +420,13 @@ mod skip_and_offline_tests {
     }
 
     #[test]
-    fn skip_math_clamps_to_duration_when_known() {
-        fn clamp_target(current: f64, delta: f64, duration: Option<u64>) -> f64 {
-            let target = (current + delta).max(0.0);
-            duration.map(|value| target.min(value as f64)).unwrap_or(target)
-        }
-        assert_eq!(clamp_target(100.0, 15.0, Some(200)), 115.0);
-        assert_eq!(clamp_target(190.0, 15.0, Some(200)), 200.0);
-        assert_eq!(clamp_target(5.0, -15.0, Some(200)), 0.0);
-        assert_eq!(clamp_target(10.0, 15.0, None), 25.0);
+    fn skip_math_keeps_fractional_position_and_clamps_to_duration() {
+        assert_eq!(skip_target_secs(100.0, 15.0, Some(200)), 115.0);
+        assert_eq!(skip_target_secs(190.0, 15.0, Some(200)), 200.0);
+        assert_eq!(skip_target_secs(5.0, -15.0, Some(200)), 0.0);
+        assert_eq!(skip_target_secs(10.0, 15.0, None), 25.0);
+        assert!((skip_target_secs(10.9, 15.0, Some(200)) - 25.9).abs() < 1e-9);
+        assert!((skip_target_secs(20.125, -15.0, None) - 5.125).abs() < 1e-9);
     }
 }
 
