@@ -228,7 +228,12 @@ cat > "$TMP/fakebin/ps" <<'EOF'
 printf '%s %s firefox\n' "$FAKE_PID" "$(id -u)"
 EOF
 chmod +x "$TMP/fakebin/ps"
-cp "$(command -v sleep)" "$TMP/firefox"
+# A wrapper script, not a copy of sleep: on Ubuntu sleep is a coreutils
+# multicall binary and refuses to run under the name firefox.
+cat > "$TMP/firefox" <<'EOF'
+#!/bin/bash
+exec sleep "$@"
+EOF
 chmod +x "$TMP/firefox"
 HOME_GAME="$TMP/home-game"
 mkdir -p "$HOME_GAME/.config" "$TMP/run-game"
