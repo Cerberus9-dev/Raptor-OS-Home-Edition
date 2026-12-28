@@ -334,6 +334,18 @@ mkfake_proc 502 "$XUID" "/user.slice/user-$XUID.slice/session-1.scope" firefox /
 mkfake_proc 503 "$XUID" "/user.slice/user-$XUID.slice/session-1.scope" steamwebhelper /usr/lib/steam/steamwebhelper
 mkfake_proc 504 "$XUID" "/user.slice/user-$XUID.slice/session-1.scope" gnome-terminal-server gnome-terminal-server
 mkfake_proc 505 "$XOTHER" "/user.slice/user-$XOTHER.slice/session-1.scope" firefox /usr/lib/firefox/firefox
+# Steam game scopes sit outside session-1.scope under the user manager. The
+# colliding firefox process proves that eligible names inside a game scope are
+# still ignored, and the conflicting pids/paths cannot change the split.
+XGAME_PARENT="$XCROOT/user.slice/user-$XUID.slice/user@$XUID.service/app.slice"
+XGAME="$XGAME_PARENT/app-steam-app108600-51610.scope"
+mkdir -p "$XGAME"
+printf '1073741824\n' > "$XGAME/memory.current"
+: > "$XGAME/memory.reclaim"
+printf '510\n511\n' > "$XGAME/cgroup.procs"
+: > "$XGAME/cgroup.subtree_control"
+mkfake_proc 510 "$XUID" "/user.slice/user-$XUID.slice/user@$XUID.service/app.slice/app-steam-app108600-51610.scope" ProjectZomboid64 ./ProjectZomboid64
+mkfake_proc 511 "$XUID" "/user.slice/user-$XUID.slice/user@$XUID.service/app.slice/app-steam-app108600-51610.scope" firefox /usr/lib/firefox/firefox /usr/lib/firefox/firefox
 mkdir -p "$XCROOT/system.slice/systemd-test.service" "$XPROC/506"
 printf 'firefox\n' > "$XPROC/506/comm"
 printf 'Uid:\t%s\t%s\t%s\t%s\n' "$XUID" "$XUID" "$XUID" "$XUID" > "$XPROC/506/status"
@@ -380,25 +392,32 @@ run_xguard() {
         RAPTOR_GUARD_DRY_RUN="$dry" python3 "$TMP/resource-guard"
 }
 run_xguard "$TMP/run-x-dry" 1 >/dev/null
-python3 - "$TMP/run-x-dry/raptor-resource-guard.state" "$XKEEP" "$XAPPS" "$XSCOPE" <<'PY' \
+python3 - "$TMP/run-x-dry/raptor-resource-guard.state" "$XKEEP" "$XAPPS" "$XSCOPE" "$XGAME" <<'PY' \
     || fail "shared-cgroup dry run must not isolate or reclaim"
-import json, sys
+import json, os, sys
 state = json.load(open(sys.argv[1], encoding="utf-8"))
 entry = next((e for e in state["scopes"] if e["scope"] == "session-1.scope"), None)
 assert entry is not None and entry.get("would_isolate") is True, state
 assert entry["pids"] == [502, 503], entry
+assert any(p["scope"] == "app-steam-app108600-51610.scope" and p["reason"] == "steam-game" for p in state["protected_scopes"]), state
+assert all(p["scope"] != "app-steam-app108600-51610.scope" for p in state["scopes"]), state
 assert open(sys.argv[2] + "/cgroup.procs").read() == "", "dry run moved processes"
 assert open(sys.argv[3] + "/cgroup.procs").read() == "", "dry run moved apps"
 assert open(sys.argv[3] + "/memory.reclaim").read() == "", "dry run reclaimed"
 assert open(sys.argv[4] + "/cgroup.procs").read().split() == ["501", "502", "503", "504"]
+assert open(sys.argv[5] + "/memory.reclaim").read() == "", "dry run reclaimed the game scope"
+assert not os.path.exists(sys.argv[5] + "/raptor-guard"), "dry run split the game scope"
+assert open(sys.argv[5] + "/cgroup.procs").read().split() == ["510", "511"]
 PY
 run_xguard "$TMP/run-x" 0 >/dev/null
-python3 - "$TMP/run-x/raptor-resource-guard.state" "$XSCOPE" "$XKEEP" "$XAPPS" "$XGUARD" <<'PY' \
+python3 - "$TMP/run-x/raptor-resource-guard.state" "$XSCOPE" "$XKEEP" "$XAPPS" "$XGUARD" "$XGAME" <<'PY' \
     || fail "guard helper did not split and reclaim native apps from the Xfce session scope"
-import json, sys
+import json, os, sys
 state = json.load(open(sys.argv[1], encoding="utf-8"))
 entries = {e["scope"]: e for e in state["scopes"]}
 iso = entries.get("session-1.scope/raptor-guard/apps")
+assert set(entries) == {"session-1.scope/raptor-guard/apps"}, state
+assert any(p["scope"] == "app-steam-app108600-51610.scope" and p["reason"] == "steam-game" for p in state["protected_scopes"]), state
 assert iso is not None, state
 assert iso["reclaimed"] is True, iso
 assert iso["pids"] == [502, 503], iso
@@ -418,6 +437,9 @@ assert "502" in apps_procs and "503" in apps_procs, apps_procs
 assert "+memory" in open(sys.argv[2] + "/cgroup.subtree_control").read(), "scope controller not enabled"
 assert "+memory" in open(sys.argv[5] + "/cgroup.subtree_control").read(), "guard controller not enabled"
 assert int(open(sys.argv[4] + "/memory.reclaim").read()) == 83886080
+assert open(sys.argv[6] + "/memory.reclaim").read() == "", "game scope was reclaimed"
+assert not os.path.exists(sys.argv[6] + "/raptor-guard"), "game scope was split"
+assert open(sys.argv[6] + "/cgroup.procs").read().split() == ["510", "511"]
 PY
 ok "privileged helper splits the Xfce session scope and guard reclaims the apps group"
 
@@ -489,6 +511,151 @@ assert "508" in apps_procs, apps_procs
 assert int(open(sys.argv[2] + "/memory.reclaim").read()) > 0
 PY
 ok "guard moves and reclaims new native apps without the helper"
+
+# ── Memory guard: Steam app scopes outside the login session scope ───────────
+# Steam keeps its client in the login session scope on Xfce and runs each game
+# in its own user-manager scope under user@UID.service (app.slice or a game
+# slice). The guard must reclaim the Steam client scope when a launcher starts
+# it outside the session scope, and must never move, split or reclaim a game
+# scope, even when a process in the game scope has an eligible name.
+SPROC="$TMP/sproc"
+SCROOT="$TMP/scgroup"
+SAPP="$SCROOT/user.slice/user-$XUID.slice/user@$XUID.service/app.slice"
+SGAME="$SAPP/app-steam-app108600-51610.scope"
+SGAME_UNKNOWN="$SAPP/app-steam-unknown-12345.scope"
+SGAME_WRAP="$SAPP/app-steam-108600-99999.scope"
+SCLIENT_HEX="$SAPP/app-steam-a1b2c3d4e5f60718293a4b5c6d7e8f90.scope"
+SCLIENT_PID="$SAPP/app-steam-12345.scope"
+SFLATPAK_CLIENT="$SAPP/app-flatpak-com.valvesoftware.Steam-9201.scope"
+SFLATPAK_GAME="$SAPP/app-flatpak-com.valvesoftware.Steam-9202.scope"
+mkdir -p "$SPROC" "$SGAME" "$SGAME_UNKNOWN" "$SGAME_WRAP" "$SCLIENT_HEX" "$SCLIENT_PID" \
+    "$SFLATPAK_CLIENT" "$SFLATPAK_GAME"
+printf '1073741824\n' > "$SGAME/memory.current"
+printf '52428800\n' > "$SGAME_UNKNOWN/memory.current"
+printf '52428800\n' > "$SGAME_WRAP/memory.current"
+printf '209715200\n' > "$SCLIENT_HEX/memory.current"
+printf '104857600\n' > "$SCLIENT_PID/memory.current"
+printf '104857600\n' > "$SFLATPAK_CLIENT/memory.current"
+printf '209715200\n' > "$SFLATPAK_GAME/memory.current"
+printf '9101\n9102\n' > "$SGAME/cgroup.procs"
+printf '9103\n' > "$SGAME_UNKNOWN/cgroup.procs"
+printf '9104\n' > "$SGAME_WRAP/cgroup.procs"
+printf '9105\n' > "$SCLIENT_HEX/cgroup.procs"
+printf '9106\n' > "$SCLIENT_PID/cgroup.procs"
+printf '9201\n' > "$SFLATPAK_CLIENT/cgroup.procs"
+printf '9202\n9203\n' > "$SFLATPAK_GAME/cgroup.procs"
+for _dir in "$SGAME" "$SGAME_UNKNOWN" "$SGAME_WRAP" "$SCLIENT_HEX" "$SCLIENT_PID" \
+    "$SFLATPAK_CLIENT" "$SFLATPAK_GAME"; do
+    : > "$_dir/memory.reclaim"
+    : > "$_dir/cgroup.subtree_control"
+done
+SCGAME_CG="/user.slice/user-$XUID.slice/user@$XUID.service/app.slice/app-steam-app108600-51610.scope"
+SGAME_UNKNOWN_CG="/user.slice/user-$XUID.slice/user@$XUID.service/app.slice/app-steam-unknown-12345.scope"
+SGAME_WRAP_CG="/user.slice/user-$XUID.slice/user@$XUID.service/app.slice/app-steam-108600-99999.scope"
+SCLIENT_HEX_CG="/user.slice/user-$XUID.slice/user@$XUID.service/app.slice/app-steam-a1b2c3d4e5f60718293a4b5c6d7e8f90.scope"
+SCLIENT_PID_CG="/user.slice/user-$XUID.slice/user@$XUID.service/app.slice/app-steam-12345.scope"
+SFLATPAK_CLIENT_CG="/user.slice/user-$XUID.slice/user@$XUID.service/app.slice/app-flatpak-com.valvesoftware.Steam-9201.scope"
+SFLATPAK_GAME_CG="/user.slice/user-$XUID.slice/user@$XUID.service/app.slice/app-flatpak-com.valvesoftware.Steam-9202.scope"
+XPROC_SAVE="$XPROC"
+XPROC="$SPROC"
+mkfake_proc 9101 "$XUID" "$SCGAME_CG" ProjectZomboid64 ./ProjectZomboid64
+mkfake_proc 9102 "$XUID" "$SCGAME_CG" firefox /usr/lib/firefox/firefox /usr/lib/firefox/firefox
+mkfake_proc 9103 "$XUID" "$SGAME_UNKNOWN_CG" winedevice.exe /usr/lib/wine/winedevice.exe
+mkfake_proc 9104 "$XUID" "$SGAME_WRAP_CG" reaper /usr/lib/pressure-vessel/bin/reaper
+mkfake_proc 9105 "$XUID" "$SCLIENT_HEX_CG" steam /usr/bin/steam
+mkfake_proc 9106 "$XUID" "$SCLIENT_PID_CG" steamwebhelper /usr/lib/steam/steamwebhelper
+mkfake_proc 9201 "$XUID" "$SFLATPAK_CLIENT_CG" steam /usr/bin/steam
+mkfake_proc 9202 "$XUID" "$SFLATPAK_GAME_CG" ProjectZomboid64 ./ProjectZomboid64
+mkfake_proc 9203 "$XUID" "$SFLATPAK_GAME_CG" firefox /usr/lib/firefox/firefox /usr/lib/firefox/firefox
+XPROC="$XPROC_SAVE"
+run_sguard() {
+    local runtime="$1" dry="$2"
+    mkdir -p "$runtime"
+    HOME="$HOME_LOW" XDG_RUNTIME_DIR="$runtime" RAPTOR_TIER_FILE="$LOW_TIER" \
+        RAPTOR_MEMINFO_FILE="$TMP/mem-pressure" RAPTOR_CGROUP_ROOT="$SCROOT" \
+        RAPTOR_PROC_ROOT="$SPROC" RAPTOR_UID="$XUID" RAPTOR_RESOURCE_CONFIG="$XCFG" \
+        RAPTOR_GUARD_HELPER_SOCKET="$TMP/missing-helper.sock" \
+        RAPTOR_GUARD_DRY_RUN="$dry" python3 "$TMP/resource-guard"
+}
+SGAME_PATHS=("$SGAME" "$SGAME_UNKNOWN" "$SGAME_WRAP" "$SFLATPAK_GAME")
+SCLIENT_PATHS=("$SCLIENT_HEX" "$SCLIENT_PID" "$SFLATPAK_CLIENT")
+run_sguard "$TMP/run-s-dry" 1 >/dev/null
+python3 - "$TMP/run-s-dry/raptor-resource-guard.state" "${SGAME_PATHS[@]}" "${SCLIENT_PATHS[@]}" <<'PY' \
+    || fail "Steam dry run must report game scopes as protected and list Steam client scopes"
+import json, os, sys
+state = json.load(open(sys.argv[1], encoding="utf-8"))
+entries = {e["scope"]: e for e in state["scopes"]}
+protected = {p["scope"]: p for p in state["protected_scopes"]}
+assert set(protected) == {
+    "app-steam-app108600-51610.scope",
+    "app-steam-unknown-12345.scope",
+    "app-steam-108600-99999.scope",
+    "app-flatpak-com.valvesoftware.Steam-9202.scope",
+}, protected
+assert all(p["reason"] == "steam-game" and p["cgroup"].endswith("/" + p["scope"]) for p in protected.values()), protected
+assert set(entries) == {
+    "app-steam-a1b2c3d4e5f60718293a4b5c6d7e8f90.scope",
+    "app-steam-12345.scope",
+    "app-flatpak-com.valvesoftware.Steam-9201.scope",
+}, entries
+hex_entry = entries["app-steam-a1b2c3d4e5f60718293a4b5c6d7e8f90.scope"]
+pid_entry = entries["app-steam-12345.scope"]
+flatpak_entry = entries["app-flatpak-com.valvesoftware.Steam-9201.scope"]
+assert hex_entry["target_bytes"] == 52428800 and hex_entry["reclaimed"] is False, hex_entry
+assert pid_entry["target_bytes"] == 26214400 and pid_entry["reclaimed"] is False, pid_entry
+assert flatpak_entry["target_bytes"] == 26214400 and flatpak_entry["reclaimed"] is False, flatpak_entry
+for path in sys.argv[2:]:
+    assert open(os.path.join(path, "memory.reclaim")).read() == "", path
+    assert not os.path.exists(os.path.join(path, "raptor-guard")), path
+PY
+ok "Steam dry run protects game scopes and selects only the Steam client scopes"
+run_sguard "$TMP/run-s" 0 >/dev/null
+python3 - "$TMP/run-s/raptor-resource-guard.state" "${SGAME_PATHS[@]}" "${SCLIENT_PATHS[@]}" <<'PY' \
+    || fail "guard must reclaim Steam client scopes and leave Steam game scopes untouched"
+import json, os, sys
+state = json.load(open(sys.argv[1], encoding="utf-8"))
+entries = {e["scope"]: e for e in state["scopes"]}
+protected = {p["scope"]: p for p in state["protected_scopes"]}
+assert set(protected) == {
+    "app-steam-app108600-51610.scope",
+    "app-steam-unknown-12345.scope",
+    "app-steam-108600-99999.scope",
+    "app-flatpak-com.valvesoftware.Steam-9202.scope",
+}, protected
+assert all(p["reason"] == "steam-game" for p in protected.values()), protected
+game_pids = {
+    sys.argv[2]: ["9101", "9102"],
+    sys.argv[3]: ["9103"],
+    sys.argv[4]: ["9104"],
+    sys.argv[5]: ["9202", "9203"],
+}
+for path, pids in game_pids.items():
+    assert open(os.path.join(path, "memory.reclaim")).read() == "", path + " was reclaimed"
+    assert not os.path.exists(os.path.join(path, "raptor-guard")), path + " was split"
+    assert open(os.path.join(path, "cgroup.procs")).read().split() == pids, path + " cgroup.procs changed"
+assert set(entries) == {
+    "app-steam-a1b2c3d4e5f60718293a4b5c6d7e8f90.scope",
+    "app-steam-12345.scope",
+    "app-flatpak-com.valvesoftware.Steam-9201.scope",
+}, entries
+hex_entry = entries["app-steam-a1b2c3d4e5f60718293a4b5c6d7e8f90.scope"]
+pid_entry = entries["app-steam-12345.scope"]
+flatpak_entry = entries["app-flatpak-com.valvesoftware.Steam-9201.scope"]
+assert hex_entry["reclaimed"] is True and hex_entry["source"] == "cgroup", hex_entry
+assert hex_entry["pids"] == [9105] and hex_entry["target_bytes"] == 52428800, hex_entry
+assert pid_entry["reclaimed"] is True and pid_entry["source"] == "cgroup", pid_entry
+assert pid_entry["pids"] == [9106] and pid_entry["target_bytes"] == 26214400, pid_entry
+assert flatpak_entry["reclaimed"] is True and flatpak_entry["source"] == "cgroup", flatpak_entry
+assert flatpak_entry["pids"] == [9201] and flatpak_entry["target_bytes"] == 26214400, flatpak_entry
+assert int(open(sys.argv[6] + "/memory.reclaim").read()) == 52428800
+assert int(open(sys.argv[7] + "/memory.reclaim").read()) == 26214400
+assert int(open(sys.argv[8] + "/memory.reclaim").read()) == 26214400
+assert open(sys.argv[6] + "/cgroup.procs").read().split() == ["9105"]
+assert open(sys.argv[7] + "/cgroup.procs").read().split() == ["9106"]
+assert open(sys.argv[8] + "/cgroup.procs").read().split() == ["9201"]
+assert state["reclaim_bytes"] == 52428800 + 26214400 + 26214400, state
+PY
+ok "guard reclaims Steam client scopes outside the session scope and protects game scopes"
 
 BPROC="$TMP/bproc"
 BCROOT="$TMP/bcgroup"
@@ -600,14 +767,21 @@ seed = os.path.join(tmp, "hcgroup", "user.slice", "user-%d.slice" % uid, "sessio
 guard = os.path.join(seed, "raptor-guard")
 keep = os.path.join(guard, "keep")
 apps = os.path.join(guard, "apps")
+steam_game_scope = "/user.slice/user-%d.slice/user@%d.service/app.slice/app-steam-app108600-51610.scope" % (uid, uid)
+steam_game_dir = os.path.join(tmp, "hcgroup", "user.slice", "user-%d.slice" % uid, "user@%d.service" % uid, "app.slice", "app-steam-app108600-51610.scope")
+os.makedirs(steam_game_dir, exist_ok=True)
+open(os.path.join(steam_game_dir, "cgroup.procs"), "w").write("802\n")
 for bad in (
     {"cgroup": scope, "pids": [804], "target_bytes": 1048576},
     {"cgroup": scope, "pids": [805], "target_bytes": 1048576},
     {"cgroup": "/user.slice/user-%d.slice/session-3.scope" % other, "pids": [802], "target_bytes": 1048576},
     {"cgroup": scope + "/raptor-guard/other", "pids": [802], "target_bytes": 1048576},
+    {"cgroup": steam_game_scope, "pids": [802], "target_bytes": 1048576},
 ):
     res = call(bad)
     assert res.get("ok") is False and res.get("error"), (bad, res)
+assert not os.path.exists(os.path.join(steam_game_dir, "raptor-guard")), "helper touched a game scope"
+assert open(os.path.join(steam_game_dir, "cgroup.procs")).read().split() == ["802"]
 undel_scope = "/user.slice/user-%d.slice/session-4.scope" % uid
 undel_dir = os.path.join(tmp, "hcgroup", "user.slice", "user-%d.slice" % uid, "session-4.scope")
 res = call({"cgroup": undel_scope, "pids": [807], "target_bytes": 1048576})

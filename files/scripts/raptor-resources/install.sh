@@ -490,6 +490,17 @@ charges in the old group when a process moves. It hands back the files the
 guard needs, so later runs can move new apps, ask the helper to page them out,
 and reclaim memory even without it. The guard never touches the desktop, the
 game, or system services. It reclaims only when MemAvailable is low.
+
+Steam starts each game in its own user-manager scope outside the login session
+scope (for example app-steam-app<appid>-<pid>.scope or
+app-steam-unknown-<pid>.scope under user@<uid>.service/app.slice or a game
+slice). Under pressure, those game scopes are reported in protected_scopes in
+the state file and are never moved, paged out or reclaimed, even when a
+process in them has an eligible name. Steam client scopes outside the session scope are reclaimed
+directly; the privileged helper still accepts only session scopes. Flatpak
+Steam puts each game in a scope with the same name pattern as its client
+scope (app-flatpak-com.valvesoftware.Steam-<suffix>.scope), so such a scope
+is protected as a game unless it holds a Steam client process.
 """
 import json
 import os
@@ -516,6 +527,19 @@ HELPER_SOCKET = os.environ.get(
 )
 HELPER_NAME = "raptor-resource-guard-helper"
 SESSION_SCOPE_RE = re.compile(r"session-\d+\.scope")
+# Steam game scopes: app-steam-app<appid>-<pid>.scope,
+# app-steam-unknown-<pid>.scope and app-steam-<appid>-<random>.scope from
+# third-party wrappers. Games are never eligible, inside or outside the login
+# session scope.
+STEAM_GAME_SCOPE_RE = re.compile(
+    r"app-steam-(?:(?:app\d+|unknown)-\d+|\d+-\d+)\.scope"
+)
+# Steam client scopes: app-steam-<pid>.scope or app-steam-<32-hex-uuid>.scope.
+STEAM_CLIENT_SCOPE_RE = re.compile(r"app-steam-(?:\d+|[0-9a-fA-F]{32})\.scope")
+# Flatpak Steam game scopes use the same name pattern as its client scope.
+FLATPAK_STEAM_SCOPE_RE = re.compile(
+    r"app-flatpak-com\.valvesoftware\.Steam-.+\.scope"
+)
 # Helpers that live in the same app cgroup as a main process.
 NATIVE_APP_HELPERS = ("steamwebhelper", "steamwebhelper.sh")
 
@@ -662,31 +686,60 @@ def cgroup_base():
     return f"/sys/fs/cgroup/user.slice/user-{uid}.slice"
 
 
+def is_steam_game_scope(name):
+    base = os.path.basename(os.path.normpath(str(name)))
+    return bool(STEAM_GAME_SCOPE_RE.fullmatch(base))
+
+
+def in_steam_game_scope(relative):
+    return any(
+        is_steam_game_scope(part)
+        for part in str(relative).split("/")
+        if part
+    )
+
+
+def is_flatpak_steam_scope(name):
+    base = os.path.basename(os.path.normpath(str(name)))
+    return bool(FLATPAK_STEAM_SCOPE_RE.fullmatch(base))
+
+
 def scope_allowed(name):
     base = name.removesuffix(".scope")
+    if is_steam_game_scope(name):
+        return False
+    if base.startswith("app-steam-"):
+        return bool(STEAM_CLIENT_SCOPE_RE.fullmatch(name))
     if base.startswith("app-flatpak-"):
         return any(f"-{app_id}-" in base or base.endswith(f"-{app_id}") for app_id in FLATPAK_APPS)
     if base.startswith("app-"):
         rest = base[4:]
         for app_name in sorted(NATIVE_APPS, key=len, reverse=True):
+            if app_name == "steam":
+                continue
             if re.fullmatch(re.escape(app_name) + r"-\d+(?:.*)?", rest):
                 return True
     return False
 
 
-def find_scopes(base):
+def scan_scopes(base):
+    """Return (eligible scopes, protected Steam game scopes) under base."""
     scopes = []
+    protected = []
     if not os.path.isdir(base):
-        return scopes
+        return scopes, protected
     for root, dirs, _files in os.walk(base, followlinks=False):
         depth = root[len(base):].count(os.sep)
         if depth >= 6:
             dirs[:] = []
             continue
         for name in list(dirs):
-            if name.endswith(".scope") and scope_allowed(name):
+            if is_steam_game_scope(name):
+                protected.append(os.path.join(root, name))
+                dirs.remove(name)
+            elif name.endswith(".scope") and scope_allowed(name):
                 scopes.append(os.path.join(root, name))
-    return sorted(scopes)
+    return sorted(scopes), sorted(protected)
 
 
 def guard_uid():
@@ -769,7 +822,7 @@ def read_memory_current(cg):
         return 64 * 1024 * 1024
 
 
-def process_allowed(pid_dir):
+def process_names(pid_dir):
     names = set()
     try:
         target = os.readlink(os.path.join(pid_dir, "exe")).removesuffix(" (deleted)")
@@ -793,16 +846,30 @@ def process_allowed(pid_dir):
             names.add(name)
     except OSError:
         pass
+    return names
+
+
+def name_matches(raw, allowed):
+    name = raw.casefold()
+    if name in allowed:
+        return True
+    # The kernel truncates comm to 15 characters (for example
+    # "telegram-deskt"); accept a truncated prefix of a known name.
+    return len(name) == 15 and any(app.startswith(name) for app in allowed)
+
+
+def process_allowed(pid_dir, names=None):
     allowed = {name.casefold() for name in NATIVE_APPS + NATIVE_APP_HELPERS}
-    for raw in names:
-        name = raw.casefold()
-        if name in allowed:
-            return True
-        # The kernel truncates comm to 15 characters (for example
-        # "telegram-deskt"); accept a truncated prefix of a known app.
-        if len(name) == 15 and any(app.startswith(name) for app in allowed):
-            return True
-    return False
+    if names is None:
+        names = process_names(pid_dir)
+    return any(name_matches(raw, allowed) for raw in names)
+
+
+def process_is_steam(pid_dir, names=None):
+    allowed = {name.casefold() for name in ("steam",) + NATIVE_APP_HELPERS}
+    if names is None:
+        names = process_names(pid_dir)
+    return any(name_matches(raw, allowed) for raw in names)
 
 
 def process_uid(pid_dir):
@@ -833,13 +900,19 @@ def process_cgroup(pid_dir):
 
 
 def discover_processes(uid):
-    """Group this user's processes by cgroup and mark eligible app PIDs."""
+    """Group this user's processes by cgroup and mark eligible app PIDs.
+
+    Also return the cgroups that hold Steam client processes, so a Flatpak
+    Steam game scope (same name pattern as the client scope) can be told
+    apart from the Steam client scope.
+    """
     all_pids = {}
     matched = {}
+    steam = set()
     try:
         entries = os.listdir(PROC_ROOT)
     except OSError:
-        return all_pids, matched
+        return all_pids, matched, steam
     for entry in entries:
         if not entry.isdigit() or int(entry) <= 0:
             continue
@@ -849,14 +922,19 @@ def discover_processes(uid):
         relative = process_cgroup(pid_dir)
         if not relative or not in_user_slice(relative, uid):
             continue
+        if in_steam_game_scope(relative):
+            continue
         cg = cgroup_dir(relative)
         if not cg or not os.path.isdir(cg) or os.path.islink(cg):
             continue
         cg = os.path.normpath(cg)
         all_pids.setdefault(cg, set()).add(int(entry))
-        if process_allowed(pid_dir):
+        names = process_names(pid_dir)
+        if process_allowed(pid_dir, names):
             matched.setdefault(cg, set()).add(int(entry))
-    return all_pids, matched
+            if process_is_steam(pid_dir, names):
+                steam.add(cg)
+    return all_pids, matched, steam
 
 
 def move_pids(src_cg, dst_cg, pids):
@@ -1025,15 +1103,38 @@ def main():
         "threshold_mb": threshold // (1024 * 1024),
         "pressure": low_pressure,
         "scopes": [],
+        "protected_scopes": [],
         "reclaim_bytes": 0,
     }
     if not low_pressure:
         write_state(payload)
         return 0
     uid = guard_uid()
-    all_pids, matched_pids = discover_processes(uid)
+    all_pids, matched_pids, steam_cgs = discover_processes(uid)
+    eligible_scopes, game_scopes = scan_scopes(cgroup_base())
+    protected = {os.path.normpath(path) for path in game_scopes}
+    for scope in eligible_scopes:
+        path = os.path.normpath(scope)
+        if is_flatpak_steam_scope(path) and path not in steam_cgs:
+            # A Flatpak Steam game scope has the same name pattern as the
+            # Steam client scope and holds no Steam client process.
+            protected.add(path)
+    eligible_scopes = [
+        scope for scope in eligible_scopes if os.path.normpath(scope) not in protected
+    ]
+    for cg in list(matched_pids):
+        if os.path.normpath(cg) in protected:
+            del matched_pids[cg]
+    payload["protected_scopes"] = [
+        {
+            "scope": os.path.basename(path),
+            "cgroup": path,
+            "reason": "steam-game",
+        }
+        for path in sorted(protected)
+    ]
     dedicated = {}
-    for scope in find_scopes(cgroup_base()):
+    for scope in eligible_scopes:
         path = os.path.normpath(scope)
         dedicated[path] = {
             "cg": path,
