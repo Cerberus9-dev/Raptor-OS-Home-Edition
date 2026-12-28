@@ -520,7 +520,7 @@ fn download_via_ytdlp_to_temp(
         .filter(|value| {
             matches!(
                 value.as_str(),
-                "mp3" | "m4a" | "aac" | "ogg" | "opus" | "wav" | "flac"
+                "mp3" | "m4a" | "mp4" | "m4b" | "aac" | "ogg" | "opus" | "wav" | "flac"
             )
         })
         .unwrap_or_else(|| "m4a".into());

@@ -1097,14 +1097,94 @@ def parse_update_history_entries(text, limit=3):
     return entries[-max(0, limit):][::-1] if limit else entries[::-1]
 
 
+PACKAGE_CHANGE_RE = re.compile(
+    r"\b(upgraded-override|upgraded|downgraded|added|removed|replaced|reinstalled)\s*:\s*([^\s(]+)",
+    re.IGNORECASE,
+)
+
+
+def _plain_line(line):
+    return " ".join(ANSI_ESCAPE.sub("", str(line or "")).split())
+
+
+def summarize_update_details(details, outcome=""):
+    """Turn raw update-log output into one plain-language sentence."""
+    lines = [_plain_line(line) for line in (details or []) if line and line.strip()]
+    lowered_outcome = str(outcome or "").lower()
+    failed = any(
+        marker in lowered_outcome
+        for marker in ("fail", "error", "cancel", "rollback"))
+    counts = {
+        "upgraded": 0, "added": 0, "removed": 0,
+        "downgraded": 0, "replaced": 0, "reinstalled": 0,
+    }
+    for verb, _package in PACKAGE_CHANGE_RE.findall("\n".join(lines)):
+        key = "upgraded" if verb.lower().startswith("upgraded") else verb.lower()
+        counts[key] = counts.get(key, 0) + 1
+    flatpak_updated = any(
+        "flatpak" in line.lower() and "updated" in line.lower()
+        for line in lines)
+    parts = []
+    if counts["upgraded"]:
+        parts.append(
+            f"{counts['upgraded']} system {_plural(counts['upgraded'], 'package')} updated")
+    if counts["added"]:
+        parts.append(f"{counts['added']} added")
+    if counts["removed"]:
+        parts.append(f"{counts['removed']} removed")
+    if counts["downgraded"]:
+        parts.append(f"{counts['downgraded']} downgraded")
+    if counts["replaced"]:
+        parts.append(f"{counts['replaced']} replaced")
+    if counts["reinstalled"]:
+        parts.append(f"{counts['reinstalled']} reinstalled")
+    if flatpak_updated:
+        parts.append("Flatpak apps updated")
+    if parts and not failed:
+        return (", ".join(parts)
+                + ". Security fixes, bug fixes and small improvements are included.")
+    if failed:
+        for line in reversed(lines):
+            low = line.lower()
+            if any(word in low for word in (
+                    "error", "failed", "failure", "cancelled", "canceled",
+                    "denied", "timed out", "could not", "not enough", "refused")):
+                return line[:160]
+        ignored = ("earlier output truncated", "──", "=== ", "version:", "commit:",
+                   "checking", "writing", "reading", "running", "ostree diff commit")
+        for line in lines:
+            low = line.lower()
+            if len(line) < 12 or any(fragment in low for fragment in ignored):
+                continue
+            if PACKAGE_CHANGE_RE.match(line):
+                continue
+            return line[:160]
+        return "The update did not finish. Open the full history for details."
+    # A successful update with no package lines: pick the most useful free-form
+    # line instead of echoing headers or raw command output.
+    ignored = ("──", "=== ", "ostree diff commit", "earlier output truncated",
+               "version:", "commit:", "what changed", "what's new", "deployment",
+               "staged", "updating", "checking", "downloading", "writing", "reading",
+               "running", "no package", "package details", "flatpak apps updated",
+               "flatpak update", "summary:", "packages changed")
+    for line in reversed(lines):
+        low = line.lower()
+        if len(line) < 8 or any(fragment in low for fragment in ignored):
+            continue
+        if PACKAGE_CHANGE_RE.match(line) or line.startswith(("•", "-", "*")):
+            continue
+        return line[:160]
+    return "Update completed. Security fixes and small improvements were applied."
+
+
 def history_entry_summary(entry, max_chars=180):
-    """One readable line for the in-window history row."""
-    details = [line for line in entry.get("details", []) if line.strip()]
-    summary = " · ".join(details[:2]) if details else "No details recorded."
-    summary = " ".join(summary.split())
+    """One readable plain-language line for the in-window history row."""
+    summary = summarize_update_details(
+        entry.get("details", []), entry.get("outcome", ""))
+    summary = " ".join(str(summary or "").split())
     if len(summary) > max_chars:
-        summary = summary[: max_chars - 1].rstrip() + ""
-    return summary
+        summary = summary[: max_chars - 1].rstrip() + "…"
+    return summary or "No details recorded."
 
 
 def _fmt_backup_bytes(value):
@@ -1197,26 +1277,48 @@ def format_staged_whats_new(payload, installed=None):
             changes.append(f"{count} system {_plural(count, 'package')} {verb}")
     if changes:
         lines.extend(f"• {change}." for change in changes)
+        lines.append("• Security fixes, bug fixes and small improvements.")
     else:
-        lines.append("• General fixes and improvements.")
+        lines.append("• Security fixes, bug fixes and small improvements.")
     lines.append("")
     if installed:
         lines.append("This update is now active. Full details are saved in Update History.")
     else:
-        lines.append("Reboot your computer to finish applying the update.")
+        lines.append(
+            "Reboot your computer to finish applying the update. "
+            "Your computer keeps working normally until then.")
     return "\n".join(lines).strip()
 
 
 def format_package_summary(payload):
-    """Compact package summary for the permanent Update History entry."""
+    """Plain summary plus full package details for the Update History entry."""
     if not isinstance(payload, dict):
         return ""
+    counts = _package_change_counts(payload)
+    readable = []
+    for key, verb in (
+        ("upgraded", "updated"),
+        ("added", "added"),
+        ("removed", "removed"),
+        ("downgraded", "downgraded"),
+        ("replaced", "replaced"),
+        ("reinstalled", "reinstalled"),
+    ):
+        count = counts.get(key, 0)
+        if count:
+            readable.append(f"{count} system {_plural(count, 'package')} {verb}")
     packages = payload.get("packages") or []
     lines = []
     if payload.get("version"):
         lines.append(f"Version: {payload['version']}")
     if payload.get("commit"):
         lines.append(f"Deployment: {payload['commit']}")
+    lines.append("Summary:")
+    if readable:
+        lines.append("  " + "; ".join(readable) + ".")
+    else:
+        lines.append("  General fixes and improvements.")
+    lines.append("  Security fixes and bug fixes are included.")
     if packages:
         lines.append(f"Packages changed ({len(packages)}):")
         lines.extend(f"  {name}" for name in packages[:500])
@@ -2074,11 +2176,28 @@ def gather_whats_new():
             except Exception:
                 pass
         if diff_text:
-            if len(diff_text) > 16000:
-                diff_text = diff_text[:16000] + "\n (truncated)"
+            counts = _package_change_counts({"summary": diff_text, "packages": []})
+            changes = []
+            for key, verb in (
+                ("upgraded", "will be updated"),
+                ("added", "will be added"),
+                ("removed", "will be removed"),
+                ("downgraded", "will be downgraded"),
+                ("replaced", "will be replaced"),
+                ("reinstalled", "will be reinstalled"),
+            ):
+                count = counts.get(key, 0)
+                if count:
+                    changes.append(
+                        f"  • {count} system {_plural(count, 'package')} {verb}.")
             system_lines.append("")
-            system_lines.append("Changed packages:")
-            system_lines.append(diff_text)
+            if changes:
+                system_lines.append("What will change:")
+                system_lines.extend(changes)
+                system_lines.append(
+                    "  • Security fixes, bug fixes and small improvements.")
+            else:
+                system_lines.append("No package-level changes were reported.")
         else:
             system_lines.append("")
             system_lines.append("No package-level changes were reported.")
@@ -2095,8 +2214,17 @@ def gather_whats_new():
                 )
                 output = ANSI_ESCAPE.sub("", result.stdout or "").strip()
                 if output:
-                    flatpak_lines.append(f"{scope[2:].title()} Flatpaks:")
-                    flatpak_lines.append(output)
+                    apps = []
+                    for row in output.splitlines():
+                        app_id = row.strip().split()[0] if row.strip() else ""
+                        if app_id and app_id not in apps:
+                            apps.append(app_id)
+                    flatpak_lines.append(
+                        f"{scope[2:].title()} Flatpak apps: {len(apps)} will be updated.")
+                    shown = apps[:10]
+                    flatpak_lines.extend(f"  • {app_id}" for app_id in shown)
+                    if len(apps) > len(shown):
+                        flatpak_lines.append(f"  • …and {len(apps) - len(shown)} more.")
                 elif result.returncode != 0:
                     detail = (result.stderr or result.stdout or "").strip()
                     flatpak_lines.append(f"{scope[2:].title()} Flatpaks: {detail or 'check failed'}")
@@ -2200,7 +2328,9 @@ def format_pending_whats_new():
                 if app_id and app_id not in flatpak_apps:
                     flatpak_apps.append(app_id)
     if flatpak_apps:
-        lines.append(f"Flatpak apps ({len(flatpak_apps)})")
+        lines.append("")
+        lines.append(
+            f"{len(flatpak_apps)} Flatpak {_plural(len(flatpak_apps), 'app')} will be updated:")
         shown = flatpak_apps[:12]
         lines.extend(f"• {app_id}" for app_id in shown)
         if len(flatpak_apps) > len(shown):
@@ -2378,6 +2508,7 @@ class RaptorUpdateWindow(Adw.ApplicationWindow):
         self._backup_row_buttons = {}
         self._backup_operation_label = ""
         self._backup_retention_timeout = None
+        self._backup_live_timer = None
         self._backup_folder_native = None
         self._selection_save_lock = threading.Lock()
         self._selection_pending = {}
@@ -2564,8 +2695,9 @@ class RaptorUpdateWindow(Adw.ApplicationWindow):
         # default and no backup directory is created when the app starts.
         self.backup_group = Adw.PreferencesGroup(title="Backups")
         self.backup_group.set_description(
-            "Optional backups for system images, Steam and application data. "
-            "All categories are off by default and use no space until you create a backup.")
+            "Optional backups for system images and application data. Steam game and save "
+            "backups are in Raptor Cortex. All categories are off by default and use no "
+            "space until you create a backup.")
         content.append(self.backup_group)
 
         self.backup_summary_row = Adw.ActionRow(
@@ -2730,7 +2862,7 @@ class RaptorUpdateWindow(Adw.ApplicationWindow):
         self.backup_btn = Gtk.Button(label="Backup Manager")
         self.backup_btn.add_css_class("pill")
         self.backup_btn.set_tooltip_text(
-            "Open backup management for system images, Steam and applications")
+            "Open backup management for system images and applications")
         self.backup_btn.connect("clicked", self.on_backup_manager_clicked)
         backup_slot.append(self.backup_btn)
         self.switch_image_btn = Gtk.Button(label="Switch Image")
@@ -3114,13 +3246,11 @@ class RaptorUpdateWindow(Adw.ApplicationWindow):
         data = self._backup_status_data
         if not isinstance(data, dict) or not data:
             self.backup_summary_row.set_subtitle(
-                "All backup categories are off by default. Open Backup Manager to choose what to back up.")
+                "System image and app backups are off by default. Steam backups are in Raptor Cortex.")
             return
         labels = []
         for key, label in (
             ("system", "system images"),
-            ("steam_games", "Steam games"),
-            ("steam_config", "Steam saves"),
             ("apps", "applications"),
         ):
             if (data.get(key) or {}).get("enabled"):
@@ -3128,7 +3258,7 @@ class RaptorUpdateWindow(Adw.ApplicationWindow):
         enabled_text = ", ".join(labels) if labels else "none"
         total = _fmt_backup_bytes(data.get("total_bytes", 0))
         self.backup_summary_row.set_subtitle(
-            f"Enabled: {enabled_text} · Backup storage: {total}")
+            f"Enabled here: {enabled_text} · Backup storage: {total} · Steam backups are in Raptor Cortex")
 
     def _open_backup_dialog(self, focus_system=False):
         if self._destroyed:
@@ -3140,6 +3270,7 @@ class RaptorUpdateWindow(Adw.ApplicationWindow):
                 self._backup_dialog = None
             if self._backup_dialog is not None:
                 self._load_backup_status_async()
+                self._start_backup_live_timer()
                 if focus_system and self._backup_dialog_alive():
                     try:
                         self.sys_backup_btn.grab_focus()
@@ -3168,6 +3299,7 @@ class RaptorUpdateWindow(Adw.ApplicationWindow):
                 self.backup_cancel_btn.set_visible(True)
             self._update_backup_controls()
             self._load_backup_status_async()
+            self._start_backup_live_timer()
             if focus_system and self._backup_dialog_alive():
                 try:
                     self.sys_backup_btn.grab_focus()
@@ -3178,9 +3310,27 @@ class RaptorUpdateWindow(Adw.ApplicationWindow):
             self._append_log(f"Could not open Backup Manager: {exc}\n")
             self._show_backup_alert("Could not open Backup Manager", str(exc))
 
+    def _start_backup_live_timer(self):
+        if getattr(self, "_backup_live_timer", None) is None:
+            self._backup_live_timer = GLib.timeout_add_seconds(3, self._backup_live_tick)
+
+    def _backup_live_tick(self):
+        """Refresh backup storage every 3 seconds while the dialog is open."""
+        if self._destroyed or not self._backup_dialog_alive():
+            self._backup_live_timer = None
+            return False
+        self._load_backup_status_async()
+        return True
+
     def _on_backup_dialog_closed(self, _window):
         self._backup_dialog = None
         self._backup_folder_native = None
+        if getattr(self, "_backup_live_timer", None) is not None:
+            try:
+                GLib.source_remove(self._backup_live_timer)
+            except Exception:
+                pass
+            self._backup_live_timer = None
         return False
 
     def _show_backup_alert(self, heading, body):
@@ -3250,14 +3400,8 @@ class RaptorUpdateWindow(Adw.ApplicationWindow):
 
     def _build_backup_dialog(self, page):
         self._backup_rows = {}
-        self._backup_row_buttons = {
-            "system": [], "steam_games": [], "steam_saves": [], "apps": [],
-        }
+        self._backup_row_buttons = {"system": [], "apps": []}
         self._backup_dest_buttons = []
-        self._steam_game_checks = {}
-        self._steam_library_checks = {}
-        self._steam_game_meta = {}
-        self._steam_selected_appids = []
         self._apps_checks = {}
         self._apps_meta = {}
         self._apps_selected_ids = []
@@ -3277,8 +3421,13 @@ class RaptorUpdateWindow(Adw.ApplicationWindow):
         op_group.add(self.backup_op_row)
         page.add(op_group)
 
+        steam_note = Adw.PreferencesGroup(title="Steam backups")
+        steam_note.set_description(
+            "Steam game backups and Steam saves/settings moved to Raptor Cortex > Storage. "
+            "They are saved in Steam's official backups folder there. This Backup Manager "
+            "keeps system image backups and application backups.")
+        page.add(steam_note)
         self._build_system_backup_group(page)
-        self._build_steam_backup_groups(page)
         self._build_apps_backup_groups(page)
         self._build_storage_backup_group(page)
 
@@ -3460,7 +3609,7 @@ class RaptorUpdateWindow(Adw.ApplicationWindow):
     def _build_apps_backup_groups(self, page):
         group = Adw.PreferencesGroup(title="Application Backups")
         group.set_description(
-            "Optional and off by default. Only supported application-specific data is "
+            "Optional and off by default. Application data for every installed app can be "
             "included; whole home folders, caches, temporary files and regenerable data are excluded.")
         page.add(group)
 
@@ -3485,8 +3634,8 @@ class RaptorUpdateWindow(Adw.ApplicationWindow):
         group.add(self.apps_usage_row)
 
         scan_row = Adw.ActionRow(
-            title="Supported applications",
-            subtitle="Scan to see which application data is present and its estimated size.")
+            title="Installed applications",
+            subtitle="Scan to see every app with data, its folders and estimated size.")
         self.apps_scan_btn = Gtk.Button(label="Scan Apps")
         self.apps_scan_btn.add_css_class("pill")
         self.apps_scan_btn.set_valign(Gtk.Align.CENTER)
@@ -3500,19 +3649,36 @@ class RaptorUpdateWindow(Adw.ApplicationWindow):
         scan_row.add_suffix(self.apps_backup_btn)
         group.add(scan_row)
 
+        choose_row = Adw.ActionRow(
+            title="Choose applications",
+            subtitle="After scanning, select all apps with data or clear the selection.")
+        choose_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+        self.apps_select_all_btn = Gtk.Button(label="Select All")
+        self.apps_select_all_btn.add_css_class("pill")
+        self.apps_select_all_btn.set_valign(Gtk.Align.CENTER)
+        self.apps_select_all_btn.connect("clicked", self._on_apps_select_all, True)
+        self.apps_select_none_btn = Gtk.Button(label="Select None")
+        self.apps_select_none_btn.add_css_class("pill")
+        self.apps_select_none_btn.set_valign(Gtk.Align.CENTER)
+        self.apps_select_none_btn.connect("clicked", self._on_apps_select_all, False)
+        choose_box.append(self.apps_select_all_btn)
+        choose_box.append(self.apps_select_none_btn)
+        choose_row.add_suffix(choose_box)
+        group.add(choose_row)
+
         self.apps_selection_row = Adw.ActionRow(
             title="Selected applications",
             subtitle="None selected. Scan applications, then choose what to include.")
         group.add(self.apps_selection_row)
 
-        self.apps_scan_group = Adw.PreferencesGroup(title="Supported Application Data")
+        self.apps_scan_group = Adw.PreferencesGroup(title="Installed Application Data")
         self.apps_scan_group.set_description(
-            "Only the listed application files are included. Missing application data can be skipped or restored later.")
+            "Application data found on this computer. Caches, temporary files and regenerable data are excluded.")
         page.add(self.apps_scan_group)
         self._add_backup_placeholder(
             self.apps_scan_group, "apps_scan",
             "Applications are not scanned yet.",
-            "Select Scan Apps to list supported application data and its estimated size.")
+            "Select Scan Apps to list installed application data and its estimated size.")
 
         self.apps_backups_group = Adw.PreferencesGroup(title="Saved Application Backups")
         self.apps_backups_group.set_description(
@@ -3533,9 +3699,7 @@ class RaptorUpdateWindow(Adw.ApplicationWindow):
         self.storage_rows = {}
         for key, label in (
             ("system", "System image backups"),
-            ("steam_games", "Steam game backups"),
-            ("steam_config", "Steam saves and configuration"),
-            ("apps", "Other application backups"),
+            ("apps", "Application backups"),
             ("total", "Combined backup storage"),
         ):
             row = Adw.ActionRow(title=label, subtitle="0 B")
@@ -3588,29 +3752,19 @@ class RaptorUpdateWindow(Adw.ApplicationWindow):
                 self.backup_op_spinner.set_visible(False)
         except Exception:
             pass
-        for widget in (
-            self.sys_switch, self.steam_games_switch,
-            self.steam_saves_switch, self.apps_switch,
-        ):
+        for widget in (self.sys_switch, self.apps_switch):
             widget.set_sensitive(not running)
         self.sys_retention_spin.set_sensitive(not running)
         for button in self._backup_dest_buttons:
             button.set_sensitive(not running)
         self.sys_backup_btn.set_sensitive(not running and self.sys_switch.get_active())
-        self.steam_scan_btn.set_sensitive(not running)
-        scan = self._steam_scan_data or {}
-        self.steam_backup_games_btn.set_sensitive(
-            not running and self.steam_games_switch.get_active()
-            and bool(self._steam_selected_appids) and bool(scan))
-        saves_info = scan.get("saves") or {}
-        self.steam_backup_saves_btn.set_sensitive(
-            not running and self.steam_saves_switch.get_active()
-            and bool(saves_info.get("available")))
         self.apps_scan_btn.set_sensitive(not running)
+        self.apps_select_all_btn.set_sensitive(not running)
+        self.apps_select_none_btn.set_sensitive(not running)
         self.apps_backup_btn.set_sensitive(
             not running and self.apps_switch.get_active()
             and bool(self._apps_selected_ids) and bool(self._apps_scan_data))
-        for key in ("system", "steam_games", "steam_saves", "apps"):
+        for key in ("system", "apps"):
             for button in self._backup_row_buttons.get(key, []):
                 button.set_sensitive(not running)
 
@@ -3762,8 +3916,6 @@ class RaptorUpdateWindow(Adw.ApplicationWindow):
             return
         title = {
             "system": "Choose system image backup folder",
-            "steam_games": "Choose Steam game backup folder",
-            "steam_config": "Choose Steam saves backup folder",
             "apps": "Choose application backup folder",
         }.get(category, "Choose backup folder")
 
@@ -3833,7 +3985,7 @@ class RaptorUpdateWindow(Adw.ApplicationWindow):
                 self._load_backup_status_async()
             self._run_system_config_change(["--destination", path], done)
             return
-        if category not in ("steam_games", "steam_config", "apps"):
+        if category != "apps":
             return
 
         def done(ok, error):
@@ -3887,38 +4039,27 @@ class RaptorUpdateWindow(Adw.ApplicationWindow):
         if not self._backup_dialog_alive():
             return
         system = data.get("system") or {}
-        steam_games = data.get("steam_games") or {}
-        steam_config = data.get("steam_config") or {}
         apps = data.get("apps") or {}
-        scan = self._steam_scan_data or {}
 
-        def dest_text(section, scan_free_key=None):
+        def dest_text(section):
             dest = section.get("destination") or ""
             if not section.get("destination_exists"):
                 dest += " · Not created yet"
-            if scan_free_key and scan and scan.get(scan_free_key) is not None:
-                dest += f" · Free: {_fmt_backup_bytes(scan.get(scan_free_key))}"
             return dest
 
         self.sys_dest_row.set_subtitle(dest_text(system))
-        self.steam_dest_row.set_subtitle(dest_text(steam_games, "free_bytes"))
-        self.steam_saves_dest_row.set_subtitle(dest_text(steam_config, "saves_free_bytes"))
         self.apps_dest_row.set_subtitle(dest_text(apps))
 
     def _apply_backup_status(self, data):
         if not self._backup_dialog_alive():
             return
         system = data.get("system") or {}
-        steam_games = data.get("steam_games") or {}
-        steam_config = data.get("steam_config") or {}
         apps = data.get("apps") or {}
 
         self._backup_syncing_ui = True
         try:
             self.sys_switch.set_active(bool(system.get("enabled")))
             self.sys_retention_spin.set_value(int(system.get("retention", 3)))
-            self.steam_games_switch.set_active(bool(steam_games.get("enabled")))
-            self.steam_saves_switch.set_active(bool(steam_config.get("enabled")))
             self.apps_switch.set_active(bool(apps.get("enabled")))
         finally:
             self._backup_syncing_ui = False
@@ -3938,18 +4079,15 @@ class RaptorUpdateWindow(Adw.ApplicationWindow):
         system_usage = f"{system_bytes} manifest data · {pinned_count} pinned image(s)"
         self.sys_usage_row.set_subtitle(
             system_usage + " · pinned deployment data stays in OSTree storage")
-        self.steam_usage_row.set_subtitle(_fmt_backup_bytes(steam_games.get("bytes", 0)))
-        self.steam_saves_usage_row.set_subtitle(_fmt_backup_bytes(steam_config.get("bytes", 0)))
         self.apps_usage_row.set_subtitle(_fmt_backup_bytes(apps.get("bytes", 0)))
         self.storage_rows["system"].set_subtitle(
             system_usage + " · existing OSTree data not counted")
-        self.storage_rows["steam_games"].set_subtitle(_fmt_backup_bytes(steam_games.get("bytes", 0)))
-        self.storage_rows["steam_config"].set_subtitle(_fmt_backup_bytes(steam_config.get("bytes", 0)))
         self.storage_rows["apps"].set_subtitle(_fmt_backup_bytes(apps.get("bytes", 0)))
-        self.storage_rows["total"].set_subtitle(_fmt_backup_bytes(data.get("total_bytes", 0)))
+        self.storage_rows["total"].set_subtitle(
+            _fmt_backup_bytes(int(system.get("bytes", 0)) + int(apps.get("bytes", 0)))
+            + " · Steam backups are counted in Raptor Cortex")
 
         self._populate_system_backups(system)
-        self._populate_steam_backups(steam_games, steam_config)
         self._populate_apps_backups(apps)
         self._update_backup_controls()
 
@@ -4476,6 +4614,22 @@ class RaptorUpdateWindow(Adw.ApplicationWindow):
     def _on_app_checked(self, _check, _app_id):
         if self._backup_syncing_scan:
             return
+        self._refresh_apps_selection(save=True)
+
+    def _on_apps_select_all(self, _btn=None, active=True):
+        if not self._backup_dialog_alive() or getattr(self, "_backup_running", False):
+            return
+        if not self._apps_checks:
+            self._set_backup_op_status("Scan applications first.")
+            return
+        self._backup_syncing_scan = True
+        try:
+            for app_id, check in self._apps_checks.items():
+                meta = self._apps_meta.get(app_id) or {}
+                if check.get_sensitive() and meta.get("exists"):
+                    check.set_active(bool(active))
+        finally:
+            self._backup_syncing_scan = False
         self._refresh_apps_selection(save=True)
 
     def _refresh_apps_selection(self, save=False):
