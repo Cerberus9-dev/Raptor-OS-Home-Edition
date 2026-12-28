@@ -979,6 +979,8 @@ def helper_reclaim_entry(item, cg, response, fallback_want):
         entry["isolated_from"] = item["isolated_from"]
     if response.get("advised_bytes") is not None:
         entry["advised_bytes"] = int(response["advised_bytes"])
+    if response.get("freed_bytes") is not None:
+        entry["freed_bytes"] = int(response["freed_bytes"])
     if response.get("error"):
         entry["error"] = str(response["error"])
     return entry
@@ -1187,6 +1189,8 @@ def main():
                 }
                 if response.get("advised_bytes") is not None:
                     entry["advised_bytes"] = int(response["advised_bytes"])
+                if response.get("freed_bytes") is not None:
+                    entry["freed_bytes"] = int(response["freed_bytes"])
                 if response.get("reclaimed"):
                     got = int(response.get("reclaim_bytes") or 0)
                     if got > 0:
@@ -1360,8 +1364,11 @@ scope and on raptor-guard, moves the eligible apps into raptor-guard/apps,
 and reclaims only from that apps group. The desktop group is never
 reclaimed. cgroup v2 keeps memory charges in the old cgroup when a process
 moves, so the helper also pages out the apps' existing private memory with
-process_madvise(2). Later allocations are charged to the apps group and are
-reclaimed there. The helper then hands the user guard write access to the
+process_madvise(2). process_madvise returns the advised range length, not the
+freed page count, so the helper measures the resident-memory drop and counts
+only bytes that really left RAM as reclaimed. Later allocations are charged to
+the apps group and are reclaimed there. The helper then hands the user guard
+write access to the
 cgroup files it needs for later moves and reclaims:
 raptor-guard/cgroup.procs, keep/cgroup.procs, apps/cgroup.procs and
 apps/memory.reclaim.
@@ -1598,7 +1605,11 @@ def resident_writable_ranges(pid, proc_root=None):
 
 
 def advise_process(pid, ranges):
-    """Page out ranges of pid with process_madvise(2). Return (bytes, error)."""
+    """Page out ranges of pid. Return (advised_bytes, error).
+
+    process_madvise(2) returns the length of the advised ranges even when the
+    kernel leaves the pages resident, so this is not a reclaim count.
+    """
     if not ranges:
         return 0, None
     try:
@@ -1635,11 +1646,18 @@ def advise_process(pid, ranges):
 
 
 def advise_pids(pids, budget, uid, guard, proc_root=None):
-    """Page out up to budget bytes of private memory owned by pids."""
+    """Page out private memory and measure what really left RAM.
+
+    Return (advised_bytes, freed_bytes, error). The advised count is what
+    process_madvise(2) reports (range bytes). The freed count is the drop in
+    RSS of the advised private mappings, so pages that stay resident are never
+    counted as reclaimed.
+    """
     root = proc_root or PROC_ROOT
     page = os.sysconf("SC_PAGE_SIZE")
     remaining = max(int(budget), 0)
     advised = 0
+    freed = 0
     errors = []
     for pid in pids:
         if remaining <= 0:
@@ -1647,11 +1665,13 @@ def advise_pids(pids, budget, uid, guard, proc_root=None):
         if guard.process_uid(os.path.join(root, str(pid))) != uid:
             continue
         resident = resident_writable_ranges(pid, root)
-        if resident is None:
+        measured = resident is not None
+        if not measured:
             resident = [
                 (base, length, length) for base, length in writable_ranges(pid, root)
             ]
         selected = []
+        expected = {}
         for base, length, rss in resident:
             if remaining <= page:
                 break
@@ -1665,6 +1685,7 @@ def advise_pids(pids, budget, uid, guard, proc_root=None):
             else:
                 take = length
             selected.append((base, take))
+            expected[base] = (rss, take_rss)
             remaining -= take_rss
         if not selected:
             continue
@@ -1672,7 +1693,16 @@ def advise_pids(pids, budget, uid, guard, proc_root=None):
         advised += got
         if error and len(errors) < 4:
             errors.append(error)
-    return advised, "; ".join(errors) if errors else None
+        if not measured:
+            continue
+        after = resident_writable_ranges(pid, root)
+        if after is None:
+            continue
+        after_rss = {base: rss for base, _length, rss in after}
+        for base, (rss, take_rss) in expected.items():
+            drop = max(rss - after_rss.get(base, 0), 0)
+            freed += min(drop, take_rss)
+    return advised, freed, "; ".join(errors) if errors else None
 
 
 def validate_pids(request_pids, uid, scope_rel, guard):
@@ -1804,10 +1834,11 @@ def handle_request(request, uid, gid, guard):
         if pid not in target_pids:
             target_pids.append(pid)
     advised = 0
+    freed = 0
     advice_error = None
     if target > 0 and target_pids:
-        advised, advice_error = advise_pids(target_pids, target, uid, guard)
-    cgroup_budget = max(target - min(target, advised), 0)
+        advised, freed, advice_error = advise_pids(target_pids, target, uid, guard)
+    cgroup_budget = max(target - min(target, freed), 0)
     cgroup_want = min(cgroup_budget, read_current(apps))
     cgroup_reclaimed = 0
     reclaimed = False
@@ -1816,13 +1847,15 @@ def handle_request(request, uid, gid, guard):
         try:
             with open(os.path.join(apps, "memory.reclaim"), "w", encoding="utf-8") as handle:
                 handle.write(str(cgroup_want))
+            # memory.reclaim returns EAGAIN when it reclaims less than asked,
+            # so a successful write reclaimed at least this many bytes.
             cgroup_reclaimed = cgroup_want
             reclaimed = True
         except OSError as exc:
             reclaim_error = str(exc)
-    if advised > 0:
+    if freed > 0:
         reclaimed = True
-    effective = min(target, advised + cgroup_reclaimed) if reclaimed else 0
+    effective = min(target, freed + cgroup_reclaimed) if reclaimed else 0
     chown_error = None
     for name in (
         os.path.join(guard_cg, "cgroup.procs"),
@@ -1846,6 +1879,7 @@ def handle_request(request, uid, gid, guard):
         "reclaimed": reclaimed,
         "reclaim_bytes": effective if reclaimed else 0,
         "advised_bytes": advised,
+        "freed_bytes": freed,
     }
     if advice_error:
         result["advice_error"] = advice_error

@@ -60,11 +60,43 @@ class OwnGuard:
     def process_uid(pid_dir):
         return os.getuid() if os.path.isdir(pid_dir) else None
 
-advised, error = helper.advise_pids([os.getpid()], size // 2, os.getuid(), OwnGuard(), "/proc")
+real_resident = helper.resident_writable_ranges
+real_advise = helper.advise_process
+# The kernel returns the advised range length even when no page leaves RAM.
+# Feed a stub that advises 4 MiB while RSS drops only 2 MiB, then one that
+# leaves RSS unchanged, and check that only the measured drop is freed.
+snapshots = iter([
+    [(0x10000000, 8 * 1024 * 1024, 4 * 1024 * 1024)],
+    [(0x10000000, 8 * 1024 * 1024, 2 * 1024 * 1024)],
+])
+helper.resident_writable_ranges = lambda pid, proc_root=None: next(snapshots)
+helper.advise_process = lambda pid, selected: (4 * 1024 * 1024, None)
+advised, freed, error = helper.advise_pids(
+    [os.getpid()], 2 * 1024 * 1024, os.getuid(), OwnGuard(), "/proc"
+)
+assert error is None, error
+assert advised == 4 * 1024 * 1024, advised
+assert freed == 2 * 1024 * 1024, freed
+snapshots = iter([
+    [(0x10000000, 8 * 1024 * 1024, 4 * 1024 * 1024)],
+    [(0x10000000, 8 * 1024 * 1024, 4 * 1024 * 1024)],
+])
+advised, freed, error = helper.advise_pids(
+    [os.getpid()], 2 * 1024 * 1024, os.getuid(), OwnGuard(), "/proc"
+)
+assert error is None, error
+assert advised == 4 * 1024 * 1024, advised
+assert freed == 0, (advised, freed)
+helper.resident_writable_ranges = real_resident
+helper.advise_process = real_advise
+advised, freed, error = helper.advise_pids(
+    [os.getpid()], size // 2, os.getuid(), OwnGuard(), "/proc"
+)
 assert error is None, error
 assert advised > 0, (advised, error)
+assert 0 <= freed <= advised, (advised, freed)
 PY
-ok "helper process_madvise wrapper pages out private writable memory"
+ok "helper process_madvise wrapper measures freed bytes instead of advised range bytes"
 
 # ── Tier detection ────────────────────────────────────────────────────────────
 cat > "$TMP/mem-4g" <<'EOF'
@@ -374,6 +406,7 @@ assert iso["source"] == "proc", iso
 assert iso["isolated_from"].endswith("/session-1.scope"), iso
 assert iso["helper"] == "raptor-resource-guard-helper", iso
 assert iso["advised_bytes"] == 0, iso
+assert iso["freed_bytes"] == 0, iso
 assert iso["target_bytes"] == 83886080, iso
 assert state["reclaim_bytes"] >= iso["target_bytes"], state
 assert open(sys.argv[2] + "/memory.reclaim").read() == "", "desktop session scope was reclaimed"
@@ -591,6 +624,7 @@ assert res["cgroup"].endswith("/session-3.scope/raptor-guard/apps"), res
 assert res["reclaimed"] is True and res["reclaim_bytes"] == 40000000, res
 assert res["target_bytes"] == 40000000, res
 assert res["advised_bytes"] == 0, res
+assert res["freed_bytes"] == 0, res
 leader_procs = open(os.path.join(seed, "raptor-leader", "cgroup.procs")).read().split()
 assert "806" in leader_procs, leader_procs
 keep_procs = open(os.path.join(keep, "cgroup.procs")).read().split()
@@ -608,7 +642,8 @@ ok "privileged helper validates callers and splits a root-owned session scope"
 
 # Near-zero apps memory.current is the real stock-Xfce case right after the
 # first split: old charges stay in the scope/keep groups, so reclaim depends on
-# process_madvise. Stub the syscall result to check the helper's bookkeeping.
+# process_madvise. Stub advice to check that only measured freed bytes count
+# as reclaimed, and advised bytes with no freed pages count as nothing.
 python3 - "$TMP" "$XUID" "$(id -g)" <<'PY' \
     || fail "helper near-zero apps-current reclaim path is wrong"
 import importlib.util, os, sys
@@ -654,7 +689,7 @@ guard = helper.load_guard_module()
 calls = []
 def advise(pids, budget, user, guard_module):
     calls.append((list(pids), budget))
-    return 5 * 1024 * 1024, None
+    return 8 * 1024 * 1024, 5 * 1024 * 1024, None
 helper.advise_pids = advise
 res = helper.handle_request(
     {"cgroup": scope_rel, "pids": [902], "target_bytes": 20 * 1024 * 1024},
@@ -662,14 +697,17 @@ res = helper.handle_request(
 )
 assert res["ok"] is True, res
 assert res["reclaimed"] is True, res
-assert res["advised_bytes"] == 5 * 1024 * 1024, res
+assert res["advised_bytes"] == 8 * 1024 * 1024, res
+assert res["freed_bytes"] == 5 * 1024 * 1024, res
 assert res["target_bytes"] == 5 * 1024 * 1024, res
 assert res["reclaim_bytes"] == 5 * 1024 * 1024, res
 assert calls and calls[0][0] == [902], calls
 assert open(os.path.join(apps, "memory.reclaim")).read() == "", "cgroup budget reused after process advice"
 assert open(os.path.join(scope, "memory.reclaim")).read() == ""
 assert "902" in open(os.path.join(apps, "cgroup.procs")).read().split()
-helper.advise_pids = lambda pids, budget, user, guard_module: (0, None)
+helper.advise_pids = lambda pids, budget, user, guard_module: (
+    8 * 1024 * 1024, 0, None,
+)
 res = helper.handle_request(
     {"cgroup": scope_rel, "pids": [], "target_bytes": 20 * 1024 * 1024},
     uid, gid, guard,
@@ -677,9 +715,28 @@ res = helper.handle_request(
 assert res["ok"] is True, res
 assert res["reclaimed"] is False, res
 assert res["target_bytes"] == 0 and res["reclaim_bytes"] == 0, res
-assert res["advised_bytes"] == 0, res
+assert res["advised_bytes"] == 8 * 1024 * 1024, res
+assert res["freed_bytes"] == 0, res
+assert open(os.path.join(apps, "memory.reclaim")).read() == "", "reclaimed with no freed pages"
+# With charges in the apps group, memory.reclaim takes the budget left after
+# measured freed bytes (20 MiB - 5 MiB), not after advised range bytes.
+open(os.path.join(apps, "memory.current"), "w").write("31457280\n")
+helper.advise_pids = lambda pids, budget, user, guard_module: (
+    8 * 1024 * 1024, 5 * 1024 * 1024, None,
+)
+res = helper.handle_request(
+    {"cgroup": scope_rel, "pids": [], "target_bytes": 20 * 1024 * 1024},
+    uid, gid, guard,
+)
+assert res["ok"] is True, res
+assert res["reclaimed"] is True, res
+assert res["advised_bytes"] == 8 * 1024 * 1024, res
+assert res["freed_bytes"] == 5 * 1024 * 1024, res
+assert res["target_bytes"] == 20 * 1024 * 1024, res
+assert res["reclaim_bytes"] == 20 * 1024 * 1024, res
+assert int(open(os.path.join(apps, "memory.reclaim")).read()) == 15 * 1024 * 1024
 PY
-ok "helper relies on process advice when the apps group has no charges yet"
+ok "helper measures freed bytes and reports no reclaim when no pages are freed"
 
 # ── Game-mode trim ────────────────────────────────────────────────────────────
 mkdir -p "$TMP/fakebin"
