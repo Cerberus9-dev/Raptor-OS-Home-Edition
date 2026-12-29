@@ -366,21 +366,6 @@ def _sha256_file(path):
     return digest.hexdigest()
 
 
-def _dir_usage(path):
-    total = 0
-    try:
-        for root, _dirs, files in os.walk(path, followlinks=False):
-            for name in files:
-                try:
-                    info = os.lstat(os.path.join(root, name))
-                except OSError:
-                    continue
-                total += info.st_size
-    except OSError:
-        pass
-    return total
-
-
 def _nearest_existing(path):
     path = Path(path)
     try:
@@ -1990,24 +1975,21 @@ def _steam_open_official_backup(appid):
     if not appid.isdigit():
         raise BackupError("A numeric Steam app id is required.")
     url = f"steam://backup/{appid}"
-    candidates = ["steam"]
-    flatpak = os.environ.get("FLATPAK_BIN", "flatpak")
-    for executable in candidates:
-        if shutil.which(executable):
-            try:
-                subprocess.Popen(
-                    [executable, url], stdin=subprocess.DEVNULL,
-                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                    start_new_session=True,
-                )
-                _log(f"Opened Steam backup for app {appid}.")
-                return
-            except OSError:
-                pass
-    if shutil.which(flatpak):
+    if shutil.which("steam"):
         try:
             subprocess.Popen(
-                [flatpak, "run", "com.valvesoftware.Steam", url],
+                ["steam", url], stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                start_new_session=True,
+            )
+            _log(f"Opened Steam backup for app {appid}.")
+            return
+        except OSError:
+            pass
+    if shutil.which("flatpak"):
+        try:
+            subprocess.Popen(
+                ["flatpak", "run", "com.valvesoftware.Steam", url],
                 stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                 stderr=subprocess.DEVNULL, start_new_session=True,
             )
@@ -2095,6 +2077,25 @@ def _discover_app_rules(home=None):
     matched = set(curated_paths)
     rules = {}
     order = []
+
+    def add_rule(rule_id, name, paths):
+        existing = rules.get(rule_id)
+        if existing is not None:
+            for rel in paths:
+                if rel not in existing["paths"]:
+                    existing["paths"].append(rel)
+            existing["description"] = "Application data (" + ", ".join(existing["paths"]) + ")"
+            return
+        rules[rule_id] = {
+            "id": rule_id,
+            "name": name,
+            "description": "Application data (" + ", ".join(paths) + ")",
+            "paths": list(paths),
+            "excludes": set(APP_CACHE_EXCLUDES),
+            "discovered": True,
+        }
+        order.append(rule_id)
+
     for base_rel, is_flatpak in DESKTOP_ENTRY_DIRS:
         base = Path(os.path.expanduser(base_rel)) if base_rel.startswith(("/", "~")) else home / base_rel
         try:
@@ -2136,20 +2137,7 @@ def _discover_app_rules(home=None):
             rule_id = _slugify_app_id(flatpak_id or bin_name or desktop.stem or name)
             if rule_id in curated_ids:
                 continue
-            if rule_id in rules:
-                existing = rules[rule_id]
-                existing["paths"].extend(item for item in cleaned if item not in existing["paths"])
-                existing["description"] = "Application data (" + ", ".join(existing["paths"]) + ")"
-                continue
-            rules[rule_id] = {
-                "id": rule_id,
-                "name": name.strip(),
-                "description": "Application data (" + ", ".join(cleaned) + ")",
-                "paths": cleaned,
-                "excludes": set(APP_CACHE_EXCLUDES),
-                "discovered": True,
-            }
-            order.append(rule_id)
+            add_rule(rule_id, name.strip(), cleaned)
     # Apps without a matching desktop entry still keep user data in ~/.config
     # or ~/.local/share (for example GIMP 3, games with their own launchers,
     # and Java/Electron apps). Include those leftover top-level folders so
@@ -2173,25 +2161,10 @@ def _discover_app_rules(home=None):
             if not (home / rel).is_dir():
                 continue
             rule_id = _slugify_app_id(actual)
-            if not rule_id or rule_id in curated_ids:
+            if rule_id in curated_ids:
                 matched.add(rel)
                 continue
-            if rule_id in rules:
-                existing = rules[rule_id]
-                if rel not in existing["paths"]:
-                    existing["paths"].append(rel)
-                    existing["description"] = "Application data (" + ", ".join(existing["paths"]) + ")"
-                matched.add(rel)
-                continue
-            rules[rule_id] = {
-                "id": rule_id,
-                "name": actual,
-                "description": f"Application data ({rel})",
-                "paths": [rel],
-                "excludes": set(APP_CACHE_EXCLUDES),
-                "discovered": True,
-            }
-            order.append(rule_id)
+            add_rule(rule_id, actual, [rel])
             matched.add(rel)
     return [rules[item] for item in order]
 

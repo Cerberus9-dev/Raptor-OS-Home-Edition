@@ -96,7 +96,7 @@ APP_CATALOGUE=(
     "Music Production|Zrythm|org.zrythm.Zrythm|Digital audio workstation"
     "Music Production|Bitwig Studio|com.bitwig.BitwigStudio|Modern DAW with a 30-day trial"
     # Game Launchers & Compatibility
-    "Gaming|Wine|rpm:wine wine-mono mingw32-wine-gecko mingw64-wine-gecko winetricks protontricks umu-launcher|Run Windows apps and games, Steam and Proton still work without it, they ship their own runtime; includes Protontricks and umu-launcher, reboot required"
+    "Gaming|Wine|rpm:wine wine-mono mingw32-wine-gecko mingw64-wine-gecko winetricks cabextract protontricks umu-launcher|Run Windows apps and games, Steam and Proton still work without it, they ship their own runtime; includes Protontricks, cabextract and umu-launcher, reboot required"
     "Gaming|Heroic Games Launcher|com.heroicgameslauncher.hgl|Epic, GOG and Amazon games"
     "Gaming|Lutris|net.lutris.Lutris|Launcher for Wine games and emulators"
     "Gaming|Bottles|com.usebottles.bottles|Windows apps and games in isolated Wine bottles"

@@ -68,8 +68,11 @@ if ! command -v unzip >/dev/null 2>&1; then
     echo "raptor-dolphin-stability: unzip backend is missing" >&2
     exit 1
 fi
-
-echo "raptor-dolphin-stability: applied targeted Ark context-menu workaround (${removed} plugin files removed); Ark and unzip are available."
+if command -v 7z >/dev/null 2>&1 || command -v 7zz >/dev/null 2>&1 || command -v 7za >/dev/null 2>&1; then
+    echo "raptor-dolphin-stability: applied targeted Ark context-menu workaround (${removed} plugin files removed); Ark, unzip and 7-Zip are available."
+else
+    echo "raptor-dolphin-stability: applied targeted Ark context-menu workaround (${removed} plugin files removed); Ark and unzip are available, but the 7-Zip backend is missing so 7z archives may not open." >&2
+fi
 
 # Ark is the dedicated archive application. Keep its executable and MIME handlers
 # available even when the known slow context-menu plugins are disabled.
@@ -114,8 +117,8 @@ TryExec=ark
 X-KDE-Submenu=Raptor Archive
 X-KDE-Protocols=file
 X-KDE-RequiredNumberOfUrls=1
-MimeType=application/zip;application/x-zip;application/x-zip-compressed;application/x-tar;application/x-compressed-tar;application/x-7z-compressed;application/x-rar;application/vnd.rar;application/x-rar-compressed;application/x-bzip;application/x-bzip2;application/x-bzip-compressed-tar;application/gzip;application/x-gzip;application/x-xz;application/x-lzma;application/x-lzip;application/x-zstd;application/zstd;application/x-cpio;application/x-archive;application/x-iso9660-image;application/x-cd-image;application/vnd.ms-cab-compressed;application/x-rpm;application/vnd.debian.binary-package;application/java-archive;application/x-cbz;application/x-cbr;application/vnd.comicbook+zip;application/vnd.comicbook-rar;
-Actions=extractHere;extractTo;
+MimeType=application/zip;application/x-zip;application/x-zip-compressed;application/x-tar;application/x-compressed-tar;application/x-7z-compressed;application/x-rar;application/vnd.rar;application/x-rar-compressed;application/x-bzip;application/x-bzip2;application/x-bzip-compressed-tar;application/gzip;application/x-gzip;application/x-xz;application/x-xz-compressed-tar;application/x-lzma;application/x-lzma-compressed-tar;application/x-lzip;application/x-lzip-compressed-tar;application/x-lz4;application/x-lz4-compressed-tar;application/x-lzop;application/x-lrzip;application/x-compress;application/x-lha;application/x-lzh-compressed;application/x-arj;application/x-zstd;application/zstd;application/x-zstd-compressed-tar;application/x-cpio;application/x-archive;application/x-gtar;application/x-tgz;application/x-tbz;application/x-tbz2;application/x-txz;application/x-tlz;application/x-iso9660-image;application/x-cd-image;application/vnd.ms-cab-compressed;application/x-cab;application/x-rpm;application/vnd.debian.binary-package;application/x-deb;application/java-archive;application/x-cbz;application/x-cbr;application/vnd.comicbook+zip;application/vnd.comicbook-rar;
+Actions=extractHere;extractTo;openInArk;
 
 [Desktop Action extractHere]
 Name=Extract Here (into a folder)
@@ -129,6 +132,11 @@ Exec=ark --autodestination --autosubfolder %F
 Name=Extract To
 Icon=ark
 Exec=ark --dialog %F
+
+[Desktop Action openInArk]
+Name=Open in Ark
+Icon=ark
+Exec=ark %F
 ARK_EXTRACT
 chmod 0755 "$SERVICE_MENU_DIR/raptor-ark-extract.desktop"
 

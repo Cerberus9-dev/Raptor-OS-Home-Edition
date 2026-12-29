@@ -774,11 +774,11 @@ else
     echo "WARNING: visudo unavailable, /etc/sudoers.d/raptor-update NOT validated" >&2
 fi
 
-# ── Background update check ───────────────────────────────────────────────────
+# ── Manual-only update checks ─────────────────────────────────────────────────
 # rpm-ostree reads /etc/rpm-ostreed.conf directly; it does not load a conf.d
-# directory. Enable metadata-only checks and the timer so the GUI's local status
-# read has a current result. This policy checks availability but does not stage
-# or apply updates.
+# directory. AutomaticUpdatePolicy=none disables background metadata checks.
+# Update Manager checks only when the user presses its Check button. "none" is
+# a valid policy value ("disabled" is rejected and makes the daemon fail).
 python3 - <<'RAPTOR_OSTREE_CONFIG'
 import os
 import re
@@ -795,7 +795,7 @@ section_start = next(
 if section_start is None:
     if lines and lines[-1].strip():
         lines.append("")
-    lines.extend(["[Daemon]", "AutomaticUpdatePolicy=check"])
+    lines.extend(["[Daemon]", "AutomaticUpdatePolicy=none"])
 else:
     section_end = next(
         (index for index in range(section_start + 1, len(lines))
@@ -807,23 +807,22 @@ else:
     for line in lines[section_start:section_end]:
         if re.match(r"^\s*#?\s*AutomaticUpdatePolicy\s*=", line, re.IGNORECASE):
             if not inserted:
-                updated.append("AutomaticUpdatePolicy=check")
+                updated.append("AutomaticUpdatePolicy=none")
                 inserted = True
             continue
         updated.append(line)
     if not inserted:
-        updated.insert(1, "AutomaticUpdatePolicy=check")
+        updated.insert(1, "AutomaticUpdatePolicy=none")
     lines[section_start:section_end] = updated
 
 config.parent.mkdir(parents=True, exist_ok=True)
 config.write_text("\n".join(lines).rstrip() + "\n", encoding="utf-8")
 RAPTOR_OSTREE_CONFIG
-# The system only updates when the user presses Update in this manager, and
-# only reboots when they press the Reboot button that appears afterwards.
-# AutomaticUpdatePolicy=check (NOT "disabled", rpm-ostree rejects that value
-# and the daemon fails to start) only refreshes metadata without downloading
-# or applying anything, and the automatic timer below is disabled so nothing
-# runs in the background.
+# The system only checks for updates when the user presses Check, only updates
+# when they press Update, and only reboots when they press the Reboot button.
+# AutomaticUpdatePolicy=none (NOT "disabled", rpm-ostree rejects that value)
+# keeps rpm-ostreed from running automatic checks; the automatic timer is also
+# disabled and masked in the image so nothing runs in the background.
 systemctl disable --now rpm-ostreed-automatic.timer 2>/dev/null \
     || true
 systemctl stop rpm-ostreed-automatic.timer 2>/dev/null || true
@@ -1091,16 +1090,64 @@ def parse_update_history_entries(text, limit=3):
                 "details": [],
             }
         elif current is not None and line.strip():
-            current["details"].append(line.strip())
+            # Keep indentation: grouped rpm-ostree package entries depend on it.
+            current["details"].append(line.rstrip())
     if current is not None:
         entries.append(current)
     return entries[-max(0, limit):][::-1] if limit else entries[::-1]
 
 
-PACKAGE_CHANGE_RE = re.compile(
-    r"\b(upgraded-override|upgraded|downgraded|added|removed|replaced|reinstalled)\s*:\s*([^\s(]+)",
-    re.IGNORECASE,
+PACKAGE_CHANGE_VERBS = (
+    "upgraded-override|upgraded|downgraded|added|removed|replaced|reinstalled"
 )
+PACKAGE_CHANGE_RE = re.compile(
+    rf"\b({PACKAGE_CHANGE_VERBS})\s*:\s*([^\s(]+)", re.IGNORECASE
+)
+PACKAGE_VERB_LINE_RE = re.compile(
+    rf"^({PACKAGE_CHANGE_VERBS})\s*:\s*(.*)$", re.IGNORECASE
+)
+
+
+def _empty_package_counts():
+    return {
+        "upgraded": 0, "added": 0, "removed": 0,
+        "downgraded": 0, "replaced": 0, "reinstalled": 0,
+    }
+
+
+def _package_change_counts_from_lines(lines):
+    """Count rpm-ostree changes from single-line or grouped summary lines.
+
+    Grouped form ("Upgraded:" then indented entries) counts only indented
+    lines directly under the verb header, so unindented status lines after
+    the list are not mistaken for packages.
+    """
+    counts = _empty_package_counts()
+    current = None
+    for raw_line in lines:
+        plain = ANSI_ESCAPE.sub("", str(raw_line or ""))
+        line = " ".join(plain.split())
+        if not line:
+            continue
+        indented = plain[:1] in (" ", "\t")
+        match = PACKAGE_VERB_LINE_RE.match(line)
+        if match:
+            verb = match.group(1).lower()
+            key = "upgraded" if verb.startswith("upgraded") else verb
+            rest = match.group(2).strip()
+            if rest:
+                # Single-line form: "upgraded: name (old -> new)".
+                counts[key] += 1
+                current = None
+            else:
+                # Grouped rpm-ostree form: "Upgraded:" then indented entries.
+                current = key
+            continue
+        if current and indented and not line.endswith(":"):
+            counts[current] += 1
+            continue
+        current = None
+    return counts
 
 
 def _plain_line(line):
@@ -1109,18 +1156,13 @@ def _plain_line(line):
 
 def summarize_update_details(details, outcome=""):
     """Turn raw update-log output into one plain-language sentence."""
-    lines = [_plain_line(line) for line in (details or []) if line and line.strip()]
+    raw_lines = [line for line in (details or []) if line and str(line).strip()]
+    lines = [_plain_line(line) for line in raw_lines]
     lowered_outcome = str(outcome or "").lower()
     failed = any(
         marker in lowered_outcome
         for marker in ("fail", "error", "cancel", "rollback"))
-    counts = {
-        "upgraded": 0, "added": 0, "removed": 0,
-        "downgraded": 0, "replaced": 0, "reinstalled": 0,
-    }
-    for verb, _package in PACKAGE_CHANGE_RE.findall("\n".join(lines)):
-        key = "upgraded" if verb.lower().startswith("upgraded") else verb.lower()
-        counts[key] = counts.get(key, 0) + 1
+    counts = _package_change_counts_from_lines(raw_lines)
     flatpak_updated = any(
         "flatpak" in line.lower() and "updated" in line.lower()
         for line in lines)
@@ -1202,34 +1244,8 @@ def _fmt_backup_bytes(value):
 
 def _package_change_counts(payload):
     """Count package changes without exposing raw rpm-ostree summary lines."""
-    counts = {
-        "upgraded": 0, "added": 0, "removed": 0,
-        "downgraded": 0, "replaced": 0, "reinstalled": 0,
-    }
     summary = str(payload.get("summary") or "")
-    verb_re = r"(upgraded-override|upgraded|downgraded|added|removed|replaced|reinstalled)"
-    current = None
-    for raw_line in summary.splitlines():
-        line = raw_line.strip()
-        if not line:
-            continue
-        match = re.match(rf"^{verb_re}\s*:\s*(.*)$", line, flags=re.IGNORECASE)
-        if match:
-            verb = match.group(1).lower()
-            key = "upgraded" if verb.startswith("upgraded") else verb
-            rest = match.group(2).strip()
-            if rest:
-                # Single-line form: "upgraded: name (old -> new)".
-                counts[key] = counts.get(key, 0) + 1
-                current = None
-            else:
-                # Grouped rpm-ostree form: "Upgraded:" then indented entries.
-                current = key
-            continue
-        if current and not line.endswith(":"):
-            counts[current] = counts.get(current, 0) + 1
-            continue
-        current = None
+    counts = _package_change_counts_from_lines(summary.splitlines())
     packages = payload.get("packages") or []
     if not any(counts.values()) and isinstance(packages, list) and packages:
         counts["upgraded"] = len(packages)
@@ -1259,14 +1275,6 @@ def _payload_is_booted(payload):
     if not checksum:
         return False
     return checksum.startswith(commit) or commit.startswith(checksum)
-
-
-def format_latest_updates_summary():
-    """Plain-language boot summary for the latest recorded update."""
-    payload = read_staged_whats_new()
-    if isinstance(payload, dict) and any(whats_new_identity(payload)):
-        return format_staged_whats_new(payload)
-    return ""
 
 
 def format_staged_whats_new(payload, installed=None):
@@ -1863,7 +1871,7 @@ def _ensure_rpm_ostree_daemon(emit=None):
     Two common failures are repaired here, once, before a check:
       * /etc/rpm-ostreed.conf has an invalid AutomaticUpdatePolicy (e.g.
         "disabled"), which makes the daemon exit immediately. Rewrite it to
-        "check" (metadata-only; downloads/applies nothing) and restart it.
+        "none" (manual checks only; downloads/applies nothing) and restart it.
       * the daemon is in a failed/start-limit-hit state. Reset the failure and
         start it (it is also socket-activated on demand).
 
@@ -1889,27 +1897,27 @@ def _ensure_rpm_ostree_daemon(emit=None):
             if current is not None and current not in _RPM_OSTREED_VALID_POLICIES:
                 new_text = re.sub(
                     r"(?im)^(\s*AutomaticUpdatePolicy\s*=\s*)\S*",
-                    r"\g<1>check",
+                    r"\g<1>none",
                     text,
                 )
                 if new_text == text:  # no match (shouldn't happen); append under [Daemon]
-                    new_text = re.sub(r"(?m)^(\[Daemon\])", r"\1\nAutomaticUpdatePolicy=check", text, count=1)
+                    new_text = re.sub(r"(?m)^(\[Daemon\])", r"\1\nAutomaticUpdatePolicy=none", text, count=1)
                 try:
                     config.write_text(new_text, encoding="utf-8")
                     fixed = True
-                    log(f"Corrected AutomaticUpdatePolicy '{current}' -> 'check' in {config}")
+                    log(f"Corrected AutomaticUpdatePolicy '{current}' -> 'none' in {config}")
                 except OSError as exc:
                     log(f"Could not write {config}: {exc}")
             elif current is None:
                 # Key missing: add it under [Daemon] if present, else create.
                 if has_daemon_group:
-                    new_text = re.sub(r"(?m)^(\[Daemon\])", r"\1\nAutomaticUpdatePolicy=check", text, count=1)
+                    new_text = re.sub(r"(?m)^(\[Daemon\])", r"\1\nAutomaticUpdatePolicy=none", text, count=1)
                 else:
-                    new_text = text.rstrip() + "\n\n[Daemon]\nAutomaticUpdatePolicy=check\n"
+                    new_text = text.rstrip() + "\n\n[Daemon]\nAutomaticUpdatePolicy=none\n"
                 try:
                     config.write_text(new_text, encoding="utf-8")
                     fixed = True
-                    log(f"Added AutomaticUpdatePolicy=check to {config}")
+                    log(f"Added AutomaticUpdatePolicy=none to {config}")
                 except OSError as exc:
                     log(f"Could not write {config}: {exc}")
             elif not has_daemon_group:
@@ -1919,7 +1927,7 @@ def _ensure_rpm_ostree_daemon(emit=None):
                 if re.search(r"(?im)^\s*AutomaticUpdatePolicy\s*=", stripped):
                     new_text = "[Daemon]\n" + stripped + "\n"
                 else:
-                    new_text = "[Daemon]\nAutomaticUpdatePolicy=check\n"
+                    new_text = "[Daemon]\nAutomaticUpdatePolicy=none\n"
                 try:
                     config.write_text(new_text, encoding="utf-8")
                     fixed = True
@@ -1984,22 +1992,21 @@ def _ensure_rpm_ostree_daemon(emit=None):
 
 
 def check_for_updates(emit=None):
-    """Check for a system update: saved state first, live check when it is silent.
+    """Check for a system update when the user presses Check.
 
-    The rpm-ostreed automatic check timer refreshes remote metadata in the
-    background. The GUI reads its cached result instead of resolving and
-    downloading an entire OCI image every time the user opens Update Manager.
+    Raptor checks only on demand: AutomaticUpdatePolicy=none and the disabled
+    automatic timer mean remote metadata is not refreshed in the background.
+    A previous staged deployment or saved result is still read locally first so
+    an already-staged update is reported immediately.
 
     The saved state answers instantly when it knows an update is waiting
-    or one is already staged. But it says nothing when the timer has never
-    run, a fresh install, or a machine that has not rebooted since the
-    image landed, and it carries no reliable "checked at" time, so a
-    "nothing new" answer can be a day old. When the saved state has no
-    update to report, ask rpm-ostree directly instead of telling the user
-    nothing is available: the live check fetches metadata only, takes
-    seconds, and runs in the check worker thread, so the window stays
-    responsive. If the live check itself cannot run (offline, daemon
-    busy), say so rather than quietly reporting "up to date" on stale data.
+    or one is already staged. But it says nothing on a fresh install or after
+    an update landed, and it carries no reliable "checked at" time. When the
+    saved state has no update to report, ask rpm-ostree directly: the live
+    check fetches metadata only, takes seconds, and runs in the check worker
+    thread, so the window stays responsive. If the live check itself cannot run
+    (offline, daemon busy), say so rather than quietly reporting "up to date"
+    on stale data.
 
     A check-only answer is not the last word on container images: rpm-ostree
     can report no update while an ordinary upgrade finds the newer published
@@ -2128,137 +2135,6 @@ def check_flatpak_updates():
     return False, 0, "Flatpak apps are up to date."
 
 
-def gather_whats_new():
-    """Collect the exact changes an available update would install.
-
-    This runs on a worker thread and only reads metadata: `upgrade --check`
-    reports the pending version/commit, `db diff` lists the package changes
-    for that commit, and Flatpak's remote listing names the apps with newer
-    builds. Nothing here stages or downloads an update.
-    """
-    sections = []
-    try:
-        check = subprocess.run(
-            ["rpm-ostree", "upgrade", "--check"],
-            capture_output=True, text=True, timeout=90,
-        )
-        check_output = ANSI_ESCAPE.sub("", (check.stdout or "") + "\n" + (check.stderr or "")).strip()
-    except subprocess.TimeoutExpired:
-        check_output = ""
-        sections.append("System update\n  The update check timed out; try Check Again.")
-    except FileNotFoundError:
-        check_output = ""
-        sections.append("System update\n  rpm-ostree is not installed on this system.")
-    except Exception as exc:
-        check_output = ""
-        sections.append(f"System update\n  Could not read update details: {exc}")
-
-    if check_output:
-        version = re.search(r"AvailableUpdate:\s*\n\s*Version:\s*(\S+)", check_output)
-        commit = re.search(r"Commit:\s*([0-9a-fA-F]{6,64})", check_output)
-        system_lines = ["System update"]
-        if version:
-            system_lines.append(f"  Version: {version.group(1)}")
-        if commit:
-            system_lines.append(f"  Commit: {commit.group(1)}")
-        diff_text = ""
-        diff_args = ["rpm-ostree", "db", "diff"]
-        if commit:
-            diff_args.append(commit.group(1))
-        try:
-            diff = subprocess.run(
-                diff_args, capture_output=True, text=True, timeout=120,
-            )
-            diff_text = ANSI_ESCAPE.sub("", (diff.stdout or "") + "\n" + (diff.stderr or "")).strip()
-            if diff.returncode != 0 and not diff_text:
-                diff_text = f"(db diff exited {diff.returncode})"
-        except subprocess.TimeoutExpired:
-            diff_text = "(Package diff timed out.)"
-        except Exception as exc:
-            diff_text = f"(Could not read package diff: {exc})"
-        if not diff_text or diff_text.startswith("(") or diff_text.startswith("error:"):
-            # The pending commit is not always in the local object store yet.
-            # `upgrade --preview` shows the same diff from the remote summary
-            # and never downloads or stages anything.
-            try:
-                preview = subprocess.run(
-                    ["rpm-ostree", "upgrade", "--preview"],
-                    capture_output=True, text=True, timeout=120,
-                )
-                preview_text = ANSI_ESCAPE.sub(
-                    "", (preview.stdout or "") + "\n" + (preview.stderr or "")).strip()
-                if preview_text:
-                    diff_text = preview_text
-            except subprocess.TimeoutExpired:
-                pass
-            except Exception:
-                pass
-        if diff_text:
-            counts = _package_change_counts({"summary": diff_text, "packages": []})
-            changes = []
-            for key, verb in (
-                ("upgraded", "will be updated"),
-                ("added", "will be added"),
-                ("removed", "will be removed"),
-                ("downgraded", "will be downgraded"),
-                ("replaced", "will be replaced"),
-                ("reinstalled", "will be reinstalled"),
-            ):
-                count = counts.get(key, 0)
-                if count:
-                    changes.append(
-                        f"  • {count} system {_plural(count, 'package')} {verb}.")
-            system_lines.append("")
-            if changes:
-                system_lines.append("What will change:")
-                system_lines.extend(changes)
-                system_lines.append(
-                    "  • Security fixes, bug fixes and small improvements.")
-            else:
-                system_lines.append("No package-level changes were reported.")
-        else:
-            system_lines.append("")
-            system_lines.append("No package-level changes were reported.")
-        sections.append("\n".join(system_lines))
-
-    flatpak_lines = []
-    if _have("flatpak"):
-        for scope in ("--system", "--user"):
-            try:
-                result = subprocess.run(
-                    ["flatpak", "remote-ls", "--updates",
-                     "--columns=application,version,origin", scope],
-                    capture_output=True, text=True, timeout=30,
-                )
-                output = ANSI_ESCAPE.sub("", result.stdout or "").strip()
-                if output:
-                    apps = []
-                    for row in output.splitlines():
-                        app_id = row.strip().split()[0] if row.strip() else ""
-                        if app_id and app_id not in apps:
-                            apps.append(app_id)
-                    flatpak_lines.append(
-                        f"{scope[2:].title()} Flatpak apps: {len(apps)} will be updated.")
-                    shown = apps[:10]
-                    flatpak_lines.extend(f"  • {app_id}" for app_id in shown)
-                    if len(apps) > len(shown):
-                        flatpak_lines.append(f"  • …and {len(apps) - len(shown)} more.")
-                elif result.returncode != 0:
-                    detail = (result.stderr or result.stdout or "").strip()
-                    flatpak_lines.append(f"{scope[2:].title()} Flatpaks: {detail or 'check failed'}")
-            except subprocess.TimeoutExpired:
-                flatpak_lines.append(f"{scope[2:].title()} Flatpaks: check timed out")
-            except Exception as exc:
-                flatpak_lines.append(f"{scope[2:].title()} Flatpaks: {exc}")
-    else:
-        flatpak_lines.append("Flatpaks are not installed on this system.")
-    sections.append("Flatpak updates\n" + ("\n".join(flatpak_lines) if flatpak_lines
-                                           else "  No Flatpak updates are waiting."))
-
-    text = "\n\n".join(section for section in sections if section.strip())
-    return text or "No update details are available yet. Run Check Again first."
-
-
 def format_pending_whats_new():
     """Plain-language summary of updates waiting to be installed.
 
@@ -2298,8 +2174,7 @@ def format_pending_whats_new():
                     "", (diff.stdout or "") + "\n" + (diff.stderr or ""))
             except Exception:
                 diff_text = ""
-            change_re = r"\b(upgraded|added|removed|downgraded|replaced|reinstalled)\s*:"
-            if not re.search(change_re, diff_text, re.IGNORECASE):
+            if not PACKAGE_CHANGE_RE.search(diff_text):
                 try:
                     preview = subprocess.run(
                         ["rpm-ostree", "upgrade", "--preview"],
@@ -2307,7 +2182,7 @@ def format_pending_whats_new():
                     )
                     preview_text = ANSI_ESCAPE.sub(
                         "", (preview.stdout or "") + "\n" + (preview.stderr or ""))
-                    if re.search(change_re, preview_text, re.IGNORECASE):
+                    if PACKAGE_CHANGE_RE.search(preview_text):
                         diff_text = preview_text
                 except Exception:
                     pass
@@ -2514,7 +2389,6 @@ class RaptorUpdateWindow(Adw.ApplicationWindow):
         self._backup_pending_toggles = set()
         self._backup_dialog = None
         self._backup_status_data = {}
-        self._steam_scan_data = {}
         self._apps_scan_data = {}
         self._backup_path_state = {}
         self._backup_poll_busy = False
@@ -2534,10 +2408,6 @@ class RaptorUpdateWindow(Adw.ApplicationWindow):
         self._show_boot_enabled = True
         self._show_boot_saving = False
         self._show_boot_touched = False
-        self._steam_game_checks = {}
-        self._steam_library_checks = {}
-        self._steam_game_meta = {}
-        self._steam_selected_appids = []
         self._apps_checks = {}
         self._apps_meta = {}
         self._apps_selected_ids = []
@@ -2560,9 +2430,10 @@ class RaptorUpdateWindow(Adw.ApplicationWindow):
         self.connect("close-request", self._on_close_request)
         self._build_ui()
         self._validate_installation()
-        self._check_generation += 1
-        threading.Thread(target=self._do_check, args=(self._check_generation,),
-                         daemon=True).start()
+        # No automatic update check on startup. Checks only run when the user
+        # presses the Check button; the cached post-update summary below uses
+        # a local file and never touches the network.
+        threading.Thread(target=self._check_staged_state_on_startup, daemon=True).start()
         threading.Thread(target=self._check_rollback_available, daemon=True).start()
         threading.Thread(target=self._check_desktop_switch_available, daemon=True).start()
         threading.Thread(target=self._load_changelog, daemon=True).start()
@@ -2638,7 +2509,8 @@ class RaptorUpdateWindow(Adw.ApplicationWindow):
         title.add_css_class("title-1")
         banner.append(title)
 
-        self.subtitle = Gtk.Label(label="Checking for updates")
+        self.subtitle = Gtk.Label(
+            label="Press Check for Updates to look for system and Flatpak updates")
         self.subtitle.add_css_class("dim-label")
         banner.append(self.subtitle)
         content.append(banner)
@@ -2660,22 +2532,24 @@ class RaptorUpdateWindow(Adw.ApplicationWindow):
         content.append(status_group)
 
         # System (rpm-ostree) row
-        self.status_row = Adw.ActionRow(title="System (rpm-ostree)", subtitle="Checking")
-        self.status_icon = Gtk.Image.new_from_icon_name("emblem-synchronizing-symbolic")
-        self.status_icon.add_css_class("accent")
+        self.status_row = Adw.ActionRow(
+            title="System (rpm-ostree)", subtitle="Not checked yet")
+        self.status_icon = Gtk.Image.new_from_icon_name("system-software-update-symbolic")
+        self.status_icon.add_css_class("dim-label")
         self.status_row.add_prefix(self.status_icon)
         self.check_spinner = Gtk.Spinner()
-        self.check_spinner.start()
+        self.check_spinner.set_visible(False)
         self.status_row.add_suffix(self.check_spinner)
         status_group.add(self.status_row)
 
         # Flatpak row
-        self.flatpak_row = Adw.ActionRow(title="Flatpak Apps", subtitle="Checking")
-        self.flatpak_icon = Gtk.Image.new_from_icon_name("emblem-synchronizing-symbolic")
-        self.flatpak_icon.add_css_class("accent")
+        self.flatpak_row = Adw.ActionRow(
+            title="Flatpak Apps", subtitle="Not checked yet")
+        self.flatpak_icon = Gtk.Image.new_from_icon_name("system-software-install-symbolic")
+        self.flatpak_icon.add_css_class("dim-label")
         self.flatpak_row.add_prefix(self.flatpak_icon)
         self.flatpak_spinner = Gtk.Spinner()
-        self.flatpak_spinner.start()
+        self.flatpak_spinner.set_visible(False)
         self.flatpak_row.add_suffix(self.flatpak_spinner)
         status_group.add(self.flatpak_row)
 
@@ -2773,7 +2647,7 @@ class RaptorUpdateWindow(Adw.ApplicationWindow):
         cl_scroll.set_child(self.cl_view)
         cl_group.add(cl_scroll)
 
-        # Console, visible from the start so the update check shows its
+        # Console, visible from the start so a manual update check shows its
         # live progress instead of looking hung while metadata refreshes.
         self.log_group = Adw.PreferencesGroup(title="Console")
         content.append(self.log_group)
@@ -2802,9 +2676,9 @@ class RaptorUpdateWindow(Adw.ApplicationWindow):
         btn_box.set_halign(Gtk.Align.CENTER)
         content.append(btn_box)
 
-        self.check_btn = Gtk.Button(label="Check Again")
+        self.check_btn = Gtk.Button(label="Check for Updates")
         self.check_btn.add_css_class("pill")
-        self.check_btn.set_sensitive(False)
+        self.check_btn.set_sensitive(True)
         self.check_btn.connect("clicked", self.on_check_clicked)
         btn_box.append(self.check_btn)
 
@@ -2842,7 +2716,9 @@ class RaptorUpdateWindow(Adw.ApplicationWindow):
         self.update_btn = Gtk.Button(label="Update")
         self.update_btn.add_css_class("suggested-action")
         self.update_btn.add_css_class("pill")
-        self.update_btn.set_sensitive(False)
+        # Update can run without a prior check; it resolves the real transaction
+        # itself. Checking is never started in the background.
+        self.update_btn.set_sensitive(True)
         self.update_btn.connect("clicked", self.on_update_clicked)
         btn_box.append(self.update_btn)
 
@@ -2914,6 +2790,35 @@ class RaptorUpdateWindow(Adw.ApplicationWindow):
 
     # ── Deployment recovery ───────────────────────────────────────────────────
 
+    def _check_staged_state_on_startup(self):
+        """Read local deployment state without running any remote check.
+
+        A staged update must still show Reboot Now when the window is reopened
+        before rebooting. This only reads rpm-ostree status through the local
+        helper and never opens a network connection.
+        """
+        rc = 2
+        try:
+            proc = subprocess.run(
+                ["/usr/lib/raptor/has-staged-deployment"],
+                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                text=True, timeout=30)
+            rc = proc.returncode
+        except (OSError, subprocess.SubprocessError):
+            rc = 2
+        if rc == 0:
+            GLib.idle_add(self._on_startup_staged_state)
+
+    def _on_startup_staged_state(self):
+        if self._destroyed or self._update_running or self._rollback_running:
+            return False
+        if self._reboot_pending:
+            return False
+        self.subtitle.set_text("System change staged, reboot to apply it.")
+        self.banner_icon.set_from_icon_name("software-update-available-symbolic")
+        self._show_reboot_button()
+        return False
+
     def _check_rollback_available(self):
         import json
         available = False
@@ -2979,6 +2884,8 @@ class RaptorUpdateWindow(Adw.ApplicationWindow):
         # callback will stop them for us.
         self.check_spinner.stop()
         self.flatpak_spinner.stop()
+        self.check_spinner.set_visible(False)
+        self.flatpak_spinner.set_visible(False)
         self.rollback_btn.set_sensitive(False)
         self.check_btn.set_sensitive(False)
         self.update_btn.set_sensitive(False)
@@ -3006,6 +2913,8 @@ class RaptorUpdateWindow(Adw.ApplicationWindow):
         self.update_spinner.stop()
         self.check_spinner.stop()
         self.flatpak_spinner.stop()
+        self.check_spinner.set_visible(False)
+        self.flatpak_spinner.set_visible(False)
         self.check_btn.set_sensitive(True)
         if rc == 0:
             self._append_console("\nRollback staged successfully. Restart when ready to boot the previous deployment.\n")
@@ -3083,6 +2992,8 @@ class RaptorUpdateWindow(Adw.ApplicationWindow):
         self._check_generation += 1
         self.check_spinner.stop()
         self.flatpak_spinner.stop()
+        self.check_spinner.set_visible(False)
+        self.flatpak_spinner.set_visible(False)
         self.desktop_switch_btn.set_sensitive(False)
         self.rollback_btn.set_sensitive(False)
         self.check_btn.set_sensitive(False)
@@ -3111,6 +3022,8 @@ class RaptorUpdateWindow(Adw.ApplicationWindow):
         self.update_spinner.stop()
         self.check_spinner.stop()
         self.flatpak_spinner.stop()
+        self.check_spinner.set_visible(False)
+        self.flatpak_spinner.set_visible(False)
         self.check_btn.set_sensitive(True)
         self.rollback_btn.set_sensitive(True)
         if self._reboot_pending:
@@ -3509,121 +3422,6 @@ class RaptorUpdateWindow(Adw.ApplicationWindow):
             self.sys_backups_group, "sys_backups",
             "No system image backups yet.",
             "Enable system image backups to create one after an update, or use Manual image backup.")
-
-    def _build_steam_backup_groups(self, page):
-        games_group = Adw.PreferencesGroup(title="Steam Games")
-        games_group.set_description(
-            "Optional and off by default. Steam libraries can be very large, so "
-            "nothing is copied until you select games or a library and confirm.")
-        page.add(games_group)
-
-        self.steam_games_switch = Adw.SwitchRow(
-            title="Steam game backups",
-            subtitle="Off by default. Back up selected installed games; never every game automatically.")
-        self.steam_games_switch.connect(
-            "notify::active", self._on_user_backup_toggled,
-            "steam_games", "Steam game backups")
-        games_group.add(self.steam_games_switch)
-
-        self.steam_dest_row = Adw.ActionRow(title="Game backup destination", subtitle="Loading...")
-        steam_change = Gtk.Button(label="Change")
-        steam_change.add_css_class("pill")
-        steam_change.set_valign(Gtk.Align.CENTER)
-        steam_change.connect("clicked", lambda _b: self._choose_backup_folder("steam_games"))
-        self.steam_dest_row.add_suffix(steam_change)
-        self._backup_dest_buttons.append(steam_change)
-        games_group.add(self.steam_dest_row)
-
-        self.steam_usage_row = Adw.ActionRow(title="Storage used by Steam games", subtitle="0 B")
-        games_group.add(self.steam_usage_row)
-
-        scan_row = Adw.ActionRow(
-            title="Steam libraries and games",
-            subtitle="Scan to list installed games, library locations and estimated sizes.")
-        self.steam_scan_btn = Gtk.Button(label="Scan Steam")
-        self.steam_scan_btn.add_css_class("pill")
-        self.steam_scan_btn.set_valign(Gtk.Align.CENTER)
-        self.steam_scan_btn.connect("clicked", self._on_steam_scan_clicked)
-        scan_row.add_suffix(self.steam_scan_btn)
-        self.steam_backup_games_btn = Gtk.Button(label="Back Up Selected")
-        self.steam_backup_games_btn.add_css_class("suggested-action")
-        self.steam_backup_games_btn.add_css_class("pill")
-        self.steam_backup_games_btn.set_valign(Gtk.Align.CENTER)
-        self.steam_backup_games_btn.connect("clicked", self._on_steam_backup_games_clicked)
-        scan_row.add_suffix(self.steam_backup_games_btn)
-        games_group.add(scan_row)
-
-        self.steam_selection_row = Adw.ActionRow(
-            title="Selected games",
-            subtitle="None selected. Scan Steam, then choose whole libraries or individual games.")
-        games_group.add(self.steam_selection_row)
-
-        self.steam_scan_group = Adw.PreferencesGroup(title="Detected Steam Libraries")
-        self.steam_scan_group.set_description(
-            "Select a library to include all of its games, or select individual games. "
-            "Sizes are estimates from the installed files.")
-        page.add(self.steam_scan_group)
-        self._add_backup_placeholder(
-            self.steam_scan_group, "steam_scan",
-            "Steam libraries are not scanned yet.",
-            "Select Scan Steam to detect the Steam installation, libraries and installed games.")
-
-        self.steam_backups_group = Adw.PreferencesGroup(title="Saved Steam Game Backups")
-        self.steam_backups_group.set_description(
-            "Each game is verified after backup. Restoring checks integrity and asks before replacing newer data.")
-        page.add(self.steam_backups_group)
-        self._add_backup_placeholder(
-            self.steam_backups_group, "steam_backups",
-            "No Steam game backups yet.", "Select games or a library to create one.")
-
-        saves_group = Adw.PreferencesGroup(title="Steam Saves & Configuration")
-        saves_group.set_description(
-            "Optional and off by default. Backs up supported local saves, user data "
-            "and Steam configuration only; game installations and caches are excluded.")
-        page.add(saves_group)
-
-        self.steam_saves_switch = Adw.SwitchRow(
-            title="Steam saves and configuration backups",
-            subtitle="Off by default. Separate from Steam game backups.")
-        self.steam_saves_switch.connect(
-            "notify::active", self._on_user_backup_toggled,
-            "steam_config", "Steam saves and configuration backups")
-        saves_group.add(self.steam_saves_switch)
-
-        self.steam_saves_dest_row = Adw.ActionRow(title="Saves backup destination", subtitle="Loading...")
-        saves_change = Gtk.Button(label="Change")
-        saves_change.add_css_class("pill")
-        saves_change.set_valign(Gtk.Align.CENTER)
-        saves_change.connect("clicked", lambda _b: self._choose_backup_folder("steam_config"))
-        self.steam_saves_dest_row.add_suffix(saves_change)
-        self._backup_dest_buttons.append(saves_change)
-        saves_group.add(self.steam_saves_dest_row)
-
-        self.steam_saves_info_row = Adw.ActionRow(
-            title="Detected saves and configuration",
-            subtitle="Scan Steam to see the estimated size.")
-        saves_group.add(self.steam_saves_info_row)
-
-        self.steam_saves_usage_row = Adw.ActionRow(title="Storage used by Steam saves", subtitle="0 B")
-        saves_group.add(self.steam_saves_usage_row)
-
-        saves_action_row = Adw.ActionRow(
-            title="Back up saves and configuration",
-            subtitle="Copies saves, user data and configuration only. You will see the size before confirming.")
-        self.steam_backup_saves_btn = Gtk.Button(label="Back Up Saves & Config")
-        self.steam_backup_saves_btn.add_css_class("pill")
-        self.steam_backup_saves_btn.set_valign(Gtk.Align.CENTER)
-        self.steam_backup_saves_btn.connect("clicked", self._on_steam_backup_saves_clicked)
-        saves_action_row.add_suffix(self.steam_backup_saves_btn)
-        saves_group.add(saves_action_row)
-
-        self.steam_saves_backups_group = Adw.PreferencesGroup(title="Saved Steam Saves & Configuration")
-        self.steam_saves_backups_group.set_description(
-            "Restoring validates the backup first and asks before overwriting newer saves or configuration.")
-        page.add(self.steam_saves_backups_group)
-        self._add_backup_placeholder(
-            self.steam_saves_backups_group, "steam_saves",
-            "No Steam saves backup yet.", "Scan Steam, then back up saves and configuration.")
 
     def _build_apps_backup_groups(self, page):
         group = Adw.PreferencesGroup(title="Application Backups")
@@ -4164,77 +3962,6 @@ class RaptorUpdateWindow(Adw.ApplicationWindow):
                 self._add_backup_row(self.sys_backups_group, "sys_backups", row)
         self._add_backup_invalid_rows(self.sys_backups_group, "sys_backups", invalid)
 
-    def _populate_steam_backups(self, steam_games, steam_config):
-        if not self._backup_dialog_alive():
-            return
-        self._backup_row_buttons["steam_games"] = []
-        game_backups = steam_games.get("backups") or []
-        game_invalid = steam_games.get("invalid") or []
-        if not game_backups:
-            self._add_backup_placeholder(
-                self.steam_backups_group, "steam_backups",
-                "No Steam game backups yet.",
-                "Select Scan Steam, choose a game or library, and confirm the backup.")
-        else:
-            self._clear_backup_rows(self.steam_backups_group, "steam_backups")
-            for item in game_backups:
-                name = item.get("name") or str(item.get("appid") or "Steam game")
-                subtitle = (
-                    f"App ID {item.get('appid', '')} · Backed up {item.get('created_at') or 'unknown date'}"
-                    f" · {item.get('file_count', 0)} files · {_fmt_backup_bytes(item.get('size_bytes', 0))}")
-                row = Adw.ActionRow(title=name, subtitle=subtitle)
-                row.add_prefix(Gtk.Image.new_from_icon_name("drive-harddisk-symbolic"))
-                box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
-                restore_btn = Gtk.Button(label="Restore")
-                restore_btn.add_css_class("pill")
-                restore_btn.connect(
-                    "clicked", lambda _b, bid=item.get("id"), label=name:
-                    self._confirm_steam_game_restore(bid, label))
-                delete_btn = Gtk.Button(label="Delete")
-                delete_btn.add_css_class("destructive-action")
-                delete_btn.connect(
-                    "clicked", lambda _b, bid=item.get("id"), label=name:
-                    self._confirm_user_delete("steam_games", bid, label))
-                box.append(restore_btn)
-                box.append(delete_btn)
-                row.add_suffix(box)
-                self._backup_row_buttons["steam_games"].extend([restore_btn, delete_btn])
-                self._add_backup_row(self.steam_backups_group, "steam_backups", row)
-        self._add_backup_invalid_rows(self.steam_backups_group, "steam_backups", game_invalid)
-
-        self._backup_row_buttons["steam_saves"] = []
-        save_backups = steam_config.get("backups") or []
-        save_invalid = steam_config.get("invalid") or []
-        if not save_backups:
-            self._add_backup_placeholder(
-                self.steam_saves_backups_group, "steam_saves",
-                "No Steam saves backup yet.",
-                "Enable Steam saves and configuration backups, scan Steam, then back up saves.")
-        else:
-            self._clear_backup_rows(self.steam_saves_backups_group, "steam_saves")
-            for item in save_backups:
-                title = "Steam saves and configuration"
-                subtitle = (
-                    f"Backed up {item.get('created_at') or 'unknown date'}"
-                    f" · {item.get('file_count', 0)} files · {_fmt_backup_bytes(item.get('size_bytes', 0))}")
-                row = Adw.ActionRow(title=title, subtitle=subtitle)
-                row.add_prefix(Gtk.Image.new_from_icon_name("drive-harddisk-symbolic"))
-                box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
-                restore_btn = Gtk.Button(label="Restore")
-                restore_btn.add_css_class("pill")
-                restore_btn.connect("clicked", lambda _b: self._confirm_steam_saves_restore())
-                delete_btn = Gtk.Button(label="Delete")
-                delete_btn.add_css_class("destructive-action")
-                delete_btn.connect(
-                    "clicked", lambda _b, bid=item.get("id"):
-                    self._confirm_user_delete("steam_config", bid, "Steam saves and configuration"))
-                box.append(restore_btn)
-                box.append(delete_btn)
-                row.add_suffix(box)
-                self._backup_row_buttons["steam_saves"].extend([restore_btn, delete_btn])
-                self._add_backup_row(self.steam_saves_backups_group, "steam_saves", row)
-        self._add_backup_invalid_rows(self.steam_saves_backups_group, "steam_saves", save_invalid)
-
     def _populate_apps_backups(self, apps):
         if not self._backup_dialog_alive():
             return
@@ -4265,284 +3992,13 @@ class RaptorUpdateWindow(Adw.ApplicationWindow):
                 delete_btn.add_css_class("destructive-action")
                 delete_btn.connect(
                     "clicked", lambda _b, bid=item.get("id"), label=name:
-                    self._confirm_user_delete("apps", bid, label))
+                    self._confirm_app_delete(bid, label))
                 box.append(restore_btn)
                 box.append(delete_btn)
                 row.add_suffix(box)
                 self._backup_row_buttons["apps"].extend([restore_btn, delete_btn])
                 self._add_backup_row(self.apps_backups_group, "apps_backups", row)
         self._add_backup_invalid_rows(self.apps_backups_group, "apps_backups", invalid)
-
-    def _on_steam_scan_clicked(self, _btn=None):
-        if self._destroyed or "steam-scan" in self._backup_capture_busy:
-            return
-        if self._update_running or self._rollback_running or self._backup_running:
-            self._set_backup_op_status("Wait for the current operation to finish before scanning Steam.")
-            return
-        self._set_backup_op_status("Scanning Steam installations, libraries, games and saves...")
-        self._backup_capture_busy.add("steam-scan")
-
-        def worker():
-            data, error = self._backup_helper_output(["steam-scan"], timeout=120)
-            user_settings = {}
-            if not error:
-                loaded, _settings_error = self._backup_helper_output(["user-settings"])
-                if isinstance(loaded, dict):
-                    user_settings = loaded
-            GLib.idle_add(self._on_steam_scan_loaded, data, error, user_settings)
-
-        threading.Thread(target=worker, daemon=True).start()
-
-    def _on_steam_scan_loaded(self, data, error, user_settings=None):
-        self._backup_capture_busy.discard("steam-scan")
-        if self._destroyed:
-            return
-        if error:
-            self._set_backup_op_status(f"Could not scan Steam: {error}")
-            self._show_backup_alert("Steam scan failed", error)
-            return
-        self._steam_scan_data = data
-        self._steam_user_settings = user_settings if isinstance(user_settings, dict) else {}
-        if self._backup_dialog_alive():
-            self._populate_steam_scan(data)
-            self._refresh_backup_destination_labels(self._backup_status_data or {})
-            if data.get("steam_found"):
-                self._set_backup_op_status(
-                    f"Steam scan complete: {len(data.get('libraries', []))} library folder(s), "
-                    f"{len(data.get('games', []))} installed game(s).")
-            else:
-                self._set_backup_op_status("Steam was not found on this system.")
-            self._update_backup_controls()
-
-    def _populate_steam_scan(self, data):
-        if not self._backup_dialog_alive():
-            return
-        self._clear_backup_rows(self.steam_scan_group, "steam_scan")
-        self._steam_game_checks = {}
-        self._steam_library_checks = {}
-        self._steam_game_meta = {
-            str(game.get("appid")): game for game in (data.get("games") or [])
-        }
-        user_settings = getattr(self, "_steam_user_settings", {})
-        if not isinstance(user_settings, dict):
-            user_settings = {}
-        selected_games = set(user_settings.get("backup_steam_selected_games") or [])
-        selected_libs = set(user_settings.get("backup_steam_selected_libraries") or [])
-        active_games = set(selected_games)
-        for library in data.get("libraries") or []:
-            if library.get("path") in selected_libs:
-                active_games.update(str(appid) for appid in (library.get("appids") or []))
-        if not data.get("steam_found") or not data.get("libraries"):
-            row = Adw.ActionRow(
-                title="Steam was not found",
-                subtitle="Install Steam or start it once so its library folders exist.")
-            icon = Gtk.Image.new_from_icon_name("dialog-warning-symbolic")
-            icon.add_css_class("warning")
-            row.add_prefix(icon)
-            self._add_backup_row(self.steam_scan_group, "steam_scan", row)
-        else:
-            by_library = {}
-            for game in data.get("games") or []:
-                by_library.setdefault(game.get("library", ""), []).append(game)
-            self._backup_syncing_scan = True
-            try:
-                for library in data.get("libraries") or []:
-                    lib_path = library.get("path", "")
-                    lib_appids = [str(appid) for appid in (library.get("appids") or [])]
-                    lib_games = by_library.get(lib_path, [])
-                    lib_check = Gtk.CheckButton()
-                    lib_check.set_sensitive(bool(lib_appids))
-                    lib_check.connect("toggled", self._on_steam_library_toggled, lib_path)
-                    self._steam_library_checks[lib_path] = {
-                        "check": lib_check, "appids": lib_appids,
-                    }
-                    lib_row = Adw.ActionRow(
-                        title=f"Library: {lib_path}",
-                        subtitle=(
-                            f"{library.get('game_count', len(lib_appids))} game(s)"
-                            f" · {_fmt_backup_bytes(library.get('bytes', 0))}"))
-                    lib_row.add_prefix(lib_check)
-                    self._add_backup_row(self.steam_scan_group, "steam_scan", lib_row)
-                    for game in lib_games:
-                        appid = str(game.get("appid"))
-                        check = Gtk.CheckButton()
-                        check.set_active(appid in active_games)
-                        check.connect("toggled", self._on_steam_game_toggled, appid, lib_path)
-                        self._steam_game_checks[appid] = check
-                        game_row = Adw.ActionRow(
-                            title=f"{game.get('name', 'Steam game')} (appid {appid})",
-                            subtitle=(
-                                f"{_fmt_backup_bytes(game.get('bytes', 0))}"
-                                f" · {game.get('file_count', 0)} files"))
-                        game_row.add_prefix(check)
-                        game_row.set_activatable(True)
-                        game_row.connect(
-                            "activated", lambda _row, c=check: c.set_active(not c.get_active()))
-                        self._add_backup_row(self.steam_scan_group, "steam_scan", game_row)
-                for lib_path, info in self._steam_library_checks.items():
-                    checks = [
-                        self._steam_game_checks[appid] for appid in info["appids"]
-                        if appid in self._steam_game_checks
-                    ]
-                    info["check"].set_active(bool(checks) and all(c.get_active() for c in checks))
-            finally:
-                self._backup_syncing_scan = False
-        saves = data.get("saves") or {}
-        if saves.get("available"):
-            self.steam_saves_info_row.set_subtitle(
-                f"{saves.get('file_count', 0)} file(s) · estimated {_fmt_backup_bytes(saves.get('bytes', 0))}")
-        else:
-            self.steam_saves_info_row.set_subtitle(
-                "No supported Steam saves or configuration were found.")
-        self._refresh_steam_selection(save=False)
-
-    def _on_steam_game_toggled(self, _check, _appid, library_path):
-        if self._backup_syncing_scan:
-            return
-        info = self._steam_library_checks.get(library_path)
-        if info:
-            checks = [
-                self._steam_game_checks[appid] for appid in info["appids"]
-                if appid in self._steam_game_checks
-            ]
-            self._backup_syncing_scan = True
-            try:
-                info["check"].set_active(bool(checks) and all(c.get_active() for c in checks))
-            finally:
-                self._backup_syncing_scan = False
-        self._refresh_steam_selection(save=True)
-
-    def _on_steam_library_toggled(self, check, library_path):
-        if self._backup_syncing_scan:
-            return
-        info = self._steam_library_checks.get(library_path)
-        if not info:
-            return
-        active = bool(check.get_active())
-        self._backup_syncing_scan = True
-        try:
-            for appid in info["appids"]:
-                game_check = self._steam_game_checks.get(appid)
-                if game_check is not None:
-                    game_check.set_active(active)
-        finally:
-            self._backup_syncing_scan = False
-        self._refresh_steam_selection(save=True)
-
-    def _refresh_steam_selection(self, save=False):
-        selected = [
-            appid for appid, check in self._steam_game_checks.items()
-            if check.get_active()
-        ]
-        self._steam_selected_appids = selected
-        selected_libraries = []
-        for lib_path, info in self._steam_library_checks.items():
-            if not info["appids"]:
-                continue
-            if all(
-                appid in self._steam_game_checks and self._steam_game_checks[appid].get_active()
-                for appid in info["appids"]
-            ):
-                selected_libraries.append(lib_path)
-        total = sum(
-            int((self._steam_game_meta.get(appid) or {}).get("bytes", 0))
-            for appid in selected
-        )
-        if self._backup_dialog_alive():
-            if selected:
-                self.steam_selection_row.set_subtitle(
-                    f"{len(selected)} game(s) selected · estimated {_fmt_backup_bytes(total)}")
-            else:
-                self.steam_selection_row.set_subtitle(
-                    "None selected. Choose a library or individual games.")
-        if save:
-            self._save_backup_selection({
-                "backup_steam_selected_games": selected,
-                "backup_steam_selected_libraries": selected_libraries,
-            })
-        self._update_backup_controls()
-
-    def _on_steam_backup_games_clicked(self, _btn=None):
-        if self._backup_running:
-            return
-        if not self.steam_games_switch.get_active():
-            self._set_backup_op_status("Enable Steam game backups first.")
-            return
-        scan = self._steam_scan_data
-        if not scan:
-            self._set_backup_op_status("Scan Steam first so you can choose games and see the estimated size.")
-            return
-        selected = list(self._steam_selected_appids)
-        if not selected:
-            self._set_backup_op_status("No Steam games are selected.")
-            return
-        total = sum(int((self._steam_game_meta.get(appid) or {}).get("bytes", 0)) for appid in selected)
-        names = [
-            (self._steam_game_meta.get(appid) or {}).get("name") or appid
-            for appid in selected
-        ]
-        dest = (self._backup_status_data.get("steam_games") or {}).get("destination") or scan.get("destination") or ""
-        free = int(scan.get("free_bytes", 0))
-        space_note = (
-            "The destination may not have enough free space. The backup will cancel safely if space is insufficient."
-            if free < total + 64 * 1024 * 1024 else
-            "Free space is sufficient for this estimated size."
-        )
-        body = (
-            f"Back up {len(selected)} Steam game(s)?\n\n"
-            f"Games: {', '.join(names[:8])}" + (" ..." if len(names) > 8 else "") + "\n"
-            f"Estimated backup size: {_fmt_backup_bytes(total)}\n"
-            f"Destination: {dest}\n"
-            f"Available free space: {_fmt_backup_bytes(free)}\n\n"
-            f"{space_note}\n\n"
-            "Only the selected installed games are copied. Existing backups are replaced only after the new backup is verified."
-        )
-        self._confirm_backup_action(
-            "Back up Steam games?", body, "Back Up",
-            lambda: self._start_backup_operation(
-                "Backing up Steam games",
-                ["steam-backup-games", "--appids", ",".join(selected), "--confirm"],
-                privileged=False, timeout=6 * 3600, kind="steam-games"),
-            destructive=False)
-
-    def _on_steam_backup_saves_clicked(self, _btn=None):
-        if self._backup_running:
-            return
-        if not self.steam_saves_switch.get_active():
-            self._set_backup_op_status("Enable Steam saves and configuration backups first.")
-            return
-        scan = self._steam_scan_data
-        if not scan:
-            self._set_backup_op_status("Scan Steam first so the saves estimate can be shown.")
-            return
-        saves = scan.get("saves") or {}
-        if not saves.get("available"):
-            self._set_backup_op_status("No supported Steam saves or configuration were found.")
-            return
-        total = int(saves.get("bytes", 0))
-        dest = (self._backup_status_data.get("steam_config") or {}).get("destination") or scan.get("saves_destination") or ""
-        free = scan.get("saves_free_bytes")
-        free = int(free) if free is not None else int(scan.get("free_bytes", 0))
-        space_note = (
-            "The destination may not have enough free space. The backup will cancel safely if space is insufficient."
-            if free < total + 64 * 1024 * 1024 else
-            "Free space is sufficient for this estimated size."
-        )
-        body = (
-            "Back up Steam saves and configuration?\n\n"
-            f"Files: {saves.get('file_count', 0)} · Estimated size: {_fmt_backup_bytes(total)}\n"
-            f"Destination: {dest}\n"
-            f"Available free space: {_fmt_backup_bytes(free)}\n\n"
-            f"{space_note}\n\n"
-            "Supported local saves, user data and Steam configuration are included. Game files and caches are excluded."
-        )
-        self._confirm_backup_action(
-            "Back up Steam saves and configuration?", body, "Back Up",
-            lambda: self._start_backup_operation(
-                "Backing up Steam saves and configuration",
-                ["steam-backup-saves", "--confirm"],
-                privileged=False, timeout=6 * 3600, kind="steam-saves"),
-            destructive=False)
 
     def _on_apps_scan_clicked(self, _btn=None):
         if self._destroyed or "apps-scan" in self._backup_capture_busy:
@@ -4823,87 +4279,6 @@ class RaptorUpdateWindow(Adw.ApplicationWindow):
         self._set_backup_op_status("Backup validated. Review the confirmation to continue.")
         callback(data)
 
-    def _confirm_steam_game_restore(self, backup_id, name):
-        if self._backup_running or not backup_id:
-            return
-        self._backup_dry_run(
-            ["steam-restore-game", "--id", backup_id, "--dry-run"],
-            lambda data: self._after_steam_game_dry_run(backup_id, name, data))
-
-    def _after_steam_game_dry_run(self, backup_id, name, data):
-        if self._destroyed:
-            return
-        exists = bool(data.get("exists"))
-        newer = int(data.get("newer_count", 0))
-        needs_overwrite = bool(data.get("needs_overwrite"))
-        lines = [
-            f"Restore {name}?",
-            "",
-            f"Target folder: {data.get('target', '')}",
-            f"Files: {data.get('files', 0)} · Size: {_fmt_backup_bytes(data.get('size_bytes', 0))}",
-        ]
-        if newer:
-            lines.append(
-                f"{newer} existing file(s) are newer than the backup and will be replaced.")
-        if exists:
-            lines.append(
-                "The existing game folder will be replaced with the backup. "
-                "Confirm only if you want to overwrite it. The Steam app manifest is kept.")
-        else:
-            lines.append("The game folder is missing and will be recreated from the backup.")
-        lines.append("")
-        lines.append("Continue?")
-        args = ["steam-restore-game", "--id", backup_id, "--confirm"]
-        if needs_overwrite:
-            args.append("--overwrite")
-        self._confirm_backup_action(
-            "Restore Steam game?",
-            "\n".join(lines),
-            "Replace and Restore" if needs_overwrite else "Restore",
-            lambda: self._start_backup_operation(
-                f"Restoring Steam game {name}", args,
-                privileged=False, timeout=6 * 3600, kind="steam-restore-game"),
-            destructive=needs_overwrite)
-
-    def _confirm_steam_saves_restore(self, _btn=None):
-        if self._backup_running:
-            return
-        self._backup_dry_run(
-            ["steam-restore-saves", "--dry-run"],
-            self._after_steam_saves_dry_run)
-
-    def _after_steam_saves_dry_run(self, data):
-        if self._destroyed:
-            return
-        newer = int(data.get("newer_count", 0))
-        conflicts = int(data.get("conflict_count", 0))
-        needs_overwrite = bool(data.get("needs_overwrite"))
-        lines = [
-            "Restore Steam saves and configuration?",
-            "",
-            f"Target Steam folder: {data.get('target', '')}",
-            f"Files: {data.get('total', 0)} · Will update {data.get('to_restore', 0)} · Already identical {data.get('identical', 0)}",
-        ]
-        if newer:
-            lines.append(f"{newer} existing file(s) are newer than the backup and will be overwritten.")
-        if conflicts:
-            lines.append(f"{conflicts} existing file(s) differ from the backup and will be overwritten.")
-        if not needs_overwrite:
-            lines.append("No existing files need overwriting; missing files will be restored.")
-        lines.append("")
-        lines.append("Continue?")
-        args = ["steam-restore-saves", "--confirm"]
-        if needs_overwrite:
-            args.append("--overwrite")
-        self._confirm_backup_action(
-            "Restore Steam saves and configuration?",
-            "\n".join(lines),
-            "Overwrite and Restore" if needs_overwrite else "Restore",
-            lambda: self._start_backup_operation(
-                "Restoring Steam saves and configuration", args,
-                privileged=False, timeout=1800, kind="steam-restore-saves"),
-            destructive=needs_overwrite)
-
     def _confirm_apps_restore(self, backup_id, name):
         if self._backup_running or not backup_id:
             return
@@ -4942,17 +4317,14 @@ class RaptorUpdateWindow(Adw.ApplicationWindow):
                 privileged=False, timeout=1800, kind="apps-restore"),
             destructive=needs_overwrite)
 
-    def _confirm_user_delete(self, category, backup_id, label):
+    def _confirm_app_delete(self, backup_id, label):
         if self._backup_running or not backup_id:
             return
-        if category in ("steam_config", "steam_games"):
-            args = ["steam-delete", "--id", backup_id, "--confirm"]
-        else:
-            args = ["apps-delete", "--id", backup_id, "--confirm"]
+        args = ["apps-delete", "--id", backup_id, "--confirm"]
         body = (
             f"Delete the backup for {label}?\n\n"
             "This removes the selected backup and its stored data. It cannot be undone. "
-            "Other backups and live application or game data are not changed."
+            "Other backups and live application data are not changed."
         )
         self._confirm_backup_action(
             "Delete backup?", body, "Delete Backup",
@@ -5057,6 +4429,8 @@ class RaptorUpdateWindow(Adw.ApplicationWindow):
                 self._check_generation += 1
                 self.check_spinner.stop()
                 self.flatpak_spinner.stop()
+                self.check_spinner.set_visible(False)
+                self.flatpak_spinner.set_visible(False)
                 self._show_reboot_button()
                 self._set_status(
                     "Image switch staged. Restart to boot the selected image.",
@@ -5134,6 +4508,8 @@ class RaptorUpdateWindow(Adw.ApplicationWindow):
         self._check_generation += 1
         self.check_btn.set_sensitive(False)
         self.update_btn.set_sensitive(False)
+        self.check_spinner.set_visible(True)
+        self.flatpak_spinner.set_visible(True)
         self.check_spinner.start()
         self.flatpak_spinner.start()
         self._set_row_status(self.status_row, self.status_icon,
@@ -5220,6 +4596,9 @@ class RaptorUpdateWindow(Adw.ApplicationWindow):
 
         self.check_spinner.stop()
         self.flatpak_spinner.stop()
+        self.check_spinner.set_visible(False)
+        self.flatpak_spinner.set_visible(False)
+        self.check_btn.set_label("Check Again")
         self.check_btn.set_sensitive(True)
 
         fp_failed = (not fp_has and any(
