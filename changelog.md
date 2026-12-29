@@ -1,5 +1,43 @@
 # Changelog
 
+## [v3.0.1] - 2026-12-29
+
+This round fixes the reported issues across Raptor Ark, Cortex storage and power modes, Wallpaper and the lock screen, Raptor Wine, Update Manager and the Raptor app icons.
+
+### Raptor Ark
+- **Create Archive asks for a name and format again.** `--raptor-add` now runs `ark --add --dialog` instead of passing files in batch mode, which caused Ark to abort with "You need to either supply a filename ... or a suffix ... with the --autofilename argument".
+- **Raptor Ark has its own icon** (`raptor-ark.svg`, matching the Raptor badge family), used by the desktop entry and the extract/create service menus.
+
+### Raptor Wallpaper and lock screen
+- **Whole artwork shows the whole image.** The default fit mode is now Fit (1) instead of Fill (2), and smart/Whole artwork always passes Fit to Plasma and Xfce on the prepared frame, so a prepared frame is never centre-cropped a second time. Upgraded wallpapers with no saved crop migrate to Whole artwork and Fit once.
+- **The lock screen gets the same image.** The migration also copies an existing desktop wallpaper to the lock screen when no lock image was saved, and the lock-screen writer uses `kwriteconfig6/5` when available and then applies the same keys directly to `kscreenlockerrc` (`[Greeter] WallpaperPlugin=org.kde.image` and `Image`, `PreviewImage`, `FillMode` under the image plugin group), so the active section is correct even without the KDE tools; it checks every saved value and asks the screen-locker D-Bus names to reload in the background with short timeouts. Lock-screen image detection now reads only the active wallpaper section instead of every `Image=` line in the file. Whole artwork disables the fitting row with an explanation because it always shows every edge; the other modes keep their Fit choices.
+
+### Raptor Cortex
+- **Total game backup storage no longer hangs.** `backup-helper` keeps a small on-disk status cache keyed by manifest path, mtime and size, and live status only checks that a manifest has a file list instead of re-reading, re-hashing and validating every file record on every poll. Full validation is still used for restores. Cortex polls storage every 5 seconds instead of every 2 seconds.
+- **Battery-icon Power Saving shows in Overview and Graphics.** Power profile reads fall back to the `net.hadess.PowerProfiles` `ActiveProfile` D-Bus property when `powerprofilesctl` is unavailable, external profile changes update the mode banner and buttons and trigger the Cortex helper themselves when the power-sync service is not running, and Graphics now has an active **Power mode** row. `raptor-cortex-power-sync.service` is enabled on both images.
+- **Charge limiter is built in.** The Settings rows and the `charge-limit set` command are removed. The helper always applies a fixed 80% threshold on boot, on every mode change, and every 60 seconds through `raptor-charge-limiter.timer`, so a laptop does not sit at 100% on the charger. Unsupported batteries are left alone.
+- **Power Saving saves more without losing features.** Idle HDA audio codecs and the controller suspend, background huge-page compaction and proactive compaction stop waking the CPU, and unused cache is reclaimed sooner. Balanced and Performance restore the normal values.
+- **Cortex tab icons.** Every tab (Overview, Graphics, Games, Optimize, Storage, Settings) gets a standard symbolic icon, so the missing-icon placeholder no longer appears in the tab bar.
+
+### Game Mode
+- Reworked `/etc/gamemode.ini`: checks clients every second (`reaper_freq=1`), low-latency scheduling (`softrealtime=auto`), game priority nice -5 (`renice=5`, allowed in `raptor-gaming.conf` limits), split-lock disabled, physical-core pinning on, and Performance CPU governor for the session.
+- `gamemode-start` saves the current PPD profile, switches power and GPU profiles to Performance through `cortex-helper set-mode performance`, which also applies the selected background trim, and still quiets notifications and animations. `gamemode-end` restores the previous power profile and desktop settings; paused services resume only when Performance is no longer the active mode.
+
+### Memory and idle RAM
+- Plasma low-memory tier v3 adds more disabled KWin 6 animation effects (magic lamp, scale, squash, glide, dim-inactive, fade, translucency) and keeps the 30 FPS compositor cap on medium/low tiers, cutting KWin buffers and background work without removing app features.
+
+### Raptor Wine
+- **System Wine is preinstalled.** Both recipes install `wine`, `winetricks` and `cabextract`, and Wine is removed as an optional App Picker item. Protontricks and UMU stay available as a separate **Protontricks & UMU** picker entry for Proton support tools.
+- **Raptor Wine never installs Wine behind your back.** `raptor_wine_ensure` is check-only, so launchers no longer add Flathub, run `rpm-ostree install --idempotent wine` or report a fake auto-install failure. The "needs a reboot" message only appears when a Wine deployment is genuinely staged.
+- **Repair with live progress.** `raptor-wine-install` is the explicit installer/repair tool: it streams every rpm-ostree/dnf line to the terminal/window and log, cancels only a stale Wine transaction, retries once, and reports a clear reboot or error result. Raptor Proton Tools now shows a progress row with live installer output and a **Repair Wine** button, and its installer timeout now kills a silent hung process instead of waiting forever.
+- **Raptor Wine, Raptor Proton and Raptor Proton Tools icons** replace the generic orange W and gamepad placeholders in menus, context menus and desktop entries.
+
+### Raptor Update Manager
+- **Stuck Wine transaction is cleared automatically.** `repo-repair-helper`, `check-helper`, `update-helper` and the live Python check all recognise `Transaction in progress: install --idempotent wine`. The privileged helper cancels that stale transaction and retries; any other active `rpm-ostree` transaction stops with a clear message to wait or run `sudo rpm-ostree cancel`, instead of the misleading "not a repository problem" error.
+
+### Documentation
+- README and changelog now describe preinstalled system Wine, the optional Protontricks & UMU picker entry, the built-in 80% charge limiter, the six Cortex tabs and Graphics power-mode row, the Whole artwork and lock-screen fixes, the Raptor Ark dialog fix, Game Mode rework, memory tuning and the new icons. A non-Wine update transaction now waits once for it to clear and then shows an error instead of a green "up to date" result.
+
 ## [v3.0.0] - 2026-11-12
 
 v3.0.0 is the release where the Raptor apps got a full fix round. Music search works again, Wallpaper and Update Manager open, Cortex shows your fans, the crash popup is off, and the network-privacy app's Games and apps mode handles game UDP. Bluetooth reconnects faster after you open the lid, and the image picked up the first-run setup and the new Xfce edition.

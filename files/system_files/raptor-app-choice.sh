@@ -253,8 +253,8 @@ fi
 # Not listed here because the base image already ships them: mpv,
 # ProtonUp-Qt, Steam. (The Plasma image also ships Ark and KCalc.)
 # Browsers live in raptor-browser-choice.sh; Vesktop in raptor-chat-choice.sh.
-# Wine is listed below as an installable option, it is no longer in the base
-# image (2026-12-01, low-end round).
+# System Wine, winetricks and cabextract are included in the base image, so
+# Wine is intentionally not listed as an optional App Picker item.
 # Catalogue lives in a shared file so the installer-time picker uses the
 # same list. Source it (path installed by the recipe).
 if [[ -f /usr/share/raptor/raptor-app-catalog.sh ]]; then

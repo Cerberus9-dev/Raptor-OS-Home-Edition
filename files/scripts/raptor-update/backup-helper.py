@@ -47,6 +47,14 @@ SETTINGS_FILE = Path(
 USER_BACKUP_ROOT = Path(
     os.environ.get("RAPTOR_BACKUP_USER_ROOT") or str(Path.home() / "Raptor-Backups")
 )
+CACHE_HOME = Path(
+    os.environ.get("XDG_CACHE_HOME") or str(Path.home() / ".cache")
+)
+STATUS_CACHE_FILE = Path(
+    os.environ.get(
+        "RAPTOR_BACKUP_STATUS_CACHE", str(CACHE_HOME / "raptor" / "backup-status-cache.json")
+    )
+)
 RPM_OSTREE_BIN = os.environ.get("RAPTOR_RPM_OSTREE_BIN", "rpm-ostree")
 OSTREE_BIN = os.environ.get("RAPTOR_OSTREE_BIN", "ostree")
 
@@ -1266,13 +1274,58 @@ def _backup_entry(destination, backup_id):
     return entry
 
 
-def _backup_manifest_documents(destination, category, verify_hashes=False):
+def _status_cache_key(entry):
+    try:
+        info = (Path(entry) / "manifest.json").stat()
+    except OSError:
+        return ""
+    try:
+        directory = str(Path(entry).resolve())
+    except OSError:
+        directory = str(Path(entry))
+    return f"{directory}|{info.st_mtime_ns}|{info.st_size}"
+
+
+def _load_status_cache():
+    try:
+        with open(STATUS_CACHE_FILE, encoding="utf-8") as handle:
+            data = json.load(handle)
+        if isinstance(data, dict) and isinstance(data.get("manifests"), dict):
+            return data
+    except (OSError, ValueError, TypeError):
+        pass
+    return {"version": 1, "manifests": {}}
+
+
+def _save_status_cache(cache):
+    manifests = cache.get("manifests") if isinstance(cache, dict) else None
+    if not isinstance(manifests, dict):
+        return
+    if len(manifests) > 1024:
+        for stale_key in list(manifests)[: len(manifests) - 512]:
+            manifests.pop(stale_key, None)
+    try:
+        STATUS_CACHE_FILE.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+        temporary = STATUS_CACHE_FILE.with_name(
+            f".{STATUS_CACHE_FILE.name}.{os.getpid()}.tmp"
+        )
+        with open(temporary, "w", encoding="utf-8") as handle:
+            json.dump({"version": 1, "manifests": manifests}, handle,
+                      separators=(",", ":"))
+        os.replace(temporary, STATUS_CACHE_FILE)
+    except OSError:
+        pass
+
+
+def _backup_manifest_documents(destination, category, verify_hashes=False,
+                               status_cache=None):
     """Scan one destination folder for backups of a user category.
 
     Sizes come from the validated manifest, so status stays fast even when the
-    backup folder holds multi-gigabyte Steam games. Manifests with invalid
-    structure or missing files are reported but never walked, so a non-Raptor
-    folder in Steam's backups directory cannot stall the live status timer.
+    backup folder holds multi-gigabyte Steam games. Live status also keeps a
+    small cache keyed by manifest path+mtime+size: re-reading and re-hashing a
+    64 MiB manifest on every 2-second Cortex poll froze the Storage page.
+    Restores never use the cache and still validate every file and hash.
     """
     destination = Path(destination)
     exists = destination.is_dir()
@@ -1285,6 +1338,9 @@ def _backup_manifest_documents(destination, category, verify_hashes=False):
     }
     if not exists:
         return result
+    cache_manifests = None
+    if not verify_hashes and isinstance(status_cache, dict):
+        cache_manifests = status_cache.setdefault("manifests", {})
     try:
         entries = sorted(destination.iterdir(), key=lambda item: item.name)
     except OSError as exc:
@@ -1293,9 +1349,31 @@ def _backup_manifest_documents(destination, category, verify_hashes=False):
     for entry in entries:
         if not entry.is_dir() or entry.name.startswith("."):
             continue
+        cache_key = ""
+        if cache_manifests is not None:
+            cache_key = _status_cache_key(entry)
+            cached = cache_manifests.get(cache_key) if cache_key else None
+            if (isinstance(cached, dict)
+                    and cached.get("category") == category
+                    and cached.get("directory_name") == entry.name):
+                if cached.get("invalid"):
+                    result["invalid"].append({
+                        "name": entry.name, "reason": str(cached["invalid"]),
+                    })
+                    continue
+                record = {key: value for key, value in cached.items()
+                          if key != "category"}
+                result["backups"].append(record)
+                result["bytes"] += max(0, int(record.get("size_bytes") or 0))
+                continue
         payload, error = _read_manifest(entry)
         if error:
             result["invalid"].append({"name": entry.name, "reason": error})
+            if cache_manifests is not None and cache_key:
+                cache_manifests[cache_key] = {
+                    "category": category, "directory_name": entry.name,
+                    "invalid": error,
+                }
             continue
         if payload.get("category") != category:
             continue
@@ -1306,13 +1384,25 @@ def _backup_manifest_documents(destination, category, verify_hashes=False):
                 _validate_game_manifest_shape(payload)
             elif payload.get("category") == "steam-saves":
                 _validate_saves_manifest_shape(payload)
-            # Only stat and hash files when a restore asks for full checks.
-            _validate_files_payload(
-                entry / "data", payload.get("files"),
-                verify_hashes=verify_hashes, verify_files=verify_hashes,
-            )
+            if verify_hashes:
+                _validate_files_payload(
+                    entry / "data", payload.get("files"),
+                    verify_hashes=True, verify_files=True,
+                )
+            else:
+                # Status only needs a non-empty file list. Walking every file
+                # record of a large manifest on each poll was what stalled
+                # the Storage page; restores still validate every entry.
+                files = payload.get("files")
+                if not isinstance(files, list) or not files:
+                    raise BackupError("Backup contains no file data.")
         except BackupError as exc:
             result["invalid"].append({"name": entry.name, "reason": str(exc)})
+            if cache_manifests is not None and cache_key:
+                cache_manifests[cache_key] = {
+                    "category": category, "directory_name": entry.name,
+                    "invalid": str(exc),
+                }
             continue
         try:
             size_bytes = max(0, int(payload.get("size_bytes", 0)))
@@ -1337,13 +1427,15 @@ def _backup_manifest_documents(destination, category, verify_hashes=False):
             record["app_id"] = payload.get("app_id", "")
         result["backups"].append(record)
         result["bytes"] += size_bytes
+        if cache_manifests is not None and cache_key:
+            cache_manifests[cache_key] = dict(record)
     result["backups"].sort(
         key=lambda item: (item.get("created_at") or "", item.get("id") or ""), reverse=True
     )
     return result
 
 
-def _scan_user_category(settings, category, verify_hashes=False):
+def _scan_user_category(settings, category, verify_hashes=False, status_cache=None):
     """Merge backup documents from the primary and legacy folders."""
     manifest_category = {
         "steam_games": "steam-game",
@@ -1355,7 +1447,8 @@ def _scan_user_category(settings, category, verify_hashes=False):
     seen_ids = set()
     for destination in destinations:
         document = _backup_manifest_documents(
-            destination, manifest_category, verify_hashes=verify_hashes
+            destination, manifest_category, verify_hashes=verify_hashes,
+            status_cache=status_cache,
         )
         if merged is None:
             merged = {
@@ -2626,9 +2719,11 @@ def _system_delete(backup_id, force_last_recovery=False):
 
 def _status_json(user_only=False):
     settings = _read_user_settings()
-    steam_games = _scan_user_category(settings, "steam_games")
-    steam_config = _scan_user_category(settings, "steam_config")
-    apps = _scan_user_category(settings, "apps")
+    status_cache = _load_status_cache()
+    steam_games = _scan_user_category(settings, "steam_games", status_cache=status_cache)
+    steam_config = _scan_user_category(settings, "steam_config", status_cache=status_cache)
+    apps = _scan_user_category(settings, "apps", status_cache=status_cache)
+    _save_status_cache(status_cache)
     games_bytes = int(steam_games.get("bytes", 0)) + int(steam_config.get("bytes", 0))
     user_total = games_bytes + int(apps.get("bytes", 0))
     result = {

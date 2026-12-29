@@ -45,6 +45,9 @@ cat << 'EOF' > /etc/security/limits.d/raptor-gaming.conf
 @audio hard rtprio 95
 *     soft rtprio 5
 *     hard rtprio 5
+# Let GameMode raise a running game's CPU priority slightly (nice -5)
+*     soft nice -5
+*     hard nice -5
 # Stack size, some large Unity games overflow the default 8MB
 *    soft    stack     65536
 *    hard    stack     65536
@@ -803,14 +806,19 @@ MANGOCFG
 # ── Gamemode: full configuration ──────────────────────────────────────────────
 cat << 'GAMEMODE' > /etc/gamemode.ini
 [general]
-reaper_freq=5
-# power-profiles-daemon is the sole CPU-policy owner. GameMode must not
-# override the governor while a game starts, or KDE's battery slider can drift.
-softrealtime=off
-# Keep the game's normal scheduler priority; avoid lowering it with renice=10.
-renice=0
+# Reworked for faster game start and response time: check clients every second
+# so renicing and process priority take effect almost at once.
+reaper_freq=1
+# SCHED_ISO gives the game low-latency scheduling where the kernel supports
+# it, without changing CPU frequency policy directly.
+softrealtime=auto
+# Raise the game above normal desktop work (nice -5, allowed by
+# /etc/security/limits.d/raptor-gaming.conf). Do not use renice=10, which
+# can starve audio and compositor threads on low-core laptops.
+renice=5
 ioprio=0
 inhibit_screensaver=1
+disable_splitlock=1
 
 [filter]
 whitelist=
@@ -822,9 +830,13 @@ blacklist=
 # and desktop power profile rather than forcing it for every game.
 
 [cpu]
-# Let the kernel scheduler manage affinity and heterogeneous cores.
+# Keep every core awake; pinning avoids migrating the game across cores and
+# cuts cache misses and scheduling jitter during play.
 park_cores=no
-pin_cores=no
+pin_cores=yes
+# GameMode's CPU governor only lasts for the session and is restored on end;
+# the Cortex hook also switches PPD and the GPU profile to Performance.
+desiredgov=performance
 
 [supervisor]
 # Empty whitelist means any GameMode-compatible supervisor may request it.
