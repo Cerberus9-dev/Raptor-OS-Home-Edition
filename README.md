@@ -10,7 +10,7 @@ Raptor OS is a Bazzite-based Linux distribution I maintain. It's an atomic image
 
 - **Desktop first.** Updates, installing apps, hardware settings and recovery should all have a graphical path. You shouldn't need a terminal for the basics.
 - **Keep the base reliable.** Atomic updates, a rollback path, and no system-wide hacks that buy a benchmark point and cost stability.
-- **Windows apps.** Wine for normal programs, optional Proton/UMU for games. Whether a specific app works depends on the app.
+- **Windows apps.** System Wine is included for normal programs, with optional Proton/UMU for games. Whether a specific app works depends on the app.
 - **Test on real hardware.** I call Wi-Fi, Bluetooth, graphics, audio, controllers, sleep and resume fixed after using them on a machine, not after reading the code.
 - **Measured changes only.** Performance settings move when there's a reason, and I don't switch off services that other desktop or gaming features need.
 - **You pick your apps.** You choose your browser, chat client and everything else. Nothing gets a big default bundle.
@@ -49,11 +49,11 @@ Raptor Tasks stores tasks locally with board and list views, lists, priorities, 
 
 ## Gaming and power defaults
 
-When a game asks for GameMode, Raptor turns off notification popups and shortens KDE's animations. The end hook puts both back. None of it touches networking.
+When a game asks for GameMode, Raptor switches the power profile and GPU profile to Performance, raises the game's scheduler priority a little (nice -5), checks clients every second, enables low-latency scheduling where supported, pins the game to physical cores, turns off notification popups and shortens KDE's animations. The end hook restores your previous power profile, paused services and desktop settings. None of it touches networking.
 
 ## Raptor Update Manager
 
-Updates read rpm-ostree's local status and cached update information instead of resolving an image on every check, with a live check when the cache has nothing useful. Flatpak checks for the system and for you run at the same time, with timeouts. **Update & Reboot** runs `rpm-ostree update` itself, so it finds the same update the terminal does even when the saved check says there is nothing new. It asks first, counts down 30 seconds with a Cancel button that works, then restarts once the new deployment is staged. When there is no system update, it says so and does not reboot; Flatpak-only updates don't need a reboot.
+Updates read rpm-ostree's local status and cached update information instead of resolving an image on every check, with a live check when the cache has nothing useful. Flatpak checks for the system and for you run at the same time, with timeouts. A stale Raptor Wine `rpm-ostree` transaction that says `Transaction in progress: install --idempotent wine` is detected, cancelled and cleared automatically before the check or update runs; any other active package transaction is reported clearly and left alone. **Update & Reboot** runs `rpm-ostree update` itself, so it finds the same update the terminal does even when the saved check says there is nothing new. It asks first, counts down 30 seconds with a Cancel button that works, then restarts once the new deployment is staged. When there is no system update, it says so and does not reboot; Flatpak-only updates don't need a reboot.
 
 Raptor leaves Steam's network and shader cache settings at their defaults and doesn't force GPU power states through GameMode. Controller access rules are still there. USB autosuspend follows the kernel defaults, apart from the per-device recovery settings.
 
@@ -97,7 +97,7 @@ Both images ship the same low-memory profile, but the 4 GB floor is specific to 
 - **Waydroid memory guard.** If you use Waydroid, the Android container gets real LXC cgroup limits on its own cgroup (`lxc.payload.waydroid`): a soft limit of 25% of physical RAM, capped at 2 GiB, and a hard limit of 50%, capped at 4 GiB. Android is reclaimed and throttled at the soft limit before it crowds the desktop; the hard limit is a backstop for a runaway container. A helper rewrites `/var/lib/waydroid/lxc/waydroid/config_raptor_memory` at every container start and keeps its `lxc.include` line in the Waydroid config. To give Android more memory, raise or remove those limits (or remove the drop-in, the include line and the file).
 - **No duplicate background services or autostarts.** `tuned` is removed so `power-profiles-daemon` alone controls CPU policy, and `uupd.timer` and `dnf-makecache.timer` are masked so nothing updates or refreshes metadata in the background. Running `uupd` or Raptor Update Manager by hand still works. KDE Connect, KUnifiedPush, Baloo and Input Remapper autostart are hidden and their user units are masked; Akonadi's control unit is masked because no PIM apps ship in the base, and Input Remapper's daemon stays off until you enable it. The Baloo indexer stays off. Bazzite's Steam and Bazzite Portal autostart files are removed from the user skeleton, and a one-time cleanup removes the stock copies from existing profiles; Steam starts only when you open it.
 - **Browsers and chat clients get low-memory defaults:** Firefox uses 2 content processes, 1 web-isolated process, a 32 MB memory cache and tab unloading; Discord, Vesktop and Equibop get a renderer-process limit on machines with 8 GB or less. Values you set yourself are left alone.
-- **Heavy optional apps are not in the base.** Wine, Krita, VLC, Thunderbird and the rest live in the app picker, and nothing is preselected, so a 4 GB install is not carrying software you did not choose.
+- **Heavy optional apps are not in the base.** Krita, VLC, Thunderbird and the rest live in the app picker, and nothing is preselected, so a 4 GB install is not carrying software you did not choose. System Wine, Winetricks and cabextract are included because Raptor Wine depends on them.
 - **`systemd-oomd` stays off.** The service, its socket and its D-Bus alias are masked, and Fedora's `systemd-oomd-defaults` kill policy is removed when present, so only the kernel OOM killer remains as the last resort. Cortex can reclaim memory when you run One-Click Boost or enable the scheduled cleanup, but nothing kills processes early just for using RAM.
 
 #### Manual check on a real Xfce login
@@ -210,10 +210,10 @@ A one-time **Welcome to Raptor OS Home** dialog comes before the browser, chat-c
 
 | Category | Apps |
 |---|---|
-| **Gaming** | ProtonUp-Qt, Steam (from the Bazzite base) |
+| **Gaming** | ProtonUp-Qt, Steam (from the Bazzite base), Wine, Winetricks and cabextract |
 | **Media** | mpv (lightweight playback) |
-| **System** | htop, KDE Partition Manager, Plasma System Monitor, Gwenview, KCalc, Fastfetch, p7zip |
-| **Raptor Apps** | Raptor Cortex, Raptor Wallpaper, Raptor Update Manager, Raptor Tasks, Raptor Music, **Raptor Wine** and **Raptor Proton**: grouped under their own **Raptor OS** category in the app menu on both Plasma and Xfce |
+| **System** | htop, KDE Partition Manager, Plasma System Monitor, Gwenview, KCalc, Fastfetch, p7zip, Raptor Ark |
+| **Raptor Apps** | Raptor Cortex, Raptor Wallpaper, Raptor Update Manager, Raptor Tasks, Raptor Music, **Raptor Wine**, **Raptor Proton** and **Raptor Proton Tools**: grouped under their own **Raptor OS** category in the app menu on both Plasma and Xfce, each with its own Raptor icon |
 
 | **Overlays** | MangoHud (green palette, Shift+F12), Gamemode |
 
@@ -232,7 +232,7 @@ A one-time **Welcome to Raptor OS Home** dialog comes before the browser, chat-c
 | **Screenshots & Capture** | Flameshot |
 | **Video & Streaming** | OBS Studio, Kooha, Boatswain, Kdenlive, Shotcut, HandBrake, Parabolic, MakeMKV |
 | **Audio & Players** | VLC, Celluloid, Clapper, Strawberry, Amberol, Spotify, Plex, Audacity, LMMS, Ardour, EasyEffects, Helvum |
-| **Gaming** | Wine (with Protontricks, Winetricks and UMU), Heroic Games Launcher, Lutris, Bottles, PortProton, Prism Launcher, Sober, QRookie, Cartridges, GOverlay, Moonlight, Sunshine, Chiaki |
+| **Gaming** | Heroic Games Launcher, Lutris, Bottles, PortProton, Prism Launcher, Sober, QRookie, Cartridges, GOverlay, Moonlight, Sunshine, Chiaki |
 | **Emulators** | RetroArch, Dolphin Emulator, PCSX2, DuckStation, RPCS3, Flycast, ScummVM, OpenRA |
 | **Devices & Accessibility** | Solaar, Piper, OpenRGB, Speech Note |
 | **Torrents** | qBittorrent, Transmission, Fragments |
@@ -245,11 +245,13 @@ A one-time **Welcome to Raptor OS Home** dialog comes before the browser, chat-c
 
 ## Raptor Cortex
 
-Cortex has five tabs: Overview, Graphics, Games, Optimize and Settings. Graphics holds live GPU temperature, model, load, clock and VRAM next to the performance profiles; Overview keeps the read-only fan sensors beside the CPU temperature. If the driver doesn't expose a reading, it's left out rather than made up. Fan control stays with the firmware. Memory compression is ZRAM, sized conservatively.
+Cortex has six tabs: Overview, Graphics, Games, Optimize, Storage and Settings, each with its own symbolic icon. Graphics holds the live power mode, GPU temperature, model, load, clock and VRAM next to the performance profiles; Overview keeps the read-only fan sensors beside the CPU temperature. The battery icon's power profile syncs to both Overview and Graphics, including through D-Bus when `powerprofilesctl` is unavailable. If the driver doesn't expose a reading, it's left out rather than made up. Fan control stays with the firmware. Memory compression is ZRAM, sized conservatively.
 
 **Power and memory**
 
-It's a GTK4/Adwaita app with Power Saving, Balanced and Performance modes. **power-profiles-daemon owns the CPU side**: governor, boost, EPP, frequency and firmware power policy, which is what keeps KDE's battery slider working. Cortex only does device-level tuning of its own, like PCIe or NVMe where the hardware supports it, and says so when something fails instead of pretending it worked.
+It's a GTK4/Adwaita app with Power Saving, Balanced and Performance modes. **power-profiles-daemon owns the CPU side**: governor, boost, EPP, frequency and firmware power policy, which is what keeps KDE's battery slider working. Cortex only does device-level tuning of its own, like PCIe or NVMe where the hardware supports it, and says so when something fails instead of pretending it worked. Power Saving also suspends idle audio codecs, stops background huge-page and proactive compaction, and reclaims unused cache sooner without disabling features.
+
+**Built-in battery charge limiter.** On laptops whose battery exposes a charge threshold, Raptor keeps it at 80% instead of 100% to avoid high-voltage wear. It is always on: the boot service applies it at start-up and `raptor-charge-limiter.timer` re-applies it every 60 seconds, which also covers resume and reconnecting the charger. It is not a Settings toggle and there is no user limit to configure.
 
 - **Live stats.** RAM, swap, ZRAM, CPU boost, temperature (colour-coded), frequency, memory and swap state, and how long since the last optimisation.
 - **Optimize Memory Now.** Bounded reclaim that reacts to pressure. It doesn't throw away useful file or game cache.
@@ -270,7 +272,7 @@ Keyboard shortcuts: Ctrl+N adds a task, Ctrl+F searches, Ctrl+1 opens the board 
 
 ## Raptor Wallpaper
 
-A picker with a thumbnail grid. Select an image to apply it. The gallery has five Raptor wallpapers plus anything in your Pictures folder, with Fill, Fit, Stretch, Center and Tile modes. Right-click any image in Dolphin → **Set as Raptor Wallpaper** applies it without opening a window. You can also add the Raptor Wallpaper widget from **Add Widgets** and right-click the desktop to open the picker, jump to the next wallpaper or pick a random one. Settings are saved atomically, damaged preferences are kept for recovery, and an unreadable folder no longer stops the rest of the gallery from loading.
+A picker with a thumbnail grid. Select an image to apply it. The gallery has five Raptor wallpapers plus anything in your Pictures folder, with Fill, Fit, Stretch, Center and Tile modes. **Whole artwork** is the default and always uses Fit on the prepared frame so the full painting or photo, including edge text, is visible instead of being centre-cropped. The lock screen uses the same prepared image and is written directly to `kscreenlockerrc` (plugin, Image, PreviewImage and FillMode), then the locker is asked to reload. Right-click any image in Dolphin → **Set as Raptor Wallpaper** applies it without opening a window. You can also add the Raptor Wallpaper widget from **Add Widgets** and right-click the desktop to open the picker, jump to the next wallpaper or pick a random one. Settings are saved atomically, damaged preferences are kept for recovery, and an unreadable folder no longer stops the rest of the gallery from loading.
 
 ## Raptor Music
 
@@ -308,33 +310,33 @@ The first-boot chooser offers the official Discord client, Vesktop, Equibop and 
 
 ### Wine & Windows Apps
 
-Wine is not in the base image. Install **Wine** from Raptor App Picker and reboot once; that entry brings Wine Mono, Gecko, Winetricks, Protontricks and UMU. Everything below applies after it is installed.
+System Wine is part of the base image: the `wine` package brings Wine Mono and both Gecko runtimes, plus Winetricks and cabextract. Raptor Wine uses that system Wine and does not download Flatpak Wine, layer packages with `rpm-ostree` or block system updates. If the Wine packages are missing, `raptor-wine-install` (or the **Repair Wine** button in Raptor Proton Tools) restores them with live progress; ordinary launchers only check and explain what is missing.
 
-- **Normal Wine is the default.** `wine program.exe`, `winecfg`, `wineboot`, `wineserver` and `winetricks` behave as you'd expect, and `~/.wine` is still the prefix. There's no mandatory profile manager, wizard, storefront setup or custom prefix.
+- **Normal Wine is the default.** `wine program.exe`, `winecfg`, `wineboot`, `wineserver` and `winetricks` behave as you'd expect, and `~/.wine` is still the prefix. There's no mandatory profile manager, wizard, storefront setup or custom prefix. Raptor Wine, Raptor Proton and Raptor Proton Tools have their own matched icons.
 - **Simple desktop integration.** Opening a Windows executable can launch it with Wine, MSI installers go to `wine msiexec /i`, and the file manager's context menu has **Run with Raptor Wine** and **Run with Raptor Proton**: Dolphin on Plasma, Thunar on Xfce. Both menu entries are in the **Raptor OS** category.
-- **Optional Proton for games.** **Run with Raptor Proton** uses UMU to launch a Windows executable with Proton, its game patches and DXVK/VKD3D in the Steam Linux Runtime. You don't need the Steam client. UMU may download its runtime and Proton pieces on first use. MSI installers stay on the Wine path; the Proton helper is for game executables.
+- **Optional Proton for games.** **Run with Raptor Proton** uses UMU to launch a Windows executable with Proton, its game patches and DXVK/VKD3D in the Steam Linux Runtime. You don't need the Steam client. UMU may download its runtime and Proton pieces on first use. If `umu-run` is missing, install **Protontricks & UMU** from the Raptor App Picker. MSI installers stay on the Wine path; the Proton helper is for game executables.
 - **Raptor Proton Tools.** Lists Steam/Proton prefixes by game name and UMU prefixes in one window. Search and filter by prefix type, run an app directly from its prefix or add it as a one-click tool, rename or remove tools, and open the C: drive, program folder or logs folder. `raptor-proton-tools --run SLUG` also starts a saved tool from a terminal.
 - **Keep the layers apart.** Desktop applications stay on Wine unless you pick Proton for something that benefits from it. Existing Wine commands and your own `WINEPREFIX` values keep working.
-- **What's included.** Wine Mono, Gecko and Winetricks cover the common dependencies. No global DLL overrides, no forced esync or fsync.
+- **What's included.** Wine, Wine Mono, Gecko, Winetricks and cabextract cover the common dependencies. No global DLL overrides, no forced esync or fsync.
 - **Compatibility is per program.** Anti-cheat, DRM, kernel drivers, unsupported APIs and plain old app bugs can still stop something from running. Raptor doesn't promise universal Windows compatibility.
 
 ### File Manager (Dolphin)
 - **Dolphin is the default**, not Nautilus (which is removed). Folders and image types are bound through `/etc/xdg/mimeapps.list`, with a skel copy and a login migration for existing accounts.
-- **Archive safeguards.** Dolphin's information-panel extraction and Baloo's content reads are disabled for archives, and Ark's expensive Compress/Extract plugins are removed because they caused selection and context-menu stalls. Raptor replaces them with small KIO service menus for **Extract Here**, **Extract To** and **Create Archive** that call Raptor Ark's stable command interface. Double-clicking an archive opens Raptor Ark, the Raptor-modified archive manager entry point around the installed Ark engine; the image ships Ark, 7-Zip and Info-ZIP `unzip`, and common archive MIME aliases point at Raptor Ark so they don't loop through an external handler. Drag-and-drop extraction stays off. None of this claims to fix every upstream Ark or Dolphin freeze.
+- **Archive safeguards.** Dolphin's information-panel extraction and Baloo's content reads are disabled for archives, and Ark's expensive Compress/Extract plugins are removed because they caused selection and context-menu stalls. Raptor replaces them with small KIO service menus for **Extract Here**, **Extract To** and **Create Archive** that call Raptor Ark's stable command interface. **Create Archive** opens Ark's add dialog to ask for the archive name and format instead of failing with the `--autofilename` error. Double-clicking an archive opens Raptor Ark, the Raptor-modified archive manager entry point around the installed Ark engine, with its own Raptor Ark icon; the image ships Ark, 7-Zip and Info-ZIP `unzip`, and common archive MIME aliases point at Raptor Ark so they don't loop through an external handler. Drag-and-drop extraction stays off. None of this claims to fix every upstream Ark or Dolphin freeze.
 - **Thumbnails for images and folders only.** Video, audio and document thumbnails could stall selection on big media folders, so they're off.
 - **Archive MIME defaults point at Raptor Ark.** Common ZIP, TAR, 7z and RAR files open in Raptor Ark on a double-click, and ZIP aliases are set explicitly to avoid Dolphin's open-as-folder bug.
 
 ### CPU & Power
 - **power-profiles-daemon** owns the governor, boost, EPP, frequency limits and supported firmware profiles. KDE Powerdevil and Cortex both use that interface, so the battery slider stays authoritative.
 - **Cortex device tuning** stays on independent controls such as PCIe and NVMe power settings. Unsupported hardware isn't touched.
-- **Game Mode** doesn't rewrite CPU policy over and over or run heavy memory operations at launch.
+- **GameMode** starts faster with a one-second client check, nice -5 game priority, low-latency scheduling, physical-core pinning, a temporary Performance power and GPU profile, and a hook that restores the previous profile on exit without heavy memory operations at launch.
 
 ### Memory & Low-RAM Tuning
 - **ZRAM**: enabled for compressed swap in memory, sized to physical RAM up to 16 GiB, and using zstd. Capacity and compression behavior are controlled by the image's zram-generator configuration; actual results depend on available RAM, workload, and CPU speed.
 - **KSM deduplicates identical pages**: `ksmd` is enabled at boot with zero-page merging and a low scan rate (`pages_to_scan=100`, `sleep_millisecs=50`, about 40% of the kernel default). `MemoryKSM=yes` drop-ins opt in the systemd user manager, the login manager's session tree (`plasmalogin.service`) and the Waydroid container, so Xfce/Plasma apps, Firefox, Electron apps and Android can share identical anonymous pages. KSM has one system-wide pool; only opted-in processes are scanned and other system services are not marked mergeable.
 - **Waydroid memory guard**: the Android container gets real LXC cgroup limits on its own cgroup (`lxc.payload.waydroid`): a soft limit of 25% of physical RAM, capped at 2 GiB, and a hard limit of 50%, capped at 4 GiB. Normal pressure hits the soft limit, which reclaims and throttles Android before it crowds the desktop; the hard limit is a backstop for a runaway container. `waydroid-memory-guard` rewrites `/var/lib/waydroid/lxc/waydroid/config_raptor_memory` at every container start and keeps its `lxc.include` line in the Waydroid config. To give Android more memory, raise or remove those limits (or remove the drop-in, the include line and the file).
 - **Leftover background units and autostarts are cut**: `tuned` is removed (and `tuned.service` masked if a dependency keeps it) because `power-profiles-daemon` owns CPU policy. `uupd.timer` and `dnf-makecache.timer` are masked so Raptor Update Manager stays the only update path; the `uupd` command still works when run by hand. KDE Connect, KUnifiedPush, Baloo and Input Remapper autostart files are hidden and their user units are masked so they stay off until you enable or start them. Akonadi's `akonadi_control.service` is masked because no PIM apps ship in the base, and `input-remapper.service` stays off until you run `sudo systemctl unmask input-remapper.service` (and remove its hidden autostart override) if you use controller mapping. Bazzite's hidden Steam autostart and Bazzite Portal autostart are removed from `/etc/skel` for new users, and a one-time per-user cleanup removes the stock copies from existing profiles. Opening Steam or KDE Connect from the menu starts them normally.
-- **Plasma compositor defaults are lighter**: KWin's heavy default blur effect is off through the real `blurEnabled=false` key in the `[Plugins]` group of `kwinrc`, with `AnimationDurationFactor=0.25`. Blur is the one heavy effect KWin 6.8 enables by default; the others are already off. New users get this from the staged config; `raptor-plasma-lowmem.service` applies and reloads it once for existing profiles, so later changes in System Settings stay.
+- **Plasma compositor defaults are lighter**: KWin's heavy default blur effect is off through the real `blurEnabled=false` key in the `[Plugins]` group of `kwinrc`, with `AnimationDurationFactor=0.25`. On medium/low-RAM and integrated-GPU profiles, background contrast, sliding popups, magic lamp, scale, squash, glide, dim-inactive, fade and translucency effects are off and the compositor is capped at 30 FPS, with animations off entirely on low-RAM systems. New users get this from the staged config; `raptor-plasma-lowmem.service` applies and reloads it once per tier for existing profiles, so later changes in System Settings stay.
 - **Kernel reclaim tuned for compressed swap**: boots with `vm.swappiness=150`, `vm.page-cluster=0`, `vm.watermark_boost_factor=0`, `vm.watermark_scale_factor=125`, and smaller dirty-page ratios; Cortex adjusts swappiness when it applies a power mode. This keeps anonymous pages in zram instead of dropping file cache, wakes reclaim earlier, and stops one large write from flooding a slow disk or eMMC. A 32 MiB free-page reserve keeps a little headroom on 4 GB machines. Both images share these settings.
 - **Bounded journal**: journald is capped at 200 MB system and 64 MB runtime, so log growth cannot crowd a small SSD or eMMC; old boots are vacuumed automatically.
 - **Slow-disk service timeouts**: services get 120 s to start and 30 s to stop. That is enough for a cold start on a spinning disk or a worn eMMC, where systemd's 90 s default could mark a healthy unit failed and tear it down.
