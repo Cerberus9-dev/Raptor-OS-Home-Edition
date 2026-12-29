@@ -137,7 +137,7 @@ if ! ARK_BIN="$(find_ark)"; then
     message="Raptor Ark: the Ark archive engine is not installed."
     echo "$message" >&2
     if command -v notify-send >/dev/null 2>&1; then
-        notify-send --app-name="Raptor OS" --icon=ark "Raptor Ark" "$message" 2>/dev/null || true
+        notify-send --app-name="Raptor OS" --icon=raptor-ark "Raptor Ark" "$message" 2>/dev/null || true
     fi
     exit 127
 fi
@@ -158,7 +158,11 @@ case "${1:-}" in
         ;;
     --raptor-add)
         shift
-        exec "$ARK_BIN" --add "$@"
+        # --dialog opens Ark's add dialog to ask for the archive name and
+        # format. Without it, passing one or more files makes Ark enter batch
+        # mode and fail with "You need to either supply a filename ... or a
+        # suffix ... with the --autofilename argument".
+        exec "$ARK_BIN" --add --dialog "$@"
         ;;
     --raptor-version)
         printf '%s\n' 'Raptor Ark (Ark archive engine)'
@@ -171,6 +175,34 @@ esac
 RAPTOR_ARK
 chmod 0755 /usr/bin/raptor-ark
 
+# Raptor Ark icon: same badge family as the other Raptor apps, with an archive
+# box glyph, so Raptor Ark does not fall back to a generic archive icon.
+mkdir -p /usr/share/icons/hicolor/scalable/apps
+cat <<'SVGEOF' > /usr/share/icons/hicolor/scalable/apps/raptor-ark.svg
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+  <defs>
+    <radialGradient id="bg" cx="50%" cy="50%" r="50%">
+      <stop offset="0%" stop-color="#a970ff"/>
+      <stop offset="100%" stop-color="#140b24"/>
+    </radialGradient>
+  </defs>
+  <circle cx="32" cy="32" r="30" fill="url(#bg)"/>
+  <circle cx="32" cy="32" r="24" fill="none" stroke="#d8b4fe" stroke-width="1.5" stroke-dasharray="12 4" stroke-linecap="round"/>
+  <line x1="32" y1="10" x2="32" y2="18" stroke="#ede9fe" stroke-width="2" stroke-linecap="round"/>
+  <line x1="32" y1="46" x2="32" y2="54" stroke="#ede9fe" stroke-width="2" stroke-linecap="round"/>
+  <line x1="10" y1="32" x2="18" y2="32" stroke="#ede9fe" stroke-width="2" stroke-linecap="round"/>
+  <line x1="46" y1="32" x2="54" y2="32" stroke="#ede9fe" stroke-width="2" stroke-linecap="round"/>
+  <rect x="19" y="27" width="26" height="17" rx="2.5" fill="white" opacity="0.95"/>
+  <rect x="17" y="22" width="30" height="6" rx="2" fill="#f5f3ff"/>
+  <rect x="29.5" y="22" width="5" height="22" fill="#7c3aed"/>
+  <rect x="30.5" y="25" width="3" height="2" fill="white"/>
+  <rect x="30.5" y="29" width="3" height="2" fill="white"/>
+  <rect x="30.5" y="33" width="3" height="2" fill="white"/>
+  <rect x="30.5" y="37" width="3" height="2" fill="white"/>
+</svg>
+SVGEOF
+gtk-update-icon-cache /usr/share/icons/hicolor 2>/dev/null || true
+
 install -d /usr/share/applications
 cat > /usr/share/applications/raptor-ark.desktop <<'RAPTOR_ARK_DESKTOP'
 [Desktop Entry]
@@ -181,7 +213,7 @@ GenericName=Archive Manager
 Comment=Open and manage archives with Raptor Ark
 Exec=/usr/bin/raptor-ark %U
 TryExec=/usr/bin/raptor-ark
-Icon=ark
+Icon=raptor-ark
 Terminal=false
 Categories=Qt;KDE;Utility;Archiving;
 StartupNotify=true
@@ -221,7 +253,7 @@ cat > "$SERVICE_MENU_DIR/raptor-ark-extract.desktop" <<'ARK_EXTRACT'
 [Desktop Entry]
 Type=Service
 Name=Raptor Ark
-Icon=ark
+Icon=raptor-ark
 TryExec=/usr/bin/raptor-ark
 X-KDE-Submenu=Raptor Ark
 X-KDE-Protocols=file
@@ -231,7 +263,7 @@ Actions=extractHere;extractTo;openInRaptorArk;
 
 [Desktop Action extractHere]
 Name=Extract Here (into a folder)
-Icon=ark
+Icon=raptor-ark
 # Raptor Ark keeps Ark's own interface (no --batch) so the user sees progress
 # and knows when extraction finishes; the wrapper maps this to Ark's
 # --autodestination --autosubfolder options.
@@ -239,12 +271,12 @@ Exec=/usr/bin/raptor-ark --raptor-extract-here %F
 
 [Desktop Action extractTo]
 Name=Extract To
-Icon=ark
+Icon=raptor-ark
 Exec=/usr/bin/raptor-ark --raptor-extract-to %F
 
 [Desktop Action openInRaptorArk]
 Name=Open in Raptor Ark
-Icon=ark
+Icon=raptor-ark
 Exec=/usr/bin/raptor-ark %F
 ARK_EXTRACT
 chmod 0755 "$SERVICE_MENU_DIR/raptor-ark-extract.desktop"
@@ -253,7 +285,7 @@ cat > "$SERVICE_MENU_DIR/raptor-ark-create.desktop" <<'ARK_CREATE'
 [Desktop Entry]
 Type=Service
 Name=Raptor Ark
-Icon=ark
+Icon=raptor-ark
 TryExec=/usr/bin/raptor-ark
 X-KDE-Submenu=Raptor Ark
 X-KDE-Protocols=file
@@ -263,7 +295,7 @@ Actions=createArchive;
 
 [Desktop Action createArchive]
 Name=Create Archive
-Icon=ark
+Icon=raptor-ark
 Exec=/usr/bin/raptor-ark --raptor-add %F
 ARK_CREATE
 chmod 0755 "$SERVICE_MENU_DIR/raptor-ark-create.desktop"
@@ -273,6 +305,7 @@ echo "raptor-dolphin-stability: installed Raptor Ark wrapper, desktop entry and 
 # ── Self-check ────────────────────────────────────────────────────────────────
 for required in \
     /usr/bin/raptor-ark \
+    /usr/share/icons/hicolor/scalable/apps/raptor-ark.svg \
     /usr/share/applications/raptor-ark.desktop \
     "$SERVICE_MENU_DIR/raptor-ark-extract.desktop" \
     "$SERVICE_MENU_DIR/raptor-ark-create.desktop"; do

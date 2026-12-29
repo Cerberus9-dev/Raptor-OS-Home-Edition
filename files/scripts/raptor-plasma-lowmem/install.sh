@@ -23,7 +23,7 @@ set -uo pipefail
 # Apply once per detected tier and user. A marker stops this service from
 # resetting effects that the user re-enables later in System Settings on every
 # login, while still applying new lower-footprint values when the tier changes.
-STATE="${XDG_STATE_HOME:-$HOME/.local/state}/raptor/plasma-lowmem.v2"
+STATE="${XDG_STATE_HOME:-$HOME/.local/state}/raptor/plasma-lowmem.v3"
 ram_tier="medium"
 gpu_tier="low"
 tier_file="${RAPTOR_TIER_FILE:-/run/raptor/resource-tier}"
@@ -53,6 +53,13 @@ if [ "$ram_tier" != "high" ] || [ "$gpu_tier" = "low" ]; then
     # compositor cap leave more GPU time and memory for apps and games.
     kwriteconfig6 --file kwinrc --group Plugins --key backgroundcontrastEnabled false 2>/dev/null || true
     kwriteconfig6 --file kwinrc --group Plugins --key slidingpopupsEnabled false 2>/dev/null || true
+    # More animation effects off on medium/low-RAM and integrated GPUs: they
+    # keep extra buffers and compositor passes alive during normal desktop
+    # use. Windows still open, move, minimise and switch normally, just with
+    # less GPU/CPU work and RAM held by KWin.
+    for effect in magiclamp scale squash glide diminactive translucency fade; do
+        kwriteconfig6 --file kwinrc --group Plugins --key "${effect}Enabled" false 2>/dev/null || true
+    done
     kwriteconfig6 --file kwinrc --group Compositing --key MaxFPS 30 2>/dev/null || true
 fi
 if [ "$ram_tier" = "low" ]; then

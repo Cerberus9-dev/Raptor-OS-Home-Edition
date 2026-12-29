@@ -261,16 +261,20 @@ CONVERT_MODES = [
     ("Fill screen, centre crop", "fill"),
     ("Original, no conversion", "original"),
 ]
-CONVERT_MODE_VERSION = 7
+CONVERT_MODE_VERSION = 8
 # The mode a fresh install and a new image start on: the whole artwork, no crop.
 DEFAULT_CONVERT_MODE = "smart"
+# Default fit mode for prepared frames: PreserveAspectFit shows the whole
+# prepared image without an extra Plasma crop.
+DEFAULT_FILL_MODE = 1
 # Where Apply sends the wallpaper: the desktop, the lock screen, or both.
 TARGET_MODES = [
     ("Desktop", "desktop"),
     ("Lock screen", "lock"),
     ("Desktop and lock screen", "both"),
 ]
-DEFAULT_TARGET = "desktop"
+DEFAULT_TARGET = "both"
+LOCK_WALLPAPER_SECTION = "[Greeter][Wallpaper][org.kde.image][General]"
 # Zoom is relative to the minimum crop that already covers the screen, so 1.0
 # is the widest possible crop and larger values tighten it.
 CROP_MIN_ZOOM = 1.0
@@ -301,22 +305,24 @@ def effective_fill_mode(convert_mode: str, fill_mode: int) -> int:
 
     "original" returns the source untouched at its natural size, so the user's
     chosen Fit/Fill/Stretch/Center/Tile value is passed straight through.
-    Converted frames are already exactly screen-sized: Fit, Fill, Stretch and
-    Center look the same there, and a Tile frame is rendered tiled into the
-    PNG so Plasma must show it unscaled (Pad).
+    Every converted frame is prepared at the screen size, so it is shown with
+    Fit (1): Fill (2) would crop the prepared frame again on a panel whose
+    real size differs slightly, which is how square artwork lost its edges.
+    A Tile frame is rendered tiled into the PNG so Plasma must show it
+    unscaled (Pad).
     """
     try:
         fill = int(fill_mode)
     except (TypeError, ValueError):
-        fill = 2
+        fill = DEFAULT_FILL_MODE
     if fill not in {value for _, value in FILL_MODES}:
-        fill = 2
+        fill = DEFAULT_FILL_MODE
     if convert_mode == "original":
         return fill
     if fill == 3:
         # The prepared PNG already contains the tiled pattern.
         return 6
-    return fill
+    return 1
 
 
 def _sanitize_crop(value):
@@ -376,13 +382,13 @@ def _clamp_crop(crop, source_width, source_height, screen_size):
 def load_config() -> dict:
     defaults = {
         "image": None,
-        "fill_mode": 2,
+        "fill_mode": DEFAULT_FILL_MODE,
         "fill_mode_version": FILL_MODE_VERSION,
         "convert_mode": DEFAULT_CONVERT_MODE,
         "convert_mode_version": CONVERT_MODE_VERSION,
         "apply_target": DEFAULT_TARGET,
         "lock_image": None,
-        "lock_fill_mode": 2,
+        "lock_fill_mode": DEFAULT_FILL_MODE,
         "lock_convert_mode": DEFAULT_CONVERT_MODE,
         "crops": {},
     }
@@ -395,7 +401,7 @@ def load_config() -> dict:
         if not isinstance(stored, dict):
             raise TypeError("wallpaper settings must be a JSON object")
         image = stored.get("image")
-        mode = stored.get("fill_mode", 2)
+        mode = stored.get("fill_mode", DEFAULT_FILL_MODE)
         convert_mode = stored.get("convert_mode", DEFAULT_CONVERT_MODE)
         if image is not None and not isinstance(image, str):
             raise ValueError("saved wallpaper path is invalid")
@@ -461,11 +467,11 @@ def save_config(cfg: dict) -> bool:
     # happened to pass made load_config treat the result as an old v2.0 file
     # and migrate it again, which flipped Fill into Fit on every restart.
     try:
-        fill_mode = int(cfg.get("fill_mode", 2))
+        fill_mode = int(cfg.get("fill_mode", DEFAULT_FILL_MODE))
     except (TypeError, ValueError):
-        fill_mode = 2
+        fill_mode = DEFAULT_FILL_MODE
     if fill_mode not in {value for _, value in FILL_MODES}:
-        fill_mode = 2
+        fill_mode = DEFAULT_FILL_MODE
     convert_mode = cfg.get("convert_mode", DEFAULT_CONVERT_MODE)
     if convert_mode not in {value for _, value in CONVERT_MODES}:
         convert_mode = DEFAULT_CONVERT_MODE
@@ -1107,9 +1113,9 @@ def _fit_frame(pixbuf, width, height, fill_mode):
     try:
         fill = int(fill_mode)
     except (TypeError, ValueError):
-        fill = 2
+        fill = DEFAULT_FILL_MODE
     if fill not in {value for _, value in FILL_MODES}:
-        fill = 2
+        fill = DEFAULT_FILL_MODE
     if fill == 0:
         return _stretch_frame(pixbuf, width, height)
     if fill == 6:
@@ -1124,11 +1130,16 @@ def _fit_frame(pixbuf, width, height, fill_mode):
 def _render_frame(pixbuf, width, height, mode, crop, fill_mode):
     if mode == "crop":
         return _crop_frame(pixbuf, width, height, crop)
+    if mode == "smart":
+        # Whole artwork always renders the whole artwork, over a soft copy of
+        # itself. It must never fall through to Fill (centre crop) just because
+        # the saved Fill row still says Fill.
+        return _smart_frame(pixbuf, width, height)
     if mode == "fill":
         try:
             fill = int(fill_mode)
         except (TypeError, ValueError):
-            fill = 2
+            fill = 1
         if fill == 3:
             return _tile_frame(pixbuf, width, height)
         if fill == 0:
@@ -1289,21 +1300,20 @@ def _desktop_points_at_raptor(source):
 
 
 def _lockscreen_live_images():
-    try:
-        text = (_kde_config_home() / "kscreenlockerrc").read_text(
-            encoding="utf-8", errors="replace"
-        )
-    except OSError:
+    """The Image= from the active lock-screen wallpaper section only.
+
+    Scanning every Image= line in kscreenlockerrc also picked up other
+    plugins' keys and broke the "is this Raptor's image?" checks.
+    """
+    value = _kconfig_read(
+        _kde_config_home() / "kscreenlockerrc",
+        LOCK_WALLPAPER_SECTION,
+        "Image",
+    )
+    if not value:
         return []
-    images = []
-    for line in text.splitlines():
-        stripped = line.strip()
-        if not stripped.startswith("Image="):
-            continue
-        value = _file_uri_path(stripped[len("Image="):])
-        if value:
-            images.append(Path(value))
-    return images
+    path = _file_uri_path(value)
+    return [Path(path)] if path else []
 
 
 def _lockscreen_points_at_applied():
@@ -1436,11 +1446,14 @@ def prepare_wallpaper(image_path, mode=DEFAULT_CONVERT_MODE, target_size=None,
     if mode not in {value for _, value in CONVERT_MODES}:
         raise ValueError("unknown wallpaper conversion mode")
     try:
-        fill = int(fill_mode) if fill_mode is not None else 2
+        fill = int(fill_mode) if fill_mode is not None else DEFAULT_FILL_MODE
     except (TypeError, ValueError):
-        fill = 2
+        fill = DEFAULT_FILL_MODE
     if fill not in {value for _, value in FILL_MODES}:
-        fill = 2
+        fill = DEFAULT_FILL_MODE
+    if mode == "smart":
+        # Whole artwork is already a complete frame; its own fit mode is Fit.
+        fill = 1
     if mode == "original":
         return source
 
@@ -1823,37 +1836,75 @@ def _plasma_write_direct(image_url, fill):
 
 
 def _reload_lockscreen():
-    """Ask the running Plasma locker to reload its saved wallpaper."""
+    """Ask the running Plasma locker to reload its saved wallpaper.
+
+    The lock screen is spawned fresh on each lock and reads kscreenlockerrc,
+    so writing the file already applies the next lock. When a greeter process
+    is already alive, ask the screen-locker D-Bus names/paths to reload. This
+    runs in a background thread with short timeouts so a hung locker can
+    never delay the app window or the wallpaper apply result.
+    """
     commands = []
     for name in ("qdbus6", "qdbus"):
         binary = shutil.which(name)
-        if binary:
-            commands.append(
-                [binary, "org.kde.screensaver", "/ScreenSaver", "configure"]
-            )
+        if not binary:
+            continue
+        for service, path in (
+            ("org.kde.screensaver", "/ScreenSaver"),
+            ("org.kde.screensaver", "/org/freedesktop/ScreenSaver"),
+            ("org.freedesktop.ScreenSaver", "/ScreenSaver"),
+            ("org.freedesktop.ScreenSaver", "/org/freedesktop/ScreenSaver"),
+        ):
+            commands.append([binary, service, path, "configure"])
+            commands.append([
+                binary, service, path, "org.kde.screensaver.configure"
+            ])
     busctl = shutil.which("busctl")
     if busctl:
         commands.append([
             busctl, "--user", "call", "org.kde.screensaver", "/ScreenSaver",
             "org.kde.screensaver", "configure",
         ])
-    for command in commands:
-        try:
-            subprocess.run(
-                command, check=False, capture_output=True, text=True, timeout=4,
-            )
-        except (OSError, subprocess.SubprocessError):
-            continue
+        commands.append([
+            busctl, "--user", "call", "org.kde.screensaver",
+            "/ScreenSaver", "org.freedesktop.ScreenSaver", "configure",
+        ])
+    gdbus = shutil.which("gdbus")
+    if gdbus:
+        for service, path in (
+            ("org.kde.screensaver", "/ScreenSaver"),
+            ("org.freedesktop.ScreenSaver", "/ScreenSaver"),
+            ("org.freedesktop.ScreenSaver", "/org/freedesktop/ScreenSaver"),
+        ):
+            commands.append([
+                gdbus, "call", "--session", "--dest", service,
+                "--object-path", path, "--method",
+                "org.kde.screensaver.configure",
+            ])
+    def run_reloads():
+        for command in commands:
+            try:
+                subprocess.run(
+                    command, check=False, capture_output=True, text=True,
+                    timeout=2.5, stdin=subprocess.DEVNULL,
+                )
+            except (OSError, subprocess.SubprocessError):
+                continue
+
+    threading.Thread(
+        target=run_reloads, name="raptor-lock-reload", daemon=True
+    ).start()
 
 
-def apply_lockscreen_wallpaper(image_path, fill_mode=2, convert_mode="crop",
-                               target_size=None, crop=None):
+def apply_lockscreen_wallpaper(image_path, fill_mode=DEFAULT_FILL_MODE,
+                               convert_mode="crop", target_size=None, crop=None):
     """Set the lock-screen image without changing the desktop wallpaper.
 
-    On Plasma this writes the KDE lock-screen config (kscreenlockerrc) using
-    kwriteconfig6/kwriteconfig5, or edits the file directly when neither tool
-    exists, then asks the locker to reload. The chosen fit mode is honoured
-    both when preparing the image and in the lock-screen FillMode key.
+    On Plasma this writes the KDE lock-screen config (kscreenlockerrc) with
+    the image file URI, PreviewImage, FillMode and WallpaperPlugin keys, then
+    verifies the saved values and asks the locker to reload. The chosen fit
+    mode is honoured both when preparing the image and in the lock-screen
+    FillMode key.
     """
     path = Path(image_path).expanduser()
     if not path.is_file() or path.suffix.lower() not in IMAGE_EXTS:
@@ -1861,9 +1912,11 @@ def apply_lockscreen_wallpaper(image_path, fill_mode=2, convert_mode="crop",
     try:
         lock_fill = int(fill_mode)
     except (TypeError, ValueError):
-        lock_fill = 2
+        lock_fill = DEFAULT_FILL_MODE
     if lock_fill not in {value for _, value in FILL_MODES}:
-        lock_fill = 2
+        lock_fill = DEFAULT_FILL_MODE
+    if convert_mode == "smart":
+        lock_fill = 1
     try:
         path = _persist_applied(
             prepare_wallpaper(
@@ -1892,9 +1945,19 @@ def apply_lockscreen_wallpaper(image_path, fill_mode=2, convert_mode="crop",
         return False, "Lock-screen wallpapers are supported on KDE Plasma and Xfce"
 
     image_uri = path.resolve().as_uri()
-    lock_section = "[Greeter][Wallpaper][org.kde.image][General]"
+    lock_section = LOCK_WALLPAPER_SECTION
     config_path = _kde_config_home() / "kscreenlockerrc"
-    written = False
+    updates = [
+        ("[Greeter]", "WallpaperPlugin", "org.kde.image"),
+        (lock_section, "Image", image_uri),
+        (lock_section, "PreviewImage", image_uri),
+        (lock_section, "FillMode", str(lock_fill)),
+    ]
+    # Let kwriteconfig6/kwriteconfig5 write first when available (KConfig's own
+    # formatting and change notifications), then apply the same keys directly
+    # so the active section is correct even if the CLI is missing or cannot
+    # represent the nested group. The direct write is idempotent and preserves
+    # every unrelated key and plugin section.
     for writer_name in ("kwriteconfig6", "kwriteconfig5"):
         writer = shutil.which(writer_name)
         if not writer:
@@ -1926,26 +1989,24 @@ def apply_lockscreen_wallpaper(image_path, fill_mode=2, convert_mode="crop",
                     ok = False
                     break
             if ok:
-                written = True
                 break
         except (OSError, subprocess.TimeoutExpired) as exc:
             print(f"[raptor-wallpaper] {writer_name} failed: {exc}", file=sys.stderr)
-    if not written:
-        # Direct KConfig edit fallback: always available, even without the
-        # KDE CLI tools (or when they reject the nested group layout).
-        updates = [
-            ("[Greeter]", "WallpaperPlugin", "org.kde.image"),
-            (lock_section, "Image", image_uri),
-            (lock_section, "PreviewImage", image_uri),
-            (lock_section, "FillMode", str(lock_fill)),
-        ]
-        written = _kconfig_edit(config_path, updates)
+    written = _kconfig_edit(config_path, updates)
     if not written:
         return False, "Could not save the lock-screen settings (kscreenlockerrc is not writable)"
+    saved_plugin = _kconfig_read(config_path, "[Greeter]", "WallpaperPlugin")
     saved_image = _kconfig_read(config_path, lock_section, "Image")
+    saved_preview = _kconfig_read(config_path, lock_section, "PreviewImage")
     saved_fill = _kconfig_read(config_path, lock_section, "FillMode")
-    if _file_uri_path(saved_image) != os.fspath(path) and not _lockscreen_points_at_applied():
+    expected_path = os.fspath(path.resolve())
+    if saved_plugin and saved_plugin != "org.kde.image":
+        return False, "The lock-screen wallpaper plugin could not be saved"
+    if (_file_uri_path(saved_image) != expected_path
+            and _file_uri_path(saved_image) != os.fspath(path)):
         return False, "The lock-screen settings were written but could not be verified"
+    if saved_preview and _file_uri_path(saved_preview) != expected_path:
+        return False, "The lock-screen preview could not be saved"
     if saved_fill and saved_fill != str(lock_fill):
         return False, "The lock-screen fit mode could not be saved"
     _reload_lockscreen()
@@ -1970,9 +2031,9 @@ def apply_wallpaper(image_path, fill_mode, convert_mode=DEFAULT_CONVERT_MODE,
     try:
         fill = int(fill_mode)
     except (TypeError, ValueError):
-        fill = 2
+        fill = DEFAULT_FILL_MODE
     if fill not in {value for _, value in FILL_MODES}:
-        fill = 2
+        fill = DEFAULT_FILL_MODE
     try:
         image_path = os.fspath(_persist_applied(
             prepare_wallpaper(
@@ -2003,7 +2064,7 @@ def apply_wallpaper(image_path, fill_mode, convert_mode=DEFAULT_CONVERT_MODE,
     if is_xfce_session():
         if not xfconf:
             return False, "Xfce's xfconf-query is unavailable, so the wallpaper could not be set"
-        style = {2: 5, 1: 4, 0: 3, 6: 1, 3: 2}.get(fill, 5)
+        style = {2: 5, 1: 4, 0: 3, 6: 1, 3: 2}.get(plasma_fill, 4)
         if _set_xfce_backdrop(xfconf, image_path, style):
             return True, "Wallpaper applied"
         return False, "Xfce's desktop settings could not be updated"
@@ -2525,7 +2586,7 @@ class RaptorWallpaperWindow(Adw.ApplicationWindow):
 
         self._cfg = load_config()
         self._selected_path = self._cfg.get("image")
-        self._fill_mode = self._cfg.get("fill_mode", 2)
+        self._fill_mode = self._cfg.get("fill_mode", DEFAULT_FILL_MODE)
         self._convert_mode = self._cfg.get("convert_mode", DEFAULT_CONVERT_MODE)
         self._lock_fill_mode = self._cfg.get("lock_fill_mode", self._fill_mode)
         self._lock_convert_mode = self._cfg.get("lock_convert_mode", self._convert_mode)
@@ -2571,11 +2632,22 @@ class RaptorWallpaperWindow(Adw.ApplicationWindow):
             and (_desktop_points_at_applied()
                  or _desktop_points_at_raptor(desktop_image))
         )
+        lock_live = _lockscreen_live_images()
         lock = bool(
             lock_image and Path(lock_image).is_file()
-            and (_lockscreen_points_at_applied()
+            and (not lock_live
+                 or _lockscreen_points_at_applied()
                  or _lockscreen_points_at_source(lock_image))
         )
+        # Version 8 repair: an existing desktop wallpaper that previously had
+        # no lock-screen image gets the same whole-artwork source on the lock
+        # screen too, instead of leaving the stock lock wallpaper in place.
+        if desktop and not lock and not lock_image:
+            lock_image = desktop_image
+            self._lock_convert_mode = self._convert_mode
+            self._lock_fill_mode = (1 if self._convert_mode == "smart"
+                                    else self._fill_mode)
+            lock = True
         if not desktop and not lock:
             return
         # Raptor: an install from before Whole artwork was the default was
@@ -2587,12 +2659,20 @@ class RaptorWallpaperWindow(Adw.ApplicationWindow):
             desktop_image, "desktop"
         ):
             self._convert_mode = "smart"
+            self._fill_mode = 1
             switched = True
         if lock and self._lock_convert_mode == "crop" and not load_crop(
             lock_image, "lock"
         ):
             self._lock_convert_mode = "smart"
+            self._lock_fill_mode = 1
             switched = True
+        # Whole artwork always uses Fit (1) so a prepared frame cannot be
+        # cropped a second time by Plasma's Fill (2) setting.
+        if desktop and self._convert_mode == "smart":
+            self._fill_mode = 1
+        if lock and self._lock_convert_mode == "smart":
+            self._lock_fill_mode = 1
         if switched:
             self._set_convert_mode(self._convert_mode)
         desktop_ok = True
@@ -3035,7 +3115,7 @@ class RaptorWallpaperWindow(Adw.ApplicationWindow):
         self._config_reload_source = 0
         cfg = load_config()
         self._cfg = cfg
-        self._fill_mode = cfg.get("fill_mode", 2)
+        self._fill_mode = cfg.get("fill_mode", DEFAULT_FILL_MODE)
         self._convert_mode = cfg.get("convert_mode", DEFAULT_CONVERT_MODE)
         self._lock_fill_mode = cfg.get("lock_fill_mode", self._fill_mode)
         self._lock_convert_mode = cfg.get("lock_convert_mode", self._convert_mode)
@@ -3284,14 +3364,14 @@ class RaptorWallpaperWindow(Adw.ApplicationWindow):
         self._sync_fill_row()
 
     def _sync_fill_row(self):
-        """Fit mode is always adjustable and explains what it does here."""
+        """Fit mode applies to Original; Whole artwork always fits every edge."""
         _fill, mode = self._target_modes()
         target_name = {
             "desktop": "desktop",
             "lock": "lock screen",
             "both": "desktop and lock screen",
         }.get(self._apply_target, "desktop")
-        self.fill_row.set_sensitive(True)
+        self.fill_row.set_sensitive(mode != "smart")
         if mode == "original":
             subtitle = (
                 "How Plasma places the untouched original on the "
@@ -3299,13 +3379,14 @@ class RaptorWallpaperWindow(Adw.ApplicationWindow):
             )
         elif mode == "smart":
             subtitle = (
-                f"Whole artwork on the {target_name}: Fit adds a soft backdrop, "
-                "Stretch fills, Center keeps 1:1, Tile repeats, Fill crops"
+                f"Whole artwork on the {target_name} always shows every edge: "
+                "the image is fitted over a soft copy of itself, never cropped. "
+                "Choose Original or Cropped to use other Fit modes."
             )
         else:
             subtitle = (
                 "Cropped frames are already screen-sized; Fit mode applies to "
-                f"Whole artwork and Original on the {target_name}"
+                f"Original on the {target_name}"
             )
         self.fill_row.set_subtitle(subtitle)
 
@@ -3620,7 +3701,7 @@ def main():
     if len(sys.argv) >= 3 and sys.argv[1] == "--apply":
         image_path = os.path.abspath(sys.argv[2])
         cfg = load_config()
-        fill_mode = _parse_fill_mode_arg(sys.argv, cfg.get("fill_mode", 2))
+        fill_mode = _parse_fill_mode_arg(sys.argv, cfg.get("fill_mode", DEFAULT_FILL_MODE))
         convert_mode = cfg.get("convert_mode", DEFAULT_CONVERT_MODE)
         ok, msg = apply_wallpaper(
             image_path, fill_mode, convert_mode, screen_size()
@@ -3650,7 +3731,7 @@ def main():
             except ValueError:
                 index = -1
             choice = images[(index + 1) % len(images)]
-        fill_mode = cfg.get("fill_mode", 2)
+        fill_mode = cfg.get("fill_mode", DEFAULT_FILL_MODE)
         convert_mode = cfg.get("convert_mode", DEFAULT_CONVERT_MODE)
         ok, msg = apply_wallpaper(
             choice, fill_mode, convert_mode, screen_size()

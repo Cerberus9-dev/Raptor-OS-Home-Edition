@@ -347,10 +347,18 @@ run_system_image_backup() {
 }
 
 # A third-party repo that 404s aborts the whole transaction before the image
-# is fetched. Repair it once up front; this is a fast no-op when every repo
-# loads, and the update below still runs even if the repair cannot help.
+# is fetched, and a stale Raptor Wine install transaction blocks every
+# rpm-ostree action. Repair/clear both once up front. Exit 7 means a different
+# package transaction is genuinely running, so stop with a clear message
+# instead of running a doomed update.
+repair_rc=0
 if [ -x /usr/lib/raptor/repo-repair-helper ]; then
-    /usr/lib/raptor/repo-repair-helper || true
+    /usr/lib/raptor/repo-repair-helper || repair_rc=$?
+fi
+if [ "$repair_rc" -eq 7 ]; then
+    echo "Cannot update now: another system package transaction is still running." >&2
+    echo "Wait for it to finish, or cancel it with: sudo rpm-ostree cancel" >&2
+    exit 1
 fi
 
 # Run exactly what the terminal runs. Keeping the output lets the helper
@@ -362,7 +370,20 @@ keep_wifi_awake
 rpm-ostree update 2>&1 | tee "$out"
 rc=${PIPESTATUS[0]}
 if [ "$rc" -ne 0 ]; then
-    exit "$rc"
+    # Race: a stale Wine transaction can start between the repair and here.
+    if grep -qiE 'Transaction in progress:.*wine' "$out"; then
+        echo "Clearing the stale Raptor Wine install transaction, then retrying the update..." >&2
+        timeout 30 rpm-ostree cancel >&2 || true
+        sleep 2
+        rpm-ostree update 2>&1 | tee "$out"
+        rc=${PIPESTATUS[0]}
+    elif grep -qiE 'Transaction in progress' "$out"; then
+        echo "Cannot update now: another system package transaction is still running." >&2
+        echo "Wait for it to finish, or cancel it with: sudo rpm-ostree cancel" >&2
+    fi
+    if [ "$rc" -ne 0 ]; then
+        exit "$rc"
+    fi
 fi
 
 # A real update always stages a deployment. Do not trust exit 0 alone: a
@@ -483,6 +504,24 @@ for attempt in $(seq 1 "$MAX_ATTEMPTS"); do
         echo "Update resolution failed (exit ${rc})." >&2
     fi
     tail -n 12 "$out" >&2 || true
+
+    # A stale Raptor Wine auto-install transaction used to block every check.
+    # Cancel only that stale transaction and retry; any other active
+    # transaction gets a clear explanation and is left alone.
+    if grep -qiE 'Transaction in progress:.*wine' "$out" \
+        && [ "${cancelled_wine:-0}" -eq 0 ]; then
+        cancelled_wine=1
+        echo "Clearing the stale Raptor Wine install transaction, then retrying..." >&2
+        timeout 30 rpm-ostree cancel >&2 || true
+        sleep 2
+        rm -f "$out"
+        continue
+    fi
+    if grep -qiE 'Transaction in progress' "$out"; then
+        echo "Another system package transaction is still running. Wait for it to finish, or cancel it with: sudo rpm-ostree cancel" >&2
+        rm -f "$out"
+        exit 1
+    fi
 
     if [ "$attempt" -lt "$MAX_ATTEMPTS" ]; then
         rm -f "$out"
@@ -701,12 +740,27 @@ print("Disabled broken repository '%s' in: %s" % (repo, ", ".join(changed)))
 PY
 }
 
+cancelled_wine=0
 for _attempt in $(seq 1 "$MAX_REPOS"); do
     out="$(timeout 120 rpm-ostree upgrade --check 2>&1)"
     rc=$?
     if [ "$rc" -eq 0 ] || [ "$rc" -eq 77 ] || printf '%s' "$out" | grep -q "No upgrade available"; then
         echo "REPOS_OK"
         exit 0
+    fi
+    if printf '%s' "$out" | grep -qiE "Transaction in progress"; then
+        txn_line="$(printf '%s\n' "$out" | grep -iE "Transaction in progress" | head -1)"
+        if printf '%s' "$txn_line" | grep -qiE 'wine' && [ "$cancelled_wine" -eq 0 ]; then
+            cancelled_wine=1
+            echo "Clearing the stale Raptor Wine install transaction..." >&2
+            timeout 30 rpm-ostree cancel >&2 || true
+            sleep 2
+            continue
+        fi
+        echo "repo-repair: another system package transaction is still running." >&2
+        printf '%s\n' "$txn_line" >&2
+        echo "Wait for it to finish, or cancel it with: sudo rpm-ostree cancel" >&2
+        exit 7
     fi
     if ! printf '%s' "$out" | grep -qiE "Loading sack|Updating rpm-md repo|cannot update repo"; then
         echo "repo-repair: the failure is not a repository problem" >&2
@@ -1679,6 +1733,13 @@ def _privileged_update_check(emit=None):
     if checked == "__repo_error__":
         return None, ("Could not check for updates because a software "
                       "repository is broken.")
+    if checked == "__transaction_error__":
+        return None, ("A stale Raptor Wine install transaction is blocking "
+                      "updates. Clear it with: sudo rpm-ostree cancel")
+    if checked == "__transaction_busy__":
+        return False, message or ("Another system package transaction is active. "
+                                  "Wait for it to finish, or cancel it with: "
+                                  "sudo rpm-ostree cancel")
     return None, message or "The update check finished without a verdict."
 
 
@@ -1779,12 +1840,28 @@ def _live_ostree_check(status=None, emit=None):
             return True, "A system update is available."
         if result.returncode == 77:
             return _quiet_update_verdict(status, emit)
-        # A check that lands while the daemon is busy (the background
-        # timer's own check, for example) fails with a transaction error.
-        # That clears in seconds, so try once more before giving up.
-        if attempt == 1 and "transaction" in output.lower() and "progress" in output.lower():
-            time.sleep(10)
-            continue
+        # An active rpm-ostree transaction blocks the check. A stale Wine
+        # auto-install transaction is cleared by the privileged repair helper
+        # and the check is retried; any other transaction gets a clear error.
+        if "transaction in progress" in output.lower():
+            txn_line = next(
+                (line.strip() for line in output.splitlines()
+                 if "transaction in progress" in line.lower()), ""
+            )
+            if "wine" in txn_line.lower():
+                return "__transaction_error__", txn_line
+            # A different transaction may just be a background daemon check
+            # that clears in seconds, so wait once before reporting it. The
+            # message starts with "Could not" so the window shows an error,
+            # never a green "up to date" result.
+            if attempt == 1:
+                time.sleep(10)
+                continue
+            return "__transaction_busy__", (
+                "Could not check for system updates: another system package "
+                "transaction is active. Wait for it to finish, or cancel it "
+                "with: sudo rpm-ostree cancel"
+            )
         # A broken third-party repo kills the whole sack before the check can
         # run ("Loading sack: Updating rpm-md repo 'x'"). Report it as its own
         # signal so check_for_updates can repair the repo and retry instead of
@@ -1820,8 +1897,8 @@ def _repair_broken_repositories(emit=None):
             emit(f"Repository repair failed: {exc}\n")
         return False
     if rc != 0 and emit is not None:
-        emit("Repository repair could not fix the problem automatically; "
-             "the repository may need to be fixed or disabled by hand.\n")
+        emit("The automatic repair did not fix the problem; see the message "
+             "above, or run: sudo rpm-ostree cancel, then try again.\n")
     return rc == 0
 
 
@@ -2035,6 +2112,25 @@ def check_for_updates(emit=None):
     if emit is not None:
         emit("No saved update signal, checking live (metadata only, nothing will be installed).\n")
     live_has, live_msg = _live_ostree_check(status, emit)
+    if live_has == "__transaction_error__":
+        if emit is not None:
+            emit("A stale Raptor Wine install transaction is blocking updates, clearing it\n")
+        if _repair_broken_repositories(emit):
+            if emit is not None:
+                emit("Stale Wine transaction cleared, re-checking for system updates.\n")
+            live_has, live_msg = _live_ostree_check(status, emit)
+        else:
+            live_has, live_msg = None, (
+                "A stale Raptor Wine install transaction is blocking updates "
+                "and could not be cleared. Run: sudo rpm-ostree cancel, then check again."
+            )
+    if live_has == "__transaction_error__":
+        live_has, live_msg = None, (
+            "A stale Raptor Wine install transaction is still blocking updates. "
+            "Run: sudo rpm-ostree cancel, then check again."
+        )
+    if live_has == "__transaction_busy__":
+        return False, live_msg
     if live_has == "__repo_error__":
         if emit is not None:
             label = f" '{live_msg}'" if live_msg else ""
@@ -2042,7 +2138,7 @@ def check_for_updates(emit=None):
         if _repair_broken_repositories(emit):
             if emit is not None:
                 emit("Repositories repaired, re-checking for system updates.\n")
-            live_has, live_msg = _live_ostree_check()
+            live_has, live_msg = _live_ostree_check(status, emit)
         else:
             live_has, live_msg = None, (
                 "A third-party software repository is broken and could not be "

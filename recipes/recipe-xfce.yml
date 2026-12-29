@@ -337,11 +337,13 @@ modules:
         # (terra-mangohud), and installing Fedora's mangohud here conflicts with
         # it on /usr/bin/mangoapp. The overlay therefore comes from the base
         # image, and the GOverlay config GUI is installed as a Flatpak instead.
-        # Wine is NOT installed in the base image (2026-12-01, low-end round):
-        # the Wine stack (wine, wine-mono, the Gecko runtimes, winetricks,
-        # protontricks, umu-launcher) is offered in the first-run App Picker
-        # instead, so machines that never run Windows software don't carry it.
-        # Steam and Proton still work without it, they ship their own runtime.
+        # System Wine is part of every Raptor OS install. Raptor Wine uses
+        # these system packages and never layers Wine behind the user's back.
+        # The wine meta-package pulls wine-core, wine-desktop, wine-mono and
+        # both Wine Gecko runtimes; winetricks needs cabextract.
+        - wine
+        - winetricks
+        - cabextract
 
         # Python + GObject, required by Raptor GTK4/Adwaita apps
         - python3
@@ -453,6 +455,7 @@ modules:
         - power-profiles-daemon.service
         - raptor-gpu-profile.service
         - raptor-charge-limiter.service
+        - raptor-charge-limiter.timer
         - raptor-resource-detect.service
         - raptor-resource-guard-helper.socket
         - raptor-bt-name.service
@@ -490,6 +493,7 @@ modules:
       enabled:
         - raptor-firstboot.service
         - raptor-wine-associations.service
+        - raptor-cortex-power-sync.service
         - gamemoded.service
       masked:
         # Baloo, Akonadi and KUnifiedPush user units stay off on Xfce too. The

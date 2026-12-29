@@ -317,12 +317,16 @@ _apply_charge_limit() {
     [ "$applied" -gt 0 ]
 }
 
+# Raptor's battery charge limiter is built in, not a user setting. Keeping a
+# lithium battery at 80% instead of 100% avoids the high-voltage stress that
+# wears it out when a laptop stays plugged in. It is applied on every boot and
+# re-applied by a timer because some embedded controllers reset the threshold
+# after resume or after the charger is plugged back in. There is deliberately
+# no /etc/raptor/charge-limit.conf: older versions wrote one, and it is ignored.
+CHARGE_LIMIT_PERCENT=80
+
 _apply_saved_charge_limit() {
-    local conf="/etc/raptor/charge-limit.conf" limit
-    [ -r "$conf" ] || return 0
-    limit=$(sed -n 's/^LIMIT=//p' "$conf" 2>/dev/null | tail -1 | tr -d '[:space:]')
-    [ -n "$limit" ] || return 0
-    _apply_charge_limit "$limit" >/dev/null 2>&1 || true
+    _apply_charge_limit "$CHARGE_LIMIT_PERCENT" >/dev/null 2>&1 || true
 }
 
 _charge_limit_status() {
@@ -337,9 +341,7 @@ _charge_limit_status() {
         capacity=$(cat "$path/capacity" 2>/dev/null | tr -d '[:space:]')
         status=$(cat "$path/status" 2>/dev/null | tr -d '[:space:]')
     fi
-    local saved="" conf="/etc/raptor/charge-limit.conf"
-    [ -r "$conf" ] && saved=$(sed -n 's/^LIMIT=//p' "$conf" 2>/dev/null | tail -1 | tr -d '[:space:]')
-    echo "supported=$supported current=${current:-none} saved=${saved:-none} capacity=${capacity:-0} status=${status:-Unknown}"
+    echo "supported=$supported current=${current:-none} limit=${CHARGE_LIMIT_PERCENT} capacity=${capacity:-0} status=${status:-Unknown}"
 }
 
 # FIX: clear Powerdevil session action so switching to power-saver
@@ -471,13 +473,18 @@ case "$ACTION" in
                 _apply_usb_autosuspend 1
                 _apply_runtime_pm      auto
                 _apply_sata_link_power min_power
-                # Keep audio codec power-save disabled in Balanced mode to avoid
-                # wake-up clicks, delayed audio, and device transition glitches.
-                _apply_audio_powersave 0
+                # Power saving: let idle HDA codecs and the controller suspend.
+                # PipeWire opens the device again on play, so audio still works;
+                # only an idle sound card draws less power.
+                _apply_audio_powersave 1
+                echo Y > /sys/module/snd_hda_intel/parameters/power_save_controller 2>/dev/null || true
 
-                # Keep the HDA controller awake as well; audio reliability takes
-                # priority over the small idle-power saving in this profile.
-                echo N > /sys/module/snd_hda_intel/parameters/power_save_controller 2>/dev/null || true
+                # Do not wake the CPU for background huge-page compaction or
+                # proactive memory compaction while on battery. On-demand
+                # compaction still runs if memory really fragments.
+                echo 0 > /sys/kernel/mm/transparent_hugepage/khugepaged/defrag 2>/dev/null || true
+                echo 0 > /proc/sys/vm/compaction_proactiveness 2>/dev/null || true
+                echo 200 > /proc/sys/vm/vfs_cache_pressure 2>/dev/null || true
 
                 # Network device runtime PM: powers down NIC hardware between packets.
                 # Does NOT disconnect WiFi, the driver keeps the association alive;
@@ -522,6 +529,9 @@ case "$ACTION" in
                 # native profile rather than a second set of competing writes.
                 echo madvise       > /sys/kernel/mm/transparent_hugepage/enabled 2>/dev/null || true
                 echo defer+madvise > /sys/kernel/mm/transparent_hugepage/defrag  2>/dev/null || true
+                echo 1 > /sys/kernel/mm/transparent_hugepage/khugepaged/defrag 2>/dev/null || true
+                echo 20 > /proc/sys/vm/compaction_proactiveness 2>/dev/null || true
+                echo 200 > /proc/sys/vm/vfs_cache_pressure 2>/dev/null || true
 
                 _apply_pcie_aspm       default
                 _apply_nvme_power      auto
@@ -559,6 +569,9 @@ case "$ACTION" in
 
                 echo madvise       > /sys/kernel/mm/transparent_hugepage/enabled 2>/dev/null || true
                 echo defer+madvise > /sys/kernel/mm/transparent_hugepage/defrag  2>/dev/null || true
+                echo 1 > /sys/kernel/mm/transparent_hugepage/khugepaged/defrag 2>/dev/null || true
+                echo 20 > /proc/sys/vm/compaction_proactiveness 2>/dev/null || true
+                echo 100 > /proc/sys/vm/vfs_cache_pressure 2>/dev/null || true
 
                 _apply_pcie_aspm       performance
                 _apply_nvme_power      on
@@ -705,45 +718,18 @@ case "$ACTION" in
             status)
                 _charge_limit_status
                 ;;
-            set)
-                VALUE="${3:-}"
-                if [ -z "$( _charge_paths | head -1 )" ]; then
-                    echo "This battery does not support a charge limit." >&2
-                    exit 1
-                fi
-                if [ "$VALUE" != "off" ] && ! [[ "$VALUE" =~ ^[0-9]+$ ]]; then
-                    echo "Usage: cortex-helper charge-limit set <off|40-100>" >&2
-                    exit 2
-                fi
-                if [ "$VALUE" != "off" ]; then
-                    [ "$VALUE" -lt 40 ] && VALUE=40
-                    [ "$VALUE" -gt 100 ] && VALUE=100
-                fi
-                if ! _apply_charge_limit "$VALUE"; then
-                    echo "Could not write the charge limit to the battery." >&2
-                    exit 1
-                fi
-                install -d -m 0755 /etc/raptor
-                printf 'LIMIT=%s\n' "$VALUE" > /etc/raptor/charge-limit.conf
-                chmod 0644 /etc/raptor/charge-limit.conf
-                if [ "$VALUE" = "off" ]; then
-                    echo "Charge limit turned off. The battery charges to 100%."
-                else
-                    echo "Charge limit set to $VALUE%. The battery stops charging there."
-                fi
-                ;;
             apply-saved)
                 _apply_saved_charge_limit
                 ;;
             *)
-                echo "Usage: cortex-helper charge-limit <status|set <off|40-100>|apply-saved>" >&2
+                echo "Usage: cortex-helper charge-limit <status|apply-saved>" >&2
                 exit 2
                 ;;
         esac
         ;;
 
     *)
-        echo "Usage: cortex-helper [CACHE COMPACT ZRAM OOM DEEP SWAP THP CPU] | set-mode <power_saving|balanced|performance> | trim-background | restore-background | wifi-powersave <disable|default> | charge-limit <status|set <off|40-100>|apply-saved>"
+        echo "Usage: cortex-helper [CACHE COMPACT ZRAM OOM DEEP SWAP THP CPU] | set-mode <power_saving|balanced|performance> | trim-background | restore-background | wifi-powersave <disable|default> | charge-limit <status|apply-saved>"
         exit 1
         ;;
 esac
@@ -829,24 +815,42 @@ HELPER=${RAPTOR_CORTEX_HELPER:-/usr/lib/raptor/cortex-helper}
 SETTINGS_FILE="$HOME/.config/raptor-cortex-settings.json"
 INTERVAL=${RAPTOR_POWER_SYNC_INTERVAL:-2}
 
-command -v powerprofilesctl >/dev/null 2>&1 || exit 0
 [ -x "$HELPER" ] || exit 0
 
 _mode_from_profile() {
     case "$1" in
-        power-saver) echo "power_saving" ;;
+        power-saver|power_saver) echo "power_saving" ;;
         balanced)    echo "balanced" ;;
         performance) echo "performance" ;;
         *) echo "" ;;
     esac
 }
 
-profile=$(timeout 5s powerprofilesctl get 2>/dev/null || true)
+_read_profile() {
+    local value=""
+    if command -v powerprofilesctl >/dev/null 2>&1; then
+        value=$(timeout 5s powerprofilesctl get 2>/dev/null || true)
+    fi
+    if [ -z "$value" ] && command -v busctl >/dev/null 2>&1; then
+        value=$(timeout 5s busctl --system get-property net.hadess.PowerProfiles \
+            /net/hadess/PowerProfiles net.hadess.PowerProfiles ActiveProfile \
+            2>/dev/null | tr -d '"' | awk '{print $NF}' || true)
+    fi
+    if [ -z "$value" ] && command -v gdbus >/dev/null 2>&1; then
+        value=$(timeout 5s gdbus call --system --dest net.hadess.PowerProfiles \
+            --object-path /net/hadess/PowerProfiles --method \
+            org.freedesktop.DBus.Properties.Get net.hadess.PowerProfiles \
+            ActiveProfile 2>/dev/null | grep -oE 'power-saver|balanced|performance' | head -1 || true)
+    fi
+    printf '%s' "$value"
+}
+
+profile=$(_read_profile)
 last=$(_mode_from_profile "$profile")
 
 while true; do
     sleep "$INTERVAL"
-    profile=$(timeout 5s powerprofilesctl get 2>/dev/null || true)
+    profile=$(_read_profile)
     [ -n "$profile" ] || continue
     mode=$(_mode_from_profile "$profile")
     [ -n "$mode" ] || continue
@@ -881,22 +885,34 @@ RestartSec=5
 WantedBy=default.target
 EOF
 
-# ── Battery charge limiter at boot ────────────────────────────────────────────
-# Applies the saved charge threshold on every boot. Some laptops reset the EC
-# threshold at power-on, so writing it again keeps the battery protected.
+# ── Built-in battery charge limiter (always 80%) ─────────────────────────────
+# Applies the fixed 80% threshold on boot, and a timer re-applies it because
+# some laptops reset the EC threshold after resume or after the charger is
+# plugged back in. A failed write on unsupported hardware is a harmless no-op.
 cat << 'EOF' > /usr/lib/systemd/system/raptor-charge-limiter.service
 [Unit]
-Description=Raptor OS, apply saved battery charge limit
-After=multi-user.target
-ConditionPathExists=/etc/raptor/charge-limit.conf
+Description=Raptor OS built-in battery charge limiter (80%)
+After=multi-user.target suspend.target hibernate.target
 
 [Service]
 Type=oneshot
 ExecStart=/usr/lib/raptor/cortex-helper charge-limit apply-saved
-RemainAfterExit=yes
 
 [Install]
 WantedBy=multi-user.target
+EOF
+
+cat << 'EOF' > /usr/lib/systemd/system/raptor-charge-limiter.timer
+[Unit]
+Description=Raptor OS, re-apply the built-in 80% battery charge limit
+
+[Timer]
+OnBootSec=30s
+OnUnitActiveSec=60s
+AccuracySec=10s
+
+[Install]
+WantedBy=timers.target
 EOF
 
 # ── Cortex suspend config ─────────────────────────────────────────────────────
@@ -1145,18 +1161,64 @@ chmod +x /usr/lib/raptor/gamemode-desktop-end
 
 cat << 'EOF' > /usr/lib/raptor/gamemode-start
 #!/bin/bash
-# Keep notifications and desktop animations out of the way, then pause only
-# the optional background work selected in Raptor Cortex.
+# Fast Game Mode entry: keep notifications and desktop animations out of the
+# way, save the current power profile, switch to Performance through the same
+# Cortex helper as the UI (GPU profile, PCIe/NVMe, background trim), then
+# pause only the optional background work selected in Raptor Cortex.
+set -u
 /usr/lib/raptor/gamemode-desktop-start || true
-exec sudo -n /usr/lib/raptor/cortex-helper trim-background
+STATE_DIR="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/raptor-game-mode-desktop"
+mkdir -p "$STATE_DIR" 2>/dev/null || true
+previous=""
+if command -v powerprofilesctl >/dev/null 2>&1; then
+    previous="$(timeout 5s powerprofilesctl get 2>/dev/null || true)"
+fi
+if [ -z "$previous" ] && command -v busctl >/dev/null 2>&1; then
+    previous="$(timeout 5s busctl --system get-property net.hadess.PowerProfiles \
+        /net/hadess/PowerProfiles net.hadess.PowerProfiles ActiveProfile \
+        2>/dev/null | tr -d '"' | awk '{print $NF}' || true)"
+fi
+if [ -z "$previous" ] && command -v gdbus >/dev/null 2>&1; then
+    previous="$(timeout 5s gdbus call --system --dest net.hadess.PowerProfiles \
+        --object-path /net/hadess/PowerProfiles --method \
+        org.freedesktop.DBus.Properties.Get net.hadess.PowerProfiles ActiveProfile \
+        2>/dev/null | grep -oE 'power-saver|balanced|performance' | head -1 || true)"
+fi
+[ -n "$previous" ] && printf '%s\n' "$previous" > "$STATE_DIR/power-profile" 2>/dev/null || true
+# Always run the helper: it is idempotent and handles GPU profile, device
+# tuning and the selected background trim, even if Performance was already
+# the active power profile before the game started.
+sudo -n /usr/lib/raptor/cortex-helper set-mode performance >/dev/null 2>&1 || true
+exit 0
 EOF
 chmod +x /usr/lib/raptor/gamemode-start
 
 cat << 'EOF' > /usr/lib/raptor/gamemode-end
 #!/bin/bash
-# Resume the exact process set Cortex paused, then restore desktop settings.
-sudo -n /usr/lib/raptor/cortex-helper restore-background || true
+# Restore the power profile that was active before the game, the exact process
+# set Cortex paused, and the desktop settings saved by gamemode-desktop-start.
+set -u
+STATE_DIR="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/raptor-game-mode-desktop"
+previous=""
+[ -r "$STATE_DIR/power-profile" ] && previous="$(tr -d '[:space:]' < "$STATE_DIR/power-profile" 2>/dev/null || true)"
+restore_mode=""
+case "$previous" in
+    power-saver|power_saver) restore_mode="power_saving" ;;
+    balanced)                 restore_mode="balanced" ;;
+    performance)              restore_mode="performance" ;;
+esac
+if [ -n "$restore_mode" ]; then
+    sudo -n /usr/lib/raptor/cortex-helper set-mode "$restore_mode" >/dev/null 2>&1 || true
+fi
+# set-mode restores background work for non-Performance modes and reapplies
+# the trim for Performance. Only fall back to an explicit restore when the
+# previous profile was unknown; never resume services while Performance is
+# still the active mode.
+if [ "$restore_mode" != "performance" ]; then
+    sudo -n /usr/lib/raptor/cortex-helper restore-background >/dev/null 2>&1 || true
+fi
 /usr/lib/raptor/gamemode-desktop-end || true
+exit 0
 EOF
 chmod +x /usr/lib/raptor/gamemode-end
 
@@ -1164,7 +1226,7 @@ chmod +x /usr/lib/raptor/gamemode-end
 # "Apply selected mode on every boot" toggle actually do something; without
 # the enable the unit exists but never runs and the mode resets on reboot.
 systemctl --global enable raptor-cortex-mode.service raptor-cortex-power-sync.service 2>/dev/null || true
-systemctl enable raptor-charge-limiter.service 2>/dev/null || true
+systemctl enable raptor-charge-limiter.service raptor-charge-limiter.timer 2>/dev/null || true
 
 # GameMode's active configuration and hooks are written by
 # raptor-gaming/install.sh to /etc/gamemode.ini. Do not create an unreferenced
@@ -1255,21 +1317,62 @@ PERFORMANCE_MODES = {
 }
 
 
+POWER_PROFILE_MAP = {
+    "power-saver": "power_saving",
+    "power_saver": "power_saving",
+    "balanced": "balanced",
+    "performance": "performance",
+}
+
+
+def _dbus_power_profile():
+    """Read PPD's ActiveProfile over D-Bus when powerprofilesctl is missing."""
+    commands = (
+        ["busctl", "--system", "get-property", "net.hadess.PowerProfiles",
+         "/net/hadess/PowerProfiles", "net.hadess.PowerProfiles", "ActiveProfile"],
+        ["gdbus", "call", "--system", "--dest", "net.hadess.PowerProfiles",
+         "--object-path", "/net/hadess/PowerProfiles", "--method",
+         "org.freedesktop.DBus.Properties.Get", "net.hadess.PowerProfiles",
+         "ActiveProfile"],
+    )
+    for command in commands:
+        try:
+            result = subprocess.run(
+                command, capture_output=True, text=True, timeout=3, check=False,
+            )
+        except (OSError, subprocess.TimeoutExpired):
+            continue
+        if result.returncode != 0:
+            continue
+        match = re.search(
+            r"(power-saver|power_saver|balanced|performance)", result.stdout or ""
+        )
+        if match:
+            return match.group(1)
+    return None
+
+
 def read_power_profile_mode():
-    """Return the active PPD profile as a Cortex mode, or None if unavailable."""
+    """Return the active PPD profile as a Cortex mode, or None if unavailable.
+
+    powerprofilesctl is preferred because it is the documented interface, but
+    KDE's battery icon talks to power-profiles-daemon directly. Falling back
+    to the D-Bus ActiveProfile property keeps Cortex in step even when the CLI
+    is missing or slow.
+    """
+    profile = None
     try:
         result = subprocess.run(
-            ["powerprofilesctl", "get"], capture_output=True, text=True, timeout=3
+            ["powerprofilesctl", "get"], capture_output=True, text=True,
+            timeout=3, check=False,
         )
-        if result.returncode != 0:
-            return None
-        return {
-            "power-saver": "power_saving",
-            "balanced": "balanced",
-            "performance": "performance",
-        }.get(result.stdout.strip())
+        if result.returncode == 0:
+            profile = result.stdout.strip()
     except (OSError, subprocess.TimeoutExpired):
-        return None
+        profile = None
+    if profile not in POWER_PROFILE_MAP:
+        profile = _dbus_power_profile()
+    return POWER_PROFILE_MAP.get(profile or "")
 
 
 def detect_system_mode() -> str:
@@ -2458,7 +2561,7 @@ class RaptorCortexWindow(Adw.ApplicationWindow):
         root.append(self._toast_overlay)
         self._toast_overlay.set_child(self._view_stack)
 
-        def add_page(name, title):
+        def add_page(name, title, icon_name):
             page_scroll = Gtk.ScrolledWindow()
             page_scroll.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
             page_scroll.set_vexpand(True)
@@ -2475,15 +2578,25 @@ class RaptorCortexWindow(Adw.ApplicationWindow):
             clamp.set_tightening_threshold(760)
             clamp.set_child(page_content)
             page_scroll.set_child(clamp)
-            self._view_stack.add_titled(page_scroll, name, title)
+            page = self._view_stack.add_titled(page_scroll, name, title)
+            # Without an explicit icon each tab shows the missing-icon
+            # placeholder (red circle-slash) before its name. Use the standard
+            # symbolic theme icons so every tab is readable in the switcher.
+            page.set_icon_name(icon_name)
             return page_content
 
-        content = add_page("overview", "Overview")
-        graphics_content = add_page("graphics", "Graphics")
-        games_content = add_page("games", "Games")
-        memory_content = add_page("optimize", "Optimize")
-        storage_content = add_page("storage", "Storage")
-        settings_content = add_page("settings", "Settings")
+        content = add_page(
+            "overview", "Overview", "utilities-system-monitor-symbolic")
+        graphics_content = add_page(
+            "graphics", "Graphics", "video-display-symbolic")
+        games_content = add_page(
+            "games", "Games", "applications-games-symbolic")
+        memory_content = add_page(
+            "optimize", "Optimize", "emblem-system-symbolic")
+        storage_content = add_page(
+            "storage", "Storage", "drive-harddisk-symbolic")
+        settings_content = add_page(
+            "settings", "Settings", "preferences-system-symbolic")
 
         self.mode_banner = Adw.Banner()
         self.mode_banner.set_revealed(True)
@@ -2669,6 +2782,21 @@ class RaptorCortexWindow(Adw.ApplicationWindow):
             title="Graphics",
             description="Tuning for your GPU. Applies immediately and survives reboot. "
                         "By default it follows the performance mode above.")
+
+        # Show the active power mode here too. The Overview buttons and the
+        # battery icon both change power-profiles-daemon, so this row mirrors
+        # the same state instead of leaving Graphics with no mode indication.
+        self.gfx_mode_row = Adw.ActionRow(title="Power mode")
+        self.gfx_mode_row.set_subtitle(
+            "Follows the battery icon and the Performance Mode buttons on Overview.")
+        self.gfx_mode_icon = Gtk.Image.new_from_icon_name("battery-low-symbolic")
+        self.gfx_mode_icon.set_pixel_size(20)
+        self.gfx_mode_row.add_prefix(self.gfx_mode_icon)
+        self.gfx_mode_value = Gtk.Label(label="")
+        self.gfx_mode_value.add_css_class("accent")
+        self.gfx_mode_value.set_valign(Gtk.Align.CENTER)
+        self.gfx_mode_row.add_suffix(self.gfx_mode_value)
+        gfx_group.add(self.gfx_mode_row)
 
         if not os.path.exists("/usr/lib/raptor/gpu-detect.sh"):
             # gpu-detect.sh ships in the raptor-gpu-profile package. If that
@@ -2983,36 +3111,8 @@ class RaptorCortexWindow(Adw.ApplicationWindow):
         self.wifi_powersave_row.connect("notify::active", self._on_wifi_powersave_toggle)
         network_group.add(self.wifi_powersave_row)
 
-        # ── Battery care ───────────────────────────────────────────────────────
-        battery_group = Adw.PreferencesGroup(title="Battery Care")
-        battery_group.set_description(
-            "Charge limiting stops charging at the chosen level while plugged in. Keeping a "
-            "battery at 80% instead of 100% greatly reduces wear when a laptop stays on a charger, "
-            "and you can keep full performance while plugged in without harming the battery.")
-        settings_content.append(battery_group)
-
-        self._charge_limit_supported = None
-        self._charge_limit_guard = False
-        self._charge_limit_busy = False
-        self._charge_limit_levels = (60, 70, 80, 85, 90)
-
-        self.charge_limit_row = Adw.SwitchRow()
-        self.charge_limit_row.set_title("Charge limit")
-        self.charge_limit_row.set_subtitle("Checking battery support...")
-        self.charge_limit_row.set_active(False)
-        self.charge_limit_row.connect("notify::active", self._on_charge_limit_toggled)
-        battery_group.add(self.charge_limit_row)
-
-        self.charge_level_row = Adw.ComboRow()
-        self.charge_level_row.set_title("Charge limit level")
-        self.charge_level_row.set_model(
-            Gtk.StringList.new([f"{percent}%" for percent in self._charge_limit_levels]))
-        self.charge_level_row.set_selected(2)
-        self.charge_level_row.set_sensitive(False)
-        self.charge_level_row.connect("notify::selected", self._on_charge_level_changed)
-        battery_group.add(self.charge_level_row)
-
-        self._load_charge_limit_status()
+        # The battery charge limiter is built into the OS at a fixed 80% and
+        # its timer re-applies it. It is intentionally not a Settings control.
 
         # ── Scheduled Cleanup ─────────────────────────────────────────────────
         sched_group = Adw.PreferencesGroup(title="Scheduled Memory Cleanup")
@@ -3216,7 +3316,9 @@ class RaptorCortexWindow(Adw.ApplicationWindow):
         self._storage_live_visible = True
         self._load_storage_status_async(force=True)
         if getattr(self, "_storage_live_timer", None) is None:
-            self._storage_live_timer = GLib.timeout_add_seconds(2, self._storage_live_tick)
+            # Five seconds is live enough for a storage total and avoids
+            # spawning backup-helper constantly while a large backup exists.
+            self._storage_live_timer = GLib.timeout_add_seconds(5, self._storage_live_tick)
 
     def _storage_live_tick(self):
         if getattr(self, "_destroyed", False) or not getattr(self, "_storage_live_visible", False):
@@ -4537,126 +4639,6 @@ class RaptorCortexWindow(Adw.ApplicationWindow):
         self._show_toast(message)
         return False
 
-    # ── Battery charge limiter handlers ────────────────────────────────────────
-
-    def _load_charge_limit_status(self):
-        def worker():
-            proc = run_cortex_helper("charge-limit", "status", timeout=15)
-            text = (proc.stdout or proc.stderr or "").strip()
-            GLib.idle_add(self._apply_charge_limit_status, text)
-        threading.Thread(target=worker, daemon=True).start()
-
-    def _apply_charge_limit_status(self, text):
-        if getattr(self, "_destroyed", False):
-            return False
-        info = {}
-        for part in (text or "").split():
-            if "=" in part:
-                key, value = part.split("=", 1)
-                info[key] = value
-        supported = info.get("supported") == "1"
-        self._charge_limit_supported = supported
-        current = info.get("current", "none")
-        saved = info.get("saved", "none")
-        capacity = info.get("capacity", "0")
-        battery_status = info.get("status", "Unknown")
-        if not supported:
-            self.charge_limit_row.set_sensitive(False)
-            self._charge_limit_guard = True
-            try:
-                self.charge_limit_row.set_active(False)
-            finally:
-                self._charge_limit_guard = False
-            self.charge_limit_row.set_subtitle(
-                "This battery does not support a charge limit.")
-            self.charge_level_row.set_sensitive(False)
-            return False
-        self.charge_limit_row.set_sensitive(True)
-        level = 80
-        for raw in (saved, current):
-            if raw and raw.isdigit() and 40 <= int(raw) <= 100 and int(raw) < 100:
-                level = int(raw)
-                break
-        active = saved not in ("none", "off", "100", "")
-        if saved == "none" and current not in ("none", "100", ""):
-            active = True
-        self._charge_limit_guard = True
-        try:
-            self.charge_limit_row.set_active(active)
-            nearest = min(
-                range(len(self._charge_limit_levels)),
-                key=lambda index: abs(self._charge_limit_levels[index] - level))
-            self.charge_level_row.set_selected(nearest)
-        finally:
-            self._charge_limit_guard = False
-        self.charge_level_row.set_sensitive(active)
-        saved_text = "off"
-        if saved not in ("none", "off", ""):
-            saved_text = f"{saved}%"
-        elif active:
-            saved_text = f"{level}%"
-        self.charge_limit_row.set_subtitle(
-            f"Battery {capacity}% · {battery_status} · limit {saved_text}. "
-            "Stops charging at the selected level while plugged in.")
-        return False
-
-    def _on_charge_limit_toggled(self, row, _param):
-        if getattr(self, "_charge_limit_guard", False) or getattr(self, "_charge_limit_busy", False):
-            return
-        if self._charge_limit_supported is not True:
-            return
-        active = bool(row.get_active())
-        selected = self.charge_level_row.get_selected()
-        if not (0 <= selected < len(self._charge_limit_levels)):
-            selected = 2
-        level = self._charge_limit_levels[selected]
-        self.charge_level_row.set_sensitive(active)
-        self._apply_charge_limit_value(active, level)
-
-    def _on_charge_level_changed(self, row, _param):
-        if getattr(self, "_charge_limit_guard", False) or getattr(self, "_charge_limit_busy", False):
-            return
-        if self._charge_limit_supported is not True or not self.charge_limit_row.get_active():
-            return
-        selected = row.get_selected()
-        if not (0 <= selected < len(self._charge_limit_levels)):
-            return
-        self._apply_charge_limit_value(True, self._charge_limit_levels[selected])
-
-    def _apply_charge_limit_value(self, active, level):
-        self._charge_limit_busy = True
-        self.charge_limit_row.set_sensitive(False)
-        self.charge_level_row.set_sensitive(False)
-        value = str(level) if active else "off"
-
-        def worker():
-            proc = run_cortex_helper("charge-limit", "set", value, timeout=20)
-            ok = proc.returncode == 0
-            detail = (proc.stdout or proc.stderr or "").strip()
-            GLib.idle_add(self._finish_charge_limit, active, level, ok, detail)
-
-        threading.Thread(target=worker, daemon=True).start()
-
-    def _finish_charge_limit(self, active, level, ok, detail):
-        self._charge_limit_busy = False
-        if getattr(self, "_destroyed", False):
-            return False
-        if ok:
-            self._show_toast(
-                f"Charge limit set to {level}%." if active
-                else "Charge limit turned off. The battery charges to 100%.")
-        else:
-            self._charge_limit_guard = True
-            try:
-                self.charge_limit_row.set_active(not active)
-                self.charge_level_row.set_sensitive(not active)
-            finally:
-                self._charge_limit_guard = False
-            self._show_toast(
-                f"Could not change the charge limit: {(detail or 'unknown error')[:180]}")
-        self._load_charge_limit_status()
-        return False
-
     # ── Scheduled Cleanup handlers ─────────────────────────────────────────────
 
     def _on_sched_toggle(self, row, _param):
@@ -4997,6 +4979,12 @@ class RaptorCortexWindow(Adw.ApplicationWindow):
             # Sensitive=False on the active row prevents re-selecting same mode,
             # but ALL inactive rows remain fully clickable.
             row.set_sensitive(not is_active)
+        gfx_row = getattr(self, "gfx_mode_row", None)
+        if gfx_row is not None and self._current_mode in PERFORMANCE_MODES:
+            label, _desc, icon_name, _color = PERFORMANCE_MODES[self._current_mode]
+            self.gfx_mode_value.set_text(label)
+            self.gfx_mode_icon.set_from_icon_name(icon_name)
+        return False
 
     def _switch_row(self, title, subtitle, default):
         row = Adw.SwitchRow()
@@ -5205,6 +5193,8 @@ class RaptorCortexWindow(Adw.ApplicationWindow):
 
     def _apply_external_power_mode(self, mode):
         self._profile_sync_busy = False
+        if getattr(self, "_destroyed", False):
+            return False
         if (mode in PERFORMANCE_MODES
                 and not getattr(self, "_mode_change_pending", False)
                 and mode != self._current_mode):
@@ -5212,8 +5202,28 @@ class RaptorCortexWindow(Adw.ApplicationWindow):
             persist_mode(mode)
             self._refresh_mode_buttons()
             self._update_mode_banner()
-            # cortex-power-sync applies the matching GPU profile and device
-            # tuning; the stats refresh picks up the new GPU profile state.
+            self._refresh_gpu_profile()
+            # The battery icon changed PPD directly. Apply the matching GPU and
+            # device tuning now even when the background power-sync service is
+            # not running; the helper is idempotent and runs off the UI thread.
+            if self._settings.get("sync_power_profile", True):
+                threading.Thread(
+                    target=self._apply_external_mode_tuning, args=(mode,),
+                    daemon=True,
+                ).start()
+        return False
+
+    def _apply_external_mode_tuning(self, mode):
+        result = run_cortex_helper("set-mode", mode, timeout=60)
+        if result.returncode == 0:
+            GLib.idle_add(self._after_external_mode_tuning)
+        return False
+
+    def _after_external_mode_tuning(self):
+        if getattr(self, "_destroyed", False):
+            return False
+        self._refresh_gpu_profile()
+        self._refresh_mode_buttons()
         return False
 
     def _apply_stats(self, d):
@@ -5583,6 +5593,9 @@ EOF
 RAPTOR_EXPECTED_PAYLOAD="
 /usr/bin/raptor-cortex
 /usr/bin/raptor-cortex-launcher
+/usr/share/icons/hicolor/scalable/apps/raptor-cortex.svg
+/usr/lib/systemd/system/raptor-charge-limiter.service
+/usr/lib/systemd/system/raptor-charge-limiter.timer
 /usr/lib/raptor/cortex-helper
 /usr/lib/raptor/cortex-apply-boot-mode
 /usr/lib/raptor/cortex-power-sync
