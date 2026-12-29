@@ -723,17 +723,24 @@ echo "RAPTOR_HUD_READY payload=$(echo $RAPTOR_EXPECTED_PAYLOAD | wc -w | tr -d '
 # so the content-indexing switch never landed and Baloo kept indexing contents.
 # The migration now writes the REAL keys to baloofilerc and disables the
 # running indexer immediately with `balooctl disable`. Stamp renamed (-v3).
+#
+# v4: Archive MIME types now bind to Raptor Ark (raptor-ark.desktop), the
+# Raptor-modified archive manager entry point, instead of the stock Ark
+# launcher. Stamp renamed (-v4) so existing accounts repoint their personal
+# archive associations too.
 mkdir -p /usr/lib/raptor /etc/xdg/autostart
 
 cat << 'MIGRATIONEOF' > /usr/lib/raptor/cleanup-legacy-mimeapps.sh
 #!/bin/bash
 set -euo pipefail
 STAMP_DIR="$HOME/.local/share/raptor"
-STAMP="$STAMP_DIR/raptor-dolphin-defaults-v3"
+STAMP="$STAMP_DIR/raptor-dolphin-defaults-v4"
 [ -f "$STAMP" ] && exit 0
 
 python3 - << 'INNERPYEOF'
 import os
+import shutil
+import subprocess
 
 MIME_PATH = os.path.expanduser("~/.config/mimeapps.list")
 DOLPHINRC_PATH = os.path.expanduser("~/.config/dolphinrc")
@@ -748,20 +755,30 @@ DESIRED_MIME = {
     "image/svg+xml":               "org.kde.gwenview.desktop",
     "image/tiff":                  "org.kde.gwenview.desktop",
     "image/x-portable-pixmap":     "org.kde.gwenview.desktop",
-    "application/zip":             "org.kde.ark.desktop",
-    "application/x-tar":           "org.kde.ark.desktop",
-    "application/x-compressed-tar":"org.kde.ark.desktop",
-    "application/x-7z-compressed": "org.kde.ark.desktop",
-    "application/x-rar":           "org.kde.ark.desktop",
-    "application/x-bzip":          "org.kde.ark.desktop",
-    "application/x-bzip-compressed-tar": "org.kde.ark.desktop",
-    "application/gzip":            "org.kde.ark.desktop",
-    "application/x-xz":            "org.kde.ark.desktop",
     "application/x-ms-dos-executable":              "raptor-wine.desktop",
     "application/x-msi":                            "raptor-wine.desktop",
     "application/vnd.microsoft.portable-executable":"raptor-wine.desktop",
     "application/x-msdownload":                     "raptor-wine.desktop",
 }
+
+# Archive handler defaults come from the image's single mimeapps list so the
+# migration always binds the same archive types to Raptor Ark.
+SYSTEM_MIME_PATH = os.environ.get("RAPTOR_SYSTEM_MIMEAPPS", "/etc/xdg/mimeapps.list")
+try:
+    with open(SYSTEM_MIME_PATH, encoding="utf-8") as system_mime:
+        in_defaults = False
+        for raw_line in system_mime:
+            line = raw_line.strip()
+            if line.startswith("["):
+                in_defaults = line == "[Default Applications]"
+                continue
+            if not in_defaults or "=" not in line:
+                continue
+            mime_type, handler = line.split("=", 1)
+            if handler.strip() == "raptor-ark.desktop":
+                DESIRED_MIME[mime_type.strip()] = "raptor-ark.desktop"
+except OSError:
+    pass
 
 DESIRED_DOLPHIN = {
     # (section, key) -> value
@@ -787,6 +804,9 @@ DESIRED_BALOO = {
 def ensure_keys(path, heading, desired):
     """Make every desired key under `heading` exist with the right value,
     preserving everything else in the file. KConfig-style [Section] INI."""
+    parent = os.path.dirname(path)
+    if parent:
+        os.makedirs(parent, exist_ok=True)
     if not os.path.exists(path):
         with open(path, "w") as f:
             f.write(heading + "\n")
@@ -854,10 +874,9 @@ for sec, desired in baloo_by_section.items():
 stale_baloo = os.path.expanduser("~/.config/baloorc")
 if os.path.exists(stale_baloo):
     os.remove(stale_baloo)
-import shutil, subprocess
 for ctl in ("balooctl6", "balooctl"):
     if shutil.which(ctl):
-        subprocess.run([ctl, "disable"], capture_output=True)
+        subprocess.run([ctl, "disable"], capture_output=True, check=False)
         break
 print("raptor-dolphin-defaults-applied")
 INNERPYEOF
@@ -871,7 +890,7 @@ cat << 'DESKTOPEOF' > /etc/xdg/autostart/raptor-cleanup-legacy-mimeapps.desktop
 [Desktop Entry]
 Type=Application
 Name=Raptor OS File Manager Defaults
-Comment=Dolphin default file browser, archive handler and stability keys
+Comment=Dolphin default file browser, Raptor Ark archive handler and stability keys
 Exec=/usr/lib/raptor/cleanup-legacy-mimeapps.sh
 Terminal=false
 Hidden=false
