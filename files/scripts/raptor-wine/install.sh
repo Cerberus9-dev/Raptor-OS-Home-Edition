@@ -14,6 +14,19 @@ cat <<'WINECOMMON' > /usr/lib/raptor/wine-common.sh
 # Shared Wine discovery for Raptor Wine tools. There is one detector so the
 # manager, doctor, launcher and Raptor Wine never disagree about whether Wine
 # is installed.
+#
+# Safe compatibility defaults shared by raw Wine and Proton launchers. Every
+# value can be overridden in the caller's environment before launching.
+raptor_wine_export_env() {
+  export WINEDEBUG="${WINEDEBUG:--all,+err}"
+  export WINE_LARGE_ADDRESS_AWARE="${WINE_LARGE_ADDRESS_AWARE:-1}"
+  export PROTON_FORCE_LARGE_ADDRESS_AWARE="${PROTON_FORCE_LARGE_ADDRESS_AWARE:-1}"
+  export STAGING_SHARED_MEMORY="${STAGING_SHARED_MEMORY:-1}"
+  export PROTON_NO_ESYNC="${PROTON_NO_ESYNC:-0}"
+  export PROTON_NO_FSYNC="${PROTON_NO_FSYNC:-0}"
+  export MESA_SHADER_CACHE_DISABLE="${MESA_SHADER_CACHE_DISABLE:-false}"
+}
+
 raptor_flatpak_has_wine() {
   local user_data="${XDG_DATA_HOME:-${HOME:-}/.local/share}"
   if command -v flatpak >/dev/null 2>&1; then
@@ -362,6 +375,7 @@ set -euo pipefail
 # and a few common install locations, so an installed Wine that isn't first on
 # PATH (or is named wine64/wine-stable) isn't misreported as "not installed".
 . /usr/lib/raptor/wine-common.sh
+raptor_wine_export_env
 
 # Wine may come from the App Picker, so it may not be in this image yet.
 # raptor_wine_ensure auto-installs Flatpak Wine (adding Flathub if needed),
@@ -461,7 +475,7 @@ case "${first,,}" in
     shift
     exec /usr/bin/raptor-wine-bin start /unix "$first" "$@"
     ;;
-  *.exe|*.com|*.bat)
+  *.exe|*.com|*.bat|*.cmd)
     exec /usr/bin/raptor-wine-bin "$@"
     ;;
   *)
@@ -476,6 +490,9 @@ chmod 0755 /usr/bin/raptor-wine
 cat <<'PROTON' > /usr/bin/raptor-wine-proton
 #!/usr/bin/env bash
 set -euo pipefail
+
+. /usr/lib/raptor/wine-common.sh
+raptor_wine_export_env
 
 if [[ $# -eq 0 || "${1:-}" == "-h" || "${1:-}" == "--help" ]]; then
   cat <<'HELP'
@@ -1006,7 +1023,8 @@ for mime in \
   application/x-ms-dos-executable \
   application/vnd.microsoft.portable-executable \
   application/x-msdownload \
-  application/x-msi; do
+  application/x-msi \
+  application/x-ms-shortcut; do
   current="$(xdg-mime query default "$mime" 2>/dev/null || true)"
   case "${current,,}" in
     ""|*protontricks*)
@@ -1070,6 +1088,16 @@ if command -v winetricks >/dev/null 2>&1; then
   say "  [ok] winetricks: $(command -v winetricks)"
 else
   say "  [optional] winetricks is not installed"
+fi
+if command -v cabextract >/dev/null 2>&1; then
+  say "  [ok] cabextract: $(command -v cabextract)"
+else
+  say "  [optional] cabextract is not installed; winetricks needs it for many installers"
+fi
+if command -v 7z >/dev/null 2>&1 || command -v 7zz >/dev/null 2>&1 || command -v 7za >/dev/null 2>&1; then
+  say "  [ok] 7-Zip helper available"
+else
+  say "  [optional] 7-Zip helper is not installed; some installers cannot extract archives"
 fi
 
 say ""
@@ -3004,7 +3032,7 @@ Exec=raptor-wine-open %f
 Icon=application-x-ms-dos-executable
 Terminal=false
 NoDisplay=true
-MimeType=application/x-ms-dos-executable;application/x-msi;application/vnd.microsoft.portable-executable;application/x-msdownload;
+MimeType=application/x-ms-dos-executable;application/x-msi;application/vnd.microsoft.portable-executable;application/x-msdownload;application/x-ms-shortcut;
 OPENHANDLER
 cat <<'PROTONHANDLER' > /usr/share/applications/raptor-proton-open.desktop
 [Desktop Entry]
@@ -3015,14 +3043,14 @@ Exec=raptor-proton-open %f
 Icon=applications-games
 Terminal=false
 NoDisplay=true
-MimeType=application/x-ms-dos-executable;application/vnd.microsoft.portable-executable;application/x-msdownload;application/x-msi;
+MimeType=application/x-ms-dos-executable;application/vnd.microsoft.portable-executable;application/x-msdownload;application/x-msi;application/x-ms-shortcut;
 PROTONHANDLER
 mkdir -p /usr/share/kio/servicemenus
 cat <<'SERVICE' > /usr/share/kio/servicemenus/raptor-wine.desktop
 [Desktop Entry]
 Type=Service
 X-KDE-ServiceTypes=KonqPopupMenu/Plugin
-MimeType=application/x-ms-dos-executable;application/x-msi;application/vnd.microsoft.portable-executable;application/x-msdownload;
+MimeType=application/x-ms-dos-executable;application/x-msi;application/vnd.microsoft.portable-executable;application/x-msdownload;application/x-ms-shortcut;
 Actions=raptorWineRun;raptorProtonRun;
 X-KDE-Priority=TopLevel
 

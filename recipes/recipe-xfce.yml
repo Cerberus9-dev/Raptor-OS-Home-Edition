@@ -475,8 +475,10 @@ modules:
         - tuned.service
         # Background update timers duplicate Raptor Update Manager's manual
         # update flow. Keep uupd.service so the uupd command still works when
-        # run by hand, but mask its timer and the dnf metadata timer.
+        # run by hand, but mask its timer, rpm-ostreed's automatic check timer
+        # and the dnf metadata timer.
         - uupd.timer
+        - rpm-ostreed-automatic.timer
         - dnf-makecache.timer
         # Input Remapper is an optional controller-mapping daemon. It starts
         # at boot even with no presets; its login autoload is hidden too.

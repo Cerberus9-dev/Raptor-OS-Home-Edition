@@ -334,101 +334,33 @@ fn build_stream_for_format(
     played_frames: Arc<AtomicU64>,
     error_slot: Arc<Mutex<Option<String>>>,
 ) -> Result<cpal::Stream, String> {
+    macro_rules! build {
+        ($sample:ty) => {
+            build_stream::<$sample>(
+                device,
+                config,
+                channels,
+                consumer,
+                paused,
+                played_frames,
+                error_slot,
+            )
+        };
+    }
+    // Many USB DACs, HDMI sinks and PipeWire/PulseAudio bridges expose
+    // 24-bit-in-32-bit, 64-bit float, or 8/16-bit integer formats. Support
+    // every format CPAL can convert to instead of failing on those devices.
     let result = match sample_format {
-        SampleFormat::F32 => build_stream::<f32>(
-            device,
-            config,
-            channels,
-            consumer,
-            paused,
-            played_frames,
-            error_slot,
-        ),
-        SampleFormat::I16 => build_stream::<i16>(
-            device,
-            config,
-            channels,
-            consumer,
-            paused,
-            played_frames,
-            error_slot,
-        ),
-        SampleFormat::U16 => build_stream::<u16>(
-            device,
-            config,
-            channels,
-            consumer,
-            paused,
-            played_frames,
-            error_slot,
-        ),
-        SampleFormat::I32 => build_stream::<i32>(
-            device,
-            config,
-            channels,
-            consumer,
-            paused,
-            played_frames,
-            error_slot,
-        ),
-        // Many USB DACs, HDMI sinks and PipeWire/PulseAudio bridges expose
-        // 24-bit-in-32-bit, 64-bit float, or 8/16-bit integer formats.
-        // Supporting each one avoids failing playback outright on those
-        // devices.
-        SampleFormat::I8 => build_stream::<i8>(
-            device,
-            config,
-            channels,
-            consumer,
-            paused,
-            played_frames,
-            error_slot,
-        ),
-        SampleFormat::U8 => build_stream::<u8>(
-            device,
-            config,
-            channels,
-            consumer,
-            paused,
-            played_frames,
-            error_slot,
-        ),
-        SampleFormat::U32 => build_stream::<u32>(
-            device,
-            config,
-            channels,
-            consumer,
-            paused,
-            played_frames,
-            error_slot,
-        ),
-        SampleFormat::I64 => build_stream::<i64>(
-            device,
-            config,
-            channels,
-            consumer,
-            paused,
-            played_frames,
-            error_slot,
-        ),
-        SampleFormat::U64 => build_stream::<u64>(
-            device,
-            config,
-            channels,
-            consumer,
-            paused,
-            played_frames,
-            error_slot,
-        ),
-        SampleFormat::F64 => build_stream::<f64>(
-            device,
-            config,
-            channels,
-            consumer,
-            paused,
-            played_frames,
-            error_slot,
-        ),
+        SampleFormat::F32 => build!(f32),
+        SampleFormat::I16 => build!(i16),
+        SampleFormat::U16 => build!(u16),
+        SampleFormat::I32 => build!(i32),
+        SampleFormat::I8 => build!(i8),
+        SampleFormat::U8 => build!(u8),
+        SampleFormat::U32 => build!(u32),
+        SampleFormat::I64 => build!(i64),
+        SampleFormat::U64 => build!(u64),
+        SampleFormat::F64 => build!(f64),
         other => return Err(format!("unsupported sample format ({other:?})")),
     };
     result.map_err(|error| error.to_string())

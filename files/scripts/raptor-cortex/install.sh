@@ -367,12 +367,22 @@ case "$ACTION" in
             echo "type=idle max_pages=1024" > /sys/block/zram0/recompress 2>/dev/null || true
         fi
         if [ "$DO_OOM" = "1" ]; then
-            for proc in plasmashell kwin_wayland kwin_x11 ksmserver kded6; do
+            # Keep the desktop shell, file manager and audio server alive under
+            # memory pressure on both Plasma and Xfce. Prefer reclaiming tabs
+            # and chat windows over the session itself.
+            for proc in plasmashell kwin_wayland kwin_x11 ksmserver kded6 \
+                        xfce4-session xfwm4 xfce4-panel xfdesktop \
+                        Thunar pipewire pipewire-pulse wireplumber; do
                 for pid in $(pgrep -x "$proc" 2>/dev/null || true); do
                     echo -800 > /proc/$pid/oom_score_adj 2>/dev/null || true
                 done
             done
-            for proc in chrome chromium brave firefox; do
+            for proc in chrome chromium brave firefox firefox-bin \
+                        brave-browser google-chrome chromium-browse microsoft-edge \
+                        msedge vivaldi-bin vivaldi-stable opera zen zen-bin floorp \
+                        floorp-bin waterfox waterfox-bin librewolf librewolf-bin \
+                        discord vesktop equibop goofcord spotify slack element \
+                        telegram-deskto signal-desktop thunderbird; do
                 for pid in $(pgrep -x "$proc" 2>/dev/null || true); do
                     echo 300 > /proc/$pid/oom_score_adj 2>/dev/null || true
                 done
@@ -1181,7 +1191,6 @@ import uuid
 import re
 
 sys.path.insert(0, "/usr/lib/raptor")
-from raptor_privilege import run_privileged_wait
 
 CORTEX_CONFIG  = "/etc/raptor/cortex-suspend.conf"
 HELPER         = "/usr/lib/raptor/cortex-helper"
@@ -1739,15 +1748,6 @@ def get_gpu_summary():
     return " · ".join(parts)
 
 
-def _read_int_file(path):
-    """Return an integer read from a sysfs/proc file, or None."""
-    try:
-        with open(path, encoding="utf-8") as f:
-            return int(f.read().strip())
-    except (OSError, ValueError):
-        return None
-
-
 def _snapshot_telemetry():
     """Capture CPU/GPU temperature and the current CPU frequency for a
     before/after pair.
@@ -1917,7 +1917,6 @@ def get_top_processes(count=8):
     cpu_window_ticks = cpu_after - cpu_before  # total CPU ticks elapsed
     if cpu_window_ticks <= 0:
         return []
-    clock_ticks = os.sysconf("SC_CLK_TCK")
     # Each process's ticks / (total CPU ticks in the window) = its share of
     # one CPU-second per CPU-second across the machine. Multiply by number of
     # CPUs so a process on one of N CPUs shows a realistic per-core-ish load.
@@ -2831,7 +2830,7 @@ class RaptorCortexWindow(Adw.ApplicationWindow):
         resource_group = Adw.PreferencesGroup(title="Resource-aware limits")
         resource_group.set_description(
             f"This computer: {ram_tier} memory tier ({ram_text}), {gpu_text}. "
-            "Raptor OS tunes Firefox-family browsers, chat clients, Steam and desktop "
+            "Raptor OS tunes browsers, chat and media apps, Steam and desktop "
             "effects to match. 4 GB systems get the strictest limits."
         )
         memory_content.append(resource_group)
@@ -2846,7 +2845,7 @@ class RaptorCortexWindow(Adw.ApplicationWindow):
 
         self.resource_game_trim_row = self._switch_row(
             "Close heavy apps when a game starts",
-            "On 4 GB and 8 GB systems, close browsers, chat and music apps to give the game their RAM",
+            "On 4 GB and 8 GB systems, close browsers, chat, mail and media apps to give the game their RAM",
             bool(resource_settings.get("close_heavy_apps_on_game", ram_tier != "high")))
         self.resource_game_trim_row.connect(
             "notify::active", self._on_resource_setting_toggle, "close_heavy_apps_on_game")
@@ -3462,10 +3461,6 @@ class RaptorCortexWindow(Adw.ApplicationWindow):
 
         threading.Thread(target=worker, daemon=True).start()
 
-    def _run_backup_helper_privileged(self, args):
-        """Run a backup-helper command with the shared sudo/pkexec launcher."""
-        return run_privileged_wait(BACKUP_HELPER, args)
-
     def _finish_backup_switch(self, key, enabled, ok, detail):
         self._storage_pending.discard(key)
         if getattr(self, "_destroyed", False):
@@ -3976,7 +3971,7 @@ class RaptorCortexWindow(Adw.ApplicationWindow):
                     delete_btn.set_sensitive(not running)
                     delete_btn.connect(
                         "clicked", lambda _b, bid=backup_id, label=name:
-                        self._confirm_games_delete(bid, label, False))
+                        self._confirm_games_delete(bid, label))
                     box.append(restore_btn)
                     box.append(delete_btn)
                     row.add_suffix(box)
@@ -4017,7 +4012,7 @@ class RaptorCortexWindow(Adw.ApplicationWindow):
                     delete_btn.set_sensitive(not running)
                     delete_btn.connect(
                         "clicked", lambda _b, bid=backup_id:
-                        self._confirm_games_delete(bid, "Steam saves and settings", True))
+                        self._confirm_games_delete(bid, "Steam saves and settings"))
                     box.append(restore_btn)
                     box.append(delete_btn)
                     row.add_suffix(box)
@@ -4193,7 +4188,7 @@ class RaptorCortexWindow(Adw.ApplicationWindow):
             self._show_toast(f"Could not open the overwrite dialog: {exc}")
         return False
 
-    def _confirm_games_delete(self, backup_id, label, is_saves):
+    def _confirm_games_delete(self, backup_id, label):
         heading = f"Delete backup of {label}?"
         body = ("This instantly deletes the saved backup. Space is freed in the background. "
                 "This cannot be undone.")
@@ -5033,33 +5028,18 @@ class RaptorCortexWindow(Adw.ApplicationWindow):
         applied = result.returncode == 0
         detail = (result.stderr or result.stdout or "").strip()
 
-        background_ok = True
-        if applied and mode_key == "performance":
-            # Pause only the optional process set selected in Cortex.
-            game = run_cortex_helper("trim-background")
-            background_ok = game.returncode == 0
-            if not background_ok:
-                detail = (game.stderr or game.stdout or "Game Mode setup failed").strip()
-        elif applied:
-            restore = run_cortex_helper("restore-background")
-            background_ok = restore.returncode == 0
-            if not background_ok:
-                detail = (restore.stderr or restore.stdout or "Background restore failed").strip()
-
         gpu_note = ""
         if applied and self._settings.get("gpu_follows_mode", True):
-            if os.path.exists("/usr/lib/raptor/gpu-detect.sh"):
-                gpu_profile = MODE_TO_GPU_PROFILE.get(mode_key)
-                if gpu_profile and get_gpu_profile() != gpu_profile:
-                    gpu_ok, _gmsg = set_gpu_profile(gpu_profile)
-                    gpu_note = " + GPU profile" if gpu_ok else " (GPU profile not changed)"
-                    GLib.idle_add(self._refresh_gpu_profile)
+            # set-mode applies the matching GPU profile and background trim.
+            gpu_profile = MODE_TO_GPU_PROFILE.get(mode_key)
+            if gpu_profile and os.path.exists("/usr/lib/raptor/gpu-detect.sh"):
+                gpu_note = (" + GPU profile" if get_gpu_profile() == gpu_profile
+                            else " (GPU profile not changed)")
+                GLib.idle_add(self._refresh_gpu_profile)
 
         label = PERFORMANCE_MODES[mode_key][0]
         if not applied:
             msg = f"{label} was not applied; previous mode remains active. {detail[:180]}"
-        elif not background_ok:
-            msg = f"{label} power profile applied, but Game Mode/background handling failed: {detail[:180]}"
         else:
             msg = f"Mode set to {label}{gpu_note}"
 
@@ -5180,6 +5160,9 @@ class RaptorCortexWindow(Adw.ApplicationWindow):
             self._profile_sync_busy = True
             threading.Thread(target=self._sync_external_power_mode, daemon=True).start()
 
+        # Cheap file check; also reflects profiles set by cortex-power-sync.
+        self._refresh_gpu_profile()
+
         readers = {
             "mem": (mem_used_mb, (0, 0)),
             "swap": (get_swap_usage, (0, 0)),
@@ -5192,8 +5175,16 @@ class RaptorCortexWindow(Adw.ApplicationWindow):
             "cpu_load": (get_cpu_load_percent, None),
             "procs": (get_top_processes, []),
         }
+        # Heavy readers (two /proc scans, lspci/nvidia-smi) run less often so
+        # the 2 s live refresh stays cheap on low-end systems.
+        intervals = {"cpu_load": 2, "procs": 2, "gpu_info": 3}
+        tick = getattr(self, "_stats_tick", 0) + 1
+        self._stats_tick = tick
         busy = self.__dict__.setdefault("_stats_busy", set())
         for key, (fn, default) in readers.items():
+            interval = intervals.get(key, 1)
+            if interval > 1 and (tick - 1) % interval:
+                continue                      # heavy reading: skip this tick
             if key in busy:
                 continue                      # previous reading still running: skip this tick
             busy.add(key)
@@ -5221,16 +5212,8 @@ class RaptorCortexWindow(Adw.ApplicationWindow):
             persist_mode(mode)
             self._refresh_mode_buttons()
             self._update_mode_banner()
-            # A change from the battery icon / KDE Powerdevil must also move
-            # the GPU profile and device tuning, not just the Cortex buttons.
-            threading.Thread(
-                target=self._apply_external_mode_worker, args=(mode,), daemon=True).start()
-        return False
-
-    def _apply_external_mode_worker(self, mode):
-        """Apply GPU profile and device tuning after an external PPD change."""
-        run_cortex_helper("set-mode", mode, timeout=90)
-        GLib.idle_add(self._refresh_gpu_profile)
+            # cortex-power-sync applies the matching GPU profile and device
+            # tuning; the stats refresh picks up the new GPU profile state.
         return False
 
     def _apply_stats(self, d):

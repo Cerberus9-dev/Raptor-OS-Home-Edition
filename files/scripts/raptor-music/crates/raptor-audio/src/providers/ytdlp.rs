@@ -282,9 +282,6 @@ pub fn check_media_dependencies() -> MediaDependencies {
     MediaDependencies { ytdlp_present, ytdlp_version, ytdlp_sufficient, node_present, ffmpeg_present, missing }
 }
 
-/// Runs yt-dlp with the given arguments and returns success, standard output
-/// and error output. The process is killed if it runs longer than the timeout
-/// or the cancellation token is triggered.
 /// True when `binary` is found on PATH. Used to choose JavaScript runtimes
 /// that yt-dlp can actually start instead of assuming one specific binary.
 fn executable_on_path(binary: &str) -> bool {
@@ -319,6 +316,9 @@ fn js_runtime_args() -> Vec<&'static str> {
         .clone()
 }
 
+/// Runs yt-dlp with the given arguments and returns success, standard output
+/// and error output. The process is killed if it runs longer than the timeout
+/// or the cancellation token is triggered.
 fn run_ytdlp_raw(
     args: &[&str],
     timeout: Duration,

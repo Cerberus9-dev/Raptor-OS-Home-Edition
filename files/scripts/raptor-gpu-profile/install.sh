@@ -24,6 +24,9 @@ cat << 'ENVEOF' > /etc/environment.d/raptor-gpu.conf
 # This file is the safe fallback written at image build time.
 # It will be replaced on first boot once the GPU is detected.
 MESA_SHADER_CACHE_DISABLE=false
+MESA_SHADER_CACHE_MAX_SIZE=1G
+__GL_SHADER_DISK_CACHE=1
+__GL_SHADER_DISK_CACHE_SIZE=1073741824
 WINE_LARGE_ADDRESS_AWARE=1
 PROTON_FORCE_LARGE_ADDRESS_AWARE=1
 # WINE_FULLSCREEN_FSR and DXVK_ASYNC are intentionally NOT set globally.
@@ -40,6 +43,9 @@ ENVEOF
 # scheduler granularity and disabling split-lock mitigation on every CPU.
 cat << 'SYSCTL' > /etc/sysctl.d/raptor-gaming.conf
 kernel.sched_autogroup_enabled=1
+# Disable the periodic NMI watchdog timer: fewer idle wakeups on battery and
+# one less timer interrupt competing with games and audio.
+kernel.nmi_watchdog=0
 fs.inotify.max_user_watches=524288
 fs.inotify.max_user_instances=256
 SYSCTL
@@ -257,8 +263,11 @@ ENVEOF
   balanced)
     cat << ENVEOF > /etc/environment.d/raptor-gpu.conf
 # ── Raptor OS: BALANCED profile ───────────────────────────────────────────────
+# Keep shader caches bounded so they cannot grow without limit on small disks.
 MESA_SHADER_CACHE_DISABLE=false
+MESA_SHADER_CACHE_MAX_SIZE=1G
 __GL_SHADER_DISK_CACHE=1
+__GL_SHADER_DISK_CACHE_SIZE=1073741824
 $COMMON_VARS
 ENVEOF
     if [ "$GPU_VENDOR" = "amd" ]; then _set_amd_gpu_power_mode auto 0; fi
@@ -276,6 +285,9 @@ ENVEOF
 # recompiling shaders on every launch costs far more CPU/GPU energy than the
 # occasional cache write saves.
 MESA_SHADER_CACHE_DISABLE=false
+MESA_SHADER_CACHE_MAX_SIZE=512M
+__GL_SHADER_DISK_CACHE=1
+__GL_SHADER_DISK_CACHE_SIZE=536870912
 $COMMON_VARS
 ENVEOF
     if [ "$GPU_VENDOR" = "amd" ]; then
@@ -315,6 +327,7 @@ ENVEOF
         cat << ENVEOF > /etc/environment.d/raptor-gpu.conf
 # ── Raptor OS: AMD iGPU auto profile ──────────────────────────────────────────
 MESA_SHADER_CACHE_DISABLE=false
+MESA_SHADER_CACHE_MAX_SIZE=512M
 $COMMON_VARS
 ENVEOF
     elif [ "$GPU_VENDOR" = "amd" ]; then
@@ -329,12 +342,15 @@ ENVEOF
     elif [ "$GPU_VENDOR" = "intel" ]; then
         cat << ENVEOF > /etc/environment.d/raptor-gpu.conf
 # ── Raptor OS: Intel auto profile ─────────────────────────────────────────────
+MESA_SHADER_CACHE_DISABLE=false
+MESA_SHADER_CACHE_MAX_SIZE=512M
 $COMMON_VARS
 ENVEOF
     else
         cat << ENVEOF > /etc/environment.d/raptor-gpu.conf
 # ── Raptor OS: fallback profile ───────────────────────────────────────────────
 MESA_SHADER_CACHE_DISABLE=false
+MESA_SHADER_CACHE_MAX_SIZE=1G
 $COMMON_VARS
 ENVEOF
     fi
@@ -401,6 +417,12 @@ cat << 'DRIRC' > /etc/drirc.d/99-raptor-mesa.conf
       <option name="mesa_glthread" value="true" />
    </application>
    <application name="Wine64" executable="wine64">
+      <option name="mesa_glthread" value="true" />
+   </application>
+   <application name="Wine preloader" executable="wine-preloader">
+      <option name="mesa_glthread" value="true" />
+   </application>
+   <application name="Wine64 preloader" executable="wine64-preloader">
       <option name="mesa_glthread" value="true" />
    </application>
 
