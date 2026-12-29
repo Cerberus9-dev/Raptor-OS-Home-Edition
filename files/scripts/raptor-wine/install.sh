@@ -14,6 +14,19 @@ cat <<'WINECOMMON' > /usr/lib/raptor/wine-common.sh
 # Shared Wine discovery for Raptor Wine tools. There is one detector so the
 # manager, doctor, launcher and Raptor Wine never disagree about whether Wine
 # is installed.
+#
+# Safe compatibility defaults shared by raw Wine and Proton launchers. Every
+# value can be overridden in the caller's environment before launching.
+raptor_wine_export_env() {
+  export WINEDEBUG="${WINEDEBUG:--all,+err}"
+  export WINE_LARGE_ADDRESS_AWARE="${WINE_LARGE_ADDRESS_AWARE:-1}"
+  export PROTON_FORCE_LARGE_ADDRESS_AWARE="${PROTON_FORCE_LARGE_ADDRESS_AWARE:-1}"
+  export STAGING_SHARED_MEMORY="${STAGING_SHARED_MEMORY:-1}"
+  export PROTON_NO_ESYNC="${PROTON_NO_ESYNC:-0}"
+  export PROTON_NO_FSYNC="${PROTON_NO_FSYNC:-0}"
+  export MESA_SHADER_CACHE_DISABLE="${MESA_SHADER_CACHE_DISABLE:-false}"
+}
+
 raptor_flatpak_has_wine() {
   local user_data="${XDG_DATA_HOME:-${HOME:-}/.local/share}"
   if command -v flatpak >/dev/null 2>&1; then
@@ -21,36 +34,83 @@ raptor_flatpak_has_wine() {
     flatpak info --user org.winehq.Wine >/dev/null 2>&1 && return 0
   fi
   [[ -d "$user_data/flatpak/app/org.winehq.Wine" ]] && return 0
+  [[ -d "${HOME:-}/.local/share/flatpak/app/org.winehq.Wine" ]] && return 0
   [[ -d "/var/lib/flatpak/app/org.winehq.Wine" ]] && return 0
   return 1
 }
 
+# Check that a Wine candidate really runs instead of only existing on disk.
+# A broken library or a stub binary is not an installed Wine. Sets
+# RAPTOR_WINE_VERSION and RAPTOR_WINE_PROBE_FAILED when the probe is refused.
+raptor_wine_probe() {
+  local bin="$1" kind="$2" out=""
+  if [[ "$kind" == "flatpak" ]]; then
+    command -v flatpak >/dev/null 2>&1 || return 1
+    if ! out="$(timeout 25s flatpak run org.winehq.Wine --version 2>/dev/null)"; then
+      RAPTOR_WINE_PROBE_FAILED="flatpak org.winehq.Wine did not start (--version failed or timed out)"
+      return 1
+    fi
+  else
+    [[ -x "$bin" ]] || return 1
+    if ! out="$(timeout 10s "$bin" --version 2>/dev/null)"; then
+      RAPTOR_WINE_PROBE_FAILED="$bin did not start (--version failed or timed out)"
+      return 1
+    fi
+  fi
+  out="$(printf '%s' "$out" | head -n 1 | tr -d '\r')"
+  [[ -n "$out" ]] || return 1
+  RAPTOR_WINE_VERSION="$out"
+  return 0
+}
+
 raptor_find_wine() {
-  local c
-  # Native Wine on PATH.
-  for c in wine wine64 wine-stable wine8 wine-core wine64-8 wine64-unstable; do
+  RAPTOR_WINE_KIND=""
+  RAPTOR_WINE_BIN=""
+  RAPTOR_WINE_VERSION=""
+  RAPTOR_WINE_PROBE_FAILED=""
+  local c d
+  # Native Wine on PATH. WineHQ packages use wine / wine64, while side-by-side
+  # builds use wine-stable, wine-devel, wine-staging and versioned names.
+  for c in wine wine64 wine-stable winehq-stable wine-devel winehq-devel \
+           wine-staging winehq-staging wine8 wine9 wine10 wine11 \
+           wine64-stable wine64-devel wine64-staging \
+           wine-core wine64-8 wine64-9 wine64-10 wine64-unstable; do
     if command -v "$c" >/dev/null 2>&1; then
-      RAPTOR_WINE_KIND="native"
-      RAPTOR_WINE_BIN="$(command -v "$c")"
-      return 0
+      d="$(command -v "$c")"
+      if raptor_wine_probe "$d" native; then
+        RAPTOR_WINE_KIND="native"
+        RAPTOR_WINE_BIN="$d"
+        return 0
+      fi
     fi
   done
-  # Native Wine at common filesystem locations, including the versioned
-  # prefixes used by WineHQ packages and /usr/lib64/wine.
-  for c in /usr/bin/wine /usr/bin/wine64 /usr/bin/wine-stable /usr/bin/wine8 \
-           /usr/bin/wine-core /usr/games/wine "${HOME:-}/.local/bin/wine" \
-           /opt/wine/bin/wine /opt/wine-stable/bin/wine /opt/wine-staging/bin/wine \
-           /opt/wine-devel/bin/wine /usr/lib/wine/wine /usr/lib64/wine/wine \
-           /usr/lib64/wine/wine64; do
-    if [[ -n "$c" && -x "$c" ]]; then
-      RAPTOR_WINE_KIND="native"
-      RAPTOR_WINE_BIN="$c"
-      return 0
-    fi
+  # Native Wine at common filesystem locations, including WineHQ side-by-side
+  # prefixes in /opt and the multiarch library directories.
+  local -a paths=(
+    /usr/bin/wine /usr/bin/wine64 /usr/bin/wine-stable /usr/bin/wine-devel
+    /usr/bin/wine-staging /usr/bin/winehq-stable /usr/bin/winehq-devel
+    /usr/bin/winehq-staging /usr/bin/wine8 /usr/bin/wine9 /usr/bin/wine10
+    /usr/bin/wine-core /usr/games/wine
+    /usr/local/bin/wine /usr/local/bin/wine64
+    "${HOME:-}/.local/bin/wine" "${HOME:-}/.local/bin/wine64"
+    "${HOME:-}/.local/share/wine/bin/wine"
+    /opt/wine/bin/wine /opt/wine-stable/bin/wine /opt/wine-staging/bin/wine
+    /opt/wine-devel/bin/wine
+    /opt/winehq-stable/bin/wine /opt/winehq-devel/bin/wine
+    /opt/winehq-staging/bin/wine
+    /usr/lib/wine/wine /usr/lib/wine/wine64
+    /usr/lib64/wine/wine /usr/lib64/wine/wine64
+    /usr/lib/x86_64-linux-gnu/wine/wine /usr/lib/x86_64-linux-gnu/wine/wine64
+    /usr/lib/i386-linux-gnu/wine/wine
+  )
+  # Any other WineHQ side-by-side directory, for example /opt/wine-10.0
+  # or /opt/winehq-10.0.
+  for c in /opt/wine*/bin/wine /opt/wine*/bin/wine64 \
+           /opt/winehq*/bin/wine /opt/winehq*/bin/wine64; do
+    [[ -x "$c" ]] && paths+=("$c")
   done
-  # Any other WineHQ side-by-side directory, for example /opt/wine-10.0.
-  for c in /opt/wine*/bin/wine; do
-    if [[ -x "$c" ]]; then
+  for c in "${paths[@]}"; do
+    if [[ -n "$c" && -x "$c" ]] && raptor_wine_probe "$c" native; then
       RAPTOR_WINE_KIND="native"
       RAPTOR_WINE_BIN="$c"
       return 0
@@ -63,6 +123,8 @@ raptor_find_wine() {
   if raptor_flatpak_has_wine; then
     RAPTOR_WINE_KIND="flatpak"
     RAPTOR_WINE_BIN="flatpak"
+    RAPTOR_WINE_PROBE_FAILED=""
+    raptor_wine_probe flatpak flatpak || true
     return 0
   fi
   return 1
@@ -109,42 +171,92 @@ sys.exit(1)
 # language for the CLI and for kdialog/zenity dialogs.
 raptor_wine_ensure() {
   RAPTOR_WINE_ENSURE_DETAIL=""
+  RAPTOR_WINE_ENSURE_REBOOT=0
   if raptor_wine_bin >/dev/null 2>&1; then
+    RAPTOR_WINE_ENSURE_DETAIL="Wine is ready: ${RAPTOR_WINE_VERSION:-Wine} (${RAPTOR_WINE_KIND}: ${RAPTOR_WINE_BIN})."
     return 0
   fi
   if raptor_wine_pending_reboot; then
     RAPTOR_WINE_ENSURE_DETAIL="Wine is installed, but your system needs a reboot to finish installing it. Reboot, then try again."
+    RAPTOR_WINE_ENSURE_REBOOT=1
     return 2
   fi
+  local log_dir="${XDG_STATE_HOME:-$HOME/.local/state}/raptor"
+  local log_file="$log_dir/wine-install.log"
+  local tail_line attempted=0
+  mkdir -p "$log_dir" 2>/dev/null || true
+  echo "Raptor Wine: Wine not found; installing Wine (this can take a few minutes)..." >&2
+  if command -v notify-send >/dev/null 2>&1; then
+    notify-send --app-name="Raptor OS" --icon=wine "Installing Wine" \
+      "Wine was not found. Raptor OS is installing Wine now." >/dev/null 2>&1 || true
+  fi
+  {
+    echo "--- Raptor Wine auto-install $(date --iso-8601=seconds 2>/dev/null || date) ---"
+  } >>"$log_file" 2>&1 || true
   if command -v flatpak >/dev/null 2>&1; then
-    local log_dir="${XDG_STATE_HOME:-$HOME/.local/state}/raptor"
-    local log_file="$log_dir/wine-install.log"
-    local tail_line
-    mkdir -p "$log_dir" 2>/dev/null || true
-    echo "Raptor Wine: Wine not found; installing the Wine Flatpak (this can take a few minutes)..." >&2
-    if command -v notify-send >/dev/null 2>&1; then
-      notify-send --app-name="Raptor OS" --icon=wine "Installing Wine" \
-        "Wine was not found. Raptor OS is installing the Wine Flatpak now." >/dev/null 2>&1 || true
-    fi
+    attempted=1
     {
-      echo "--- Raptor Wine auto-install ---"
+      echo "--- Flatpak org.winehq.Wine ---"
       flatpak remote-add --user --if-not-exists flathub \
         https://dl.flathub.org/repo/flathub.flatpakrepo 2>&1 || true
       flatpak install --user -y --noninteractive flathub org.winehq.Wine 2>&1
     } >>"$log_file" 2>&1 || true
     if raptor_wine_bin >/dev/null 2>&1; then
       echo "Raptor Wine: Flatpak Wine installed." >&2
+      RAPTOR_WINE_ENSURE_DETAIL="Wine was installed: ${RAPTOR_WINE_VERSION:-Flatpak org.winehq.Wine}."
       return 0
     fi
     if raptor_wine_pending_reboot; then
       RAPTOR_WINE_ENSURE_DETAIL="Wine is installed, but your system needs a reboot to finish installing it. Reboot, then try again."
+      RAPTOR_WINE_ENSURE_REBOOT=1
       return 2
     fi
-    tail_line="$(tail -n 2 "$log_file" 2>/dev/null | tr '\n' ' ' | cut -c1-200)"
-    RAPTOR_WINE_ENSURE_DETAIL="Wine isn't installed. Raptor OS tried to install it automatically, but that failed.${tail_line:+ ($tail_line)} Check your internet connection, or install Wine from the Raptor App Picker, then try again. Details: $log_file"
+  fi
+  # Flatpak was missing or failed. Layer a native Wine package with rpm-ostree
+  # on Raptor, or use dnf elsewhere. Only run sudo non-interactively, or pkexec
+  # from a graphical session, so a wrapper never hangs on a password prompt.
+  local rc=1
+  if command -v rpm-ostree >/dev/null 2>&1; then
+    attempted=1
+    echo "--- Native package install via rpm-ostree ---" >>"$log_file" 2>&1 || true
+    if sudo -n true >/dev/null 2>&1; then
+      if timeout 600s sudo -n rpm-ostree install --idempotent wine >>"$log_file" 2>&1; then rc=0; else rc=$?; fi
+    elif command -v pkexec >/dev/null 2>&1 && [[ -t 0 || -n "${DISPLAY:-}${WAYLAND_DISPLAY:-}${DBUS_SESSION_BUS_ADDRESS:-}" ]]; then
+      if timeout 600s pkexec rpm-ostree install --idempotent wine >>"$log_file" 2>&1; then rc=0; else rc=$?; fi
+    else
+      echo "No non-interactive administrator access for rpm-ostree." >>"$log_file" 2>&1 || true
+    fi
+  elif command -v dnf >/dev/null 2>&1; then
+    attempted=1
+    echo "--- Native package install via dnf ---" >>"$log_file" 2>&1 || true
+    if sudo -n true >/dev/null 2>&1; then
+      if timeout 600s sudo -n dnf install -y wine >>"$log_file" 2>&1; then rc=0; else rc=$?; fi
+    elif command -v pkexec >/dev/null 2>&1 && [[ -t 0 || -n "${DISPLAY:-}${WAYLAND_DISPLAY:-}${DBUS_SESSION_BUS_ADDRESS:-}" ]]; then
+      if timeout 600s pkexec dnf install -y wine >>"$log_file" 2>&1; then rc=0; else rc=$?; fi
+    else
+      echo "No non-interactive administrator access for dnf." >>"$log_file" 2>&1 || true
+    fi
+  elif command -v rpm >/dev/null 2>&1 && rpm -q wine >/dev/null 2>&1; then
+    RAPTOR_WINE_ENSURE_DETAIL="The Wine package is installed, but no working wine program was found. Reinstall Wine from the Raptor App Picker, then try again."
     return 1
   fi
-  RAPTOR_WINE_ENSURE_DETAIL="Wine isn't installed. Install Wine from the Raptor App Picker, then try again."
+  if [[ "$rc" -eq 0 ]]; then
+    if raptor_wine_bin >/dev/null 2>&1; then
+      RAPTOR_WINE_ENSURE_DETAIL="Wine was installed: ${RAPTOR_WINE_VERSION:-Wine}."
+      return 0
+    fi
+    if raptor_wine_pending_reboot; then
+      RAPTOR_WINE_ENSURE_DETAIL="Wine was installed, but your system needs a reboot to finish installing it. Reboot, then try again."
+      RAPTOR_WINE_ENSURE_REBOOT=1
+      return 2
+    fi
+  fi
+  tail_line="$(tail -n 2 "$log_file" 2>/dev/null | tr '\n' ' ' | cut -c1-200)"
+  if [[ "$attempted" -eq 1 ]]; then
+    RAPTOR_WINE_ENSURE_DETAIL="Wine isn't installed. Raptor OS tried to install it automatically, but that failed.${tail_line:+ ($tail_line)} Check your internet connection, or install Wine from the Raptor App Picker, then try again. Details: $log_file"
+  else
+    RAPTOR_WINE_ENSURE_DETAIL="Wine isn't installed. Neither Flatpak nor a supported package manager was available to install it. Install Wine from the Raptor App Picker, or run: sudo rpm-ostree install wine (then reboot)."
+  fi
   return 1
 }
 WINECOMMON
@@ -154,6 +266,89 @@ chmod 0644 /usr/lib/raptor/wine-common.sh
 if ! raptor_find_wine; then
   echo "RAPTOR_WINE_WARNING: Wine is not installed in this image; the Raptor Wine wrappers will ask the user to install it from the App Picker." >&2
 fi
+cat <<'DETECT' > /usr/bin/raptor-wine-detect
+#!/usr/bin/env bash
+set -euo pipefail
+# Report the Wine installation found by the shared detector. Used by Raptor
+# Proton Tools, the doctor and scripts. --json prints one JSON object.
+. /usr/lib/raptor/wine-common.sh
+json=0
+case "${1:-}" in
+  --json|json) json=1 ;;
+  -h|--help) echo "Usage: raptor-wine-detect [--json]"; exit 0 ;;
+esac
+ok=false; kind=""; bin=""; version=""; note=""
+if raptor_find_wine; then
+  ok=true
+  kind="$RAPTOR_WINE_KIND"
+  bin="$RAPTOR_WINE_BIN"
+  version="$RAPTOR_WINE_VERSION"
+  note="${RAPTOR_WINE_PROBE_FAILED:-}"
+elif raptor_wine_pending_reboot; then
+  note="Wine is installed, but a reboot is required to finish installing it."
+fi
+if [[ "$json" -eq 1 ]]; then
+  j_escape() { local s="$1"; s="${s//\\/\\\\}"; s="${s//\"/\\\"}"; s="${s//$'\n'/ }"; printf '%s' "$s"; }
+  printf '{"ok": %s, "kind": "%s", "binary": "%s", "version": "%s", "probe_note": "%s"}\n' \
+    "$ok" "$(j_escape "$kind")" "$(j_escape "$bin")" "$(j_escape "$version")" "$(j_escape "$note")"
+  [[ "$ok" == "true" ]]
+  exit $?
+fi
+if [[ "$ok" == "true" ]]; then
+  printf 'Wine detected: %s (%s: %s)\n' "${version:-unknown version}" "$kind" "$bin"
+  exit 0
+fi
+[[ -n "$note" ]] && { printf '%s\n' "$note"; exit 2; }
+printf 'Wine not installed.\n'
+exit 1
+DETECT
+chmod 0755 /usr/bin/raptor-wine-detect
+
+cat <<'INSTALLER' > /usr/bin/raptor-wine-install
+#!/usr/bin/env bash
+set -euo pipefail
+# Standalone Wine installer/checker used by Raptor Wine, Raptor Proton and the
+# Raptor Proton Tools window. Exit codes: 0 ready, 2 reboot needed, 1 failed.
+. /usr/lib/raptor/wine-common.sh
+mode="${1:-install}"
+case "$mode" in
+  --status|status|--check|check)
+    if raptor_find_wine; then
+      printf 'Wine detected: %s (%s: %s)\n' "${RAPTOR_WINE_VERSION:-unknown version}" "$RAPTOR_WINE_KIND" "$RAPTOR_WINE_BIN"
+      exit 0
+    fi
+    if raptor_wine_pending_reboot; then
+      printf 'Wine is installed, but a reboot is required to finish installing it.\n'
+      exit 2
+    fi
+    printf 'Wine is not installed.\n'
+    exit 1
+    ;;
+  --json)
+    exec /usr/bin/raptor-wine-detect --json
+    ;;
+  -h|--help|help)
+    echo "Usage: raptor-wine-install [--status | --json | install | repair]"
+    echo "Installs Wine from Flatpak (org.winehq.Wine) when possible, with a system package as fallback."
+    exit 0
+    ;;
+  install|repair|--install|--repair) ;;
+  *)
+    echo "raptor-wine-install: unknown option '$mode' (try --help)" >&2
+    exit 2
+    ;;
+esac
+status=0
+raptor_wine_ensure || status=$?
+if [[ "$status" -eq 0 ]]; then
+  printf '%s\n' "${RAPTOR_WINE_ENSURE_DETAIL:-Wine is ready.}"
+  exit 0
+fi
+printf '%s\n' "${RAPTOR_WINE_ENSURE_DETAIL:-Wine could not be installed.}" >&2
+exit "$status"
+INSTALLER
+chmod 0755 /usr/bin/raptor-wine-install
+
 cat <<'WINEBIN' > /usr/bin/raptor-wine-bin
 #!/usr/bin/env bash
 set -euo pipefail
@@ -180,6 +375,7 @@ set -euo pipefail
 # and a few common install locations, so an installed Wine that isn't first on
 # PATH (or is named wine64/wine-stable) isn't misreported as "not installed".
 . /usr/lib/raptor/wine-common.sh
+raptor_wine_export_env
 
 # Wine may come from the App Picker, so it may not be in this image yet.
 # raptor_wine_ensure auto-installs Flatpak Wine (adding Flathub if needed),
@@ -279,7 +475,7 @@ case "${first,,}" in
     shift
     exec /usr/bin/raptor-wine-bin start /unix "$first" "$@"
     ;;
-  *.exe|*.com|*.bat)
+  *.exe|*.com|*.bat|*.cmd)
     exec /usr/bin/raptor-wine-bin "$@"
     ;;
   *)
@@ -294,6 +490,9 @@ chmod 0755 /usr/bin/raptor-wine
 cat <<'PROTON' > /usr/bin/raptor-wine-proton
 #!/usr/bin/env bash
 set -euo pipefail
+
+. /usr/lib/raptor/wine-common.sh
+raptor_wine_export_env
 
 if [[ $# -eq 0 || "${1:-}" == "-h" || "${1:-}" == "--help" ]]; then
   cat <<'HELP'
@@ -316,14 +515,10 @@ HELP
 fi
 
 # UMU comes with the Wine picker entry now, so it may not be here yet.
-# Say so plainly instead of failing with "umu-run: command not found".
-command -v umu-run >/dev/null 2>&1 || {
-  echo "Raptor Proton: UMU (the Proton runner) isn't installed yet." >&2
-  echo "Open the Raptor App Picker and install Wine, then try again." >&2
-  exit 1
-}
-
+# Try installing Wine first, then fall back to running the program with Wine
+# instead of failing with "umu-run: command not found".
 target="${1:-}"
+orig_args=("$@")
 shift || true
 [[ -n "$target" && -f "$target" ]] || {
   if [[ -n "$target" ]]; then
@@ -333,6 +528,24 @@ shift || true
   fi
   exit 2
 }
+
+if ! command -v umu-run >/dev/null 2>&1; then
+  . /usr/lib/raptor/wine-common.sh
+  wine_status=0
+  raptor_wine_ensure || wine_status=$?
+  if ! command -v umu-run >/dev/null 2>&1; then
+    if raptor_find_wine; then
+      echo "Raptor Proton: UMU (the Proton runner) isn't installed. Starting this program with Wine instead." >&2
+      exec /usr/bin/raptor-wine "${orig_args[@]}"
+    fi
+    echo "Raptor Proton: UMU (the Proton runner) isn't installed yet, and Wine is not available either." >&2
+    if [[ -n "${RAPTOR_WINE_ENSURE_DETAIL:-}" ]]; then
+      echo "Raptor Proton: ${RAPTOR_WINE_ENSURE_DETAIL}" >&2
+    fi
+    echo "Run raptor-wine-install or install Wine from the Raptor App Picker, then try again." >&2
+    exit 1
+  fi
+fi
 
 # UMU turns GAMEID into a directory name, so reject path separators and
 # shell-hostile characters instead of letting a typo create or use an
@@ -810,7 +1023,8 @@ for mime in \
   application/x-ms-dos-executable \
   application/vnd.microsoft.portable-executable \
   application/x-msdownload \
-  application/x-msi; do
+  application/x-msi \
+  application/x-ms-shortcut; do
   current="$(xdg-mime query default "$mime" 2>/dev/null || true)"
   case "${current,,}" in
     ""|*protontricks*)
@@ -858,17 +1072,32 @@ say "Home: $HOME"
 say ""
 
 say "Wine"
-if _wine="$(raptor_wine_bin)"; then
-  say "  [ok] $_wine"
-  "$_wine" --version 2>&1 | sed 's/^/  /' || true
+if raptor_find_wine; then
+  say "  [ok] $RAPTOR_WINE_KIND: $RAPTOR_WINE_BIN"
+  say "  version: ${RAPTOR_WINE_VERSION:-unknown}"
+  [[ -z "${RAPTOR_WINE_PROBE_FAILED:-}" ]] || say "  note: $RAPTOR_WINE_PROBE_FAILED"
   say "  WINEPREFIX: ${WINEPREFIX:-$HOME/.wine}"
 else
-  missing "wine (install Wine from the Raptor App Picker)"
+  if raptor_wine_pending_reboot; then
+    missing "wine is installed in the staged deployment; reboot to finish installing it"
+  else
+    missing "wine (not found on PATH, /opt/wine-*, /usr/lib*/wine or Flatpak org.winehq.Wine; run raptor-wine-install to install it)"
+  fi
 fi
 if command -v winetricks >/dev/null 2>&1; then
   say "  [ok] winetricks: $(command -v winetricks)"
 else
   say "  [optional] winetricks is not installed"
+fi
+if command -v cabextract >/dev/null 2>&1; then
+  say "  [ok] cabextract: $(command -v cabextract)"
+else
+  say "  [optional] cabextract is not installed; winetricks needs it for many installers"
+fi
+if command -v 7z >/dev/null 2>&1 || command -v 7zz >/dev/null 2>&1 || command -v 7za >/dev/null 2>&1; then
+  say "  [ok] 7-Zip helper available"
+else
+  say "  [optional] 7-Zip helper is not installed; some installers cannot extract archives"
 fi
 
 say ""
@@ -1096,16 +1325,27 @@ case "$action" in
   *) exit 0 ;;
 esac
 
+# Hydrate the shared Wine detector when the Wine manager runs from a menu.
+. /usr/lib/raptor/wine-common.sh
+if ! raptor_find_wine && ! raptor_wine_pending_reboot; then
+  raptor_wine_ensure >/dev/null 2>&1 || true
+fi
+
+use_wine_fallback=0
 if ! command -v umu-run >/dev/null 2>&1; then
-  message="UMU (the Proton runner) isn't installed yet. Install the Wine bundle from the Raptor App Picker to launch or install new apps. Raptor Proton Tools and Raptor Wine still work without it."
-  if command -v kdialog >/dev/null 2>&1; then
-    kdialog --error "$message"
-  elif command -v zenity >/dev/null 2>&1; then
-    zenity --error --title="Raptor Proton" --text="$message"
+  if raptor_find_wine; then
+    use_wine_fallback=1
   else
-    echo "Raptor Proton: $message" >&2
+    message="UMU (the Proton runner) and Wine aren't installed yet. Raptor OS tried to install Wine automatically but could not.${RAPTOR_WINE_ENSURE_DETAIL:+ $RAPTOR_WINE_ENSURE_DETAIL} Install Wine from the Raptor App Picker, then try again."
+    if command -v kdialog >/dev/null 2>&1; then
+      kdialog --error "$message"
+    elif command -v zenity >/dev/null 2>&1; then
+      zenity --error --title="Raptor Proton" --text="$message"
+    else
+      echo "Raptor Proton: $message" >&2
+    fi
+    exit 1
   fi
-  exit 1
 fi
 
 if command -v kdialog >/dev/null 2>&1; then
@@ -1116,6 +1356,11 @@ else
     --file-filter="Windows programs | *.exe *.msi *.com *.bat")" || exit 0
 fi
 [[ -n "$file" && -f "$file" ]] || exit 0
+
+if [[ "$use_wine_fallback" == "1" ]]; then
+  echo "Raptor Proton: UMU is not installed; opening the program with Wine instead." >&2
+  exec /usr/bin/raptor-wine "$file"
+fi
 
 if [[ "$action" == "install" ]]; then
   export RAPTOR_PROTON_REGISTER_AFTER=1
@@ -1184,7 +1429,7 @@ exit 1
 PREFIXOPEN
 cat <<'PROTONTOOLS' > /usr/bin/raptor-proton-tools
 #!/usr/bin/env python3
-"""Raptor Proton Tools: manage apps that live in Steam/Proton prefixes."""
+"""Raptor Proton Tools: manage apps that live in Steam/Proton and UMU prefixes."""
 
 import json
 import os
@@ -1198,6 +1443,8 @@ import traceback
 from pathlib import Path
 
 LAUNCHER = "/usr/bin/raptor-proton-prefix-open"
+WINE_DETECT = "/usr/bin/raptor-wine-detect"
+WINE_INSTALL = "/usr/bin/raptor-wine-install"
 VDF_PATH_RE = re.compile(r'"path"\s+"((?:[^"\\]|\\.)*)"')
 MANIFEST_NAME_RE = re.compile(r'"name"\s+"((?:[^"\\]|\\.)*)"')
 MANIFEST_APPID_RE = re.compile(r'"appid"\s+"(\d+)"')
@@ -1218,6 +1465,44 @@ def home_dir():
     return Path(os.path.expanduser("~"))
 
 
+def detect_wine():
+    """Return the Wine installation reported by the shared Raptor detector."""
+    empty = {"ok": False, "kind": "", "binary": "", "version": "", "note": ""}
+    try:
+        proc = subprocess.run(
+            [WINE_DETECT, "--json"], capture_output=True, text=True, timeout=45,
+            check=False)
+        raw = (proc.stdout or "").strip()
+        if raw:
+            data = json.loads(raw.splitlines()[-1])
+            if isinstance(data, dict):
+                return {
+                    "ok": bool(data.get("ok")),
+                    "kind": str(data.get("kind") or ""),
+                    "binary": str(data.get("binary") or ""),
+                    "version": str(data.get("version") or ""),
+                    "note": str(data.get("probe_note") or data.get("note") or ""),
+                }
+    except (OSError, ValueError, subprocess.SubprocessError):
+        pass
+    return empty
+
+
+def install_wine(timeout=900):
+    """Run the shared Wine installer; return (exit code, last output line)."""
+    try:
+        proc = subprocess.run(
+            [WINE_INSTALL], capture_output=True, text=True, timeout=timeout,
+            check=False)
+    except subprocess.TimeoutExpired:
+        return 1, "Installing Wine took too long. Check your connection and try again."
+    except OSError as exc:
+        return 1, str(exc)
+    output = ((proc.stdout or "") + "\n" + (proc.stderr or "")).strip()
+    lines = [line.strip() for line in output.splitlines() if line.strip()]
+    return proc.returncode, (lines[-1] if lines else "")
+
+
 def data_dir():
     return Path(os.environ.get("XDG_DATA_HOME") or str(home_dir() / ".local" / "share"))
 
@@ -1232,6 +1517,17 @@ def tools_file():
 
 def bin_dir():
     return home_dir() / ".local" / "bin"
+
+
+def human_path(value):
+    """Shorten a path under the home folder to ~ for display."""
+    text = str(value or "")
+    home = str(home_dir())
+    if text == home:
+        return "~"
+    if text.startswith(home + os.sep):
+        return "~" + text[len(home):]
+    return text
 
 
 def same_path(first, second):
@@ -1429,18 +1725,53 @@ def find_apps(prefix, limit=40):
     return found[:limit]
 
 
+def _wrapper_path(entry):
+    return bin_dir() / f"raptor-proton-{entry['slug']}"
+
+
+def _preserve_corrupt_tools_file(exc):
+    """Move an unreadable tool list aside so the next save cannot overwrite it."""
+    path = tools_file()
+    backup = path.with_name(f"{path.name}.corrupt")
+    suffix = 1
+    while backup.exists():
+        backup = path.with_name(f"{path.name}.corrupt.{suffix}")
+        suffix += 1
+    try:
+        path.replace(backup)
+        print(
+            f"[raptor-proton-tools] tool list was unreadable, kept a backup at {backup}: {exc}",
+            file=sys.stderr,
+        )
+    except OSError as backup_error:
+        print(
+            f"[raptor-proton-tools] tool list was unreadable and could not be backed up "
+            f"({exc}; {backup_error})",
+            file=sys.stderr,
+        )
+
+
 def load_tools(import_legacy=True):
     path = tools_file()
     if import_legacy and not path.exists():
         import_legacy_tools()
     tools = []
     try:
-        data = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
+        raw = path.read_text(encoding="utf-8")
+    except FileNotFoundError:
+        return tools
+    except OSError as exc:
+        print(f"[raptor-proton-tools] could not read {path}: {exc}", file=sys.stderr)
+        return tools
+    try:
+        data = json.loads(raw)
+    except ValueError as exc:
+        _preserve_corrupt_tools_file(exc)
         return tools
     if isinstance(data, dict):
         data = data.get("tools", [])
     if not isinstance(data, list):
+        _preserve_corrupt_tools_file(ValueError("tool list has an unexpected shape"))
         return tools
     for item in data:
         if not isinstance(item, dict):
@@ -1465,21 +1796,65 @@ def save_tools(tools):
     path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
     temporary = path.with_name(f"{path.name}.tmp-{os.getpid()}")
     payload = json.dumps({"version": 1, "tools": tools}, indent=2) + "\n"
-    temporary.write_text(payload, encoding="utf-8")
-    os.chmod(temporary, 0o600)
-    os.replace(temporary, path)
+    try:
+        with temporary.open("w", encoding="utf-8") as stream:
+            stream.write(payload)
+            stream.flush()
+            os.fsync(stream.fileno())
+        os.chmod(temporary, 0o600)
+        os.replace(temporary, path)
+    except OSError:
+        try:
+            temporary.unlink(missing_ok=True)
+        except OSError:
+            pass
+        raise
 
 
 def write_wrapper(entry):
     bin_dir().mkdir(parents=True, exist_ok=True)
-    wrapper = bin_dir() / f"raptor-proton-{entry['slug']}"
+    wrapper = _wrapper_path(entry)
+    temporary = wrapper.with_name(f".{wrapper.name}.tmp-{os.getpid()}")
     body = (
         "#!/bin/bash\n"
         f"# Raptor Proton tool: {entry['name']}\n"
         f"exec {LAUNCHER} {shlex.quote(entry['prefix'])} {shlex.quote(entry['exe'])} \"$@\"\n"
     )
-    wrapper.write_text(body, encoding="utf-8")
-    os.chmod(wrapper, 0o755)
+    try:
+        with temporary.open("w", encoding="utf-8") as stream:
+            stream.write(body)
+            stream.flush()
+            os.fsync(stream.fileno())
+        os.chmod(temporary, 0o755)
+        os.replace(temporary, wrapper)
+    except OSError:
+        try:
+            temporary.unlink(missing_ok=True)
+        except OSError:
+            pass
+        raise
+
+
+def _read_wrapper_snapshot(entry):
+    wrapper = _wrapper_path(entry)
+    try:
+        return wrapper.read_text(encoding="utf-8") if wrapper.is_file() else None
+    except OSError:
+        return None
+
+
+def _restore_wrapper_snapshot(entry, snapshot):
+    wrapper = _wrapper_path(entry)
+    try:
+        if snapshot is None:
+            wrapper.unlink(missing_ok=True)
+        else:
+            temporary = wrapper.with_name(f".{wrapper.name}.restore-{os.getpid()}")
+            temporary.write_text(snapshot, encoding="utf-8")
+            os.chmod(temporary, 0o755)
+            os.replace(temporary, wrapper)
+    except OSError as exc:
+        print(f"[raptor-proton-tools] could not restore wrapper {wrapper}: {exc}", file=sys.stderr)
 
 
 def import_legacy_tools():
@@ -1546,6 +1921,14 @@ def add_tool(prefix, exe, name=None):
         raise ValueError("That prefix is missing its drive_c folder.")
     if not os.path.isfile(exe):
         raise ValueError("The selected program file no longer exists.")
+    real_prefix = os.path.realpath(prefix)
+    real_exe = os.path.realpath(exe)
+    try:
+        inside_prefix = os.path.commonpath([real_prefix, real_exe]) == real_prefix
+    except ValueError:
+        inside_prefix = False
+    if not inside_prefix:
+        raise ValueError("The selected program must be inside this prefix.")
     display = " ".join(str(name or "").split()) or pretty_name(os.path.basename(exe))
     tools = load_tools()
     entry = next(
@@ -1567,9 +1950,37 @@ def add_tool(prefix, exe, name=None):
             "slug": unique_slug(slugify(display), tools),
         }
         tools.append(entry)
-    save_tools(tools)
+    snapshot = _read_wrapper_snapshot(entry)
     write_wrapper(entry)
+    try:
+        save_tools(tools)
+    except OSError:
+        _restore_wrapper_snapshot(entry, snapshot)
+        raise
     return entry
+
+
+def rename_tool(slug, name):
+    display = " ".join(str(name or "").split())
+    if not display:
+        raise ValueError("Write a name first.")
+    tools = load_tools(import_legacy=False)
+    entry = next((item for item in tools if item.get("slug") == slug), None)
+    if entry is None:
+        return None
+    entry["name"] = display
+    snapshot = _read_wrapper_snapshot(entry)
+    write_wrapper(entry)
+    try:
+        save_tools(tools)
+    except OSError:
+        _restore_wrapper_snapshot(entry, snapshot)
+        raise
+    return entry
+
+
+def find_tool(slug):
+    return next((item for item in load_tools() if item.get("slug") == slug), None)
 
 
 def wrapper_launches_exe(text, exe):
@@ -1639,7 +2050,6 @@ def clean_stale_desktop_entry():
     old_targets = (
         "Exec=/usr/bin/raptor-proton-manager",
         "Exec=/usr/bin/raptor-proton-prefix-manager",
-        "Exec=/usr/bin/raptor-proton-tools",
     )
     if not any(line in text for line in old_targets):
         return
@@ -1664,6 +2074,30 @@ def shutil_which(name):
         if os.path.isfile(candidate) and os.access(candidate, os.X_OK):
             return candidate
     return None
+
+
+def open_in_file_manager(path):
+    """Open a folder with the desktop file manager."""
+    target = Path(path)
+    if not target.exists():
+        raise ValueError("That folder does not exist yet.")
+    for program, args in (("xdg-open", [str(target)]), ("gio", ["open", str(target)])):
+        binary = shutil_which(program)
+        if not binary:
+            continue
+        try:
+            subprocess.Popen(
+                [binary] + args,
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                start_new_session=True,
+                close_fds=True,
+            )
+            return True
+        except OSError:
+            continue
+    raise OSError("No file manager opener was found.")
 
 
 def launch_tool(tool):
@@ -1712,8 +2146,8 @@ def report_gui_error(message):
         try:
             subprocess.run([binary] + args, timeout=120, check=False)
             break
-        except Exception:
-            pass
+        except (OSError, subprocess.SubprocessError):
+            continue
     return log_path
 
 
@@ -1722,20 +2156,32 @@ def run_gui():
     try:
         import gi
         gi.require_version("Gtk", "4.0")
-        from gi.repository import GLib, Gio, Gtk
-    except Exception as exc:
-        report_gui_error(f"The GTK 4 interface is unavailable: {exc}")
-        print(f"Raptor Proton Tools: the GTK 4 interface is unavailable ({exc}).", file=sys.stderr)
+        gi.require_version("Adw", "1")
+        from gi.repository import Adw, Gio, GLib, Gtk
+    except (ImportError, ValueError) as exc:
+        report_gui_error(f"The GTK 4 / Libadwaita interface is unavailable: {exc}")
+        print(f"Raptor Proton Tools: the GTK 4 / Libadwaita interface is unavailable ({exc}).", file=sys.stderr)
         return 1
 
-    class ToolsWindow(Gtk.ApplicationWindow):
+    def esc(text):
+        return GLib.markup_escape_text(str(text or ""))
+
+    class ToolsWindow(Adw.ApplicationWindow):
         def __init__(self, app):
             super().__init__(application=app)
             self._alive = True
             self._scan_generation = 0
+            self._tools = []
+            self._prefixes = []
+            self._apps_by_prefix = {}
+            self._search_text = ""
+            self._kind_filter = "all"
+            self._loaded_once = False
+            self._wine_info = None
+            self._wine_installing = False
             self.connect("close-request", self._on_close_request)
             self.set_title("Raptor Proton Tools")
-            self.set_default_size(900, 680)
+            self.set_default_size(1040, 760)
             self._build_ui()
             self.refresh()
 
@@ -1744,115 +2190,184 @@ def run_gui():
             return False
 
         def _build_ui(self):
-            header = Gtk.HeaderBar()
-            self.refresh_button = Gtk.Button(label="Refresh")
-            self.refresh_button.connect("clicked", lambda _button: self.refresh())
+            root = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
+            self.set_content(root)
+
+            header = Adw.HeaderBar()
+            self.spinner = Gtk.Spinner()
+            self.spinner.set_visible(False)
+            self.spinner.set_tooltip_text("Scanning prefixes")
+            header.pack_start(self.spinner)
+            self.refresh_button = Gtk.Button(icon_name="view-refresh-symbolic")
+            self.refresh_button.add_css_class("flat")
+            self.refresh_button.set_tooltip_text("Scan prefixes again (F5)")
+            self.refresh_button.connect("clicked", lambda *_args: self.refresh())
             header.pack_end(self.refresh_button)
-            self.set_titlebar(header)
+            header.pack_end(self._build_menu_button())
+            root.append(header)
 
-            outer = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=0)
-            self.set_child(outer)
+            self.toast_overlay = Adw.ToastOverlay()
+            self.toast_overlay.set_vexpand(True)
+            root.append(self.toast_overlay)
+            main = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=0)
+            self.toast_overlay.set_child(main)
 
-            scrolled = Gtk.ScrolledWindow()
-            scrolled.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
-            scrolled.set_vexpand(True)
-            self.content = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=14)
+            self.error_banner = Adw.Banner.new("")
+            self.error_banner.set_button_label("Dismiss")
+            self.error_banner.connect("button-clicked", lambda *_args: self.error_banner.set_revealed(False))
+            self.error_banner.set_revealed(False)
+            main.append(self.error_banner)
+
+            toolbar = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+            toolbar.set_margin_top(10)
+            toolbar.set_margin_bottom(6)
+            toolbar.set_margin_start(14)
+            toolbar.set_margin_end(14)
+            main.append(toolbar)
+
+            self.search_entry = Gtk.SearchEntry()
+            self.search_entry.set_placeholder_text("Search tools, games or prefixes")
+            self.search_entry.set_hexpand(True)
+            self.search_entry.set_tooltip_text("Search (Ctrl+F)")
+            self.search_entry.connect("search-changed", self._on_search_changed)
+            toolbar.append(self.search_entry)
+
+            self.kind_combo = Gtk.ComboBoxText()
+            self.kind_combo.append("all", "All prefixes")
+            self.kind_combo.append("steam", "Steam prefixes")
+            self.kind_combo.append("umu", "UMU prefixes")
+            self.kind_combo.set_active_id("all")
+            self.kind_combo.set_tooltip_text("Filter prefixes by type")
+            self.kind_combo.set_size_request(160, -1)
+            self.kind_combo.connect("changed", self._on_kind_changed)
+            toolbar.append(self.kind_combo)
+
+            self.summary_label = Gtk.Label(xalign=0)
+            self.summary_label.add_css_class("caption")
+            self.summary_label.add_css_class("dim-label")
+            self.summary_label.set_margin_start(16)
+            self.summary_label.set_margin_end(16)
+            self.summary_label.set_margin_bottom(6)
+            main.append(self.summary_label)
+
+            self.stack = Gtk.Stack()
+            self.stack.set_vexpand(True)
+            main.append(self.stack)
+
+            loading = Adw.StatusPage()
+            loading.set_icon_name("view-refresh-symbolic")
+            loading.set_title("Looking for Steam and Proton prefixes…")
+            loading.set_description("Checking your Steam libraries and UMU folder. This can take a moment on a large library.")
+            loading_spinner = Gtk.Spinner()
+            loading_spinner.set_size_request(32, 32)
+            loading_spinner.start()
+            loading.set_child(loading_spinner)
+            self.stack.add_named(loading, "loading")
+
+            self.content_scroll = Gtk.ScrolledWindow()
+            self.content_scroll.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
+            self.content_scroll.set_vexpand(True)
+            clamp = Adw.Clamp()
+            clamp.set_maximum_size(980)
+            clamp.set_tightening_threshold(760)
+            self.content = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=16)
+            self.content.set_margin_top(6)
+            self.content.set_margin_bottom(20)
+            self.content.set_margin_start(16)
+            self.content.set_margin_end(16)
+            clamp.set_child(self.content)
+            self.content_scroll.set_child(clamp)
+            self.stack.add_named(self.content_scroll, "content")
+            self.stack.set_visible_child_name("loading")
+
+            controller = Gtk.ShortcutController()
+            controller.set_scope(Gtk.ShortcutScope.LOCAL)
+            for trigger, callback in (
+                ("F5", self._shortcut_refresh),
+                ("<Ctrl>f", self._shortcut_search),
+            ):
+                controller.add_shortcut(Gtk.Shortcut.new(
+                    Gtk.ShortcutTrigger.parse_string(trigger),
+                    Gtk.CallbackAction.new(callback, None),
+                ))
+            self.add_controller(controller)
+
+        def _build_menu_button(self):
+            menu_btn = Gtk.MenuButton()
+            menu_btn.set_icon_name("open-menu-symbolic")
+            menu_btn.add_css_class("flat")
+            menu_btn.set_tooltip_text("Main menu")
+            popover = Gtk.Popover()
+            box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
             for side in ("top", "bottom", "start", "end"):
-                getattr(self.content, f"set_margin_{side}")(20)
-            scrolled.set_child(self.content)
-            outer.append(scrolled)
+                getattr(box, f"set_margin_{side}")(6)
 
-            self.status_label = Gtk.Label(label="", xalign=0)
-            self.status_label.set_wrap(True)
-            self.status_label.set_margin_top(8)
-            self.status_label.set_margin_bottom(10)
-            self.status_label.set_margin_start(20)
-            self.status_label.set_margin_end(20)
-            outer.append(self.status_label)
-
-        def _set_status(self, message):
-            self.status_label.set_text(message)
-
-        def _clear(self):
-            child = self.content.get_first_child()
-            while child is not None:
-                following = child.get_next_sibling()
-                self.content.remove(child)
-                child = following
-
-        def _section(self, title, subtitle=""):
-            box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=5)
-            heading = Gtk.Label(label=title, xalign=0)
-            heading.add_css_class("heading")
-            box.append(heading)
-            if subtitle:
-                sub = Gtk.Label(label=subtitle, xalign=0)
-                sub.add_css_class("dim-label")
-                sub.set_wrap(True)
-                box.append(sub)
-            self.content.append(box)
-            return box
-
-        def _list(self, parent):
-            frame = Gtk.Frame()
-            listbox = Gtk.ListBox()
-            listbox.set_selection_mode(Gtk.SelectionMode.NONE)
-            listbox.set_show_separators(True)
-            frame.set_child(listbox)
-            parent.append(frame)
-            return listbox
-
-        def _row(self, title, subtitle, buttons):
-            row_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10)
-            row_box.set_margin_top(8)
-            row_box.set_margin_bottom(8)
-            row_box.set_margin_start(12)
-            row_box.set_margin_end(12)
-            text_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
-            text_box.set_hexpand(True)
-            title_label = Gtk.Label(label=title, xalign=0)
-            title_label.set_wrap(True)
-            text_box.append(title_label)
-            if subtitle:
-                sub_label = Gtk.Label(label=subtitle, xalign=0)
-                sub_label.add_css_class("dim-label")
-                sub_label.set_wrap(True)
-                text_box.append(sub_label)
-            row_box.append(text_box)
-            for label, css, callback, sensitive in buttons:
+            def add_item(label, callback):
                 button = Gtk.Button(label=label)
-                button.set_valign(Gtk.Align.CENTER)
-                if css:
-                    button.add_css_class(css)
-                button.set_sensitive(sensitive)
-                if callback is not None:
-                    button.connect("clicked", lambda _button, cb=callback: cb())
-                row_box.append(button)
-            row = Gtk.ListBoxRow()
-            row.set_activatable(False)
-            row.set_selectable(False)
-            row.set_child(row_box)
-            return row
+                button.add_css_class("flat")
+                button.set_halign(Gtk.Align.FILL)
+                button.connect("clicked", lambda _b, p=popover, cb=callback: (p.popdown(), cb()))
+                box.append(button)
+
+            add_item("Refresh", lambda: self.refresh())
+            add_item("Open UMU prefixes folder", self._open_umu_folder)
+            add_item("Open logs folder", self._open_logs_folder)
+            popover.set_child(box)
+            menu_btn.set_popover(popover)
+            return menu_btn
+
+        def _shortcut_refresh(self, *_args):
+            self.refresh()
+            return True
+
+        def _shortcut_search(self, *_args):
+            self.search_entry.grab_focus()
+            return True
+
+        def _on_search_changed(self, entry):
+            self._search_text = entry.get_text().strip().casefold()
+            if self._loaded_once:
+                self._rebuild()
+
+        def _on_kind_changed(self, combo):
+            value = combo.get_active_id() or "all"
+            self._kind_filter = value if value in ("all", "steam", "umu") else "all"
+            if self._loaded_once:
+                self._rebuild()
+
+        def _toast(self, message, button_label=None, on_button=None):
+            toast = Adw.Toast.new(message)
+            toast.set_timeout(5 if button_label else 2)
+            if button_label:
+                toast.set_button_label(button_label)
+                if on_button is not None:
+                    toast.connect("button-clicked", lambda *_args: on_button())
+            self.toast_overlay.add_toast(toast)
+
+        def _set_summary(self, tool_count, prefix_count, app_count):
+            tools_word = "tool" if tool_count == 1 else "tools"
+            prefixes_word = "prefix" if prefix_count == 1 else "prefixes"
+            apps_word = "app" if app_count == 1 else "apps"
+            self.summary_label.set_text(
+                f"{tool_count} {tools_word}  •  {prefix_count} {prefixes_word}  •  {app_count} {apps_word} found"
+            )
 
         def refresh(self, message=None):
-            """Scan prefixes in a worker thread so the window appears at once.
+            """Scan prefixes in a worker thread so the window responds at once.
 
             Walking every Steam/Proton drive_c and matching game manifests can
-            take many seconds on a large library. The old synchronous scan ran
-            before the window was presented, so clicking the launcher looked
-            like nothing happened. The UI now opens immediately and fills in
-            when the scan finishes.
+            take many seconds on a large library. The UI opens immediately and
+            fills in when the scan finishes.
             """
             if not self._alive:
                 return
             self._scan_generation += 1
             generation = self._scan_generation
-            try:
-                self.refresh_button.set_sensitive(False)
-            except Exception:
-                pass
-            if self.content.get_first_child() is None:
-                self._set_status("Looking for Steam and Proton prefixes...")
+            self.refresh_button.set_sensitive(False)
+            self.spinner.set_visible(True)
+            self.spinner.start()
+            if not self._loaded_once:
+                self.stack.set_visible_child_name("loading")
 
             def worker():
                 try:
@@ -1862,139 +2377,331 @@ def run_gui():
                         prefix["prefix"]: find_apps(prefix["prefix"])
                         for prefix in prefixes
                     }
+                    wine_info = detect_wine()
                     error = ""
-                except Exception as exc:
+                except Exception as exc:  # noqa: BLE001
                     tools, prefixes, apps_by_prefix = [], [], {}
+                    wine_info = None
                     error = f"{type(exc).__name__}: {exc}"
 
                 def deliver():
                     if not self._alive or generation != self._scan_generation:
                         return False
-                    self._apply_scan(message, tools, prefixes, apps_by_prefix, error)
+                    self._apply_scan(message, tools, prefixes, apps_by_prefix, error, wine_info)
                     return False
 
                 GLib.idle_add(deliver)
 
             threading.Thread(target=worker, name="raptor-proton-scan", daemon=True).start()
 
-        def _apply_scan(self, message, tools, prefixes, apps_by_prefix, error=""):
-            self._clear()
-            try:
-                self.refresh_button.set_sensitive(True)
-            except Exception:
-                pass
+        def _apply_scan(self, message, tools, prefixes, apps_by_prefix, error="", wine_info=None):
+            self._tools = tools
+            self._prefixes = prefixes
+            self._apps_by_prefix = apps_by_prefix
+            if wine_info is not None:
+                self._wine_info = wine_info
+            self._loaded_once = True
+            self.spinner.stop()
+            self.spinner.set_visible(False)
+            self.refresh_button.set_sensitive(True)
             if error:
-                self._section("Could not finish scanning", error)
-            tool_pairs = [(item["prefix"], item["exe"]) for item in tools]
-
-            tools_section = self._section(
-                "Your tools",
-                "Apps you added from a prefix. Run them here or from ~/.local/bin.",
-            )
-            tools_list = self._list(tools_section)
-            if not tools:
-                tools_list.append(
-                    self._row("No tools yet. Add an app from a prefix below.", "", [])
-                )
-            for tool in tools:
-                slug = tool["slug"]
-                tools_list.append(
-                    self._row(
-                        tool["name"],
-                        tool["exe"],
-                        [
-                            ("Run", "suggested-action", lambda item=tool: self._launch(item), True),
-                            (
-                                "Remove",
-                                None,
-                                lambda item_slug=slug, item_name=tool["name"]: self._confirm_remove(
-                                    item_slug, item_name
-                                ),
-                                True,
-                            ),
-                        ],
-                    )
-                )
-
-            prefixes_section = self._section(
-                "Steam and Proton prefixes",
-                (
-                    f"{len(prefixes)} prefix(es) found in your Steam libraries and UMU folder. "
-                    "Apps are listed by game name, not by a bare number."
-                    if prefixes
-                    else "No Steam or Proton prefixes were found yet. Start a game through Steam once, then press Refresh."
-                ),
-            )
-            for prefix in prefixes:
-                box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
-                box.set_margin_top(10)
-                heading = Gtk.Label(label=prefix["name"], xalign=0)
-                heading.add_css_class("heading")
-                box.append(heading)
-                meta = f"{prefix['kind']} prefix"
-                if prefix["appid"]:
-                    meta += f" · Steam App ID {prefix['appid']}"
-                meta += f" · {prefix['prefix']}"
-                meta_label = Gtk.Label(label=meta, xalign=0)
-                meta_label.add_css_class("dim-label")
-                meta_label.set_wrap(True)
-                box.append(meta_label)
-                app_list = self._list(box)
-                apps = apps_by_prefix.get(prefix["prefix"], [])
-                if not apps:
-                    app_list.append(
-                        self._row(
-                            "No Windows apps were found automatically in this prefix.",
-                            "Use Browse to choose a program inside its drive_c folder.",
-                            [],
-                        )
-                    )
-                drive_c = os.path.join(prefix["prefix"], "drive_c")
-                for app_name, app_path in apps:
-                    already = any(
-                        same_path(item_prefix, prefix["prefix"]) and same_path(item_exe, app_path)
-                        for item_prefix, item_exe in tool_pairs
-                    )
-                    try:
-                        relative = os.path.relpath(app_path, drive_c)
-                    except ValueError:
-                        relative = app_path
-                    app_list.append(
-                        self._row(
-                            app_name,
-                            relative,
-                            [
-                                (
-                                    "Added" if already else "Add",
-                                    None if already else "suggested-action",
-                                    None if already else lambda p=prefix["prefix"], path=app_path: self._prompt_add(p, path),
-                                    not already,
-                                )
-                            ],
-                        )
-                    )
-                app_list.append(
-                    self._row(
-                        "Add another app",
-                        "Choose a .exe inside this prefix.",
-                        [
-                            (
-                                "Browse…",
-                                None,
-                                lambda p=prefix["prefix"]: self._browse(p),
-                                True,
-                            )
-                        ],
-                    )
-                )
-                prefixes_section.append(box)
-
-            if message is not None:
-                self._set_status(message)
-            elif error:
-                self._set_status(f"Scan finished with a problem: {error}")
+                self.error_banner.set_title(f"Scan finished with a problem: {error}")
+                self.error_banner.set_revealed(True)
             else:
-                self._set_status("Choose Run to launch a tool, or add an app from a prefix.")
+                self.error_banner.set_revealed(False)
+            self.stack.set_visible_child_name("content")
+            self._rebuild()
+            if message:
+                self._toast(message)
+
+        def _clear_content(self):
+            child = self.content.get_first_child()
+            while child is not None:
+                following = child.get_next_sibling()
+                self.content.remove(child)
+                child = following
+
+        def _matches(self, *parts):
+            terms = self._search_text.split()
+            if not terms:
+                return True
+            haystack = " ".join(str(part or "").casefold() for part in parts)
+            return all(term in haystack for term in terms)
+
+        def _rebuild(self):
+            self._clear_content()
+            total_apps = sum(len(apps) for apps in self._apps_by_prefix.values())
+            self._set_summary(len(self._tools), len(self._prefixes), total_apps)
+
+            terms = self._search_text.split()
+            tools = [
+                tool for tool in self._tools
+                if self._matches(tool["name"], tool["exe"], "tool")
+            ]
+            prefix_items = []
+            for prefix in self._prefixes:
+                kind_key = prefix["kind"].casefold()
+                if self._kind_filter != "all" and kind_key != self._kind_filter:
+                    continue
+                apps = list(self._apps_by_prefix.get(prefix["prefix"], []))
+                prefix_hit = self._matches(
+                    prefix["name"], prefix["kind"], prefix.get("appid", ""), prefix["prefix"]
+                )
+                if terms and not prefix_hit:
+                    apps = [
+                        (name, path) for name, path in apps
+                        if self._matches(name, path)
+                    ]
+                if terms and not prefix_hit and not apps:
+                    continue
+                prefix_items.append((prefix, apps))
+
+            if not tools and not prefix_items:
+                empty = Adw.StatusPage()
+                if terms or self._kind_filter != "all":
+                    empty.set_icon_name("edit-find-symbolic")
+                    empty.set_title("No matches")
+                    empty.set_description("Try another search or change the prefix filter.")
+                else:
+                    empty.set_icon_name("applications-games-symbolic")
+                    empty.set_title("No Proton prefixes found yet")
+                    empty.set_description(
+                        "Start a game through Steam, or run a Windows program with "
+                        "Raptor Proton, then press Refresh."
+                    )
+                self._append_wine_group()
+                self.content.append(empty)
+                return
+
+            self._append_wine_group()
+
+            if tools or (not terms and self._kind_filter == "all"):
+                group = Adw.PreferencesGroup(title="Your tools")
+                group.set_description("Apps you added from a prefix. Run them here or from ~/.local/bin.")
+                if tools:
+                    for tool in tools:
+                        row = Adw.ActionRow(
+                            title=esc(tool["name"]),
+                            subtitle=esc(human_path(tool["exe"])),
+                        )
+                        icon = Gtk.Image.new_from_icon_name("applications-games-symbolic")
+                        icon.set_pixel_size(20)
+                        row.add_prefix(icon)
+                        run_btn = Gtk.Button(label="Run")
+                        run_btn.add_css_class("suggested-action")
+                        run_btn.set_valign(Gtk.Align.CENTER)
+                        run_btn.set_tooltip_text(f"Run {tool['name']}")
+                        run_btn.connect("clicked", lambda _b, item=tool: self._launch_tool(item))
+                        row.add_suffix(run_btn)
+                        row.add_suffix(self._tool_menu_button(tool))
+                        group.add(row)
+                else:
+                    empty_row = Adw.ActionRow(
+                        title="No tools yet",
+                        subtitle="Add an app from a prefix below to keep it here for one-click runs.",
+                    )
+                    empty_row.set_activatable(False)
+                    group.add(empty_row)
+                self.content.append(group)
+
+            for prefix, apps in prefix_items:
+                group = Adw.PreferencesGroup()
+                meta_parts = [f"{prefix['kind']} prefix"]
+                if prefix.get("appid"):
+                    meta_parts.append(f"Steam App ID {prefix['appid']}")
+                meta_parts.append(human_path(prefix["prefix"]))
+                header_row = Adw.ActionRow(
+                    title=esc(prefix["name"]),
+                    subtitle=esc("  •  ".join(meta_parts)),
+                )
+                header_row.set_activatable(False)
+                icon = Gtk.Image.new_from_icon_name("drive-harddisk-symbolic")
+                icon.set_pixel_size(20)
+                header_row.add_prefix(icon)
+                count = Gtk.Label(label=str(len(apps)))
+                count.add_css_class("caption")
+                count.add_css_class("dim-label")
+                header_row.add_suffix(count)
+                open_btn = Gtk.Button(icon_name="folder-open-symbolic")
+                open_btn.add_css_class("flat")
+                open_btn.set_valign(Gtk.Align.CENTER)
+                open_btn.set_tooltip_text(f"Open the C: drive for {prefix['name']}")
+                open_btn.connect("clicked", lambda _b, item=prefix: self._open_prefix_folder(item))
+                header_row.add_suffix(open_btn)
+                group.add(header_row)
+
+                if not apps:
+                    if terms:
+                        message = "No matching apps in this prefix."
+                        subtitle = "Try another search or add a program with Browse."
+                    else:
+                        message = "No Windows apps were found automatically in this prefix."
+                        subtitle = "Use Browse to choose a program inside its drive_c folder."
+                    empty_row = Adw.ActionRow(title=message, subtitle=subtitle)
+                    empty_row.set_activatable(False)
+                    group.add(empty_row)
+                else:
+                    tool_pairs = [(item["prefix"], item["exe"]) for item in self._tools]
+                    drive_c = os.path.join(prefix["prefix"], "drive_c")
+                    for app_name, app_path in apps:
+                        already = any(
+                            same_path(item_prefix, prefix["prefix"]) and same_path(item_exe, app_path)
+                            for item_prefix, item_exe in tool_pairs
+                        )
+                        try:
+                            relative = os.path.relpath(app_path, drive_c)
+                        except ValueError:
+                            relative = app_path
+                        row = Adw.ActionRow(title=esc(app_name), subtitle=esc(relative))
+                        app_icon = Gtk.Image.new_from_icon_name("application-x-executable-symbolic")
+                        app_icon.set_pixel_size(18)
+                        row.add_prefix(app_icon)
+                        run_btn = Gtk.Button(icon_name="media-playback-start-symbolic")
+                        run_btn.add_css_class("flat")
+                        run_btn.set_valign(Gtk.Align.CENTER)
+                        run_btn.set_tooltip_text(f"Run {app_name} in this prefix")
+                        run_btn.connect(
+                            "clicked",
+                            lambda _b, p=prefix["prefix"], path=app_path, n=app_name: self._launch_from_prefix(p, path, n),
+                        )
+                        row.add_suffix(run_btn)
+                        add_btn = Gtk.Button(label="Added" if already else "Add")
+                        add_btn.set_valign(Gtk.Align.CENTER)
+                        if already:
+                            add_btn.set_sensitive(False)
+                        else:
+                            add_btn.add_css_class("suggested-action")
+                            add_btn.connect(
+                                "clicked",
+                                lambda _b, p=prefix["prefix"], path=app_path: self._prompt_add(p, path),
+                            )
+                        row.add_suffix(add_btn)
+                        group.add(row)
+
+                browse_row = Adw.ActionRow(
+                    title="Add another app",
+                    subtitle="Choose a .exe inside this prefix.",
+                )
+                browse_row.set_activatable(False)
+                browse_btn = Gtk.Button(label="Browse…")
+                browse_btn.set_valign(Gtk.Align.CENTER)
+                browse_btn.connect("clicked", lambda _b, p=prefix["prefix"]: self._browse(p))
+                browse_row.add_suffix(browse_btn)
+                group.add(browse_row)
+                self.content.append(group)
+
+        def _append_wine_group(self):
+            self.wine_install_btn = None
+            wine_group = Adw.PreferencesGroup(title="Wine")
+            wine_group.set_description(
+                "Wine runs Windows programs. Raptor finds Wine from your package "
+                "manager, WineHQ or Flatpak, and can install it when it is missing."
+            )
+            info = self._wine_info
+            if info is None:
+                wine_title = "Checking Wine…"
+                wine_subtitle = "Looking for an existing Wine installation."
+                wine_ok = False
+                show_button = False
+            elif info.get("ok"):
+                kind = info.get("kind") or "native"
+                where = "Flatpak org.winehq.Wine" if kind == "flatpak" else human_path(info.get("binary") or "")
+                version = info.get("version") or "version unknown"
+                wine_title = "Wine detected"
+                wine_subtitle = f"{version} · {kind} · {where}"
+                wine_ok = True
+                show_button = True
+            elif info.get("note"):
+                wine_title = "Wine needs attention"
+                wine_subtitle = info.get("note") or ""
+                wine_ok = False
+                show_button = True
+            else:
+                wine_title = "Wine not installed"
+                wine_subtitle = (
+                    "Install Wine to run Windows programs. Flatpak Wine is used when "
+                    "available, with a system package as fallback."
+                )
+                wine_ok = False
+                show_button = True
+            wine_row = Adw.ActionRow(title=esc(wine_title), subtitle=esc(wine_subtitle))
+            wine_icon = Gtk.Image.new_from_icon_name(
+                "emblem-ok-symbolic" if wine_ok else "applications-games-symbolic")
+            wine_icon.set_pixel_size(20)
+            wine_row.add_prefix(wine_icon)
+            if show_button:
+                self.wine_install_btn = Gtk.Button(
+                    label="Install Wine" if not wine_ok else "Check Wine")
+                if not wine_ok:
+                    self.wine_install_btn.add_css_class("suggested-action")
+                self.wine_install_btn.set_valign(Gtk.Align.CENTER)
+                if self._wine_installing:
+                    self.wine_install_btn.set_sensitive(False)
+                    self.wine_install_btn.set_label("Installing…")
+                self.wine_install_btn.connect("clicked", self._on_install_wine)
+                wine_row.add_suffix(self.wine_install_btn)
+            wine_group.add(wine_row)
+            self.content.append(wine_group)
+
+        def _on_install_wine(self, _button=None):
+            if self._wine_installing:
+                return
+            self._wine_installing = True
+            if self.wine_install_btn is not None:
+                self.wine_install_btn.set_sensitive(False)
+                self.wine_install_btn.set_label("Installing…")
+            self._toast("Installing Wine. This can take a few minutes…")
+
+            def worker():
+                status, detail = install_wine()
+                info = detect_wine()
+
+                def deliver():
+                    self._wine_installing = False
+                    if not self._alive:
+                        return False
+                    self._wine_info = info
+                    if status == 0 and info.get("ok"):
+                        self._toast("Wine is ready.")
+                    elif status == 2 or info.get("note"):
+                        self._toast(detail or info.get("note") or "Reboot to finish installing Wine.")
+                    else:
+                        self._toast(detail or "Wine could not be installed automatically.")
+                    self._rebuild()
+                    return False
+
+                GLib.idle_add(deliver)
+
+            threading.Thread(
+                target=worker, name="raptor-wine-install", daemon=True).start()
+
+        def _tool_menu_button(self, tool):
+            menu_btn = Gtk.MenuButton()
+            menu_btn.set_icon_name("view-more-symbolic")
+            menu_btn.add_css_class("flat")
+            menu_btn.set_valign(Gtk.Align.CENTER)
+            menu_btn.set_tooltip_text("Tool actions")
+            popover = Gtk.Popover()
+            box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
+            for side in ("top", "bottom", "start", "end"):
+                getattr(box, f"set_margin_{side}")(6)
+
+            def add_item(label, callback, destructive=False):
+                button = Gtk.Button(label=label)
+                button.add_css_class("flat")
+                button.set_halign(Gtk.Align.FILL)
+                if destructive:
+                    button.add_css_class("destructive-action")
+                button.connect("clicked", lambda _b, p=popover, cb=callback: (p.popdown(), cb()))
+                box.append(button)
+
+            add_item("Rename…", lambda: self._prompt_rename(tool))
+            add_item("Open program folder", lambda: self._open_program_folder(tool))
+            add_item("Open prefix folder", lambda: self._open_prefix_folder({"prefix": tool["prefix"]}))
+            add_item("Remove", lambda: self._confirm_remove(tool), destructive=True)
+            popover.set_child(box)
+            menu_btn.set_popover(popover)
+            return menu_btn
 
         def _dialog(self, title):
             dialog = Gtk.Dialog(title=title, transient_for=self, modal=True)
@@ -2007,7 +2714,7 @@ def run_gui():
             area.set_margin_end(14)
             return dialog, area
 
-        def _prompt_name(self, title, default_name, on_accept):
+        def _prompt_name(self, title, default_name, on_accept, accept_label="Add"):
             dialog, area = self._dialog(title)
             area.append(Gtk.Label(label="Name shown in Raptor Proton Tools:", xalign=0))
             entry = Gtk.Entry()
@@ -2015,7 +2722,7 @@ def run_gui():
             entry.set_activates_default(True)
             area.append(entry)
             dialog.add_button("Cancel", Gtk.ResponseType.CANCEL)
-            add_button = dialog.add_button("Add", Gtk.ResponseType.OK)
+            add_button = dialog.add_button(accept_label, Gtk.ResponseType.OK)
             add_button.add_css_class("suggested-action")
             dialog.set_default_response(Gtk.ResponseType.OK)
 
@@ -2058,26 +2765,41 @@ def run_gui():
                 try:
                     entry = add_tool(prefix, path, name)
                 except (OSError, ValueError) as exc:
-                    self._set_status(f"Could not add the app: {exc}")
+                    self._toast(f"Could not add the app: {exc}")
                     return
                 self.refresh(f"Added {entry['name']} to Raptor Proton Tools.")
 
-            self._prompt_name("Add app to Raptor Proton Tools", default_name, accept)
+            self._prompt_name("Add app to Raptor Proton Tools", default_name, accept, accept_label="Add")
 
-        def _confirm_remove(self, slug, name):
+        def _prompt_rename(self, tool):
+            def accept(name):
+                try:
+                    entry = rename_tool(tool["slug"], name)
+                except (OSError, ValueError) as exc:
+                    self._toast(f"Could not rename the tool: {exc}")
+                    return
+                if entry is None:
+                    self._toast("That tool was already removed.")
+                    self.refresh()
+                    return
+                self.refresh(f"Renamed to {entry['name']}.")
+
+            self._prompt_name("Rename tool", tool["name"], accept, accept_label="Rename")
+
+        def _confirm_remove(self, tool):
             def accept():
                 try:
-                    removed = remove_tool(slug)
+                    removed = remove_tool(tool["slug"])
                 except OSError as exc:
-                    self._set_status(f"Could not remove {name}: {exc}")
+                    self._toast(f"Could not remove {tool['name']}: {exc}")
                     return
                 if removed:
-                    self.refresh(f"Removed {name}.")
+                    self.refresh(f"Removed {tool['name']}.")
                 else:
-                    self.refresh(f"{name} was already removed.")
+                    self.refresh(f"{tool['name']} was already removed.")
 
             self._confirm(
-                f"Remove {name}?",
+                f"Remove {tool['name']}?",
                 "This removes the tool shortcut only. The prefix and the program files are not touched.",
                 "Remove",
                 accept,
@@ -2098,16 +2820,16 @@ def run_gui():
                 dialog.set_filters(filters)
                 dialog.set_default_filter(file_filter)
                 dialog.set_initial_folder(Gio.File.new_for_path(str(start)))
-            except Exception:
+            except (AttributeError, TypeError, ValueError, GLib.Error):
                 dialog = None
             if dialog is None:
-                self._set_status("This GTK version cannot open a file chooser. Add the app with raptor-proton-tools --add.")
+                self._toast("This GTK version cannot open a file chooser. Add the app with raptor-proton-tools --add.")
                 return
 
             def finish(dlg, result):
                 try:
                     chosen = dlg.open_finish(result)
-                except Exception:
+                except (AttributeError, ValueError, GLib.Error):
                     return
                 path = chosen.get_path() if chosen is not None else None
                 if path:
@@ -2115,44 +2837,85 @@ def run_gui():
 
             dialog.open(self, None, finish)
 
-        def _launch(self, tool):
-            try:
-                process, log_path = launch_tool(tool)
-            except (OSError, ValueError) as exc:
-                self._set_status(f"Could not start {tool['name']}: {exc}")
-                return
-            self._set_status(f"Started {tool['name']}. If nothing opens, check {log_path}.")
-            GLib.timeout_add(1200, self._check_launch, tool["name"], process, log_path)
-
         def _check_launch(self, name, process, log_path):
+            if not self._alive:
+                return False
             if process.poll() is None:
                 return False
             if process.returncode:
-                self._set_status(
-                    f"{name} did not start (exit {process.returncode}). Check {log_path}."
-                )
+                self._toast(f"{name} did not start (exit {process.returncode}). Check {log_path}.")
             return False
 
-    class ToolsApplication(Gtk.Application):
-        def __init__(self):
-            super().__init__(
-                application_id="io.github.cerberus9dev.RaptorProtonTools",
-                flags=Gio.ApplicationFlags.NON_UNIQUE,
+        def _launch_tool(self, tool):
+            try:
+                process, log_path = launch_tool(tool)
+            except (OSError, ValueError) as exc:
+                self._toast(f"Could not start {tool['name']}: {exc}")
+                return
+            self._toast(f"Started {tool['name']}. If nothing opens, check {log_path}.")
+            GLib.timeout_add(1200, self._check_launch, tool["name"], process, log_path)
+
+        def _launch_from_prefix(self, prefix, exe, name):
+            tool = {"name": name, "prefix": prefix, "exe": exe, "slug": "preview"}
+            try:
+                process, log_path = launch_tool(tool)
+            except (OSError, ValueError) as exc:
+                self._toast(f"Could not start {name}: {exc}")
+                return
+            self._toast(f"Started {name}. If nothing opens, check {log_path}.")
+            GLib.timeout_add(1200, self._check_launch, name, process, log_path)
+
+        def _open_folder_path(self, path, missing_message):
+            try:
+                if not os.path.exists(path):
+                    raise ValueError(missing_message)
+                open_in_file_manager(path)
+            except (OSError, ValueError) as exc:
+                self._toast(f"Could not open the folder: {exc}")
+
+        def _open_prefix_folder(self, prefix):
+            drive = os.path.join(prefix["prefix"], "drive_c")
+            target = drive if os.path.isdir(drive) else prefix["prefix"]
+            self._open_folder_path(target, "That prefix folder no longer exists.")
+
+        def _open_program_folder(self, tool):
+            target = os.path.dirname(tool["exe"]) or tool["prefix"]
+            self._open_folder_path(target, "The program folder no longer exists.")
+
+        def _open_logs_folder(self, *_args):
+            try:
+                state_dir().mkdir(parents=True, exist_ok=True, mode=0o700)
+            except OSError:
+                pass
+            self._open_folder_path(str(state_dir()), "The logs folder is not available yet.")
+
+        def _open_umu_folder(self, *_args):
+            self._open_folder_path(
+                str(home_dir() / "Games" / "umu"),
+                "No UMU prefixes folder exists yet. Launch a Proton program once to create it.",
             )
+
+    class ToolsApplication(Adw.Application):
+        def __init__(self):
+            super().__init__(application_id="io.github.cerberus9dev.RaptorProtonTools")
             self.window = None
 
         def do_activate(self):
             if self.window is None:
                 self.window = ToolsWindow(self)
+                self.window.connect("destroy", self._on_destroyed)
             self.window.present()
+
+        def _on_destroyed(self, *_args):
+            self.window = None
 
     try:
         application = ToolsApplication()
         return application.run([sys.argv[0]])
-    except Exception:
+    except Exception:  # noqa: BLE001
         detail = traceback.format_exc()
         report_gui_error(detail)
-        print(f"Raptor Proton Tools: could not open the window:", file=sys.stderr)
+        print("Raptor Proton Tools: could not open the window:", file=sys.stderr)
         print(detail, file=sys.stderr)
         return 1
 
@@ -2162,7 +2925,7 @@ def main(argv):
     if not args:
         try:
             return run_gui()
-        except Exception:
+        except Exception:  # noqa: BLE001
             detail = traceback.format_exc()
             report_gui_error(detail)
             print(detail, file=sys.stderr)
@@ -2188,9 +2951,29 @@ def main(argv):
         if len(args) < 2:
             print("Usage: raptor-proton-tools --remove SLUG", file=sys.stderr)
             return 2
-        return 0 if remove_tool(args[1]) else 1
+        try:
+            removed = remove_tool(args[1])
+        except OSError as exc:
+            print(f"raptor-proton-tools: {exc}", file=sys.stderr)
+            return 1
+        return 0 if removed else 1
+    if command == "--run":
+        if len(args) < 2:
+            print("Usage: raptor-proton-tools --run SLUG", file=sys.stderr)
+            return 2
+        tool = find_tool(args[1])
+        if tool is None:
+            print(f"raptor-proton-tools: no tool with slug '{args[1]}'", file=sys.stderr)
+            return 1
+        try:
+            _process, log_path = launch_tool(tool)
+        except (OSError, ValueError) as exc:
+            print(f"raptor-proton-tools: {exc}", file=sys.stderr)
+            return 1
+        print(f"Started {tool['name']}. Log: {log_path}")
+        return 0
     if command in ("--help", "-h"):
-        print("Usage: raptor-proton-tools [--add PREFIX EXE [NAME] | --list | --remove SLUG]")
+        print("Usage: raptor-proton-tools [--add PREFIX EXE [NAME] | --list | --remove SLUG | --run SLUG]")
         print("With no arguments, opens the Raptor Proton Tools window.")
         return 0
     print(f"raptor-proton-tools: unknown option {command}", file=sys.stderr)
@@ -2233,7 +3016,7 @@ Type=Application
 Version=1.1
 Name=Raptor Proton Tools
 GenericName=Steam and Proton prefix apps
-Comment=Manage and launch apps installed in Steam and Proton prefixes
+Comment=Manage and launch apps installed in Steam, Proton and UMU prefixes
 Exec=/usr/bin/raptor-proton-tools
 TryExec=/usr/bin/raptor-proton-tools
 Icon=applications-games
@@ -2249,7 +3032,7 @@ Exec=raptor-wine-open %f
 Icon=application-x-ms-dos-executable
 Terminal=false
 NoDisplay=true
-MimeType=application/x-ms-dos-executable;application/x-msi;application/vnd.microsoft.portable-executable;application/x-msdownload;
+MimeType=application/x-ms-dos-executable;application/x-msi;application/vnd.microsoft.portable-executable;application/x-msdownload;application/x-ms-shortcut;
 OPENHANDLER
 cat <<'PROTONHANDLER' > /usr/share/applications/raptor-proton-open.desktop
 [Desktop Entry]
@@ -2260,14 +3043,14 @@ Exec=raptor-proton-open %f
 Icon=applications-games
 Terminal=false
 NoDisplay=true
-MimeType=application/x-ms-dos-executable;application/vnd.microsoft.portable-executable;application/x-msdownload;application/x-msi;
+MimeType=application/x-ms-dos-executable;application/vnd.microsoft.portable-executable;application/x-msdownload;application/x-msi;application/x-ms-shortcut;
 PROTONHANDLER
 mkdir -p /usr/share/kio/servicemenus
 cat <<'SERVICE' > /usr/share/kio/servicemenus/raptor-wine.desktop
 [Desktop Entry]
 Type=Service
 X-KDE-ServiceTypes=KonqPopupMenu/Plugin
-MimeType=application/x-ms-dos-executable;application/x-msi;application/vnd.microsoft.portable-executable;application/x-msdownload;
+MimeType=application/x-ms-dos-executable;application/x-msi;application/vnd.microsoft.portable-executable;application/x-msdownload;application/x-ms-shortcut;
 Actions=raptorWineRun;raptorProtonRun;
 X-KDE-Priority=TopLevel
 
@@ -2284,10 +3067,12 @@ SERVICE
 
 update-desktop-database /usr/share/applications >/dev/null 2>&1 || true
 
-for required in /usr/lib/raptor/wine-common.sh /usr/bin/raptor-wine /usr/bin/raptor-wine-proton /usr/bin/raptor-wine-open /usr/bin/raptor-proton-open /usr/bin/raptor-wine-doctor /usr/bin/raptor-proton-tools /usr/bin/raptor-proton-register-apps /usr/bin/raptor-proton-launch-installed /usr/bin/raptor-proton-prefix-manager /usr/bin/raptor-proton-prefix-open /usr/lib/raptor/launch-windows-app /usr/bin/raptor-wine-associations /usr/lib/systemd/user/raptor-wine-associations.service /usr/share/applications/raptor-wine-manager.desktop /usr/share/applications/raptor-proton-manager.desktop /usr/share/applications/raptor-proton-tools.desktop /usr/share/applications/raptor-wine-open.desktop /usr/share/applications/raptor-proton-open.desktop /usr/share/kio/servicemenus/raptor-wine.desktop; do
+for required in /usr/lib/raptor/wine-common.sh /usr/bin/raptor-wine-detect /usr/bin/raptor-wine-install /usr/bin/raptor-wine /usr/bin/raptor-wine-proton /usr/bin/raptor-wine-open /usr/bin/raptor-proton-open /usr/bin/raptor-wine-doctor /usr/bin/raptor-proton-tools /usr/bin/raptor-proton-register-apps /usr/bin/raptor-proton-launch-installed /usr/bin/raptor-proton-prefix-manager /usr/bin/raptor-proton-prefix-open /usr/lib/raptor/launch-windows-app /usr/bin/raptor-wine-associations /usr/lib/systemd/user/raptor-wine-associations.service /usr/share/applications/raptor-wine-manager.desktop /usr/share/applications/raptor-proton-manager.desktop /usr/share/applications/raptor-proton-tools.desktop /usr/share/applications/raptor-wine-open.desktop /usr/share/applications/raptor-proton-open.desktop /usr/share/kio/servicemenus/raptor-wine.desktop; do
   [[ -s "$required" ]] || { echo "RAPTOR_WINE_PAYLOAD_MISSING:$required" >&2; exit 1; }
 done
 bash -n /usr/lib/raptor/wine-common.sh
+bash -n /usr/bin/raptor-wine-detect
+bash -n /usr/bin/raptor-wine-install
 bash -n /usr/bin/raptor-wine
 bash -n /usr/bin/raptor-wine-proton
 bash -n /usr/bin/raptor-wine-doctor

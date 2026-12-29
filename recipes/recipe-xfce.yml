@@ -106,6 +106,9 @@ modules:
       # ── WiFi reconnection hardening ────────────────────────────────────────
       - source: ../files/system_files/91-raptor-network.conf
         destination: /etc/NetworkManager/conf.d/91-raptor-network.conf
+      # ── TCP/UDP throughput and latency tuning (BBR, buffers, fast open) ────
+      - source: ../files/system_files/92-raptor-network-tuning.conf
+        destination: /etc/sysctl.d/92-raptor-network-tuning.conf
       # ── WiFi reconnection hardening ────────────────────────────────────────
       - source: ../files/system_files/raptor-suspend-resume-wifi.sh
         destination: /etc/NetworkManager/dispatcher.d/99-raptor-wifi-resume
@@ -302,6 +305,11 @@ modules:
         - libdrm
         - mesa-libgbm
         - alsa-lib
+        # PipeWire's ALSA bridge gives Raptor Music and other ALSA apps a working
+        # default output device on PipeWire desktops.
+        - pipewire-alsa
+        # Cortex switches Wi-Fi power saving per power mode with iw.
+        - iw
 
         # Media
         - mpv
@@ -444,6 +452,7 @@ modules:
       enabled:
         - power-profiles-daemon.service
         - raptor-gpu-profile.service
+        - raptor-charge-limiter.service
         - raptor-resource-detect.service
         - raptor-resource-guard-helper.socket
         - raptor-bt-name.service
@@ -466,8 +475,10 @@ modules:
         - tuned.service
         # Background update timers duplicate Raptor Update Manager's manual
         # update flow. Keep uupd.service so the uupd command still works when
-        # run by hand, but mask its timer and the dnf metadata timer.
+        # run by hand, but mask its timer, rpm-ostreed's automatic check timer
+        # and the dnf metadata timer.
         - uupd.timer
+        - rpm-ostreed-automatic.timer
         - dnf-makecache.timer
         # Input Remapper is an optional controller-mapping daemon. It starts
         # at boot even with no presets; its login autoload is hidden too.

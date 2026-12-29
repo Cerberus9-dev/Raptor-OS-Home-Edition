@@ -199,6 +199,18 @@ WantedBy=multi-user.target
 EOF
 chmod 0644 /usr/lib/systemd/system/raptor-resource-detect.service
 
+# ── Media player memory bounds ────────────────────────────────────────────────
+# mpv-based players read /etc/mpv/mpv.conf. Cap the demuxer cache so long or
+# paused videos do not grow RAM without limit; user config and command-line
+# options can still override these defaults.
+install -d -m 0755 /etc/mpv
+cat > /etc/mpv/mpv.conf <<'EOF'
+cache=auto
+demuxer-max-bytes=64MiB
+demuxer-max-back-bytes=16MiB
+EOF
+chmod 0644 /etc/mpv/mpv.conf
+
 # ── Per-login tuner ───────────────────────────────────────────────────────────
 cat > /usr/lib/raptor/resource-tune <<'EOF'
 #!/bin/bash
@@ -273,56 +285,138 @@ if changed or not os.path.exists(path):
 PY
 fi
 
-# Renderer process ceiling per tier. High tier leaves existing flags alone.
+# Renderer and cache ceilings per tier. High tier leaves flags alone.
 case "$ram_tier" in
-    low) renderer_limit=2 ;;
-    medium) renderer_limit=4 ;;
-    *) renderer_limit=0 ;;
+    low)
+        renderer_limit=2
+        disk_cache_bytes=134217728   # 128 MiB
+        media_cache_bytes=33554432   # 32 MiB
+        ;;
+    medium)
+        renderer_limit=4
+        disk_cache_bytes=268435456   # 256 MiB
+        media_cache_bytes=67108864   # 64 MiB
+        ;;
+    *)
+        renderer_limit=0
+        disk_cache_bytes=0
+        media_cache_bytes=0
+        ;;
 esac
+CONFIG_HOME="${XDG_CONFIG_HOME:-$HOME/.config}"
 
+flatpak_app_installed() {
+    local id="$1"
+    # Directory checks are fast at login and avoid spawning flatpak per app.
+    [ -d "/var/lib/flatpak/app/$id/current/active" ] && return 0
+    [ -d "${XDG_DATA_HOME:-$HOME/.local/share}/flatpak/app/$id/current/active" ] && return 0
+    [ -d "$HOME/.local/share/flatpak/app/$id/current/active" ] && return 0
+    return 1
+}
+
+native_app_installed() {
+    local name
+    for name in "$@"; do
+        command -v "$name" >/dev/null 2>&1 && return 0
+    done
+    return 1
+}
+
+# Usage: apply_flag_file FILE KIND CREATE
+# KIND is "browser" or "chat". CREATE=1 when the app is installed, so an
+# installed app with no flags file gets one; existing files are always updated.
 apply_flag_file() {
-    local file="$1" limit="$2"
-    [ -d "${file%/*}" ] || return 0
-    # Only tune an existing app config. Creating flag files for apps that are
-    # not installed or never ran just litters ~/.config and does nothing.
-    [ -f "$file" ] || return 0
+    local file="$1" kind="${2:-browser}" installed="${3:-0}" chunk=""
+    if [ "$renderer_limit" -gt 0 ] 2>/dev/null \
+        || { [ "$kind" = "chat" ] && [ "$gpu_tier" = "low" ]; }; then
+        chunk=1
+    fi
+    if [ ! -f "$file" ]; then
+        [ "$installed" = "1" ] && [ -n "$chunk" ] || return 0
+        mkdir -p "${file%/*}" 2>/dev/null || return 0
+        : > "$file" 2>/dev/null || return 0
+    fi
+    [ -w "$file" ] || return 0
     awk 'BEGIN{skip=0} /^# BEGIN Raptor resource tier/{skip=1; next} /^# END Raptor resource tier/{skip=0; next} !skip{print}' \
-        "$file" > "$file.raptor-tmp" && mv "$file.raptor-tmp" "$file"
-    if [ "$limit" -gt 0 ] 2>/dev/null; then
-        awk '!/^--renderer-process-limit=/ && !/^--process-per-site$/' "$file" > "$file.raptor-tmp" \
-            && mv "$file.raptor-tmp" "$file"
-        if [ -s "$file" ] && [ "$(tail -c 1 "$file" | wc -l)" -eq 0 ]; then
-            printf '\n' >> "$file"
-        fi
-        {
-            printf '%s\n' '# BEGIN Raptor resource tier'
-            printf '%s\n' "--renderer-process-limit=$limit"
+        "$file" > "$file.raptor-tmp" && mv "$file.raptor-tmp" "$file" || {
+        rm -f "$file.raptor-tmp"
+        return 0
+    }
+    [ -n "$chunk" ] || return 0
+    awk '!/^--renderer-process-limit=/ && !/^--process-per-site$/' "$file" > "$file.raptor-tmp" \
+        && mv "$file.raptor-tmp" "$file" || {
+        rm -f "$file.raptor-tmp"
+        return 0
+    }
+    # Do not add a second value for a switch the user already set in their own
+    # flags: Chromium keeps only one value per switch, so appending ours last
+    # would silently override their choice.
+    have_disk=0; have_media=0; have_features=0; have_js=0
+    grep -q '^--disk-cache-size=' "$file" 2>/dev/null && have_disk=1
+    grep -q '^--media-cache-size=' "$file" 2>/dev/null && have_media=1
+    grep -q '^--disable-features=' "$file" 2>/dev/null && have_features=1
+    grep -q '^--js-flags=' "$file" 2>/dev/null && have_js=1
+    if [ -s "$file" ] && [ "$(tail -c 1 "$file" | wc -l)" -eq 0 ]; then
+        printf '\n' >> "$file"
+    fi
+    {
+        printf '%s\n' '# BEGIN Raptor resource tier'
+        if [ "$renderer_limit" -gt 0 ] 2>/dev/null; then
+            printf '%s\n' "--renderer-process-limit=$renderer_limit"
             if [ "$ram_tier" = "low" ]; then
                 printf '%s\n' '--process-per-site'
             fi
-            printf '%s\n' '# END Raptor resource tier'
-        } >> "$file"
-    fi
+            [ "$have_disk" = 0 ] && printf '%s\n' "--disk-cache-size=$disk_cache_bytes"
+            [ "$have_media" = 0 ] && printf '%s\n' "--media-cache-size=$media_cache_bytes"
+            [ "$have_features" = 0 ] && printf '%s\n' '--disable-features=BackForwardCache'
+            if [ "$ram_tier" = "low" ] && [ "$have_js" = 0 ]; then
+                printf '%s\n' '--js-flags=--max-old-space-size=1024'
+            fi
+        fi
+        if [ "$kind" = "chat" ] && [ "$gpu_tier" = "low" ]; then
+            # Chat/Electron clients on integrated or old GPUs: keep their UI
+            # off the GPU so VRAM and GPU time stay free for video and games.
+            printf '%s\n' '--disable-gpu'
+        fi
+        printf '%s\n' '# END Raptor resource tier'
+    } >> "$file"
 }
 
-apply_flag_file "$HOME/.var/app/com.discordapp.Discord/config/discord-flags.conf" "$renderer_limit"
-apply_flag_file "$HOME/.var/app/dev.vencord.Vesktop/config/vesktop/flags.txt" "$renderer_limit"
-apply_flag_file "$HOME/.var/app/org.equicord.equibop/config/equibop-flags.conf" "$renderer_limit"
-apply_flag_file "$HOME/.var/app/io.github.milkshiift.GoofCord/config/GoofCord/flags.txt" "$renderer_limit"
-# Chromium-family browser choices (Brave, Chromium, Chrome, Edge) read their
-# own flags file when present; apply the same renderer ceiling there.
-for browser_flags in \
-    "$HOME/.config/brave-flags.conf" \
-    "$HOME/.var/app/com.brave.Browser/config/brave-flags.conf" \
-    "$HOME/.config/chromium-flags.conf" \
-    "$HOME/.var/app/org.chromium.Chromium/config/chromium-flags.conf" \
-    "$HOME/.config/chrome-flags.conf" \
-    "$HOME/.var/app/com.google.Chrome/config/chrome-flags.conf" \
-    "$HOME/.config/microsoft-edge-flags.conf" \
-    "$HOME/.config/microsoft-edge-stable-flags.conf" \
-    "$HOME/.var/app/com.microsoft.Edge/config/microsoft-edge-flags.conf"; do
-    apply_flag_file "$browser_flags" "$renderer_limit"
-done
+# Usage: apply_app_flag_file FILE KIND FLATPAK_ID [NATIVE_COMMAND...]
+# Creates the flags file only when the matching Flatpak or native app exists.
+apply_app_flag_file() {
+    local file="$1" kind="$2" flatpak_id="$3" installed=0
+    shift 3
+    if [ -n "$flatpak_id" ] && flatpak_app_installed "$flatpak_id"; then
+        installed=1
+    elif [ "$#" -gt 0 ] && native_app_installed "$@"; then
+        installed=1
+    fi
+    apply_flag_file "$file" "$kind" "$installed"
+}
+
+# Discord clients and chat apps. --disable-gpu is added on low-GPU systems.
+apply_app_flag_file "$HOME/.var/app/com.discordapp.Discord/config/discord-flags.conf" chat com.discordapp.Discord
+apply_app_flag_file "$HOME/.var/app/dev.vencord.Vesktop/config/vesktop-flags.conf" chat dev.vencord.Vesktop
+apply_app_flag_file "$HOME/.var/app/dev.vencord.Vesktop/config/vesktop/flags.txt" chat dev.vencord.Vesktop
+apply_app_flag_file "$CONFIG_HOME/vesktop-flags.conf" chat "" vesktop
+apply_app_flag_file "$HOME/.var/app/org.equicord.equibop/config/equibop-flags.conf" chat org.equicord.equibop
+apply_app_flag_file "$CONFIG_HOME/equibop-flags.conf" chat "" equibop
+apply_app_flag_file "$HOME/.var/app/io.github.milkshiift.GoofCord/config/GoofCord/flags.txt" chat io.github.milkshiift.GoofCord
+
+# Chromium-family browser choices read their own flags file; apply the renderer
+# and disk/media cache ceilings there.
+apply_app_flag_file "$CONFIG_HOME/brave-flags.conf" browser "" brave-browser brave
+apply_app_flag_file "$HOME/.var/app/com.brave.Browser/config/brave-flags.conf" browser com.brave.Browser
+apply_app_flag_file "$CONFIG_HOME/chromium-flags.conf" browser "" chromium chromium-browser
+apply_app_flag_file "$HOME/.var/app/org.chromium.Chromium/config/chromium-flags.conf" browser org.chromium.Chromium
+apply_app_flag_file "$CONFIG_HOME/chrome-flags.conf" browser "" google-chrome google-chrome-stable chrome
+apply_app_flag_file "$HOME/.var/app/com.google.Chrome/config/chrome-flags.conf" browser com.google.Chrome
+apply_app_flag_file "$CONFIG_HOME/microsoft-edge-flags.conf" browser "" microsoft-edge microsoft-edge-stable msedge
+apply_app_flag_file "$CONFIG_HOME/microsoft-edge-stable-flags.conf" browser "" microsoft-edge-stable microsoft-edge msedge
+apply_app_flag_file "$HOME/.var/app/com.microsoft.Edge/config/microsoft-edge-flags.conf" browser com.microsoft.Edge
+apply_app_flag_file "$CONFIG_HOME/vivaldi-flags.conf" browser "" vivaldi-stable vivaldi vivaldi-bin
+apply_app_flag_file "$HOME/.var/app/com.vivaldi.Vivaldi/config/vivaldi-flags.conf" browser com.vivaldi.Vivaldi
 
 # Firefox-family browsers: one managed pref block per existing profile.
 apply_firefox_prefs() {
@@ -341,19 +435,27 @@ apply_firefox_prefs() {
     {
         printf '%s\n' '// BEGIN Raptor resource tier'
         if [ "$ram_tier" = "low" ]; then
-            printf '%s\n' 'user_pref("browser.cache.memory.capacity", 16384);' \
+            printf '%s\n' \
+                'user_pref("browser.cache.disk.capacity", 131072);' \
+                'user_pref("browser.cache.disk.smart_size.enabled", false);' \
+                'user_pref("browser.cache.memory.capacity", 16384);' \
                 'user_pref("dom.ipc.processCount", 1);' \
                 'user_pref("dom.ipc.processCount.webIsolated", 1);' \
                 'user_pref("browser.sessionhistory.max_total_viewers", 1);' \
                 'user_pref("browser.tabs.unloadOnLowMemory", true);' \
-                'user_pref("media.memory_cache_max_size", 8192);'
+                'user_pref("media.memory_cache_max_size", 8192);' \
+                'user_pref("media.cache_size", 16384);'
         else
-            printf '%s\n' 'user_pref("browser.cache.memory.capacity", 32768);' \
+            printf '%s\n' \
+                'user_pref("browser.cache.disk.capacity", 262144);' \
+                'user_pref("browser.cache.disk.smart_size.enabled", false);' \
+                'user_pref("browser.cache.memory.capacity", 32768);' \
                 'user_pref("dom.ipc.processCount", 2);' \
                 'user_pref("dom.ipc.processCount.webIsolated", 1);' \
                 'user_pref("browser.sessionhistory.max_total_viewers", 2);' \
                 'user_pref("browser.tabs.unloadOnLowMemory", true);' \
-                'user_pref("media.memory_cache_max_size", 16384);'
+                'user_pref("media.memory_cache_max_size", 16384);' \
+                'user_pref("media.cache_size", 32768);'
         fi
         printf '%s\n' '// END Raptor resource tier'
     } >> "$file"
@@ -569,6 +671,18 @@ FLATPAK_APPS = (
     "im.riot.Riot",
     "org.element.Element",
     "com.spotify.Client",
+    "com.vivaldi.Vivaldi",
+    "com.opera.Opera",
+    "org.mozilla.Thunderbird",
+    "org.libreoffice.LibreOffice",
+    "org.gimp.GIMP",
+    "org.kde.krita",
+    "org.kde.kdenlive",
+    "com.obsproject.Studio",
+    "com.visualstudio.code",
+    "com.vscodium.codium",
+    "md.obsidian.Obsidian",
+    "org.onlyoffice.desktopeditors",
     "com.valvesoftware.Steam",
 )
 NATIVE_APPS = (
@@ -600,6 +714,30 @@ NATIVE_APPS = (
     "signal-desktop",
     "slack",
     "spotify",
+    "vivaldi",
+    "vivaldi-stable",
+    "opera",
+    "thunderbird",
+    "thunderbird-bin",
+    "libreoffice",
+    "soffice.bin",
+    "gimp",
+    "gimp-3.0",
+    "gimp-2.10",
+    "krita",
+    "kdenlive",
+    "obs",
+    "code",
+    "codium",
+    "obsidian",
+    "onlyoffice-desktopeditors",
+    "vlc",
+    "mpv",
+    "totem",
+    "rhythmbox",
+    "audacious",
+    "clementine",
+    "elisa",
     "steam",
 )
 
@@ -2132,8 +2270,9 @@ while read -r pid uid comm; do
     lower="${comm,,}"
     case "$lower" in
         firefox|firefox-bin|firefox-esr|zen|zen-bin|floorp|floorp-bin|waterfox|waterfox-bin|librewolf|librewolf-bin|\
-        brave|brave-browser|chrome|google-chrome|chromium|chromium-browse|msedge|microsoft-edge|vivaldi|vivaldi-bin|opera|\
-        discord|vesktop|equibop|goofcord|telegram-deskto|telegram|signal-desktop|slack|element|spotify|thunderbird)
+        brave|brave-browser|chrome|google-chrome|chromium|chromium-browse|msedge|microsoft-edge|vivaldi|vivaldi-bin|vivaldi-stable|opera|epiphany|midori|\
+        discord|vesktop|equibop|goofcord|telegram-deskto|telegram|signal-desktop|slack|element|spotify|thunderbird|\
+        vlc|mpv|totem|rhythmbox|audacious|clementine|elisa)
             if kill -TERM "$pid" 2>/dev/null; then
                 closed_count=$((closed_count + 1))
                 CLOSED_NAMES+=("$comm")
@@ -2236,6 +2375,7 @@ RAPTOR_EXPECTED_PAYLOAD="
 /usr/lib/raptor/resource-guard-helper
 /usr/lib/raptor/resource-game-trim
 /usr/lib/raptor/raptor-steam-launch
+/etc/mpv/mpv.conf
 /usr/lib/systemd/system/raptor-resource-detect.service
 /usr/lib/systemd/system/raptor-resource-guard-helper.socket
 /usr/lib/systemd/system/raptor-resource-guard-helper@.service

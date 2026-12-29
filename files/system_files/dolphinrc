@@ -10,6 +10,12 @@
 # F4 still opens the panel on demand, but it no longer auto-generates a
 # preview thumbnail for the selected file or refreshes on mouse-over.
 
+# Tooltips make Dolphin run KFileItemAction and metadata lookups on every
+# hovered item, which adds delay on large folders. Disable them by default.
+
+[General]
+ShowToolTips=false
+
 [InformationPanel]
 previewsShown=false
 previewsAutoPlay=false
