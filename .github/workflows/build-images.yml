@@ -554,15 +554,15 @@ jobs:
             done
 
             for path in \
-              /usr/share/applications/raptor-cortex.desktop \
+              /usr/share/applications/io.github.cerberus9dev.RaptorCortex.desktop \
               /usr/share/applications/io.github.cerberus9dev.RaptorUpdate.desktop \
               /usr/share/applications/io.github.cerberus9dev.RaptorTasks.desktop \
               /usr/share/applications/raptor-wallpaper.desktop \
-              /usr/share/applications/raptor-cheatsheet.desktop \
-              /usr/share/applications/raptor-music.desktop \
-              /usr/share/applications/raptor-wine-manager.desktop \
-              /usr/share/applications/raptor-proton-manager.desktop \
-              /usr/share/applications/raptor-proton-tools.desktop \
+              /usr/share/applications/io.github.cerberus9dev.RaptorCheatsheet.desktop \
+              /usr/share/applications/io.github.cerberus9dev.RaptorMusic.desktop \
+              /usr/share/applications/io.github.cerberus9dev.RaptorWine.desktop \
+              /usr/share/applications/io.github.cerberus9dev.RaptorProton.desktop \
+              /usr/share/applications/io.github.cerberus9dev.RaptorProtonTools.desktop \
               /usr/share/desktop-directories/raptor-os.directory \
               /etc/xdg/menus/applications-merged/raptor-os.menu; do
               check_file s "$path"
@@ -571,15 +571,15 @@ jobs:
             # Every Raptor menu entry must land in the Raptor OS category,
             # including the Wine and Proton entries.
             for path in \
-              /usr/share/applications/raptor-cortex.desktop \
+              /usr/share/applications/io.github.cerberus9dev.RaptorCortex.desktop \
               /usr/share/applications/io.github.cerberus9dev.RaptorUpdate.desktop \
               /usr/share/applications/io.github.cerberus9dev.RaptorTasks.desktop \
               /usr/share/applications/raptor-wallpaper.desktop \
-              /usr/share/applications/raptor-cheatsheet.desktop \
-              /usr/share/applications/raptor-music.desktop \
-              /usr/share/applications/raptor-wine-manager.desktop \
-              /usr/share/applications/raptor-proton-manager.desktop \
-              /usr/share/applications/raptor-proton-tools.desktop; do
+              /usr/share/applications/io.github.cerberus9dev.RaptorCheatsheet.desktop \
+              /usr/share/applications/io.github.cerberus9dev.RaptorMusic.desktop \
+              /usr/share/applications/io.github.cerberus9dev.RaptorWine.desktop \
+              /usr/share/applications/io.github.cerberus9dev.RaptorProton.desktop \
+              /usr/share/applications/io.github.cerberus9dev.RaptorProtonTools.desktop; do
               grep -q "^Categories=.*X-RaptorOS" "$path" \
                 || { echo "MISSING_RAPTOR_CATEGORY: $path" >&2; exit 1; }
               echo "VERIFIED Raptor OS category: $path"

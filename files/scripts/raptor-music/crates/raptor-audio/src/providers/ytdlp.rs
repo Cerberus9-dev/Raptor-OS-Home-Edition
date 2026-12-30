@@ -326,22 +326,31 @@ fn run_ytdlp_raw(
 ) -> Result<(bool, String, String), String> {
     ytdlp_version_check();
     cancel.check()?;
+    let had_cookies = saved_youtube_cookie_file().is_some();
     // Fedora's distro yt-dlp package does not always ship the EJS solver,
     // and since the 2025.11 YouTube changes a JavaScript runtime is required
     // for full format support. Raptor OS installs yt-dlp-ejs locally and
     // packages Node.js; enable every runtime that is actually present.
-    match run_ytdlp_once(args, timeout, cancel, true)? {
-        (false, _stdout, stderr)
-            if stderr.contains("unrecognized arguments")
-                || stderr.contains("no such option")
-                || stderr.contains("unknown option") =>
-        {
-            // Keep working on an older distro yt-dlp that predates these
-            // flags instead of failing every search.
-            run_ytdlp_once(args, timeout, cancel, false)
-        }
-        other => Ok(other),
+    let mut result = run_ytdlp_once(args, timeout, cancel, true, had_cookies)?;
+    if !result.0
+        && (result.2.contains("unrecognized arguments")
+            || result.2.contains("no such option")
+            || result.2.contains("unknown option"))
+    {
+        // Keep working on an older distro yt-dlp that predates these flags
+        // instead of failing every search.
+        result = run_ytdlp_once(args, timeout, cancel, false, had_cookies)?;
     }
+    // A saved YouTube session with expired or revoked cookies can make every
+    // search and download fail with a sign-in or bot check. Retry once as a
+    // signed-out listener so playback never depends on a stale sign-in.
+    if !result.0 && had_cookies && !cancel.is_cancelled() {
+        let retry = run_ytdlp_once(args, timeout, cancel, true, false)?;
+        if retry.0 {
+            return Ok(retry);
+        }
+    }
+    Ok(result)
 }
 
 fn run_ytdlp_once(
@@ -349,6 +358,7 @@ fn run_ytdlp_once(
     timeout: Duration,
     cancel: &CancelToken,
     modern_flags: bool,
+    use_cookies: bool,
 ) -> Result<(bool, String, String), String> {
     let binary = resolve_ytdlp_binary();
     let mut command = Command::new(binary);
@@ -359,8 +369,10 @@ fn run_ytdlp_once(
         // locally installed runtimes here.
         command.args(js_runtime_args());
     }
-    if let Some(cookie_file) = saved_youtube_cookie_file() {
-        command.arg("--cookies").arg(cookie_file);
+    if use_cookies {
+        if let Some(cookie_file) = saved_youtube_cookie_file() {
+            command.arg("--cookies").arg(cookie_file);
+        }
     }
     let child = command
         .args(args)

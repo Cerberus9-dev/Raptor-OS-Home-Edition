@@ -306,8 +306,10 @@ modules:
         - mesa-libgbm
         - alsa-lib
         # PipeWire's ALSA bridge gives Raptor Music and other ALSA apps a working
-        # default output device on PipeWire desktops.
+        # default output device on PipeWire desktops. pipewire-utils provides
+        # pw-play, Raptor Music's fallback output when ALSA cannot be opened.
         - pipewire-alsa
+        - pipewire-utils
         # Cortex switches Wi-Fi power saving per power mode with iw.
         - iw
 
@@ -487,8 +489,10 @@ modules:
         # at boot even with no presets; its login autoload is hidden too.
         # Unmask and enable it if you use Input Remapper.
         - input-remapper.service
-        # No DrKonqi mask here: DrKonqi is the KDE crash handler, and there
-        # is no Plasma/KDE crash popup on the Xfce image to suppress.
+        # DrKonqi crash handler: off by default on Xfce too, in case a KDE
+        # component is present. The system template blocks every instance
+        # systemd-coredump would spawn.
+        - drkonqi-coredump-processor@.service
     user:
       enabled:
         - raptor-firstboot.service
@@ -505,6 +509,16 @@ modules:
         - kdeconnectd.service
         - app-org.kde.kdeconnect.daemon@autostart.service
         - kunifiedpush-distributor.service
+        # DrKonqi crash handler: off by default. Mask the user pipeline so no
+        # crash dialog or sentry helper starts in the session.
+        - drkonqi-coredump-launcher.socket
+        - drkonqi-coredump-launcher@.service
+        - drkonqi-coredump-pickup.service
+        - drkonqi-coredump-cleanup.service
+        - drkonqi-coredump-cleanup.timer
+        - drkonqi-sentry-postman.timer
+        - drkonqi-sentry-postman.path
+        - drkonqi-sentry-postman.service
 
   # Configure signature verification for the signed OCI image and installer.
   - type: signing

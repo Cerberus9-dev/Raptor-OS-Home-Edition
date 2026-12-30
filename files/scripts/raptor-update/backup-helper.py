@@ -20,6 +20,7 @@ import signal
 import subprocess
 import sys
 import tempfile
+import time
 import uuid
 from pathlib import Path, PurePosixPath
 
@@ -53,6 +54,12 @@ CACHE_HOME = Path(
 STATUS_CACHE_FILE = Path(
     os.environ.get(
         "RAPTOR_BACKUP_STATUS_CACHE", str(CACHE_HOME / "raptor" / "backup-status-cache.json")
+    )
+)
+SYSTEM_STATUS_CACHE_FILE = Path(
+    os.environ.get(
+        "RAPTOR_BACKUP_SYSTEM_STATUS_CACHE",
+        str(CACHE_HOME / "raptor" / "backup-system-status-cache.json"),
     )
 )
 RPM_OSTREE_BIN = os.environ.get("RAPTOR_RPM_OSTREE_BIN", "rpm-ostree")
@@ -153,6 +160,51 @@ APP_CACHE_EXCLUDES = {
     "tmp",
     "temp",
     "Trash",
+}
+
+# Game stores keep tens of thousands of files and many gigabytes in their
+# data folders. They are backed up by the dedicated Steam game/saves rules,
+# never by the generic application-data scan.
+APP_GAME_DATA_NAMES = {
+    "steam",
+    "steamapps",
+    "compatdata",
+    "shadercache",
+    "drive_c",
+    "umu",
+    "bottles",
+}
+
+# Directory names skipped by the bounded application-size scan. These are
+# caches, repositories and game runtimes that are never useful application
+# backup data (or are already excluded from real backup rules).
+APP_SCAN_SKIP_NAMES = {
+    "cache",
+    "cache2",
+    "caches",
+    "code cache",
+    "gpucache",
+    "grshadercache",
+    "graphitedawncache",
+    "dawncache",
+    "dawncachegraphite",
+    "shadercache",
+    "crashpad",
+    "crashdumps",
+    "minidumps",
+    "logs",
+    "log",
+    "tmp",
+    "temp",
+    "trash",
+    "node_modules",
+    ".git",
+    "__pycache__",
+    "venv",
+    ".venv",
+    "steamapps",
+    "compatdata",
+    "drive_c",
 }
 
 DESKTOP_ENTRY_DIRS = (
@@ -334,8 +386,112 @@ def _manifest_signature(payload):
 def _write_manifest(directory, payload):
     document = dict(payload)
     document["integrity"] = _manifest_signature(document)
-    _atomic_write_json(Path(directory) / "manifest.json", document, mode=0o644)
+    manifest_path = Path(directory) / "manifest.json"
+    _atomic_write_json(manifest_path, document, mode=0o644)
+    _write_manifest_summary(directory, document, manifest_path)
     return document
+
+
+def _write_manifest_summary(directory, document, manifest_path):
+    """Save small status metadata beside the manifest.
+
+    Status and delete only need top-level fields, never the file list. The
+    sidecar is trusted only while manifest.json keeps the same size and mtime.
+    """
+    try:
+        info = manifest_path.stat()
+        metadata = {key: value for key, value in document.items() if key != "files"}
+        metadata["has_files"] = bool(document.get("files"))
+        _atomic_write_json(
+            Path(directory) / "summary.json",
+            {
+                "summary_version": 1,
+                "manifest_size": info.st_size,
+                "manifest_mtime_ns": info.st_mtime_ns,
+                "manifest": metadata,
+            },
+            mode=0o644,
+        )
+    except (OSError, TypeError, ValueError):
+        pass
+
+
+def _manifest_from_summary(entry, manifest_stat):
+    try:
+        with open(Path(entry) / "summary.json", encoding="utf-8") as handle:
+            summary = json.load(handle)
+    except (OSError, ValueError, TypeError):
+        return None
+    if not isinstance(summary, dict) or summary.get("summary_version") != 1:
+        return None
+    if summary.get("manifest_size") != manifest_stat.st_size:
+        return None
+    if summary.get("manifest_mtime_ns") != manifest_stat.st_mtime_ns:
+        return None
+    payload = summary.get("manifest")
+    if not isinstance(payload, dict):
+        return None
+    payload = dict(payload)
+    payload["files"] = [{"path": "."}] if payload.pop("has_files", False) else []
+    return payload
+
+
+def _read_manifest_metadata(directory):
+    """Read only the top-level manifest fields for status and delete.
+
+    The file list of a large Steam backup can be tens of megabytes. Reading
+    and parsing it made the live Storage page time out before its cache was
+    saved, so every poll hung again. This reader uses summary.json when it
+    matches manifest.json, and otherwise replaces the top-level "files"
+    array with one placeholder entry before parsing. Restores keep using
+    _read_manifest, which validates every file and the integrity signature.
+    """
+    entry = Path(directory)
+    manifest_path = entry / "manifest.json"
+    if not manifest_path.is_file():
+        return None, "missing manifest.json"
+    used_summary = False
+    try:
+        info = manifest_path.stat()
+        if info.st_size > MAX_MANIFEST_BYTES:
+            return None, "manifest.json is too large"
+        payload = _manifest_from_summary(entry, info)
+        if payload is not None:
+            used_summary = True
+        if payload is None:
+            with open(manifest_path, encoding="utf-8") as handle:
+                text = handle.read()
+            marker = '\n  "files": ['
+            index = text.find(marker)
+            array_start = index + len('\n  "files": ')
+            if index >= 0 and array_start < len(text):
+                if text.startswith("[]", array_start):
+                    replacement = "[]"
+                    end = array_start + 2
+                else:
+                    close = text.find("\n  ]", array_start)
+                    if close < 0:
+                        return None, "manifest.json cannot be read: bad file list"
+                    replacement = '[{"path": "."}]'
+                    end = close + len("\n  ]")
+                text = text[:index] + '\n  "files": ' + replacement + text[end:]
+            payload = json.loads(text)
+    except (OSError, ValueError, TypeError) as exc:
+        return None, f"manifest.json cannot be read: {exc}"
+    if not isinstance(payload, dict):
+        return None, "manifest.json is not a JSON object"
+    if payload.get("format") != FORMAT_VERSION:
+        return None, "unsupported backup format"
+    if payload.get("status") != "complete":
+        return None, "backup is not marked complete"
+    integrity = payload.get("integrity")
+    if not isinstance(integrity, str) or len(integrity) != 64:
+        return None, "missing manifest integrity value"
+    if not used_summary:
+        # Existing large backups have no sidecar yet. Save one now so later
+        # status polls do not read and slice the same huge manifest again.
+        _write_manifest_summary(entry, payload, manifest_path)
+    return payload, None
 
 
 def _read_manifest(directory):
@@ -754,15 +910,75 @@ def _image_name(ref):
     return last.lower()
 
 
-def _rpm_ostree_status():
-    result = _run_command([RPM_OSTREE_BIN, "status", "--json"], timeout=30)
-    if result.returncode != 0:
-        detail = (result.stderr or result.stdout or "").strip()
-        raise BackupError(f"Could not read rpm-ostree deployments: {detail or 'command failed'}")
+def _load_deployment_cache():
     try:
-        data = json.loads(result.stdout)
-    except ValueError as exc:
-        raise BackupError(f"rpm-ostree returned invalid status JSON: {exc}") from exc
+        with open(SYSTEM_STATUS_CACHE_FILE, encoding="utf-8") as handle:
+            cached = json.load(handle)
+        if isinstance(cached, dict) and isinstance(cached.get("data"), dict):
+            return cached["data"], float(cached.get("fetched_at") or 0.0)
+    except (OSError, ValueError, TypeError):
+        pass
+    return None, 0.0
+
+
+def _save_deployment_cache(data):
+    try:
+        SYSTEM_STATUS_CACHE_FILE.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+        temporary = SYSTEM_STATUS_CACHE_FILE.with_name(
+            f".{SYSTEM_STATUS_CACHE_FILE.name}.{os.getpid()}.tmp"
+        )
+        with open(temporary, "w", encoding="utf-8") as handle:
+            json.dump({"fetched_at": time.time(), "data": data}, handle,
+                      separators=(",", ":"))
+        os.replace(temporary, SYSTEM_STATUS_CACHE_FILE)
+    except OSError:
+        pass
+
+
+def _invalidate_deployment_cache():
+    try:
+        SYSTEM_STATUS_CACHE_FILE.unlink()
+    except OSError:
+        pass
+
+
+def _rpm_ostree_status(use_cache=True, max_cache_age=20):
+    """Read deployments with a short cache so live status polls stay instant.
+
+    rpm-ostree status can take several seconds or wait on the rpm-ostreed
+    daemon lock while an update is staged. The Backup Manager polls twice a
+    second block-for-block otherwise, so a recent successful answer is reused
+    for a few seconds and an older answer is kept as a fallback when the
+    daemon is busy. Any pin, switch or delete invalidates the cache.
+    """
+    cached_data, fetched_at = _load_deployment_cache() if use_cache else (None, 0.0)
+    if cached_data is not None and time.time() - fetched_at <= max_cache_age:
+        data = cached_data
+    else:
+        result = None
+        failure = None
+        try:
+            result = _run_command([RPM_OSTREE_BIN, "status", "--json"], timeout=10)
+        except BackupError as exc:
+            failure = exc
+        if result is not None and result.returncode == 0:
+            try:
+                data = json.loads(result.stdout)
+            except ValueError as exc:
+                if cached_data is None:
+                    raise BackupError(f"rpm-ostree returned invalid status JSON: {exc}") from exc
+                data = cached_data
+            else:
+                _save_deployment_cache(data)
+        elif cached_data is not None:
+            data = cached_data
+        elif failure is not None:
+            raise failure
+        else:
+            detail = (result.stderr or result.stdout or "").strip()
+            raise BackupError(
+                f"Could not read rpm-ostree deployments: {detail or 'command failed'}"
+            )
     raw_deployments = data.get("deployments") if isinstance(data, dict) else None
     if not isinstance(raw_deployments, list):
         raise BackupError("rpm-ostree status JSON has no deployment list.")
@@ -802,7 +1018,7 @@ def _current_booted(deployments):
 
 
 def _pin_deployment(checksum):
-    deployments = _rpm_ostree_status()
+    deployments = _rpm_ostree_status(use_cache=False)
     target = _deployment_by_checksum(deployments, checksum)
     if target is None:
         raise BackupError("The image deployment is no longer present on this system.")
@@ -815,14 +1031,15 @@ def _pin_deployment(checksum):
             f"Could not pin the image deployment (exit {result.returncode}): "
             f"{detail or 'ostree admin pin failed'}."
         )
-    refreshed = _rpm_ostree_status()
+    _invalidate_deployment_cache()
+    refreshed = _rpm_ostree_status(use_cache=False)
     target = _deployment_by_checksum(refreshed, checksum)
     if target is None or not target["_pinned"]:
         raise BackupError("ostree did not confirm that the image deployment is pinned.")
 
 
 def _unpin_deployment(checksum):
-    deployments = _rpm_ostree_status()
+    deployments = _rpm_ostree_status(use_cache=False)
     for target in deployments:
         if target["_checksum"] != checksum or not target["_pinned"]:
             continue
@@ -835,6 +1052,7 @@ def _unpin_deployment(checksum):
                 f"Could not unpin the image deployment (exit {result.returncode}): "
                 f"{detail or 'ostree admin pin --unpin failed'}."
             )
+        _invalidate_deployment_cache()
 
 
 def _system_manifest_fields(deployment, created_at):
@@ -1366,7 +1584,7 @@ def _backup_manifest_documents(destination, category, verify_hashes=False,
                 result["backups"].append(record)
                 result["bytes"] += max(0, int(record.get("size_bytes") or 0))
                 continue
-        payload, error = _read_manifest(entry)
+        payload, error = _read_manifest_metadata(entry)
         if error:
             result["invalid"].append({"name": entry.name, "reason": error})
             if cache_manifests is not None and cache_key:
@@ -2203,6 +2421,10 @@ def _discover_app_rules(home=None):
                 continue
             name = entry.get("Name") or desktop.stem
             flatpak_id = desktop.stem if is_flatpak else ""
+            # Steam's Flatpak data holds the whole game library; it is
+            # handled by the dedicated Steam backup categories.
+            if flatpak_id.lower() == "com.valvesoftware.steam":
+                continue
             bin_name = _exec_basename(entry.get("Exec", ""))
             paths = []
             if flatpak_id:
@@ -2224,6 +2446,8 @@ def _discover_app_rules(home=None):
                 matched.add(rel)
                 if rel in cleaned or rel in curated_paths:
                     continue
+                if any(part.lower() in APP_GAME_DATA_NAMES for part in Path(rel).parts):
+                    continue
                 cleaned.append(rel)
             if not cleaned:
                 continue
@@ -2243,7 +2467,8 @@ def _discover_app_rules(home=None):
         "icons", "themes", "fonts", "locale", "man", "doc", "mime",
         "sounds", "pixmaps", "policykit-1", "gvfs-metadata", "trash",
         "flatpak", "containers", "waydroid", "baloo", "kio", "kxmlgui5",
-        "knotifications6", "plasma", "konsole", "dolphin", "kde",
+        "knotifications6", "plasma", "konsole", "dolphin",         "kde", "steam", "steamapps", "compatdata", "shadercache", "drive_c",
+        "umu", "bottles", "lutris", "heroic", "games",
     }
     for folder, index in top.items():
         for lower_name in sorted(index):
@@ -2296,24 +2521,117 @@ def _app_rule_collected(rule, home):
     return collected
 
 
+def _scan_path_stats(source, excludes, deadline, max_files):
+    """Count files and bytes under one path with hard time and file limits."""
+    source = Path(source)
+    excluded = {name.lower() for name in excludes} | APP_SCAN_SKIP_NAMES
+    total_bytes = 0
+    file_count = 0
+    truncated = False
+    try:
+        if not source.exists() or source.is_symlink():
+            return 0, 0, False
+        if source.is_file():
+            return 1, max(0, int(source.stat().st_size)), False
+        if not source.is_dir():
+            return 0, 0, False
+    except OSError:
+        return 0, 0, False
+    stack = [str(source)]
+    while stack:
+        if file_count >= max_files or time.monotonic() >= deadline:
+            truncated = True
+            break
+        directory = stack.pop()
+        try:
+            with os.scandir(directory) as iterator:
+                for child in iterator:
+                    if file_count >= max_files or time.monotonic() >= deadline:
+                        truncated = True
+                        break
+                    try:
+                        if child.is_symlink():
+                            continue
+                        if child.is_dir(follow_symlinks=False):
+                            if child.name.lower() in excluded:
+                                continue
+                            stack.append(child.path)
+                            continue
+                        if child.is_file(follow_symlinks=False):
+                            info = child.stat(follow_symlinks=False)
+                            file_count += 1
+                            total_bytes += max(0, int(info.st_size))
+                    except OSError:
+                        continue
+        except OSError:
+            continue
+        if truncated:
+            break
+    return file_count, total_bytes, truncated
+
+
 def _app_scan(settings):
     home = Path.home()
     destination = _user_destination(settings, "apps")
     apps = []
-    for rule in _all_app_rules():
-        try:
-            collected = _app_rule_collected(rule, home)
-        except BackupError:
-            collected = []
+    # The scan only estimates sizes for the picker. Large app folders can
+    # hold tens of thousands of files, so cap the whole scan to a few seconds
+    # and give each folder a short slice. Backup creation still walks the
+    # complete selected rule.
+    overall_deadline = time.monotonic() + 8.0
+    try:
+        rules = _all_app_rules()
+    except (OSError, ValueError):
+        rules = []
+    for rule in rules:
+        now = time.monotonic()
+        remaining = overall_deadline - now
+        targets = []
+        for relative in rule["paths"]:
+            try:
+                targets.append(home / Path(_safe_rel(relative)))
+            except BackupError:
+                continue
+        # Existence is a cheap stat per path, not a result of the bounded
+        # size walk. A large folder must stay selectable even when its size
+        # measurement hits the time cap or the overall budget is used up.
+        exists = False
+        for target in targets:
+            try:
+                if target.exists() and not target.is_symlink():
+                    exists = True
+                    break
+            except OSError:
+                continue
+        count = 0
+        size = 0
+        truncated = False
+        if remaining <= 0:
+            # Not measured at all: only mark it as capped when data exists.
+            truncated = exists
+        else:
+            per_rule_deadline = now + max(0.05, min(0.5, remaining))
+            for index, target in enumerate(targets):
+                part_count, part_bytes, part_truncated = _scan_path_stats(
+                    target, rule["excludes"], per_rule_deadline, 20000,
+                )
+                count += part_count
+                size += part_bytes
+                truncated = truncated or part_truncated
+                if time.monotonic() >= per_rule_deadline:
+                    if index + 1 < len(targets) and exists:
+                        truncated = True
+                    break
         apps.append(
             {
                 "id": rule["id"],
                 "name": rule["name"],
                 "description": rule["description"],
                 "paths": list(rule["paths"]),
-                "exists": bool(collected),
-                "bytes": sum(int(item.get("size") or 0) for item in collected),
-                "file_count": len(collected),
+                "exists": exists,
+                "bytes": size,
+                "file_count": count,
+                "truncated": truncated,
             }
         )
     apps.sort(key=lambda item: (not item["exists"], item["name"].lower(), item["id"]))
@@ -2461,7 +2779,7 @@ def _delete_user_backup(settings, category, backup_id):
     entry, destination = _find_backup_entry(settings, key, backup_id)
     if entry is None:
         raise BackupError("That backup was not found.")
-    payload, error = _read_manifest(entry)
+    payload, error = _read_manifest_metadata(entry)
     if error or payload.get("category") != expected_category or payload.get("id") != backup_id:
         raise BackupError("Refusing to delete an unrecognized or invalid backup folder.")
     _fast_delete_path(entry, destination)
@@ -2483,16 +2801,20 @@ def _delete_all_user_backups(settings, category):
         raise BackupError("Unknown backup category.")
     deleted = 0
     bytes_freed = 0
+    status_cache = _load_status_cache()
     for destination in _category_destinations(settings, category):
-        document = _backup_manifest_documents(destination, manifest_category)
+        document = _backup_manifest_documents(
+            destination, manifest_category, status_cache=status_cache)
         for record in document["backups"]:
             entry = _backup_entry(destination, record["id"])
-            payload, error = _read_manifest(entry)
+            payload, error = _read_manifest_metadata(entry)
             if error or payload.get("category") != manifest_category or payload.get("id") != record["id"]:
                 continue
             _fast_delete_path(entry, destination)
             deleted += 1
             bytes_freed += int(record.get("size_bytes") or 0)
+    if deleted:
+        _save_status_cache(status_cache)
     if not deleted:
         raise BackupError("There are no valid backups to delete.")
     _log(
@@ -2512,7 +2834,7 @@ def _system_backup(reason):
         return
     _require_system_write()
     destination = Path(config["destination"])
-    deployments = _rpm_ostree_status()
+    deployments = _rpm_ostree_status(use_cache=False)
     booted = _current_booted(deployments)
     checksum = booted["_checksum"]
     if not CHECKSUM_RE.match(checksum):
@@ -2545,7 +2867,9 @@ def _system_backup(reason):
             destination, "system-image", mode=0o755, create_destination=not custom_destination)
         manifest = _system_manifest_fields(booted, _utc_now())
         _write_manifest(staging, manifest)
-        record, error = _validate_system_backup(staging, _rpm_ostree_status(), booted)
+        record, error = _validate_system_backup(
+            staging, _rpm_ostree_status(use_cache=False), booted
+        )
         if error:
             raise BackupError(f"New system image backup failed validation: {error}.")
         final_dir = destination / f"image-{checksum[:16]}"
@@ -2560,7 +2884,7 @@ def _system_backup(reason):
             shutil.rmtree(staging, ignore_errors=True)
         if not published:
             try:
-                refreshed = _rpm_ostree_status()
+                refreshed = _rpm_ostree_status(use_cache=False)
                 other_backups = _scan_system_backups(destination, refreshed, booted)["backups"]
                 if not any(item["checksum"] == checksum for item in other_backups):
                     _unpin_deployment(checksum)
@@ -2581,13 +2905,14 @@ def _delete_system_backup_record(destination, entry_name, checksum, deployment):
         _unpin_deployment(checksum)
     shutil.rmtree(entry)
     _fsync_dir(destination)
+    _invalidate_deployment_cache()
 
 
 def _prune_system_backups(destination, retention, active_checksum):
     if retention == 0:
         return
     try:
-        deployments = _rpm_ostree_status()
+        deployments = _rpm_ostree_status(use_cache=False)
         booted = _current_booted(deployments)
         scan = _scan_system_backups(destination, deployments, booted)
     except BackupError as exc:
@@ -2629,7 +2954,7 @@ def _system_switch(backup_id):
     _require_system_write()
     config = _load_system_config()
     destination = Path(config["destination"])
-    deployments = _rpm_ostree_status()
+    deployments = _rpm_ostree_status(use_cache=False)
     booted = _current_booted(deployments)
     scan = _scan_system_backups(destination, deployments, booted)
     record = next((item for item in scan["backups"] if item["id"] == backup_id), None)
@@ -2641,7 +2966,7 @@ def _system_switch(backup_id):
         raise BackupError("That image is already the active image.")
     if not record.get("pinned"):
         _pin_deployment(record["checksum"])
-    before_deployments = _rpm_ostree_status()
+    before_deployments = _rpm_ostree_status(use_cache=False)
     before_staged_targets = {
         item["_checksum"] for item in before_deployments
         if item["_staged"] and not item["_booted"]
@@ -2663,7 +2988,8 @@ def _system_switch(backup_id):
             f"rpm-ostree deploy failed (exit {result.returncode}). "
             "The active image and current boot were not changed."
         )
-    refreshed = _rpm_ostree_status()
+    _invalidate_deployment_cache()
+    refreshed = _rpm_ostree_status(use_cache=False)
     booted_after = _current_booted(refreshed)
     if booted_after["_checksum"] != booted["_checksum"]:
         raise BackupError(
@@ -2695,7 +3021,7 @@ def _system_delete(backup_id, force_last_recovery=False):
     _require_system_write()
     config = _load_system_config()
     destination = Path(config["destination"])
-    deployments = _rpm_ostree_status()
+    deployments = _rpm_ostree_status(use_cache=False)
     booted = _current_booted(deployments)
     scan = _scan_system_backups(destination, deployments, booted)
     record = next((item for item in scan["backups"] if item["id"] == backup_id), None)
