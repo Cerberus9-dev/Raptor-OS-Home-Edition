@@ -399,23 +399,24 @@ _vendor_device() {
 }
 
 
-# Raptor's battery charge limiter is built in, not a user setting. Keeping a
-# lithium battery at 80% instead of 100% avoids the high-voltage stress that
-# wears it out when a laptop stays plugged in. It is applied on every boot and
-# re-applied by a timer because some embedded controllers reset the threshold
-# after resume or after the charger is plugged back in. There is deliberately
-# no /etc/raptor/charge-limit.conf: older versions wrote one, and it is ignored.
+# Charger Bypass is built in and on by default. The battery charges to 100%,
+# then charging stops and the laptop runs from the charger instead of cycling
+# the battery. It is applied on every boot, on every power mode change, and
+# re-applied by a timer because some embedded controllers reset the control
+# after resume or after the charger is plugged back in. The on/off switch is
+# stored in /etc/raptor/charger-bypass.conf. There is deliberately no
+# /etc/raptor/charge-limit.conf: older versions wrote one, and it is ignored.
 #
-# Charger Bypass is a separate switch, on by default, stored in
-# /etc/raptor/charger-bypass.conf. It stops charging at 80% and lets the
-# charger power the laptop. It uses the kernel charge_behaviour control
-# (inhibit-charge or inhibit-charge-awake) where available, a percentage
-# charge threshold on other laptops, or a fixed vendor battery-care mode
-# (Lenovo conservation mode, Acer health mode, Samsung battery life extender).
-# With charge_behaviour, charging resumes at 75% or below; thresholds and
-# vendor modes use the firmware's own resume rule.
-CHARGE_LIMIT_PERCENT=80
-CHARGE_RESUME_PERCENT=75
+# It uses the kernel charge_behaviour control (inhibit-charge or
+# inhibit-charge-awake) where available, a percentage charge threshold on
+# other laptops, or a fixed vendor battery-care mode (Lenovo conservation
+# mode, Acer health mode, Samsung battery life extender) that stops at the
+# laptop's own lower limit. With charge_behaviour or a threshold, charging
+# starts again when the battery drops to 95% or below. Fixed vendor modes use
+# the firmware's own resume rule.
+CHARGE_FULL_PERCENT=100
+CHARGE_HOLD_PERCENT=99
+CHARGE_RESUME_PERCENT=95
 CHARGER_BYPASS_CONF="/etc/raptor/charger-bypass.conf"
 
 _ac_online() {
@@ -532,97 +533,166 @@ _charger_bypass_set_enabled() {
     fi
 }
 
+_read_uint() {
+    local raw
+    raw=$(tr -d '[:space:]' < "$1" 2>/dev/null || true)
+    [[ "$raw" =~ ^[0-9]+$ ]] || return 1
+    printf '%s' "$raw"
+}
+
 _write_value() {
     local file="$1" value="$2" got
+    got=$(tr -d '[:space:]' < "$file" 2>/dev/null || true)
+    [ "$got" = "$value" ] && return 0
     printf '%s\n' "$value" > "$file" 2>/dev/null || return 1
     got=$(tr -d '[:space:]' < "$file" 2>/dev/null || true)
     [ "$got" = "$value" ]
 }
 
-# Set every percentage threshold to the bypass limit (on) or normal charging
-# (off). Returns 1 if a controller rejects a write.
-_apply_thresholds() {
-    local on="$1" bat end start cur failed=0
-    while IFS= read -r bat; do
-        [ -n "$bat" ] || continue
-        end=$(_threshold_end_path "$bat" || true)
-        [ -n "$end" ] || continue
-        start=$(_threshold_start_path "$bat" || true)
-        cur=$(tr -d '[:space:]' < "$end" 2>/dev/null || true)
-        if [ "$on" = "1" ]; then
-            if [ -n "$start" ] && [[ "$cur" =~ ^[0-9]+$ ]] && \
-               [ "$cur" -le "$CHARGE_RESUME_PERCENT" ]; then
-                # Raise end first when the old end is below the new start.
-                _write_value "$end" "$CHARGE_LIMIT_PERCENT" || failed=1
-                _write_value "$start" "$CHARGE_RESUME_PERCENT" || failed=1
-            else
-                if [ -n "$start" ]; then
-                    _write_value "$start" "$CHARGE_RESUME_PERCENT" || failed=1
-                fi
-                _write_value "$end" "$CHARGE_LIMIT_PERCENT" || failed=1
-            fi
-        else
-            if [ "$cur" != "100" ]; then
-                _write_value "$end" 100 || failed=1
-            fi
-            if [ -n "$start" ]; then
-                _write_value "$start" 95 || true
-            fi
-        fi
-    done < <(_battery_dirs)
+# Put one battery's percentage thresholds in the normal charging state:
+# charge to 100%, recharge at 95% or below. Returns 1 if the end threshold
+# rejects the write.
+_threshold_charge_to_full() {
+    local end="$1" start="$2" failed=0
+    _write_value "$end" "$CHARGE_FULL_PERCENT" || failed=1
+    if [ -n "$start" ]; then
+        _write_value "$start" "$CHARGE_RESUME_PERCENT" || true
+    fi
     [ "$failed" = "0" ]
 }
 
-_apply_charger_bypass_policy() {
-    local bat file active stop cap enabled ac=0 vendor
-    enabled=$(_charger_bypass_enabled)
-    bat=$(_behaviour_device || true)
-    if [ -n "$bat" ]; then
-        if [ "$enabled" = "0" ]; then
-            # Release any 80% threshold left by the old limiter or a second
-            # battery before allowing normal charging.
-            _apply_thresholds 0 || return 1
-            file="$bat/charge_behaviour"
-            active=$(_behaviour_token "$file" active || true)
-            case "$active" in
-                inhibit-charge|inhibit-charge-awake)
-                    _write_behaviour "$bat" auto
-                    return $?
-                    ;;
-            esac
-            return 0
-        fi
-        # Keep any threshold controls on the same or another battery at 80%.
-        _apply_thresholds 1 || true
-        file="$bat/charge_behaviour"
-        active=$(_behaviour_token "$file" active || true)
-        stop=$(_behaviour_token "$file" stop || true)
-        case "$active" in
-            inhibit-charge|inhibit-charge-awake) ;;
-            *) active="" ;;
-        esac
-        cap="$(cat "$bat/capacity" 2>/dev/null | tr -d '[:space:]')"
-        [[ "$cap" =~ ^[0-9]+$ ]] || cap=""
-        _ac_online && ac=1
-        if [ "$ac" = "1" ] && [ -n "$cap" ] && \
-           { [ "$cap" -ge "$CHARGE_LIMIT_PERCENT" ] || \
-             { [ "$cap" -gt "$CHARGE_RESUME_PERCENT" ] && [ -n "$active" ]; }; }; then
-            [ -n "$active" ] && return 0
-            [ -n "$stop" ] || return 1
-            _write_behaviour "$bat" "$stop"
-            return $?
-        fi
-        # On battery or at or below the resume point: charge normally.
-        [ -n "$active" ] || return 0
+# At 100%, stop charging and let the charger power the laptop: set the end
+# threshold one point below full. The battery keeps its charge until it
+# reaches the resume point.
+_threshold_hold_full() {
+    local end="$1" start="$2"
+    if [ -n "$start" ]; then
+        # The start threshold must stay below the end threshold.
+        _write_value "$start" "$CHARGE_RESUME_PERCENT" || true
+    fi
+    _write_value "$end" "$CHARGE_HOLD_PERCENT"
+}
+
+# Return 0 when the battery is full: 100%, or 99% or more (or an unreadable
+# capacity) with the controller reporting Full or Not charging.
+_battery_full() {
+    local bat="$1" cap status
+    cap=$(_read_uint "$bat/capacity" || true)
+    if [[ -n "$cap" ]] && [ "$cap" -ge "$CHARGE_FULL_PERCENT" ]; then
+        return 0
+    fi
+    status=$(cat "$bat/status" 2>/dev/null || true)
+    status=${status,,}
+    case "$status" in
+        full|"not charging") ;;
+        *) return 1 ;;
+    esac
+    [ -z "$cap" ] || [ "$cap" -ge "$CHARGE_HOLD_PERCENT" ]
+}
+
+# Apply the policy to one battery with percentage charge thresholds.
+_threshold_bypass_policy() {
+    local bat="$1" enabled="$2" ac="$3" end start cur cap status
+    end=$(_threshold_end_path "$bat" || true)
+    [ -n "$end" ] || return 0
+    start=$(_threshold_start_path "$bat" || true)
+    if [ "$enabled" != "1" ] || [ "$ac" != "1" ]; then
+        _threshold_charge_to_full "$end" "$start"
+        return $?
+    fi
+    if _battery_full "$bat"; then
+        _threshold_hold_full "$end" "$start"
+        return $?
+    fi
+    cap=$(_read_uint "$bat/capacity" || true)
+    if [[ -n "$cap" ]] && [ "$cap" -le "$CHARGE_RESUME_PERCENT" ]; then
+        _threshold_charge_to_full "$end" "$start"
+        return $?
+    fi
+    # Between the resume point and full: stay bypassed unless the controller
+    # has started charging again; otherwise let it charge to 100%.
+    cur=$(_read_uint "$end" || true)
+    status=$(cat "$bat/status" 2>/dev/null || true)
+    status=${status,,}
+    if [ "$cur" = "$CHARGE_HOLD_PERCENT" ] && [ "$status" != "charging" ]; then
+        return 0
+    fi
+    _threshold_charge_to_full "$end" "$start"
+}
+
+# Apply the policy to one battery with a kernel charge_behaviour stop value.
+_behaviour_bypass_policy() {
+    local bat="$1" enabled="$2" ac="$3" file active stop cap inhibited=0
+    file="$bat/charge_behaviour"
+    active=$(_behaviour_token "$file" active || true)
+    stop=$(_behaviour_token "$file" stop || true)
+    case "$active" in
+        inhibit-charge|inhibit-charge-awake) inhibited=1 ;;
+    esac
+    if [ "$enabled" != "1" ] || [ "$ac" != "1" ]; then
+        # Off or on battery: allow normal charging.
+        [ "$inhibited" = "1" ] || return 0
         _write_behaviour "$bat" auto
         return $?
     fi
-    # Other laptops: percentage threshold with optional start threshold.
-    if _threshold_device >/dev/null; then
-        _apply_thresholds "$enabled"
+    if [ "$inhibited" = "1" ]; then
+        # Already bypassed: charge again once the battery reaches the resume
+        # point.
+        cap=$(_read_uint "$bat/capacity" || true)
+        if [[ -n "$cap" ]] && [ "$cap" -le "$CHARGE_RESUME_PERCENT" ]; then
+            _write_behaviour "$bat" auto
+            return $?
+        fi
+        return 0
+    fi
+    [ -n "$stop" ] || return 1
+    if _battery_full "$bat"; then
+        _write_behaviour "$bat" "$stop"
         return $?
     fi
-    # Fixed vendor battery-care mode: 1 stops charging, 0 charges normally.
+    # Not full yet: let the battery charge to 100%. Clear a leftover
+    # force-discharge value so it can charge.
+    case "$active" in
+        force-discharge|force-discharge-awake)
+            _write_behaviour "$bat" auto
+            return $?
+            ;;
+    esac
+    return 0
+}
+
+# Apply the Charger Bypass policy. Each battery uses its own charge_behaviour
+# or percentage threshold control; a fixed vendor battery-care mode is the
+# fallback when no battery exposes either. Returns 1 if a controller rejects
+# a write.
+_apply_charger_bypass_policy() {
+    local enabled ac=0 bat file managed=0 failed=0 vendor
+    enabled=$(_charger_bypass_enabled)
+    _ac_online && ac=1
+    while IFS= read -r bat; do
+        [ -n "$bat" ] || continue
+        file="$bat/charge_behaviour"
+        if [ -r "$file" ] && _behaviour_token "$file" stop >/dev/null; then
+            managed=1
+            # A percentage threshold on the same battery must not hold it
+            # below 100%; bypass uses charge_behaviour here.
+            if _threshold_end_path "$bat" >/dev/null; then
+                _threshold_charge_to_full \
+                    "$(_threshold_end_path "$bat" || true)" \
+                    "$(_threshold_start_path "$bat" || true)" || failed=1
+            fi
+            _behaviour_bypass_policy "$bat" "$enabled" "$ac" || failed=1
+        elif _threshold_end_path "$bat" >/dev/null; then
+            managed=1
+            _threshold_bypass_policy "$bat" "$enabled" "$ac" || failed=1
+        fi
+    done < <(_battery_dirs)
+    if [ "$managed" = "1" ]; then
+        [ "$failed" = "0" ]
+        return
+    fi
+    # Fixed vendor battery-care mode: 1 stops charging at the laptop's own
+    # limit, 0 charges normally.
     vendor=$(_vendor_device || true)
     if [ -n "$vendor" ]; then
         if [ "$enabled" = "1" ]; then
@@ -640,7 +710,7 @@ _apply_saved_charge_limit() {
 }
 
 _charge_limit_status() {
-    local path current="" capacity="" status="" supported=0 bat limit
+    local path current="" capacity="" status="" supported=0 bat enabled
     bat=$(_threshold_device || true)
     if [ -n "$bat" ]; then
         supported=1
@@ -656,9 +726,8 @@ _charge_limit_status() {
         capacity=$(cat "$bat/capacity" 2>/dev/null | tr -d '[:space:]')
         status=$(cat "$bat/status" 2>/dev/null | tr -d '[:space:]')
     fi
-    limit=$CHARGE_LIMIT_PERCENT
-    [ "$(_charger_bypass_enabled)" = "1" ] || limit=100
-    echo "supported=$supported current=${current:-none} limit=${limit} capacity=${capacity:-0} status=${status:-Unknown}"
+    enabled=$(_charger_bypass_enabled)
+    echo "supported=$supported current=${current:-none} limit=$CHARGE_FULL_PERCENT bypass=$enabled capacity=${capacity:-0} status=${status:-Unknown}"
 }
 
 # FIX: clear Powerdevil session action so switching to power-saver
@@ -1240,13 +1309,13 @@ RestartSec=5
 WantedBy=default.target
 EOF
 
-# ── Built-in battery charge limiter (always 80%) ─────────────────────────────
-# Applies the fixed 80% threshold on boot, and a timer re-applies it because
-# some laptops reset the EC threshold after resume or after the charger is
-# plugged back in. A failed write on unsupported hardware is a harmless no-op.
+# ── Built-in Charger Bypass (charge to 100%, then run from the charger) ──────
+# Applies the policy on boot, and a timer re-applies it because some laptops
+# reset the EC control after resume or after the charger is plugged back in.
+# A failed write on unsupported hardware is a harmless no-op.
 cat << 'EOF' > /usr/lib/systemd/system/raptor-charge-limiter.service
 [Unit]
-Description=Raptor OS built-in battery charge limiter (80%)
+Description=Raptor OS Charger Bypass (charge to 100%, then run from the charger)
 After=multi-user.target suspend.target hibernate.target
 
 [Service]
@@ -1259,7 +1328,7 @@ EOF
 
 cat << 'EOF' > /usr/lib/systemd/system/raptor-charge-limiter.timer
 [Unit]
-Description=Raptor OS, re-apply the built-in 80% battery charge limit
+Description=Raptor OS, re-apply Charger Bypass
 
 [Timer]
 OnBootSec=30s
@@ -1613,6 +1682,9 @@ CORTEX_CONFIG  = "/etc/raptor/cortex-suspend.conf"
 HELPER         = "/usr/lib/raptor/cortex-helper"
 MODE_STATE_FILE = os.path.expanduser("~/.config/raptor-cortex-mode")
 CHARGER_BYPASS_CONF = "/etc/raptor/charger-bypass.conf"
+CHARGE_FULL_PERCENT = 100
+CHARGE_HOLD_PERCENT = 99
+CHARGE_RESUME_PERCENT = 95
 PLATFORM_DEVICES = "/sys/bus/platform/devices"
 THRESHOLD_END_FILES = ("charge_control_end_threshold", "charge_stop_threshold",
                        "stop_charge_threshold")
@@ -2570,7 +2642,7 @@ def _behaviour_state(path):
 
 
 def get_battery_info():
-    """Read the built-in battery and 80% charge-limit status from sysfs.
+    """Read the battery and Charger Bypass status from sysfs.
 
     Returns None on a desktop with no battery. Every value is optional
     because many laptops hide health, cycles or temperature from sysfs.
@@ -2636,7 +2708,8 @@ def get_battery_info():
     limit_path = _threshold_path(path)
     limit_value = _sysfs_int(limit_path) if limit_path else None
 
-    # Charger Bypass uses charge_behaviour where available, then a percentage
+    # Charger Bypass charges to 100%, then stops charging and runs from the
+    # charger. It uses charge_behaviour where available, then a percentage
     # charge threshold, then a fixed Lenovo/Acer/Samsung battery-care mode.
     behaviour_path = os.path.join(path, "charge_behaviour")
     behaviour_active = None
@@ -2650,6 +2723,9 @@ def get_battery_info():
     bypass_enabled = _charger_bypass_enabled()
     on_ac = _ac_online()
     status_l = status.lower()
+    full = ((capacity is not None and capacity >= CHARGE_FULL_PERCENT)
+            or (status_l in ("full", "not charging")
+                and (capacity is None or capacity >= CHARGE_HOLD_PERCENT)))
     if behaviour_supported:
         bypass_control = "behaviour"
     elif limit_path is not None:
@@ -2669,35 +2745,40 @@ def get_battery_info():
         elif behaviour_inhibited:
             bypass_state = ("draining" if status_l == "discharging"
                             else "active")
-        elif on_ac and capacity is not None and capacity >= 80:
-            bypass_state = "holding"
-        elif on_ac:
-            bypass_state = "charging"
-        else:
+        elif on_ac is None:
             bypass_state = "unknown"
+        elif full:
+            bypass_state = "holding"
+        else:
+            bypass_state = "charging"
     elif bypass_control == "threshold":
         if not bypass_enabled:
             bypass_state = ("off_stuck"
-                            if (on_ac is True
-                                and status_l in ("full", "not charging")
-                                and limit_value is not None
-                                and limit_value < 100)
+                            if (on_ac is True and limit_value is not None
+                                and limit_value < CHARGE_FULL_PERCENT)
                             else "disabled")
         elif on_ac is False:
             bypass_state = "battery"
-        elif limit_value is not None and limit_value >= 100:
-            bypass_state = "on_stuck"
-        elif on_ac and status_l == "discharging":
-            bypass_state = "draining"
-        elif (on_ac and status_l in ("full", "not charging")
-              and (capacity is None or capacity >= 78)):
-            bypass_state = "active"
-        elif on_ac and capacity is not None and capacity >= 80:
-            bypass_state = "holding"
-        elif on_ac:
-            bypass_state = "charging"
-        else:
+        elif on_ac is None or limit_value is None:
             bypass_state = "unknown"
+        elif full and limit_value < CHARGE_FULL_PERCENT:
+            bypass_state = ("draining" if status_l == "discharging"
+                            else "active")
+        elif full:
+            bypass_state = "holding"
+        elif limit_value < CHARGE_FULL_PERCENT:
+            if limit_value != CHARGE_HOLD_PERCENT:
+                bypass_state = "on_stuck"
+            elif status_l == "discharging":
+                bypass_state = "draining"
+            elif (status_l == "charging"
+                  or (capacity is not None
+                      and capacity <= CHARGE_RESUME_PERCENT)):
+                bypass_state = "charging"
+            else:
+                bypass_state = "active"
+        else:
+            bypass_state = "charging"
     elif bypass_control == "vendor":
         if not bypass_enabled:
             bypass_state = ("off_stuck"
@@ -2731,7 +2812,7 @@ def get_battery_info():
         "minutes": minutes,
         "limit_supported": limit_path is not None,
         "limit_value": limit_value,
-        "limit_target": 80,
+        "limit_target": CHARGE_FULL_PERCENT,
         "on_ac": on_ac,
         "bypass_state": bypass_state,
         "bypass_enabled": bypass_enabled,
@@ -3357,15 +3438,17 @@ class RaptorCortexWindow(Adw.ApplicationWindow):
             self.glance_rows[key] = label
         content.append(glance_group)
 
-        # Battery Care is built into the OS: the 80% charge limit is always on
-        # and re-applied by raptor-charge-limiter.timer. Charger Bypass is a
-        # switch because it stops charging and runs from the charger.
+        # Charger Bypass is built into the OS and on by default: the battery
+        # charges to 100%, then charging stops and the laptop runs from the
+        # charger. raptor-charge-limiter.timer re-applies it. The switch turns
+        # it off (normal charging) or on.
         battery_group = Adw.PreferencesGroup(title="Battery Care")
         battery_group.set_description(
-            "Keeps the battery at 80% or lower, or at the laptop's fixed "
-            "battery-care limit, and uses charger power when the laptop "
-            "supports it. Raptor OS checks every minute. Some laptops do not "
-            "expose charge control to Linux.")
+            "Charger Bypass charges the battery to 100%, then stops charging "
+            "and runs from the charger. Some laptops only offer a built-in "
+            "battery-care limit (often 60% or 80%) and use that instead. "
+            "Raptor OS checks every minute. Some laptops do not expose charge "
+            "control to Linux.")
         content.append(battery_group)
 
         battery_charge_row = Adw.ActionRow(title="Battery Charge")
@@ -3382,19 +3465,8 @@ class RaptorCortexWindow(Adw.ApplicationWindow):
         battery_charge_row.add_suffix(self.battery_bar)
         battery_group.add(battery_charge_row)
 
-        self.battery_limit_row = Adw.ActionRow(title="Charge Limit (80%)")
-        self.battery_limit_row.set_subtitle(
-            "The 80% target is applied automatically when the battery supports it.")
-        self.battery_limit_label = Gtk.Label(label="Reading")
-        self.battery_limit_label.add_css_class("dim-label")
-        self.battery_limit_label.set_xalign(1.0)
-        self.battery_limit_label.set_wrap(True)
-        self.battery_limit_label.set_justify(Gtk.Justification.RIGHT)
-        self.battery_limit_row.add_suffix(self.battery_limit_label)
-        battery_group.add(self.battery_limit_row)
-
         self.battery_bypass_switch = Adw.SwitchRow()
-        self.battery_bypass_switch.set_title("Stop charging at 80% or more")
+        self.battery_bypass_switch.set_title("Charger Bypass")
         self.battery_bypass_switch.set_subtitle(
             "Reading the battery controls…")
         self.battery_bypass_switch.set_active(True)
@@ -3888,9 +3960,6 @@ class RaptorCortexWindow(Adw.ApplicationWindow):
         self.wifi_powersave_row.set_active(wifi_powersave_disabled)
         self.wifi_powersave_row.connect("notify::active", self._on_wifi_powersave_toggle)
         network_group.add(self.wifi_powersave_row)
-
-        # The battery charge limiter is built into the OS at a fixed 80% and
-        # its timer re-applies it. It is intentionally not a Settings control.
 
         # ── Scheduled Cleanup ─────────────────────────────────────────────────
         sched_group = Adw.PreferencesGroup(title="Scheduled Memory Cleanup")
@@ -6094,16 +6163,9 @@ class RaptorCortexWindow(Adw.ApplicationWindow):
         if info is None:
             self.battery_charge_label.set_text("No battery detected")
             self.battery_bar.set_value(0)
-            self.battery_limit_label.set_text("Not applicable")
-            if hasattr(self, "battery_limit_row"):
-                self.battery_limit_row.set_title("Charge Limit (80%)")
-                self.battery_limit_row.set_subtitle(
-                    "The 80% target is applied automatically when the battery "
-                    "supports it.")
             if hasattr(self, "battery_bypass_switch"):
                 self._bypass_syncing = True
-                self.battery_bypass_switch.set_title(
-                    "Stop charging at 80% or more")
+                self.battery_bypass_switch.set_title("Charger Bypass")
                 self.battery_bypass_switch.set_active(False)
                 self.battery_bypass_switch.set_sensitive(False)
                 self.battery_bypass_switch.set_subtitle(
@@ -6126,7 +6188,7 @@ class RaptorCortexWindow(Adw.ApplicationWindow):
                 self.battery_bar.set_css_classes(["warning"])
             else:
                 self.battery_bar.set_css_classes(["success"])
-        target = info.get("limit_target", 80)
+        target = info.get("limit_target", 100)
         control = info.get("bypass_control") or "none"
         bypass_enabled = bool(info.get("bypass_enabled", True))
         switch = getattr(self, "battery_bypass_switch", None)
@@ -6139,47 +6201,29 @@ class RaptorCortexWindow(Adw.ApplicationWindow):
                     if not busy:
                         switch.set_active(bypass_enabled)
                         state = info.get("bypass_state") or "unknown"
-                        if control == "behaviour":
-                            switch.set_title("Stop charging at 80% or more")
+                        if control in ("behaviour", "threshold"):
+                            switch.set_title("Charger Bypass")
                             subtitles = {
-                                "active": "On · bypassed: charger powers the laptop.",
-                                "holding": f"On · at {target}%, waiting for charger bypass.",
-                                "charging": f"On · charges to {target}%, then bypasses.",
-                                "draining": ("On · charging stopped, but the battery "
-                                             "is still draining."),
+                                "active": ("On · running from the charger, "
+                                           "not the battery."),
+                                "holding": (f"On · at {target}%, waiting to "
+                                            "switch to the charger."),
+                                "charging": f"On · charging to {target}%.",
+                                "draining": ("On · charging stopped, but the "
+                                             "battery is still draining."),
                                 "battery": "On · on battery power.",
-                                "disabled": "Off · charging normally.",
-                                "off_stuck": ("Off requested, but hardware still "
-                                              "stopped charging."),
+                                "disabled": "Off · charges normally.",
+                                "off_stuck": ("Off requested, but the laptop "
+                                              "still limits charging."),
+                                "on_stuck": (f"On requested, but the laptop "
+                                             f"still limits charging below "
+                                             f"{target}%."),
                             }
                             switch.set_subtitle(subtitles.get(
                                 state,
-                                f"On · stop at {target}% or more and run from the charger."
-                                if bypass_enabled else "Off · charge normally."))
-                        elif control == "threshold":
-                            switch.set_title(
-                                f"Stop charging at {target}% or more")
-                            subtitles = {
-                                "active": (f"On · stops at {target}% and runs "
-                                           "from the charger."),
-                                "holding": (f"On · at {target}% or more, waiting "
-                                            "for charging to stop."),
-                                "charging": (f"On · charges to {target}%, then "
-                                             "runs from the charger."),
-                                "draining": ("On · charging stopped, but the battery "
-                                             "is still draining."),
-                                "battery": (f"On · charges to {target}% when "
-                                            "plugged in."),
-                                "disabled": "Off · charges to 100%.",
-                                "off_stuck": (f"Off requested, but the {target}% "
-                                              "limit is still active."),
-                                "on_stuck": ("On requested, but the controller "
-                                             f"did not apply the {target}% limit."),
-                            }
-                            switch.set_subtitle(subtitles.get(
-                                state,
-                                f"On · stops at {target}% when plugged in."
-                                if bypass_enabled else "Off · charges to 100%."))
+                                f"On · charges to {target}%, then runs from "
+                                "the charger."
+                                if bypass_enabled else "Off · charges normally."))
                         else:
                             vendor = (info.get("bypass_vendor")
                                       or "battery limit mode")
@@ -6189,6 +6233,8 @@ class RaptorCortexWindow(Adw.ApplicationWindow):
                                            "the charger powers the laptop."),
                                 "draining": ("On · charging stopped, but the battery "
                                              "is still draining."),
+                                "charging": ("On · charging to the laptop's "
+                                             "built-in limit."),
                                 "battery": f"On · {vendor} applies when plugged in.",
                                 "disabled": "Off · charges normally.",
                                 "off_stuck": (f"Off requested, but {vendor} "
@@ -6198,61 +6244,16 @@ class RaptorCortexWindow(Adw.ApplicationWindow):
                             }
                             switch.set_subtitle(subtitles.get(
                                 state,
-                                "On · uses the firmware battery limit."
+                                "On · uses the laptop's built-in battery limit."
                                 if bypass_enabled else "Off · charges normally."))
                 else:
-                    switch.set_title("Stop charging at 80% or more")
+                    switch.set_title("Charger Bypass")
                     switch.set_sensitive(False)
                     switch.set_active(False)
                     switch.set_subtitle(
                         "This battery exposes no charge control.")
             finally:
                 self._bypass_syncing = False
-        limit_row = getattr(self, "battery_limit_row", None)
-        if limit_row is not None:
-            if control == "vendor":
-                limit_row.set_title("Battery Charge Limit")
-                limit_row.set_subtitle(
-                    "Uses the laptop's built-in battery-care mode.")
-            else:
-                limit_row.set_title("Charge Limit (80%)")
-                limit_row.set_subtitle(
-                    "The 80% target is applied automatically when the battery "
-                    "supports it.")
-        limit_value = info.get("limit_value")
-        if control == "threshold":
-            if not bypass_enabled:
-                self.battery_limit_label.set_text(
-                    "Off · charges to 100%" if limit_value in (None, 100)
-                    else f"Off requested · controller reports {limit_value}%")
-            elif limit_value == target:
-                self.battery_limit_label.set_text(f"Active · {target}%")
-            elif limit_value is None:
-                self.battery_limit_label.set_text(
-                    f"Target {target}% · threshold unreadable")
-            else:
-                self.battery_limit_label.set_text(
-                    f"Target {target}% · controller reports {limit_value}%")
-        elif control == "vendor":
-            if not bypass_enabled:
-                self.battery_limit_label.set_text("Off · charges to 100%")
-            elif info.get("bypass_state") == "on_stuck":
-                self.battery_limit_label.set_text(
-                    "On requested · controller reports off")
-            else:
-                self.battery_limit_label.set_text("On · firmware battery limit")
-        elif control == "behaviour":
-            if limit_value == target:
-                self.battery_limit_label.set_text(f"Active · {target}%")
-            elif bypass_enabled:
-                self.battery_limit_label.set_text(
-                    f"Stops at {target}% or above · Charger Bypass")
-            else:
-                self.battery_limit_label.set_text(
-                    f"Charger Bypass off · no hardware {target}% threshold")
-        else:
-            self.battery_limit_label.set_text(
-                "Not supported by this battery")
         health = info.get("health_pct")
         full_wh = info.get("full_wh")
         design_wh = info.get("design_wh")
