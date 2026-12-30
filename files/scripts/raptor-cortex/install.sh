@@ -410,10 +410,12 @@ _vendor_device() {
 # It uses the kernel charge_behaviour control (inhibit-charge or
 # inhibit-charge-awake) where available, a percentage charge threshold on
 # other laptops, or a fixed vendor battery-care mode (Lenovo conservation
-# mode, Acer health mode, Samsung battery life extender) that stops at the
-# laptop's own lower limit. With charge_behaviour or a threshold, charging
-# starts again when the battery drops to 95% or below. Fixed vendor modes use
-# the firmware's own resume rule.
+# mode, Acer health mode, Samsung battery life extender). A fixed mode stops
+# charging at the laptop's own lower limit (often 60% or 80%), so it is
+# switched on only at 100% and off again at 95% or below. That keeps the
+# rule the same on every laptop: charge to 100%, stop charging, run from the
+# charger. If firmware drains the battery while the mode is on, the
+# 60-second timer switches the mode off again at 95%.
 CHARGE_FULL_PERCENT=100
 CHARGE_HOLD_PERCENT=99
 CHARGE_RESUME_PERCENT=95
@@ -661,6 +663,63 @@ _behaviour_bypass_policy() {
     return 0
 }
 
+# Apply the policy to a fixed vendor battery-care mode. The mode stops
+# charging at the laptop's own lower limit (often 60% or 80%), so it is
+# turned on only at 100% and turned off at 95% or below. That follows the
+# same rule as the other controls: charge to 100%, stop charging, run from
+# the charger. Returns 1 if the controller rejects a write.
+_vendor_bypass_policy() {
+    local vendor="$1" enabled="$2" ac="$3" bat cap status cur
+    local seen=0 any_cap=0 all_full=1 any_low=0 any_charging=0
+    if [ "$enabled" != "1" ] || [ "$ac" != "1" ]; then
+        _write_value "$vendor" 0
+        return $?
+    fi
+    # The vendor switch is shared by all batteries, so check every battery.
+    while IFS= read -r bat; do
+        [ -n "$bat" ] || continue
+        cap=$(_read_uint "$bat/capacity" || true)
+        status=$(cat "$bat/status" 2>/dev/null || true)
+        status=${status,,}
+        [ -n "$cap" ] || [ -n "$status" ] || continue
+        seen=1
+        [ -n "$cap" ] && any_cap=1
+        _battery_full "$bat" || all_full=0
+        if [[ -n "$cap" ]] && [ "$cap" -le "$CHARGE_RESUME_PERCENT" ]; then
+            any_low=1
+        elif [ -z "$cap" ] && [ "$status" = "discharging" ]; then
+            # Without a percentage, a draining battery is the only sign
+            # that charging must start again.
+            any_low=1
+        fi
+        case "$status" in
+            charging) any_charging=1 ;;
+        esac
+    done < <(_battery_dirs)
+    if [ "$seen" != "1" ]; then
+        # No battery reading: do not leave a mode that stops below full on.
+        _write_value "$vendor" 0
+        return $?
+    fi
+    if [ "$all_full" = "1" ]; then
+        _write_value "$vendor" 1
+        return $?
+    fi
+    if [ "$any_low" = "1" ]; then
+        _write_value "$vendor" 0
+        return $?
+    fi
+    # Between the resume point and full: stay stopped once the mode is on,
+    # unless a battery is charging again. Without a percentage reading the
+    # mode is never held, so a stale setting cannot stop a low battery.
+    cur=$(_read_uint "$vendor" || true)
+    if [ "$cur" = "1" ] && [ "$any_charging" = "0" ] && \
+       [ "$any_cap" = "1" ]; then
+        return 0
+    fi
+    _write_value "$vendor" 0
+}
+
 # Apply the Charger Bypass policy. Each battery uses its own charge_behaviour
 # or percentage threshold control; a fixed vendor battery-care mode is the
 # fallback when no battery exposes either. Returns 1 if a controller rejects
@@ -691,15 +750,13 @@ _apply_charger_bypass_policy() {
         [ "$failed" = "0" ]
         return
     fi
-    # Fixed vendor battery-care mode: 1 stops charging at the laptop's own
-    # limit, 0 charges normally.
+    # Fixed vendor battery-care mode: used only when no battery exposes
+    # charge_behaviour or a percentage threshold. The switch stays off while
+    # charging to 100%, turns on at 100% to stop charging, and turns off
+    # again at 95% or below.
     vendor=$(_vendor_device || true)
     if [ -n "$vendor" ]; then
-        if [ "$enabled" = "1" ]; then
-            _write_value "$vendor" 1
-        else
-            _write_value "$vendor" 0
-        fi
+        _vendor_bypass_policy "$vendor" "$enabled" "$ac"
         return $?
     fi
     return 0
@@ -2710,7 +2767,8 @@ def get_battery_info():
 
     # Charger Bypass charges to 100%, then stops charging and runs from the
     # charger. It uses charge_behaviour where available, then a percentage
-    # charge threshold, then a fixed Lenovo/Acer/Samsung battery-care mode.
+    # charge threshold, then a fixed Lenovo/Acer/Samsung battery-care mode
+    # that is turned on at 100% and off again at 95% or below.
     behaviour_path = os.path.join(path, "charge_behaviour")
     behaviour_active = None
     behaviour_supported = False
@@ -2783,20 +2841,30 @@ def get_battery_info():
         if not bypass_enabled:
             bypass_state = ("off_stuck"
                             if (on_ac is True and vendor_enabled
-                                and status_l in ("full", "not charging"))
+                                and not full)
                             else "disabled")
         elif on_ac is False:
             bypass_state = "battery"
-        elif not vendor_enabled:
-            bypass_state = "on_stuck"
-        elif on_ac and status_l == "discharging":
-            bypass_state = "draining"
-        elif on_ac and status_l in ("full", "not charging"):
-            bypass_state = "active"
-        elif on_ac:
-            bypass_state = "charging"
-        else:
+        elif on_ac is None:
             bypass_state = "unknown"
+        elif full:
+            if not vendor_enabled:
+                bypass_state = "holding"
+            elif status_l == "discharging":
+                bypass_state = "draining"
+            else:
+                bypass_state = "active"
+        elif vendor_enabled:
+            if (status_l == "charging"
+                    or (capacity is not None
+                        and capacity <= CHARGE_RESUME_PERCENT)):
+                bypass_state = "charging"
+            elif status_l == "discharging":
+                bypass_state = "draining"
+            else:
+                bypass_state = "active"
+        else:
+            bypass_state = "charging"
     else:
         bypass_state = "unsupported"
     return {
@@ -3445,10 +3513,12 @@ class RaptorCortexWindow(Adw.ApplicationWindow):
         battery_group = Adw.PreferencesGroup(title="Battery Care")
         battery_group.set_description(
             "Charger Bypass charges the battery to 100%, then stops charging "
-            "and runs from the charger. Some laptops only offer a built-in "
-            "battery-care limit (often 60% or 80%) and use that instead. "
-            "Raptor OS checks every minute. Some laptops do not expose charge "
-            "control to Linux.")
+            "and runs from the charger. On laptops with only a fixed "
+            "battery-care mode (Lenovo conservation mode, Acer health mode "
+            "or Samsung battery life extender), Raptor OS turns that mode on "
+            "at 100% and off again at 95% or below, so the battery does not "
+            "stop at the mode's lower limit. Raptor OS checks every minute. "
+            "Some laptops do not expose charge control to Linux.")
         content.append(battery_group)
 
         battery_charge_row = Adw.ActionRow(title="Battery Charge")
@@ -6229,22 +6299,23 @@ class RaptorCortexWindow(Adw.ApplicationWindow):
                                       or "battery limit mode")
                             switch.set_title(f"Use {vendor}")
                             subtitles = {
-                                "active": (f"On · {vendor} stopped charging; "
-                                           "the charger powers the laptop."),
-                                "draining": ("On · charging stopped, but the battery "
-                                             "is still draining."),
-                                "charging": ("On · charging to the laptop's "
-                                             "built-in limit."),
-                                "battery": f"On · {vendor} applies when plugged in.",
+                                "active": (f"On · {vendor} stopped charging "
+                                           "at full; the charger powers the "
+                                           "laptop."),
+                                "holding": (f"On · at {target}%, waiting to "
+                                            "stop charging."),
+                                "charging": f"On · charging to {target}%.",
+                                "draining": ("On · charging stopped, but the "
+                                             "battery is still draining."),
+                                "battery": "On · on battery power.",
                                 "disabled": "Off · charges normally.",
                                 "off_stuck": (f"Off requested, but {vendor} "
                                               "is still active."),
-                                "on_stuck": (f"On requested, but {vendor} "
-                                             "did not turn on."),
                             }
                             switch.set_subtitle(subtitles.get(
                                 state,
-                                "On · uses the laptop's built-in battery limit."
+                                f"On · charges to {target}%, then stops "
+                                "charging and runs from the charger."
                                 if bypass_enabled else "Off · charges normally."))
                 else:
                     switch.set_title("Charger Bypass")
