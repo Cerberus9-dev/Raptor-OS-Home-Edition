@@ -42,6 +42,66 @@ cat << 'SVGEOF' > /usr/share/icons/hicolor/scalable/apps/raptor-cortex.svg
 </svg>
 SVGEOF
 
+# Tab icons for the Cortex view switcher. They are installed in hicolor and
+# loaded by the page's icon-name; the stock symbolic names rendered as red
+# missing-icon placeholders on KDE images that do not ship Adwaita.
+mkdir -p /usr/share/icons/hicolor/scalable/actions
+cat << 'SVGEOF' > /usr/share/icons/hicolor/scalable/actions/raptor-tab-overview-symbolic.svg
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24">
+  <g fill="none" stroke="#2e3436" stroke-width="2" stroke-linejoin="round">
+    <rect x="3" y="3" width="7" height="7" rx="1.5"/>
+    <rect x="14" y="3" width="7" height="7" rx="1.5"/>
+    <rect x="3" y="14" width="7" height="7" rx="1.5"/>
+    <rect x="14" y="14" width="7" height="7" rx="1.5"/>
+  </g>
+</svg>
+SVGEOF
+cat << 'SVGEOF' > /usr/share/icons/hicolor/scalable/actions/raptor-tab-graphics-symbolic.svg
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24">
+  <g fill="none" stroke="#2e3436" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+    <rect x="2.5" y="4" width="19" height="12.5" rx="2"/>
+    <path d="M8 20.5h8M12 16.5v4"/>
+  </g>
+</svg>
+SVGEOF
+cat << 'SVGEOF' > /usr/share/icons/hicolor/scalable/actions/raptor-tab-games-symbolic.svg
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24">
+  <g fill="none" stroke="#2e3436" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M7.5 8h9a5 5 0 0 1 4.8 6.3l-.6 2.5a2.4 2.4 0 0 1-4.1 1.1L15 16H9l-1.6 1.9a2.4 2.4 0 0 1-4.1-1.1l-.6-2.5A5 5 0 0 1 7.5 8Z"/>
+    <path d="M8 11v3M6.5 12.5h3"/>
+    <circle cx="15.5" cy="11.8" r="1" fill="#2e3436" stroke="none"/>
+    <circle cx="17.6" cy="13.8" r="1" fill="#2e3436" stroke="none"/>
+  </g>
+</svg>
+SVGEOF
+cat << 'SVGEOF' > /usr/share/icons/hicolor/scalable/actions/raptor-tab-optimize-symbolic.svg
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24">
+  <g fill="none" stroke="#2e3436" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+    <rect x="5" y="5" width="14" height="14" rx="2.5"/>
+    <rect x="9" y="9" width="6" height="6" rx="1"/>
+    <path d="M9 2v3M15 2v3M9 19v3M15 19v3M2 9h3M2 15h3M19 9h3M19 15h3"/>
+  </g>
+</svg>
+SVGEOF
+cat << 'SVGEOF' > /usr/share/icons/hicolor/scalable/actions/raptor-tab-storage-symbolic.svg
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24">
+  <g fill="none" stroke="#2e3436" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+    <rect x="3" y="4" width="18" height="6.5" rx="2"/>
+    <rect x="3" y="13.5" width="18" height="6.5" rx="2"/>
+    <path d="M7 7.25h.01M7 16.75h.01" stroke-width="2.6"/>
+  </g>
+</svg>
+SVGEOF
+cat << 'SVGEOF' > /usr/share/icons/hicolor/scalable/actions/raptor-tab-settings-symbolic.svg
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24">
+  <g fill="none" stroke="#2e3436" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+    <circle cx="12" cy="12" r="5.5"/>
+    <circle cx="12" cy="12" r="2.2"/>
+    <path d="M12 3v2.5M12 18.5V21M3 12h2.5M18.5 12H21M5.6 5.6l1.8 1.8M16.6 16.6l1.8 1.8M18.4 5.6l-1.8 1.8M7.4 16.6l-1.8 1.8"/>
+  </g>
+</svg>
+SVGEOF
+
 gtk-update-icon-cache /usr/share/icons/hicolor 2>/dev/null || true
 
 # ── Privileged helper ─────────────────────────────────────────────────────────
@@ -212,24 +272,30 @@ _apply_audio_powersave() {
 # to reclaim a small amount when MemAvailable is genuinely low. Never touch
 # the root cgroup, which would include system services and unrelated tasks.
 _reclaim_user_slice() {
-    # Reclaim only when the machine is genuinely under memory pressure.
-    # One write at user.slice covers descendants; repeated nested writes can
-    # multiply reclaim and evict active applications unnecessarily.
-    local amount="${1:-268435456}"  # 256 MiB maximum request
+    # Automatic scheduled runs reclaim only under real memory pressure.
+    # A manual optimize passes force=1: it asks the kernel to swap cold pages
+    # of this user's apps into zram (up to the capped amount) and drop stale
+    # file cache, which actually lowers RAM usage without killing anything.
+    local amount="${1:-268435456}"  # capped request, default 256 MiB
+    local force="${2:-0}"
     local total_kb available_kb threshold_kb
-    total_kb=$(awk '/^MemTotal:/ {print $2}' /proc/meminfo 2>/dev/null)
-    available_kb=$(awk '/^MemAvailable:/ {print $2}' /proc/meminfo 2>/dev/null)
-    [[ "$total_kb" =~ ^[0-9]+$ && "$available_kb" =~ ^[0-9]+$ ]] || return 0
-    threshold_kb=$(( total_kb / 10 ))
-    [ "$threshold_kb" -lt 524288 ] && threshold_kb=524288
-    [ "$available_kb" -ge "$threshold_kb" ] && return 0
+    if [ "$force" != "1" ]; then
+        total_kb=$(awk '/^MemTotal:/ {print $2}' /proc/meminfo 2>/dev/null)
+        available_kb=$(awk '/^MemAvailable:/ {print $2}' /proc/meminfo 2>/dev/null)
+        [[ "$total_kb" =~ ^[0-9]+$ && "$available_kb" =~ ^[0-9]+$ ]] || return 0
+        threshold_kb=$(( total_kb / 10 ))
+        [ "$threshold_kb" -lt 524288 ] && threshold_kb=524288
+        [ "$available_kb" -ge "$threshold_kb" ] && return 0
+    fi
 
     local f
     for f in /sys/fs/cgroup/user.slice/memory.reclaim \
-             /sys/fs/cgroup/user.slice/user-*.slice/memory.reclaim; do
-        if [ -w "$f" ]; then
-            echo "$amount" > "$f" 2>/dev/null || true
-            break
+             /sys/fs/cgroup/user.slice/user-*.slice/memory.reclaim \
+             /sys/fs/cgroup/user.slice/user-*.slice/session-*.scope/memory.reclaim \
+             /sys/fs/cgroup/user.slice/user-*.slice/user@*/app.slice/*.scope/memory.reclaim; do
+        [ -n "$f" ] || continue
+        if [ -w "$f" ] && echo "$amount" > "$f" 2>/dev/null; then
+            return 0
         fi
     done
     return 0
@@ -237,34 +303,13 @@ _reclaim_user_slice() {
 
 # ── GPU profile, Wi-Fi power save and battery charge limit ───────────────────
 
-# Home folder of the user who invoked the helper through sudo, so user
-# preferences such as "GPU follows mode" are respected.
-_invoking_home() {
-    local user="${SUDO_USER:-${USER:-}}" home=""
-    if [ -n "$user" ] && [ "$user" != "root" ]; then
-        home=$(getent passwd "$user" 2>/dev/null | cut -d: -f6)
-    fi
-    [ -n "$home" ] && [ -d "$home" ] || home="${HOME:-/root}"
-    printf '%s\n' "$home"
-}
-
-_gpu_follows_mode() {
-    local home
-    home=$(_invoking_home)
-    if [ -f "$home/.config/raptor-cortex-settings.json" ] && \
-       grep -q '"gpu_follows_mode"[[:space:]]*:[[:space:]]*false' \
-           "$home/.config/raptor-cortex-settings.json" 2>/dev/null; then
-        return 1
-    fi
-    return 0
-}
-
 # Keep the GPU profile tied to the active power mode, including changes made
 # from the battery icon / KDE Powerdevil instead of Cortex's own buttons.
+# Older versions saved "gpu_follows_mode": false; that stale preference is
+# ignored so every power mode change moves the GPU profile too.
 _apply_gpu_profile() {
     local mode="$1" profile=""
     [ -x /usr/lib/raptor/gpu-detect.sh ] || return 0
-    _gpu_follows_mode || return 0
     case "$mode" in
         performance)  profile="performance" ;;
         balanced)     profile="balanced" ;;
@@ -290,32 +335,69 @@ _apply_wifi_power_save() {
     done
 }
 
-_charge_paths() {
-    local bat path
-    for bat in /sys/class/power_supply/BAT* /sys/class/power_supply/battery; do
+_battery_dirs() {
+    local bat type
+    for bat in /sys/class/power_supply/*; do
         [ -d "$bat" ] || continue
-        for path in "$bat/charge_control_end_threshold" \
-                    "$bat/charge_stop_threshold" \
-                    "$bat/stop_charge_threshold"; do
-            [ -e "$path" ] && printf '%s\n' "$path"
-        done
+        type="$(cat "$bat/type" 2>/dev/null || true)"
+        if [ "${type,,}" = "battery" ]; then
+            printf '%s\n' "$bat"
+            continue
+        fi
+        case "${bat##*/}" in
+            BAT*|battery)
+                if [ -z "$type" ] || [ "${type,,}" = "battery" ]; then
+                    printf '%s\n' "$bat"
+                fi
+                ;;
+        esac
     done
 }
 
-_apply_charge_limit() {
-    local value="$1" path applied=0
-    [ "$value" = "off" ] && value="100"
-    [[ "$value" =~ ^[0-9]+$ ]] || return 2
-    [ "$value" -lt 40 ] && value=40
-    [ "$value" -gt 100 ] && value=100
-    while IFS= read -r path; do
-        [ -n "$path" ] || continue
-        if [ -w "$path" ]; then
-            echo "$value" > "$path" 2>/dev/null && applied=$((applied + 1)) || true
-        fi
-    done < <(_charge_paths)
-    [ "$applied" -gt 0 ]
+_threshold_end_path() {
+    local bat="$1" path
+    for path in "$bat/charge_control_end_threshold" \
+                "$bat/charge_stop_threshold" \
+                "$bat/stop_charge_threshold"; do
+        [ -e "$path" ] && { printf '%s\n' "$path"; return 0; }
+    done
+    return 1
 }
+
+_threshold_start_path() {
+    local bat="$1" path
+    for path in "$bat/charge_control_start_threshold" \
+                "$bat/charge_start_threshold" \
+                "$bat/start_charge_threshold"; do
+        [ -e "$path" ] && { printf '%s\n' "$path"; return 0; }
+    done
+    return 1
+}
+
+_threshold_device() {
+    local bat
+    while IFS= read -r bat; do
+        [ -n "$bat" ] || continue
+        if _threshold_end_path "$bat" >/dev/null; then
+            printf '%s\n' "$bat"
+            return 0
+        fi
+    done < <(_battery_dirs)
+    return 1
+}
+
+# Lenovo, Acer and Samsung expose a fixed battery-care switch on the
+# platform device instead of a percentage threshold on the battery.
+_vendor_device() {
+    local path
+    for path in /sys/bus/platform/devices/*/conservation_mode \
+                /sys/bus/platform/devices/*/health_mode \
+                /sys/bus/platform/devices/*/battery_life_extender; do
+        [ -e "$path" ] && { printf '%s\n' "$path"; return 0; }
+    done
+    return 1
+}
+
 
 # Raptor's battery charge limiter is built in, not a user setting. Keeping a
 # lithium battery at 80% instead of 100% avoids the high-voltage stress that
@@ -323,25 +405,260 @@ _apply_charge_limit() {
 # re-applied by a timer because some embedded controllers reset the threshold
 # after resume or after the charger is plugged back in. There is deliberately
 # no /etc/raptor/charge-limit.conf: older versions wrote one, and it is ignored.
+#
+# Charger Bypass is a separate switch, on by default, stored in
+# /etc/raptor/charger-bypass.conf. It stops charging at 80% and lets the
+# charger power the laptop. It uses the kernel charge_behaviour control
+# (inhibit-charge or inhibit-charge-awake) where available, a percentage
+# charge threshold on other laptops, or a fixed vendor battery-care mode
+# (Lenovo conservation mode, Acer health mode, Samsung battery life extender).
+# With charge_behaviour, charging resumes at 75% or below; thresholds and
+# vendor modes use the firmware's own resume rule.
 CHARGE_LIMIT_PERCENT=80
+CHARGE_RESUME_PERCENT=75
+CHARGER_BYPASS_CONF="/etc/raptor/charger-bypass.conf"
+
+_ac_online() {
+    local p type
+    for p in /sys/class/power_supply/*; do
+        [ -d "$p" ] || continue
+        type="$(cat "$p/type" 2>/dev/null || true)"
+        case "${type,,}" in
+            mains|usb|usb_c|usb_pd|usb_pd_drp|usb_dcp|usb_cdp|usb_aca|wireless) ;;
+            *)
+                case "${p##*/}" in
+                    AC*|ADP*|ACAD*) ;;
+                    *) continue ;;
+                esac
+                ;;
+        esac
+        [ "$(cat "$p/online" 2>/dev/null | tr -d '[:space:]')" = "1" ] && return 0
+    done
+    return 1
+}
+
+# Read the active value ("active") or a stop value ("stop") from
+# charge_behaviour: "[auto] inhibit-charge force-discharge".
+_behaviour_token() {
+    local file="$1" mode="$2" raw token fallback=""
+    local -a tokens=()
+    IFS=$' \t\n' read -r -a tokens < "$file" 2>/dev/null || return 1
+    for raw in "${tokens[@]}"; do
+        token="${raw#[}"
+        token="${token%]}"
+        if [ "$mode" = "active" ]; then
+            if [ "$raw" != "$token" ]; then
+                printf '%s' "$token"
+                return 0
+            fi
+            continue
+        fi
+        case "$token" in
+            inhibit-charge)
+                printf '%s' "$token"
+                return 0
+                ;;
+            inhibit-charge-awake)
+                fallback="$token"
+                ;;
+        esac
+    done
+    if [ "$mode" = "active" ]; then
+        # Some simple drivers and test doubles show one plain value.
+        raw="$(tr -d '[:space:]' < "$file" 2>/dev/null || true)"
+        case "$raw" in
+            auto|inhibit-charge|inhibit-charge-awake|force-discharge)
+                printf '%s' "$raw"
+                return 0
+                ;;
+        esac
+        return 1
+    fi
+    [ -n "$fallback" ] || return 1
+    printf '%s' "$fallback"
+}
+
+# Return the first battery directory that offers a kernel charge stop.
+_behaviour_device() {
+    local bat file
+    while IFS= read -r bat; do
+        file="$bat/charge_behaviour"
+        [ -r "$file" ] || continue
+        if _behaviour_token "$file" stop >/dev/null; then
+            printf '%s\n' "$bat"
+            return 0
+        fi
+    done < <(_battery_dirs)
+    return 1
+}
+
+_write_behaviour() {
+    local bat="$1" want="$2" file="$1/charge_behaviour" got
+    printf '%s\n' "$want" > "$file" 2>/dev/null || return 1
+    got=$(_behaviour_token "$file" active || true)
+    [ "$got" = "$want" ] && return 0
+    case "$want:$got" in
+        inhibit-charge:inhibit-charge-awake|inhibit-charge-awake:inhibit-charge)
+            return 0
+            ;;
+    esac
+    return 1
+}
+
+_charger_bypass_enabled() {
+    if [ -r "$CHARGER_BYPASS_CONF" ] && \
+       grep -q '^[[:space:]]*enabled[[:space:]]*=[[:space:]]*0[[:space:]]*$' \
+           "$CHARGER_BYPASS_CONF" 2>/dev/null; then
+        printf '0'
+    else
+        printf '1'
+    fi
+}
+
+_charger_bypass_set_enabled() {
+    local value="$1" dir tmp
+    case "$value" in 0|1) ;; *) return 2 ;; esac
+    dir="$(dirname "$CHARGER_BYPASS_CONF")"
+    mkdir -p "$dir" || return 1
+    tmp="$(mktemp "$dir/.charger-bypass.XXXXXX")" || return 1
+    if ! printf 'enabled=%s\n' "$value" > "$tmp"; then
+        rm -f "$tmp"
+        return 1
+    fi
+    chmod 0644 "$tmp" 2>/dev/null || true
+    if ! mv -f "$tmp" "$CHARGER_BYPASS_CONF"; then
+        rm -f "$tmp"
+        return 1
+    fi
+}
+
+_write_value() {
+    local file="$1" value="$2" got
+    printf '%s\n' "$value" > "$file" 2>/dev/null || return 1
+    got=$(tr -d '[:space:]' < "$file" 2>/dev/null || true)
+    [ "$got" = "$value" ]
+}
+
+# Set every percentage threshold to the bypass limit (on) or normal charging
+# (off). Returns 1 if a controller rejects a write.
+_apply_thresholds() {
+    local on="$1" bat end start cur failed=0
+    while IFS= read -r bat; do
+        [ -n "$bat" ] || continue
+        end=$(_threshold_end_path "$bat" || true)
+        [ -n "$end" ] || continue
+        start=$(_threshold_start_path "$bat" || true)
+        cur=$(tr -d '[:space:]' < "$end" 2>/dev/null || true)
+        if [ "$on" = "1" ]; then
+            if [ -n "$start" ] && [[ "$cur" =~ ^[0-9]+$ ]] && \
+               [ "$cur" -le "$CHARGE_RESUME_PERCENT" ]; then
+                # Raise end first when the old end is below the new start.
+                _write_value "$end" "$CHARGE_LIMIT_PERCENT" || failed=1
+                _write_value "$start" "$CHARGE_RESUME_PERCENT" || failed=1
+            else
+                if [ -n "$start" ]; then
+                    _write_value "$start" "$CHARGE_RESUME_PERCENT" || failed=1
+                fi
+                _write_value "$end" "$CHARGE_LIMIT_PERCENT" || failed=1
+            fi
+        else
+            if [ "$cur" != "100" ]; then
+                _write_value "$end" 100 || failed=1
+            fi
+            if [ -n "$start" ]; then
+                _write_value "$start" 95 || true
+            fi
+        fi
+    done < <(_battery_dirs)
+    [ "$failed" = "0" ]
+}
+
+_apply_charger_bypass_policy() {
+    local bat file active stop cap enabled ac=0 vendor
+    enabled=$(_charger_bypass_enabled)
+    bat=$(_behaviour_device || true)
+    if [ -n "$bat" ]; then
+        if [ "$enabled" = "0" ]; then
+            # Release any 80% threshold left by the old limiter or a second
+            # battery before allowing normal charging.
+            _apply_thresholds 0 || return 1
+            file="$bat/charge_behaviour"
+            active=$(_behaviour_token "$file" active || true)
+            case "$active" in
+                inhibit-charge|inhibit-charge-awake)
+                    _write_behaviour "$bat" auto
+                    return $?
+                    ;;
+            esac
+            return 0
+        fi
+        # Keep any threshold controls on the same or another battery at 80%.
+        _apply_thresholds 1 || true
+        file="$bat/charge_behaviour"
+        active=$(_behaviour_token "$file" active || true)
+        stop=$(_behaviour_token "$file" stop || true)
+        case "$active" in
+            inhibit-charge|inhibit-charge-awake) ;;
+            *) active="" ;;
+        esac
+        cap="$(cat "$bat/capacity" 2>/dev/null | tr -d '[:space:]')"
+        [[ "$cap" =~ ^[0-9]+$ ]] || cap=""
+        _ac_online && ac=1
+        if [ "$ac" = "1" ] && [ -n "$cap" ] && \
+           { [ "$cap" -ge "$CHARGE_LIMIT_PERCENT" ] || \
+             { [ "$cap" -gt "$CHARGE_RESUME_PERCENT" ] && [ -n "$active" ]; }; }; then
+            [ -n "$active" ] && return 0
+            [ -n "$stop" ] || return 1
+            _write_behaviour "$bat" "$stop"
+            return $?
+        fi
+        # On battery or at or below the resume point: charge normally.
+        [ -n "$active" ] || return 0
+        _write_behaviour "$bat" auto
+        return $?
+    fi
+    # Other laptops: percentage threshold with optional start threshold.
+    if _threshold_device >/dev/null; then
+        _apply_thresholds "$enabled"
+        return $?
+    fi
+    # Fixed vendor battery-care mode: 1 stops charging, 0 charges normally.
+    vendor=$(_vendor_device || true)
+    if [ -n "$vendor" ]; then
+        if [ "$enabled" = "1" ]; then
+            _write_value "$vendor" 1
+        else
+            _write_value "$vendor" 0
+        fi
+        return $?
+    fi
+    return 0
+}
 
 _apply_saved_charge_limit() {
-    _apply_charge_limit "$CHARGE_LIMIT_PERCENT" >/dev/null 2>&1 || true
+    _apply_charger_bypass_policy >/dev/null 2>&1 || true
 }
 
 _charge_limit_status() {
-    local path current="" capacity="" status="" supported=0
-    path=$(_charge_paths | head -1)
-    if [ -n "$path" ]; then
+    local path current="" capacity="" status="" supported=0 bat limit
+    bat=$(_threshold_device || true)
+    if [ -n "$bat" ]; then
         supported=1
-        current=$(cat "$path" 2>/dev/null | tr -d '[:space:]')
+        path=$(_threshold_end_path "$bat" || true)
+        [ -n "$path" ] && \
+            current=$(tr -d '[:space:]' < "$path" 2>/dev/null || true)
     fi
-    path=$(ls -d /sys/class/power_supply/BAT* /sys/class/power_supply/battery 2>/dev/null | head -1)
-    if [ -n "$path" ]; then
-        capacity=$(cat "$path/capacity" 2>/dev/null | tr -d '[:space:]')
-        status=$(cat "$path/status" 2>/dev/null | tr -d '[:space:]')
+    if _behaviour_device >/dev/null || _vendor_device >/dev/null; then
+        supported=1
     fi
-    echo "supported=$supported current=${current:-none} limit=${CHARGE_LIMIT_PERCENT} capacity=${capacity:-0} status=${status:-Unknown}"
+    [ -n "$bat" ] || bat=$(_battery_dirs | head -1)
+    if [ -n "$bat" ]; then
+        capacity=$(cat "$bat/capacity" 2>/dev/null | tr -d '[:space:]')
+        status=$(cat "$bat/status" 2>/dev/null | tr -d '[:space:]')
+    fi
+    limit=$CHARGE_LIMIT_PERCENT
+    [ "$(_charger_bypass_enabled)" = "1" ] || limit=100
+    echo "supported=$supported current=${current:-none} limit=${limit} capacity=${capacity:-0} status=${status:-Unknown}"
 }
 
 # FIX: clear Powerdevil session action so switching to power-saver
@@ -356,6 +673,7 @@ case "$ACTION" in
         DO_CACHE="${1:-0}";  DO_COMPACT="${2:-0}"; DO_ZRAM="${3:-0}"
         DO_OOM="${4:-0}";    DO_DEEP="${5:-0}";    DO_SWAP="${6:-0}"
         DO_THP="${7:-0}";    DO_CPU="${8:-0}"
+        # DO_DEEP=1 is the manual forced reclaim (15% of RAM, capped at 2 GiB).
 
         if [ "$DO_CACHE" = "1" ]; then
             # Keep useful file/game caches; reclaim only under real pressure.
@@ -391,9 +709,16 @@ case "$ACTION" in
             done
         fi
         if [ "$DO_DEEP" = "1" ]; then
-            # Deep reclaim remains pressure-aware and capped. Do not toggle THP,
-            # NUMA balancing, or discard useful page cache as a "cleanup".
-            _reclaim_user_slice 536870912
+            # Manual Quick Optimize: force a capped reclaim of this user's
+            # cold pages into zram, even when RAM is not under pressure.
+            # Target 15% of installed RAM, between 1 GiB and 2 GiB, so a
+            # large idle cache actually drops while the request stays bounded.
+            total_kb=$(awk '/^MemTotal:/ {print $2}' /proc/meminfo 2>/dev/null)
+            [[ "$total_kb" =~ ^[0-9]+$ ]] || total_kb=8388608
+            target_mb=$(( total_kb / 1024 * 15 / 100 ))
+            [ "$target_mb" -lt 1024 ] && target_mb=1024
+            [ "$target_mb" -gt 2048 ] && target_mb=2048
+            _reclaim_user_slice $(( target_mb * 1024 * 1024 )) 1
         fi
         if [ "$DO_SWAP" = "1" ]; then
             # Do not temporarily rewrite global swappiness; ask the kernel for
@@ -721,15 +1046,43 @@ case "$ACTION" in
             apply-saved)
                 _apply_saved_charge_limit
                 ;;
+            bypass-on|bypass-off)
+                if [ "$SUB" = "bypass-on" ]; then
+                    if ! _behaviour_device >/dev/null && \
+                       ! _threshold_device >/dev/null && \
+                       ! _vendor_device >/dev/null; then
+                        echo "Could not change Charger Bypass: this battery exposes no charge control." >&2
+                        exit 1
+                    fi
+                    VALUE=1
+                else
+                    VALUE=0
+                fi
+                OLD=$(_charger_bypass_enabled)
+                if _charger_bypass_set_enabled "$VALUE" >/dev/null; then
+                    if _apply_charger_bypass_policy >/dev/null 2>&1; then
+                        echo "Charger Bypass ${SUB#bypass-}."
+                        exit 0
+                    fi
+                    # The battery controller did not accept the change. Put
+                    # the old setting back so the window and the config agree.
+                    _charger_bypass_set_enabled "$OLD" >/dev/null 2>&1 || true
+                    _apply_charger_bypass_policy >/dev/null 2>&1 || true
+                    echo "Could not change Charger Bypass: the battery controller did not accept the change." >&2
+                    exit 1
+                fi
+                echo "Could not change Charger Bypass: the setting could not be saved." >&2
+                exit 1
+                ;;
             *)
-                echo "Usage: cortex-helper charge-limit <status|apply-saved>" >&2
+                echo "Usage: cortex-helper charge-limit <status|apply-saved|bypass-on|bypass-off>" >&2
                 exit 2
                 ;;
         esac
         ;;
 
     *)
-        echo "Usage: cortex-helper [CACHE COMPACT ZRAM OOM DEEP SWAP THP CPU] | set-mode <power_saving|balanced|performance> | trim-background | restore-background | wifi-powersave <disable|default> | charge-limit <status|apply-saved>"
+        echo "Usage: cortex-helper [CACHE COMPACT ZRAM OOM DEEP SWAP THP CPU] | set-mode <power_saving|balanced|performance> | trim-background | restore-background | wifi-powersave <disable|default> | charge-limit <status|apply-saved|bypass-on|bypass-off>"
         exit 1
         ;;
 esac
@@ -846,7 +1199,9 @@ _read_profile() {
 }
 
 profile=$(_read_profile)
-last=$(_mode_from_profile "$profile")
+# An empty last mode makes the first pass apply the current profile, so the
+# GPU profile is reconciled at login even when the power mode did not change.
+last=""
 
 while true; do
     sleep "$INTERVAL"
@@ -857,13 +1212,13 @@ while true; do
     if [ "$mode" = "$last" ]; then
         continue
     fi
-    last="$mode"
-    if [ -f "$SETTINGS_FILE" ] && \
-       grep -q '"sync_power_profile"[[:space:]]*:[[:space:]]*false' "$SETTINGS_FILE" 2>/dev/null; then
-        continue
-    fi
-    if sudo -n "$HELPER" set-mode "$mode" >/dev/null 2>&1; then
+    if timeout 90s sudo -n "$HELPER" set-mode "$mode" >/dev/null 2>&1; then
+        last="$mode"
         printf '%s\n' "$mode" > "$HOME/.config/raptor-cortex-mode" 2>/dev/null || true
+    else
+        # Keep the old mode so the next pass retries instead of leaving a
+        # stale GPU/device profile after a transient failure.
+        sleep 5
     fi
 done
 EOF
@@ -1257,6 +1612,15 @@ sys.path.insert(0, "/usr/lib/raptor")
 CORTEX_CONFIG  = "/etc/raptor/cortex-suspend.conf"
 HELPER         = "/usr/lib/raptor/cortex-helper"
 MODE_STATE_FILE = os.path.expanduser("~/.config/raptor-cortex-mode")
+CHARGER_BYPASS_CONF = "/etc/raptor/charger-bypass.conf"
+PLATFORM_DEVICES = "/sys/bus/platform/devices"
+THRESHOLD_END_FILES = ("charge_control_end_threshold", "charge_stop_threshold",
+                       "stop_charge_threshold")
+VENDOR_CHARGE_FILES = {
+    "conservation_mode": "battery conservation mode",
+    "health_mode": "battery health mode",
+    "battery_life_extender": "battery life extender",
+}
 
 # The memory policy 1-tap and the scheduled cleanup both apply. There are no
 # manual switches any more: Cortex decides these itself so the user never has
@@ -1268,9 +1632,12 @@ MODE_STATE_FILE = os.path.expanduser("~/.config/raptor-cortex-mode")
 # oom: keep the desktop alive first, browsers last, on low-memory machines
 # deep/swap: covered by the bounded pressure-aware reclaim above
 AUTO_MEMORY_ARGS = ("1", "0", "1", "1", "0", "0", "0", "0")
+# Manual Quick Optimize is allowed to swap cold app pages into zram (up to
+# up to 2 GiB, 15% of RAM) and compact memory. Scheduled cleanup stays pressure-aware.
+MANUAL_MEMORY_ARGS = ("1", "1", "1", "1", "1", "0", "0", "0")
 
 
-def run_cortex_helper(*args, timeout=30):
+def run_cortex_helper(*args, timeout=90):
     """Run the privileged helper with bounded wait and a uniform error result."""
     command = ["sudo", HELPER, *[str(arg) for arg in args]]
     try:
@@ -1838,16 +2205,13 @@ def get_gpu_memory():
     return "; ".join(rows) if rows else None
 
 def get_gpu_summary():
-    """Show the detected adapter model and every metric the driver exposes."""
+    """Show the detected adapter model, load and clock."""
     busy, clock = get_gpu_usage()
     parts = [get_gpu_name()]
     if busy is not None:
         parts.append(f"Load {busy}%")
     if clock is not None:
         parts.append(f"{clock} MHz")
-    memory = get_gpu_memory()
-    if memory:
-        parts.append(f"VRAM {memory}")
     return " · ".join(parts)
 
 
@@ -2052,6 +2416,328 @@ def get_cpu_freq_mhz():
             return int(f.read().strip()) // 1000
     except Exception:
         return None
+
+
+def get_available_ram_mb():
+    return read_meminfo().get("MemAvailable", 0)
+
+
+def get_uptime_text():
+    try:
+        with open("/proc/uptime", encoding="utf-8") as handle:
+            seconds = int(float(handle.read().split()[0]))
+    except (OSError, ValueError, IndexError):
+        return "N/A"
+    days, seconds = divmod(seconds, 86400)
+    hours, seconds = divmod(seconds, 3600)
+    minutes = seconds // 60
+    if days:
+        return f"{days}d {hours}h {minutes}m"
+    if hours:
+        return f"{hours}h {minutes}m"
+    return f"{minutes}m"
+
+
+def format_minutes(minutes):
+    if minutes is None:
+        return None
+    hours, mins = divmod(int(minutes), 60)
+    return f"{hours}h {mins:02d}m" if hours else f"{mins}m"
+
+
+def _sysfs_text(path):
+    try:
+        with open(path, encoding="utf-8") as handle:
+            return handle.read().strip()
+    except OSError:
+        return None
+
+
+def _sysfs_int(path):
+    raw = _sysfs_text(path)
+    if raw is None:
+        return None
+    try:
+        return int(raw)
+    except ValueError:
+        return None
+
+
+def _threshold_path(battery, names=THRESHOLD_END_FILES):
+    for name in names:
+        candidate = os.path.join(battery, name)
+        if os.path.exists(candidate):
+            return candidate
+    return None
+
+
+def _vendor_charge_control():
+    """Return (path, label) for a fixed vendor battery-care switch."""
+    try:
+        names = sorted(os.listdir(PLATFORM_DEVICES))
+    except OSError:
+        return None, None
+    for filename, label in VENDOR_CHARGE_FILES.items():
+        for name in names:
+            path = os.path.join(PLATFORM_DEVICES, name, filename)
+            if os.path.exists(path):
+                return path, label
+    return None, None
+
+
+def _battery_path():
+    base = "/sys/class/power_supply"
+    try:
+        names = sorted(os.listdir(base))
+    except OSError:
+        return None
+    # Prefer the supply whose type is really Battery. This also finds
+    # MacBook supplies such as macsmc-battery instead of requiring a BAT* name.
+    # With several batteries, prefer the one with a bypass or threshold
+    # control so the window reports the same battery that the helper controls.
+    first = None
+    behaviour_control = None
+    threshold_control = None
+    fallback = None
+    for name in names:
+        path = os.path.join(base, name)
+        ptype = (_sysfs_text(os.path.join(path, "type")) or "").lower()
+        if ptype == "battery":
+            if first is None:
+                first = path
+            behaviour = os.path.join(path, "charge_behaviour")
+            if behaviour_control is None and os.path.exists(behaviour):
+                _, supported = _behaviour_state(behaviour)
+                if supported:
+                    behaviour_control = path
+            if threshold_control is None and _threshold_path(path):
+                threshold_control = path
+        elif (fallback is None and ptype == ""
+              and (name.startswith("BAT") or name == "battery")):
+            fallback = path
+    return behaviour_control or threshold_control or first or fallback
+
+
+def _ac_online():
+    """True on mains/USB power, False on battery, None when not reported."""
+    base = "/sys/class/power_supply"
+    try:
+        names = sorted(os.listdir(base))
+    except OSError:
+        return None
+    seen = False
+    for name in names:
+        path = os.path.join(base, name)
+        ptype = (_sysfs_text(os.path.join(path, "type")) or "").lower()
+        is_ac_type = ptype in (
+            "mains", "usb", "usb_c", "usb_pd", "usb_pd_drp",
+            "usb_dcp", "usb_cdp", "usb_aca", "wireless")
+        if not is_ac_type and not name.upper().startswith(("AC", "ADP", "ACAD")):
+            continue
+        online = _sysfs_int(os.path.join(path, "online"))
+        if online is None:
+            continue
+        seen = True
+        if online == 1:
+            return True
+    return False if seen else None
+
+
+def _charger_bypass_enabled():
+    """Read the Charger Bypass setting; a missing config means on."""
+    try:
+        with open(CHARGER_BYPASS_CONF, encoding="utf-8") as handle:
+            for line in handle:
+                key, sep, value = line.partition("=")
+                if sep and key.strip() == "enabled" and value.strip() == "0":
+                    return False
+    except OSError:
+        pass
+    return True
+
+
+def _behaviour_state(path):
+    """Return (active value, supports charge stop) for charge_behaviour."""
+    active = None
+    supported = False
+    for token in (_sysfs_text(path) or "").split():
+        value = token.strip("[]").lower()
+        if token.startswith("["):
+            active = value
+        if value in ("inhibit-charge", "inhibit-charge-awake"):
+            supported = True
+    return active, supported
+
+
+def get_battery_info():
+    """Read the built-in battery and 80% charge-limit status from sysfs.
+
+    Returns None on a desktop with no battery. Every value is optional
+    because many laptops hide health, cycles or temperature from sysfs.
+    """
+    path = _battery_path()
+    if path is None:
+        return None
+    capacity = _sysfs_int(os.path.join(path, "capacity"))
+    status = _sysfs_text(os.path.join(path, "status")) or "Unknown"
+    power_uw = _sysfs_int(os.path.join(path, "power_now"))
+    if power_uw is None:
+        current_ua = _sysfs_int(os.path.join(path, "current_now"))
+        voltage_uv = _sysfs_int(os.path.join(path, "voltage_now"))
+        if current_ua is not None and voltage_uv is not None:
+            # uA * uV = pW; convert to uW to match power_now.
+            power_uw = abs(current_ua) * abs(voltage_uv) / 1_000_000.0
+    power_w = abs(power_uw) / 1_000_000.0 if power_uw is not None else None
+    temp_c = None
+    raw_temp = _sysfs_int(os.path.join(path, "temp"))
+    if raw_temp is not None:
+        value = raw_temp / 10.0
+        if -20.0 <= value <= 100.0:
+            temp_c = value
+    cycles = _sysfs_int(os.path.join(path, "cycle_count"))
+    if cycles is not None and cycles <= 0:
+        cycles = None
+    energy_now = _sysfs_int(os.path.join(path, "energy_now"))
+    energy_full = _sysfs_int(os.path.join(path, "energy_full"))
+    energy_design = _sysfs_int(os.path.join(path, "energy_full_design"))
+    charge_full = _sysfs_int(os.path.join(path, "charge_full"))
+    charge_design = _sysfs_int(os.path.join(path, "charge_full_design"))
+    voltage_min = _sysfs_int(os.path.join(path, "voltage_min_design"))
+    voltage_now = _sysfs_int(os.path.join(path, "voltage_now"))
+    health_pct = None
+    full_wh = None
+    design_wh = None
+    if energy_full is not None and energy_design:
+        health_pct = energy_full / energy_design * 100.0
+        full_wh = energy_full / 1_000_000.0
+        design_wh = energy_design / 1_000_000.0
+    elif charge_full is not None and charge_design:
+        health_pct = charge_full / charge_design * 100.0
+        volts = voltage_min or voltage_now
+        if volts:
+            full_wh = charge_full / 1_000_000.0 * volts / 1_000_000.0
+            design_wh = charge_design / 1_000_000.0 * volts / 1_000_000.0
+    minutes = None
+    if status.lower() == "charging":
+        raw_seconds = _sysfs_int(os.path.join(path, "time_to_full_now"))
+        if raw_seconds is not None and raw_seconds > 0:
+            minutes = raw_seconds // 60
+        elif (power_uw and power_uw > 0 and energy_full is not None
+              and energy_now is not None):
+            minutes = int(round(max(0, energy_full - energy_now) / power_uw * 60))
+    elif status.lower() == "discharging":
+        raw_seconds = _sysfs_int(os.path.join(path, "time_to_empty_now"))
+        if raw_seconds is not None and raw_seconds > 0:
+            minutes = raw_seconds // 60
+        elif power_uw and power_uw > 0 and energy_now is not None:
+            minutes = int(round(energy_now / power_uw * 60))
+    if minutes is not None and minutes <= 0:
+        minutes = None
+    limit_path = _threshold_path(path)
+    limit_value = _sysfs_int(limit_path) if limit_path else None
+
+    # Charger Bypass uses charge_behaviour where available, then a percentage
+    # charge threshold, then a fixed Lenovo/Acer/Samsung battery-care mode.
+    behaviour_path = os.path.join(path, "charge_behaviour")
+    behaviour_active = None
+    behaviour_supported = False
+    if os.path.exists(behaviour_path):
+        behaviour_active, behaviour_supported = _behaviour_state(behaviour_path)
+    behaviour_inhibited = behaviour_active in (
+        "inhibit-charge", "inhibit-charge-awake")
+    vendor_path, vendor_label = _vendor_charge_control()
+    vendor_enabled = (_sysfs_text(vendor_path) == "1") if vendor_path else False
+    bypass_enabled = _charger_bypass_enabled()
+    on_ac = _ac_online()
+    status_l = status.lower()
+    if behaviour_supported:
+        bypass_control = "behaviour"
+    elif limit_path is not None:
+        bypass_control = "threshold"
+    elif vendor_path is not None:
+        bypass_control = "vendor"
+    else:
+        bypass_control = "none"
+    if bypass_control == "behaviour":
+        if not bypass_enabled:
+            # A failed stop must not hide behind the saved Off setting.
+            bypass_state = ("off_stuck"
+                            if (behaviour_inhibited and on_ac is True)
+                            else "disabled")
+        elif on_ac is False:
+            bypass_state = "battery"
+        elif behaviour_inhibited:
+            bypass_state = ("draining" if status_l == "discharging"
+                            else "active")
+        elif on_ac and capacity is not None and capacity >= 80:
+            bypass_state = "holding"
+        elif on_ac:
+            bypass_state = "charging"
+        else:
+            bypass_state = "unknown"
+    elif bypass_control == "threshold":
+        if not bypass_enabled:
+            bypass_state = ("off_stuck"
+                            if (on_ac is True
+                                and status_l in ("full", "not charging")
+                                and limit_value is not None
+                                and limit_value < 100)
+                            else "disabled")
+        elif on_ac is False:
+            bypass_state = "battery"
+        elif limit_value is not None and limit_value >= 100:
+            bypass_state = "on_stuck"
+        elif on_ac and status_l == "discharging":
+            bypass_state = "draining"
+        elif (on_ac and status_l in ("full", "not charging")
+              and (capacity is None or capacity >= 78)):
+            bypass_state = "active"
+        elif on_ac and capacity is not None and capacity >= 80:
+            bypass_state = "holding"
+        elif on_ac:
+            bypass_state = "charging"
+        else:
+            bypass_state = "unknown"
+    elif bypass_control == "vendor":
+        if not bypass_enabled:
+            bypass_state = ("off_stuck"
+                            if (on_ac is True and vendor_enabled
+                                and status_l in ("full", "not charging"))
+                            else "disabled")
+        elif on_ac is False:
+            bypass_state = "battery"
+        elif not vendor_enabled:
+            bypass_state = "on_stuck"
+        elif on_ac and status_l == "discharging":
+            bypass_state = "draining"
+        elif on_ac and status_l in ("full", "not charging"):
+            bypass_state = "active"
+        elif on_ac:
+            bypass_state = "charging"
+        else:
+            bypass_state = "unknown"
+    else:
+        bypass_state = "unsupported"
+    return {
+        "name": os.path.basename(path),
+        "capacity": capacity,
+        "status": status,
+        "power_w": power_w,
+        "temp_c": temp_c,
+        "cycles": cycles,
+        "health_pct": health_pct,
+        "full_wh": full_wh,
+        "design_wh": design_wh,
+        "minutes": minutes,
+        "limit_supported": limit_path is not None,
+        "limit_value": limit_value,
+        "limit_target": 80,
+        "on_ac": on_ac,
+        "bypass_state": bypass_state,
+        "bypass_enabled": bypass_enabled,
+        "bypass_control": bypass_control,
+        "bypass_vendor": vendor_label if bypass_control == "vendor" else None,
+    }
 
 
 def format_relative_time(timestamp):
@@ -2417,7 +3103,6 @@ def load_persistent_settings():
     """Load persistent Cortex settings from ~/.config/raptor-cortex-settings.json."""
     defaults = {
         "auto_apply_mode_on_boot": True,
-        "gpu_follows_mode": True,
         "auto_restore_after_game": True,
         "clear_shaders_with_boost": False,
         "sched_cleanup_enabled": False,
@@ -2431,6 +3116,8 @@ def load_persistent_settings():
         defaults.update(loaded)
     except Exception:
         pass
+    # GPU profiles always follow the power mode; drop the retired opt-out.
+    defaults.pop("gpu_follows_mode", None)
     return defaults
 
 
@@ -2525,6 +3212,7 @@ class RaptorCortexWindow(Adw.ApplicationWindow):
         self._glance_gpu_temp = None
         self._glance_gpu_info = ""
         self._glance_mem = None
+        self._glance_battery = None
         self._mode_btns = {}
         self._toast_overlay = None
         self._build_ui()
@@ -2579,24 +3267,24 @@ class RaptorCortexWindow(Adw.ApplicationWindow):
             clamp.set_child(page_content)
             page_scroll.set_child(clamp)
             page = self._view_stack.add_titled(page_scroll, name, title)
-            # Without an explicit icon each tab shows the missing-icon
-            # placeholder (red circle-slash) before its name. Use the standard
-            # symbolic theme icons so every tab is readable in the switcher.
+            # Use the Raptor tab icons installed with Cortex instead of stock
+            # symbolic names, which show as red missing-icon placeholders on
+            # images without the Adwaita action icons.
             page.set_icon_name(icon_name)
             return page_content
 
         content = add_page(
-            "overview", "Overview", "utilities-system-monitor-symbolic")
+            "overview", "Overview", "raptor-tab-overview-symbolic")
         graphics_content = add_page(
-            "graphics", "Graphics", "video-display-symbolic")
+            "graphics", "Graphics", "raptor-tab-graphics-symbolic")
         games_content = add_page(
-            "games", "Games", "applications-games-symbolic")
+            "games", "Games", "raptor-tab-games-symbolic")
         memory_content = add_page(
-            "optimize", "Optimize", "emblem-system-symbolic")
+            "optimize", "Optimize", "raptor-tab-optimize-symbolic")
         storage_content = add_page(
-            "storage", "Storage", "drive-harddisk-symbolic")
+            "storage", "Storage", "raptor-tab-storage-symbolic")
         settings_content = add_page(
-            "settings", "Settings", "preferences-system-symbolic")
+            "settings", "Settings", "raptor-tab-settings-symbolic")
 
         self.mode_banner = Adw.Banner()
         self.mode_banner.set_revealed(True)
@@ -2654,6 +3342,7 @@ class RaptorCortexWindow(Adw.ApplicationWindow):
             ("cpu", "Processor"),
             ("gpu", "Graphics"),
             ("memory", "Memory"),
+            ("battery", "Battery"),
             ("cpu_load", "CPU Load"),
             ("procs", "Top Processes"),
         ):
@@ -2667,6 +3356,71 @@ class RaptorCortexWindow(Adw.ApplicationWindow):
             glance_group.add(row)
             self.glance_rows[key] = label
         content.append(glance_group)
+
+        # Battery Care is built into the OS: the 80% charge limit is always on
+        # and re-applied by raptor-charge-limiter.timer. Charger Bypass is a
+        # switch because it stops charging and runs from the charger.
+        battery_group = Adw.PreferencesGroup(title="Battery Care")
+        battery_group.set_description(
+            "Keeps the battery at 80% or lower, or at the laptop's fixed "
+            "battery-care limit, and uses charger power when the laptop "
+            "supports it. Raptor OS checks every minute. Some laptops do not "
+            "expose charge control to Linux.")
+        content.append(battery_group)
+
+        battery_charge_row = Adw.ActionRow(title="Battery Charge")
+        battery_charge_row.set_subtitle("Current charge and charging state")
+        self.battery_bar = Gtk.LevelBar()
+        self.battery_bar.set_min_value(0)
+        self.battery_bar.set_max_value(1)
+        self.battery_bar.set_size_request(160, -1)
+        self.battery_bar.set_valign(Gtk.Align.CENTER)
+        self.battery_charge_label = Gtk.Label(label="Reading")
+        self.battery_charge_label.add_css_class("dim-label")
+        self.battery_charge_label.set_xalign(1.0)
+        battery_charge_row.add_suffix(self.battery_charge_label)
+        battery_charge_row.add_suffix(self.battery_bar)
+        battery_group.add(battery_charge_row)
+
+        self.battery_limit_row = Adw.ActionRow(title="Charge Limit (80%)")
+        self.battery_limit_row.set_subtitle(
+            "The 80% target is applied automatically when the battery supports it.")
+        self.battery_limit_label = Gtk.Label(label="Reading")
+        self.battery_limit_label.add_css_class("dim-label")
+        self.battery_limit_label.set_xalign(1.0)
+        self.battery_limit_label.set_wrap(True)
+        self.battery_limit_label.set_justify(Gtk.Justification.RIGHT)
+        self.battery_limit_row.add_suffix(self.battery_limit_label)
+        battery_group.add(self.battery_limit_row)
+
+        self.battery_bypass_switch = Adw.SwitchRow()
+        self.battery_bypass_switch.set_title("Stop charging at 80% or more")
+        self.battery_bypass_switch.set_subtitle(
+            "Reading the battery controls…")
+        self.battery_bypass_switch.set_active(True)
+        self.battery_bypass_switch.set_sensitive(False)
+        self.battery_bypass_switch.connect("notify::active", self._on_bypass_toggle)
+        battery_group.add(self.battery_bypass_switch)
+        self._bypass_syncing = False
+        self._bypass_busy = False
+
+        self.battery_labels = {}
+        for key, title, subtitle in (
+            ("health", "Battery Health",
+             "Full-charge capacity compared with the design capacity"),
+            ("cycles", "Cycle Count", "Charge cycles reported by the battery controller"),
+            ("power", "Power Draw", "Current charge or discharge power"),
+            ("temp", "Battery Temperature", "Pack temperature when the controller reports it"),
+            ("time", "Time", "Estimated time to full or empty"),
+        ):
+            row = Adw.ActionRow(title=title)
+            row.set_subtitle(subtitle)
+            label = Gtk.Label(label="Reading")
+            label.add_css_class("dim-label")
+            label.set_xalign(1.0)
+            row.add_suffix(label)
+            battery_group.add(row)
+            self.battery_labels[key] = label
 
         stats_group = Adw.PreferencesGroup(title="System Memory")
         content.append(stats_group)
@@ -2687,6 +3441,13 @@ class RaptorCortexWindow(Adw.ApplicationWindow):
         ram_row.add_suffix(self.ram_label)
         ram_row.add_suffix(self.ram_bar)
         stats_group.add(ram_row)
+
+        avail_ram_row = Adw.ActionRow(title="Available RAM")
+        avail_ram_row.set_subtitle("Memory the system can hand out without swapping")
+        self.avail_ram_label = Gtk.Label(label="")
+        self.avail_ram_label.add_css_class("dim-label")
+        avail_ram_row.add_suffix(self.avail_ram_label)
+        stats_group.add(avail_ram_row)
 
         self.swap_row = Adw.ActionRow(title="Swap / zram")
         self.swap_label = Gtk.Label(label="")
@@ -2728,11 +3489,28 @@ class RaptorCortexWindow(Adw.ApplicationWindow):
         self.gpu_info_row.add_suffix(self.gpu_info_label)
         gpu_telemetry_group.add(self.gpu_info_row)
 
+        self.gpu_mem_row = Adw.ActionRow(title="GPU Memory")
+        self.gpu_mem_row.set_subtitle("Dedicated VRAM in use when the driver exposes it")
+        self.gpu_mem_label = Gtk.Label(label="")
+        self.gpu_mem_label.add_css_class("dim-label")
+        self.gpu_mem_label.set_xalign(1.0)
+        self.gpu_mem_label.set_wrap(True)
+        self.gpu_mem_label.set_justify(Gtk.Justification.RIGHT)
+        self.gpu_mem_row.add_suffix(self.gpu_mem_label)
+        gpu_telemetry_group.add(self.gpu_mem_row)
+
         self.cpu_freq_row = Adw.ActionRow(title="CPU Frequency")
         self.cpu_freq_label = Gtk.Label(label="")
         self.cpu_freq_label.add_css_class("dim-label")
         self.cpu_freq_row.add_suffix(self.cpu_freq_label)
         stats_group.add(self.cpu_freq_row)
+
+        uptime_row = Adw.ActionRow(title="Uptime")
+        uptime_row.set_subtitle("Time since the last boot")
+        self.uptime_label = Gtk.Label(label="")
+        self.uptime_label.add_css_class("dim-label")
+        uptime_row.add_suffix(self.uptime_label)
+        stats_group.add(uptime_row)
 
         self.last_optimize_row = Adw.ActionRow(title="Last Optimization")
         self.last_optimize_label = Gtk.Label(label="")
@@ -2781,7 +3559,7 @@ class RaptorCortexWindow(Adw.ApplicationWindow):
         gfx_group = Adw.PreferencesGroup(
             title="Graphics",
             description="Tuning for your GPU. Applies immediately and survives reboot. "
-                        "By default it follows the performance mode above.")
+                        "It always follows the power mode above, with no extra switch.")
 
         # Show the active power mode here too. The Overview buttons and the
         # battery icon both change power-profiles-daemon, so this row mirrors
@@ -2808,20 +3586,20 @@ class RaptorCortexWindow(Adw.ApplicationWindow):
                 "performance profile.")
             gfx_group.add(row)
         else:
-            self.gfx_follow_row = self._switch_row(
-                "Match GPU to performance mode",
-                "Power Saving, Balanced and Performance above also set the GPU profile, "
-                "so you only choose once. Pick a profile below to override.",
-                self._settings.get("gpu_follows_mode", True))
-            self.gfx_follow_row.connect("notify::active", self._on_gpu_follow_toggle)
-            gfx_group.add(self.gfx_follow_row)
+            follow_row = Adw.ActionRow(title="Automatic: GPU follows the power mode")
+            follow_row.set_subtitle(
+                "Power Saving, Balanced and Performance above always set the matching "
+                "GPU profile, including battery icon changes. Picking a profile below "
+                "applies it until the next power mode change.")
+            gfx_group.add(follow_row)
             self._gfx_rows = {}
             for key, title, subtitle in GPU_PROFILES:
                 check = Gtk.CheckButton(valign=Gtk.Align.CENTER)
                 row = Adw.ActionRow(title=title, subtitle=subtitle)
                 row.set_activatable(True)
-                row.add_prefix(Gtk.Image.new_from_icon_name(
-                    "preferences-desktop-display-symbolic"))
+                row_icon = Gtk.Image.new_from_icon_name("raptor-tab-graphics-symbolic")
+                row_icon.set_pixel_size(16)
+                row.add_prefix(row_icon)
                 row.add_suffix(check)
                 row.connect("activated", self._on_gpu_profile, key)
                 gfx_group.add(row)
@@ -2884,9 +3662,9 @@ class RaptorCortexWindow(Adw.ApplicationWindow):
         # Quick Optimize, pressure-aware and deliberately non-disruptive
         quick_row = Adw.ActionRow(title="One-Click Boost")
         quick_row.set_subtitle(
-            "Apply Performance mode, tune the GPU when supported, pause the services you picked, "
-            "and reclaim memory only under real pressure. Restores when the game exits, "
-            "use Restore Desktop any time.")
+            "Apply Performance mode, tune the GPU, pause the services you picked, "
+            "swap up to 2 GiB of cold app memory into zram and compact memory. "
+            "Restores when the game exits, use Restore Desktop any time.")
         quick_row.set_activatable(True)
         quick_icon = Gtk.Image.new_from_icon_name("system-run-symbolic")
         quick_icon.set_pixel_size(18)
@@ -2917,14 +3695,14 @@ class RaptorCortexWindow(Adw.ApplicationWindow):
             ("Performance mode",
              "Switches to the Performance power profile"),
             ("GPU follows mode",
-             "Sets the GPU profile to Max Performance while \"Match GPU to "
-             "performance mode\" is on in Graphics"),
+             "Sets the GPU profile to Max Performance automatically, "
+             "using the matching profile for every power mode"),
             (f"Pause {_paused_count} optional service{'s' if _paused_count != 1 else ''}",
              "Suspends the indexers, thumbnailers and crash reporter picked on "
              "the Games page, paused, never killed, and resumed on exit"),
-            ("Memory reclaim, only under pressure",
-             "Reclaims up to 256 MiB from your own apps when RAM is actually "
-             "low; useful file and game caches stay put"),
+            ("Manual memory reclaim",
+             "Swaps up to 2 GiB (15% of RAM) of cold pages from your own apps "
+             "into zram and compacts memory; scheduled cleanup still runs only under pressure"),
             ("zram recompress",
              "Recompresses a bounded number of idle zram pages when supported, "
              "no disk writeback and no cache flush"),
@@ -3207,7 +3985,14 @@ class RaptorCortexWindow(Adw.ApplicationWindow):
         backup_group.set_description(
             "Steam game backups and Steam saves/settings are bunched here under Games. "
             "Both are off by default and use no space until you start a backup. "
-            "System image and application backups stay in Raptor Update Manager.")
+            "Turn a switch off to stop all future backups of that type; existing backups stay "
+            "until you delete them. System image and application backups stay in Raptor Update Manager.")
+        disable_all_btn = Gtk.Button(label="Turn Off All")
+        disable_all_btn.add_css_class("flat")
+        disable_all_btn.set_valign(Gtk.Align.CENTER)
+        disable_all_btn.set_tooltip_text("Stop all future Steam game and save backups")
+        disable_all_btn.connect("clicked", self._on_disable_all_backups_clicked)
+        backup_group.set_header_suffix(disable_all_btn)
         page.append(backup_group)
 
         for key in GAMES_BACKUP_KEYS:
@@ -3221,7 +4006,7 @@ class RaptorCortexWindow(Adw.ApplicationWindow):
         storage_group = Adw.PreferencesGroup()
         storage_group.set_title("Game backup storage")
         storage_group.set_description(
-            "Live backup space, refreshed every 2 seconds while this page is open. "
+            "Live backup space, refreshed every few seconds while this page is open. "
             "Fast delete clears the list at once and frees the space in the background.")
         page.append(storage_group)
 
@@ -3348,7 +4133,7 @@ class RaptorCortexWindow(Adw.ApplicationWindow):
             error = ""
             try:
                 proc = subprocess.run(
-                    [BACKUP_HELPER, "user-status"], capture_output=True, text=True, timeout=30)
+                    [BACKUP_HELPER, "user-status"], capture_output=True, text=True, timeout=20)
                 if proc.returncode == 0 and (proc.stdout or "").strip():
                     parsed = json.loads(proc.stdout)
                     if isinstance(parsed, dict):
@@ -3512,6 +4297,14 @@ class RaptorCortexWindow(Adw.ApplicationWindow):
             self._show_toast(
                 f"Deleted {deleted} {label} backup{'' if deleted == 1 else 's'}. "
                 "Space is freed in the background.")
+            section = self._storage_status.get(key)
+            if isinstance(section, dict):
+                section["backups"] = []
+                section["bytes"] = 0
+                section["bytes_text"] = "0 B"
+                self._apply_usage_row(key)
+                self._refresh_storage_subtitles()
+                self._refresh_storage_total()
         self._storage_status_generation += 1
         self._load_storage_status_async(force=True)
         if getattr(self, "_games_dialog", None) is not None:
@@ -3530,6 +4323,22 @@ class RaptorCortexWindow(Adw.ApplicationWindow):
             row.set_subtitle(
                 f"{self._backup_base_subtitles[key]} {'On' if enabled else 'Off'} · "
                 f"{count} saved · {size}.")
+
+    def _on_disable_all_backups_clicked(self, _button=None):
+        if self._storage_pending:
+            # A switch is still saving. Turn Off All runs again as soon as
+            # that request finishes so a pending On cannot win.
+            self._pending_disable_all = True
+            self._show_toast(
+                "Finishing the current backup change, then turning all backups off.")
+            return
+        changed = False
+        for key, row in self._backup_switches.items():
+            if row.get_active():
+                row.set_active(False)
+                changed = True
+        if not changed:
+            self._show_toast("All Steam backups are already off.")
 
     def _on_backup_switch_toggled(self, row, _pspec, key):
         if self._storage_switch_guard:
@@ -3599,6 +4408,12 @@ class RaptorCortexWindow(Adw.ApplicationWindow):
             self._show_toast(
                 f"Could not save the {BACKUP_CATEGORY_LABELS[key].lower()} setting: "
                 f"{detail_text or 'permission denied'}")
+        if getattr(self, "_pending_disable_all", False):
+            if not ok:
+                self._pending_disable_all = False
+            elif not self._storage_pending:
+                self._pending_disable_all = False
+                GLib.idle_add(self._on_disable_all_backups_clicked)
         return False
 
     def _on_repair_steam_clicked(self, _button=None):
@@ -4385,9 +5200,10 @@ class RaptorCortexWindow(Adw.ApplicationWindow):
         if applied and applied != "performance":
             profile_note = f" (power profile is '{applied}', not performance)"
 
-        # Reclaim only the current user's cgroup, and only when MemAvailable
-        # is genuinely low. Useful file/game caches and system services remain.
-        memory = run_cortex_helper(*AUTO_MEMORY_ARGS)
+        # Manual Quick Optimize: force a capped reclaim of this user's cold
+        # pages into zram and compact memory. Scheduled cleanup stays
+        # pressure-aware and uses AUTO_MEMORY_ARGS.
+        memory = run_cortex_helper(*MANUAL_MEMORY_ARGS, timeout=120)
         if memory.returncode != 0:
             err = (memory.stderr or memory.stdout or "Memory reclaim failed").strip()
             run_cortex_helper("set-mode", "balanced")
@@ -4403,13 +5219,13 @@ class RaptorCortexWindow(Adw.ApplicationWindow):
             return
 
         gpu_note = ""
-        if (self._settings.get("gpu_follows_mode", True)
-                and os.path.exists("/usr/lib/raptor/gpu-detect.sh")):
+        if os.path.exists("/usr/lib/raptor/gpu-detect.sh"):
             profile = MODE_TO_GPU_PROFILE.get("performance")
             if profile and get_gpu_profile() != profile:
                 gpu_ok, _ = set_gpu_profile(profile)
                 gpu_note = " GPU profile updated." if gpu_ok else " GPU profile unchanged."
 
+        time.sleep(0.3)
         after, _ = mem_used_mb()
         freed = max(0, before - after)
 
@@ -4431,7 +5247,7 @@ class RaptorCortexWindow(Adw.ApplicationWindow):
                 shader_freed = 0
         GLib.idle_add(self._one_click_boost_done, True, before, total, freed,
                       "Performance mode and Game Mode are active. Optional indexers paused; "
-                      "memory reclaim was applied only if RAM pressure was high."
+                      "cold app memory was swapped to zram and memory was compacted."
                       + gpu_note + profile_note,
                       before_telemetry, _snapshot_telemetry(),
                       _count_paused_services(), get_gpu_profile(), shader_freed)
@@ -5017,13 +5833,13 @@ class RaptorCortexWindow(Adw.ApplicationWindow):
         detail = (result.stderr or result.stdout or "").strip()
 
         gpu_note = ""
-        if applied and self._settings.get("gpu_follows_mode", True):
+        if applied:
             # set-mode applies the matching GPU profile and background trim.
             gpu_profile = MODE_TO_GPU_PROFILE.get(mode_key)
             if gpu_profile and os.path.exists("/usr/lib/raptor/gpu-detect.sh"):
                 gpu_note = (" + GPU profile" if get_gpu_profile() == gpu_profile
                             else " (GPU profile not changed)")
-                GLib.idle_add(self._refresh_gpu_profile)
+            GLib.idle_add(self._refresh_gpu_profile)
 
         label = PERFORMANCE_MODES[mode_key][0]
         if not applied:
@@ -5039,26 +5855,11 @@ class RaptorCortexWindow(Adw.ApplicationWindow):
         for key, (row, check) in getattr(self, "_gfx_rows", {}).items():
             check.set_active(key == current)
 
-    def _on_gpu_follow_toggle(self, row, _param):
-        self._settings["gpu_follows_mode"] = row.get_active()
-        threading.Thread(
-            target=save_persistent_settings, args=(self._settings,), daemon=True
-        ).start()
-        if row.get_active():
-            profile = MODE_TO_GPU_PROFILE.get(self._current_mode)
-            if profile and get_gpu_profile() != profile:
-                def work():
-                    ok, msg = set_gpu_profile(profile)
-                    GLib.idle_add(self._on_gpu_profile_done, ok, profile, msg)
-                threading.Thread(target=work, daemon=True).start()
-
     def _on_gpu_profile(self, row, profile):
         if get_gpu_profile() == profile:
             return
-        # Picking a profile by hand is an override: stop following the mode.
-        follow = getattr(self, "gfx_follow_row", None)
-        if follow is not None and follow.get_active():
-            follow.set_active(False)
+        # Picking a profile by hand applies it now. The next power mode change
+        # sets the matching GPU profile again.
         def work():
             ok, msg = set_gpu_profile(profile)
             GLib.idle_add(self._on_gpu_profile_done, ok, profile, msg)
@@ -5118,6 +5919,16 @@ class RaptorCortexWindow(Adw.ApplicationWindow):
         else:
             self.glance_rows["memory"].set_text("Reading")
 
+        battery = getattr(self, "_glance_battery", None)
+        if battery is None:
+            self.glance_rows["battery"].set_text("No battery")
+        elif battery.get("capacity") is None:
+            self.glance_rows["battery"].set_text(
+                battery.get("status") or "Battery present")
+        else:
+            self.glance_rows["battery"].set_text(
+                f"{battery['capacity']}% · {battery.get('status') or 'Unknown'}")
+
         if hasattr(self, "hero_status"):
             live = []
             if self._glance_cpu_temp is not None:
@@ -5162,10 +5973,14 @@ class RaptorCortexWindow(Adw.ApplicationWindow):
             "gpu_info": (get_gpu_summary, "Telemetry unavailable, check the graphics driver"),
             "cpu_load": (get_cpu_load_percent, None),
             "procs": (get_top_processes, []),
+            "battery": (get_battery_info, None),
+            "avail": (get_available_ram_mb, 0),
+            "uptime": (get_uptime_text, "N/A"),
+            "gpu_mem": (get_gpu_memory, None),
         }
         # Heavy readers (two /proc scans, lspci/nvidia-smi) run less often so
         # the 2 s live refresh stays cheap on low-end systems.
-        intervals = {"cpu_load": 2, "procs": 2, "gpu_info": 3}
+        intervals = {"cpu_load": 2, "procs": 2, "gpu_info": 3, "gpu_mem": 3, "battery": 2}
         tick = getattr(self, "_stats_tick", 0) + 1
         self._stats_tick = tick
         busy = self.__dict__.setdefault("_stats_busy", set())
@@ -5195,18 +6010,26 @@ class RaptorCortexWindow(Adw.ApplicationWindow):
         self._profile_sync_busy = False
         if getattr(self, "_destroyed", False):
             return False
-        if (mode in PERFORMANCE_MODES
-                and not getattr(self, "_mode_change_pending", False)
-                and mode != self._current_mode):
-            self._current_mode = mode
-            persist_mode(mode)
-            self._refresh_mode_buttons()
-            self._update_mode_banner()
-            self._refresh_gpu_profile()
-            # The battery icon changed PPD directly. Apply the matching GPU and
-            # device tuning now even when the background power-sync service is
-            # not running; the helper is idempotent and runs off the UI thread.
-            if self._settings.get("sync_power_profile", True):
+        if mode in PERFORMANCE_MODES:
+            should_tune = False
+            if not getattr(self, "_startup_mode_synced", False):
+                # Reconcile the GPU profile with the current PPD profile on
+                # launch, even when the profile has not changed recently.
+                self._startup_mode_synced = True
+                should_tune = True
+            if (not getattr(self, "_mode_change_pending", False)
+                    and mode != self._current_mode):
+                self._current_mode = mode
+                persist_mode(mode)
+                self._refresh_mode_buttons()
+                self._update_mode_banner()
+                self._refresh_gpu_profile()
+                should_tune = True
+            # The battery icon changed PPD directly, or Cortex just started.
+            # Apply the matching GPU and device tuning now even when the
+            # background power-sync service is not running; the helper is
+            # idempotent and runs off the UI thread.
+            if should_tune:
                 threading.Thread(
                     target=self._apply_external_mode_tuning, args=(mode,),
                     daemon=True,
@@ -5214,7 +6037,7 @@ class RaptorCortexWindow(Adw.ApplicationWindow):
         return False
 
     def _apply_external_mode_tuning(self, mode):
-        result = run_cortex_helper("set-mode", mode, timeout=60)
+        result = run_cortex_helper("set-mode", mode, timeout=90)
         if result.returncode == 0:
             GLib.idle_add(self._after_external_mode_tuning)
         return False
@@ -5226,10 +6049,256 @@ class RaptorCortexWindow(Adw.ApplicationWindow):
         self._refresh_mode_buttons()
         return False
 
+    def _on_bypass_toggle(self, row, _param):
+        if getattr(self, "_bypass_syncing", False):
+            return
+        if getattr(self, "_bypass_busy", False):
+            return
+        active = row.get_active()
+        self._bypass_busy = True
+        row.set_sensitive(False)
+
+        def worker():
+            arg = "bypass-on" if active else "bypass-off"
+            proc = run_cortex_helper("charge-limit", arg, timeout=30)
+            ok = proc.returncode == 0
+            if ok:
+                message = "Charger Bypass on." if active else "Charger Bypass off."
+            else:
+                message = (proc.stderr or proc.stdout
+                           or "Could not change Charger Bypass.").strip()[:220]
+            GLib.idle_add(self._finish_bypass_toggle, row, active, ok, message)
+
+        threading.Thread(target=worker, daemon=True).start()
+
+    def _finish_bypass_toggle(self, row, active, ok, message):
+        if getattr(self, "_destroyed", False):
+            return False
+        self._bypass_busy = False
+        if not ok:
+            self._bypass_syncing = True
+            row.set_active(not active)
+            self._bypass_syncing = False
+        self._show_toast(message)
+        try:
+            info = get_battery_info()
+        except (OSError, ValueError, TypeError):
+            info = None
+        if info is not None:
+            self._apply_battery_info(info)
+        return False
+
+    def _apply_battery_info(self, info):
+        if not hasattr(self, "battery_charge_label"):
+            return
+        if info is None:
+            self.battery_charge_label.set_text("No battery detected")
+            self.battery_bar.set_value(0)
+            self.battery_limit_label.set_text("Not applicable")
+            if hasattr(self, "battery_limit_row"):
+                self.battery_limit_row.set_title("Charge Limit (80%)")
+                self.battery_limit_row.set_subtitle(
+                    "The 80% target is applied automatically when the battery "
+                    "supports it.")
+            if hasattr(self, "battery_bypass_switch"):
+                self._bypass_syncing = True
+                self.battery_bypass_switch.set_title(
+                    "Stop charging at 80% or more")
+                self.battery_bypass_switch.set_active(False)
+                self.battery_bypass_switch.set_sensitive(False)
+                self.battery_bypass_switch.set_subtitle(
+                    "No battery was found on this computer.")
+                self._bypass_syncing = False
+            for label in self.battery_labels.values():
+                label.set_text("Not applicable")
+            return
+        capacity = info.get("capacity")
+        status = info.get("status") or "Unknown"
+        if capacity is None:
+            self.battery_charge_label.set_text(status)
+            self.battery_bar.set_value(0)
+        else:
+            self.battery_charge_label.set_text(f"{capacity}% · {status}")
+            self.battery_bar.set_value(max(0.0, min(1.0, capacity / 100.0)))
+            if capacity <= 10 and status.lower() != "charging":
+                self.battery_bar.set_css_classes(["error"])
+            elif capacity <= 20 and status.lower() != "charging":
+                self.battery_bar.set_css_classes(["warning"])
+            else:
+                self.battery_bar.set_css_classes(["success"])
+        target = info.get("limit_target", 80)
+        control = info.get("bypass_control") or "none"
+        bypass_enabled = bool(info.get("bypass_enabled", True))
+        switch = getattr(self, "battery_bypass_switch", None)
+        if switch is not None:
+            self._bypass_syncing = True
+            try:
+                busy = getattr(self, "_bypass_busy", False)
+                if control in ("behaviour", "threshold", "vendor"):
+                    switch.set_sensitive(not busy)
+                    if not busy:
+                        switch.set_active(bypass_enabled)
+                        state = info.get("bypass_state") or "unknown"
+                        if control == "behaviour":
+                            switch.set_title("Stop charging at 80% or more")
+                            subtitles = {
+                                "active": "On · bypassed: charger powers the laptop.",
+                                "holding": f"On · at {target}%, waiting for charger bypass.",
+                                "charging": f"On · charges to {target}%, then bypasses.",
+                                "draining": ("On · charging stopped, but the battery "
+                                             "is still draining."),
+                                "battery": "On · on battery power.",
+                                "disabled": "Off · charging normally.",
+                                "off_stuck": ("Off requested, but hardware still "
+                                              "stopped charging."),
+                            }
+                            switch.set_subtitle(subtitles.get(
+                                state,
+                                f"On · stop at {target}% or more and run from the charger."
+                                if bypass_enabled else "Off · charge normally."))
+                        elif control == "threshold":
+                            switch.set_title(
+                                f"Stop charging at {target}% or more")
+                            subtitles = {
+                                "active": (f"On · stops at {target}% and runs "
+                                           "from the charger."),
+                                "holding": (f"On · at {target}% or more, waiting "
+                                            "for charging to stop."),
+                                "charging": (f"On · charges to {target}%, then "
+                                             "runs from the charger."),
+                                "draining": ("On · charging stopped, but the battery "
+                                             "is still draining."),
+                                "battery": (f"On · charges to {target}% when "
+                                            "plugged in."),
+                                "disabled": "Off · charges to 100%.",
+                                "off_stuck": (f"Off requested, but the {target}% "
+                                              "limit is still active."),
+                                "on_stuck": ("On requested, but the controller "
+                                             f"did not apply the {target}% limit."),
+                            }
+                            switch.set_subtitle(subtitles.get(
+                                state,
+                                f"On · stops at {target}% when plugged in."
+                                if bypass_enabled else "Off · charges to 100%."))
+                        else:
+                            vendor = (info.get("bypass_vendor")
+                                      or "battery limit mode")
+                            switch.set_title(f"Use {vendor}")
+                            subtitles = {
+                                "active": (f"On · {vendor} stopped charging; "
+                                           "the charger powers the laptop."),
+                                "draining": ("On · charging stopped, but the battery "
+                                             "is still draining."),
+                                "battery": f"On · {vendor} applies when plugged in.",
+                                "disabled": "Off · charges normally.",
+                                "off_stuck": (f"Off requested, but {vendor} "
+                                              "is still active."),
+                                "on_stuck": (f"On requested, but {vendor} "
+                                             "did not turn on."),
+                            }
+                            switch.set_subtitle(subtitles.get(
+                                state,
+                                "On · uses the firmware battery limit."
+                                if bypass_enabled else "Off · charges normally."))
+                else:
+                    switch.set_title("Stop charging at 80% or more")
+                    switch.set_sensitive(False)
+                    switch.set_active(False)
+                    switch.set_subtitle(
+                        "This battery exposes no charge control.")
+            finally:
+                self._bypass_syncing = False
+        limit_row = getattr(self, "battery_limit_row", None)
+        if limit_row is not None:
+            if control == "vendor":
+                limit_row.set_title("Battery Charge Limit")
+                limit_row.set_subtitle(
+                    "Uses the laptop's built-in battery-care mode.")
+            else:
+                limit_row.set_title("Charge Limit (80%)")
+                limit_row.set_subtitle(
+                    "The 80% target is applied automatically when the battery "
+                    "supports it.")
+        limit_value = info.get("limit_value")
+        if control == "threshold":
+            if not bypass_enabled:
+                self.battery_limit_label.set_text(
+                    "Off · charges to 100%" if limit_value in (None, 100)
+                    else f"Off requested · controller reports {limit_value}%")
+            elif limit_value == target:
+                self.battery_limit_label.set_text(f"Active · {target}%")
+            elif limit_value is None:
+                self.battery_limit_label.set_text(
+                    f"Target {target}% · threshold unreadable")
+            else:
+                self.battery_limit_label.set_text(
+                    f"Target {target}% · controller reports {limit_value}%")
+        elif control == "vendor":
+            if not bypass_enabled:
+                self.battery_limit_label.set_text("Off · charges to 100%")
+            elif info.get("bypass_state") == "on_stuck":
+                self.battery_limit_label.set_text(
+                    "On requested · controller reports off")
+            else:
+                self.battery_limit_label.set_text("On · firmware battery limit")
+        elif control == "behaviour":
+            if limit_value == target:
+                self.battery_limit_label.set_text(f"Active · {target}%")
+            elif bypass_enabled:
+                self.battery_limit_label.set_text(
+                    f"Stops at {target}% or above · Charger Bypass")
+            else:
+                self.battery_limit_label.set_text(
+                    f"Charger Bypass off · no hardware {target}% threshold")
+        else:
+            self.battery_limit_label.set_text(
+                "Not supported by this battery")
+        health = info.get("health_pct")
+        full_wh = info.get("full_wh")
+        design_wh = info.get("design_wh")
+        if health is not None and full_wh and design_wh:
+            self.battery_labels["health"].set_text(
+                f"{health:.0f}% · {full_wh:.1f} / {design_wh:.1f} Wh")
+        elif health is not None:
+            self.battery_labels["health"].set_text(f"{health:.0f}%")
+        else:
+            self.battery_labels["health"].set_text("Not reported")
+        cycles = info.get("cycles")
+        self.battery_labels["cycles"].set_text(
+            f"{cycles} cycles" if cycles is not None else "Not reported")
+        power_w = info.get("power_w")
+        self.battery_labels["power"].set_text(
+            f"{power_w:.1f} W · {status}" if power_w is not None else status)
+        temp_c = info.get("temp_c")
+        self.battery_labels["temp"].set_text(
+            f"{temp_c:.1f} °C" if temp_c is not None else "Not reported")
+        minutes = format_minutes(info.get("minutes"))
+        status_lower = status.lower()
+        if minutes and status_lower == "charging":
+            self.battery_labels["time"].set_text(f"{minutes} to full")
+        elif minutes and status_lower == "discharging":
+            self.battery_labels["time"].set_text(f"{minutes} remaining")
+        elif status_lower == "full":
+            self.battery_labels["time"].set_text("Full")
+        elif status_lower == "not charging":
+            self.battery_labels["time"].set_text("Not charging")
+        else:
+            self.battery_labels["time"].set_text("Calculating")
+
     def _apply_stats(self, d):
         busy = self.__dict__.setdefault("_stats_busy", set())
         for k in d:
             busy.discard(k)
+        if "avail" in d:
+            self.avail_ram_label.set_text(fmt_mb(d["avail"]))
+        if "uptime" in d:
+            self.uptime_label.set_text(d["uptime"] or "N/A")
+        if "battery" in d:
+            self._glance_battery = d["battery"]
+            self._apply_battery_info(d["battery"])
+        if "gpu_mem" in d:
+            self.gpu_mem_label.set_text(
+                d["gpu_mem"] or "Not exposed by this driver")
         if "mem" in d:
             used, total = d["mem"]
             self._glance_mem = (used, total)
@@ -5568,7 +6637,9 @@ chmod +x /usr/bin/raptor-cortex-launcher
 
 # ── .desktop entry ────────────────────────────────────────────────────────────
 mkdir -p /usr/share/applications
-cat << 'EOF' > /usr/share/applications/raptor-cortex.desktop
+# The desktop filename matches the application ID so Wayland, KDE and Xfce
+# associate the running window with this launcher and its icon.
+cat << 'EOF' > /usr/share/applications/io.github.cerberus9dev.RaptorCortex.desktop
 [Desktop Entry]
 Version=1.1
 Type=Application
@@ -5581,6 +6652,7 @@ Terminal=false
 Categories=X-RaptorOS;System;Settings;
 Keywords=cortex;memory;ram;optimize;performance;gaming;
 StartupNotify=true
+StartupWMClass=io.github.cerberus9dev.RaptorCortex
 X-KDE-SubstituteUID=false
 EOF
 
@@ -5605,7 +6677,13 @@ RAPTOR_EXPECTED_PAYLOAD="
 /usr/lib/raptor/gamemode-end
 /usr/lib/raptor/gamemode-desktop-start
 /usr/lib/raptor/gamemode-desktop-end
-/usr/share/applications/raptor-cortex.desktop
+/usr/share/icons/hicolor/scalable/actions/raptor-tab-overview-symbolic.svg
+/usr/share/icons/hicolor/scalable/actions/raptor-tab-graphics-symbolic.svg
+/usr/share/icons/hicolor/scalable/actions/raptor-tab-games-symbolic.svg
+/usr/share/icons/hicolor/scalable/actions/raptor-tab-optimize-symbolic.svg
+/usr/share/icons/hicolor/scalable/actions/raptor-tab-storage-symbolic.svg
+/usr/share/icons/hicolor/scalable/actions/raptor-tab-settings-symbolic.svg
+/usr/share/applications/io.github.cerberus9dev.RaptorCortex.desktop
 "
 raptor_missing=""
 for raptor_f in $RAPTOR_EXPECTED_PAYLOAD; do

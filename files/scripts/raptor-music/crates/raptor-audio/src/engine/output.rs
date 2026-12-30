@@ -14,8 +14,12 @@
 use crate::engine::ringbuf::{make_spsc, pop_frames, HeapConsumer, HeapProducer};
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use cpal::{FromSample, SampleFormat, SampleRate, SizedSample, StreamConfig};
+use std::io::Write;
+use std::path::PathBuf;
+use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 /// The sample rate and channel count of the output device.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -300,16 +304,36 @@ impl OutputFactory for CpalOutputFactory {
             }
         }
 
+        // CPAL could not open an ALSA device. Raptor OS runs PipeWire, so a
+        // native PipeWire player (pw-play) or mpv can still play the same
+        // raw Float32 stereo stream even when the ALSA bridge is busy or
+        // misconfigured. This keeps playback working instead of leaving the
+        // app on a silent error.
+        if let Ok(opened) = open_raw_player_fallback(
+            &paused,
+            &played_frames,
+            &mut failures,
+        ) {
+            return Ok(opened);
+        }
+
         if tried == 0 {
-            return Err(
+            failures.insert(
+                0,
                 "No audio output device is available. Connect speakers or headphones, make sure the audio server (PipeWire or PulseAudio) is running, and try again."
                     .to_string(),
             );
         }
+        // Keep the latest failures: fallback errors are appended last and
+        // matter most when every ALSA format also failed.
         let summary = failures
             .iter()
-            .take(4)
+            .rev()
+            .take(5)
             .cloned()
+            .collect::<Vec<_>>()
+            .into_iter()
+            .rev()
             .collect::<Vec<_>>()
             .join("; ");
         Err(format!(
@@ -322,6 +346,244 @@ impl OutputFactory for CpalOutputFactory {
             }
         ))
     }
+}
+
+fn find_player_binary(name: &str) -> Option<PathBuf> {
+    if let Some(path) = std::env::var_os("PATH") {
+        for directory in std::env::split_paths(&path) {
+            let candidate = directory.join(name);
+            if candidate.is_file() {
+                return Some(candidate);
+            }
+        }
+    }
+    let fallback = std::path::Path::new("/usr/bin").join(name);
+    fallback.is_file().then_some(fallback)
+}
+
+/// Playback through a command-line player that reads raw Float32 stereo PCM
+/// from standard input. `pw-play` talks to PipeWire directly without ALSA;
+/// `mpv` is the second option when pw-play is missing.
+struct RawPlayerOutput {
+    child: Option<Child>,
+    stop: Arc<AtomicBool>,
+    error_slot: Arc<Mutex<Option<String>>>,
+}
+
+impl Drop for RawPlayerOutput {
+    fn drop(&mut self) {
+        // Do not kill the player at once: audio already written to its stdin
+        // (the tail of the track) has not been heard yet. The writer stops
+        // and closes stdin, the player drains its buffer and exits on its
+        // own. A watchdog reaps it, and kills it only if it hangs.
+        self.stop.store(true, Ordering::Release);
+        let Some(mut child) = self.child.take() else {
+            return;
+        };
+        let _ = std::thread::Builder::new()
+            .name("raptor-audio-reap".into())
+            .spawn(move || {
+                let deadline = Instant::now() + Duration::from_secs(3);
+                loop {
+                    match child.try_wait() {
+                        Ok(Some(_)) => return,
+                        Ok(None) if Instant::now() < deadline => {
+                            std::thread::sleep(Duration::from_millis(25));
+                        }
+                        _ => {
+                            let _ = child.kill();
+                            let _ = child.wait();
+                            return;
+                        }
+                    }
+                }
+            });
+    }
+}
+
+impl AudioOutput for RawPlayerOutput {
+    fn error(&self) -> Option<String> {
+        self.error_slot.lock().ok().and_then(|slot| slot.clone())
+    }
+}
+
+fn set_output_error(slot: &Arc<Mutex<Option<String>>>, message: String) {
+    if let Ok(mut guard) = slot.lock() {
+        if guard.is_none() {
+            *guard = Some(message);
+        }
+    }
+}
+
+fn open_raw_player_fallback(
+    paused: &Arc<AtomicBool>,
+    played_frames: &Arc<AtomicU64>,
+    failures: &mut Vec<String>,
+) -> Result<OpenedOutput, String> {
+    const RATE: u32 = 48_000;
+    const CHANNELS: usize = 2;
+    let candidates: [(&str, &[&str]); 2] = [
+        (
+            "pw-play",
+            &[
+                "--raw",
+                "--rate",
+                "48000",
+                "--channels",
+                "2",
+                "--format",
+                "f32",
+                "--latency",
+                "100ms",
+                "-",
+            ],
+        ),
+        (
+            "mpv",
+            &[
+                "--no-video",
+                "--really-quiet",
+                "--no-terminal",
+                "--demuxer=rawaudio",
+                // These are rawaudio demuxer options; --audio-format and
+                // --audio-samplerate only configure output and would leave
+                // mpv parsing stdin as s16le at 44.1 kHz.
+                "--demuxer-rawaudio-format=floatle",
+                "--demuxer-rawaudio-rate=48000",
+                "--demuxer-rawaudio-channels=2",
+                "fd://0",
+            ],
+        ),
+    ];
+    for (name, args) in candidates {
+        let Some(binary) = find_player_binary(name) else {
+            failures.push(format!("fallback {name} is not installed"));
+            continue;
+        };
+        let format = OutputFormat {
+            sample_rate: RATE,
+            channels: CHANNELS,
+        };
+        let (producer, mut consumer) = make_spsc(ring_capacity_samples(format));
+        let mut child = match Command::new(&binary)
+            .args(args)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+        {
+            Ok(child) => child,
+            Err(error) => {
+                failures.push(format!("{} could not start: {error}", binary.display()));
+                continue;
+            }
+        };
+        let Some(mut stdin) = child.stdin.take() else {
+            let _ = child.kill();
+            let _ = child.wait();
+            failures.push(format!("{} has no input pipe", binary.display()));
+            continue;
+        };
+        // A player that exits at once (no PipeWire session, no audio device)
+        // is a failure; try the next candidate instead of reporting success.
+        std::thread::sleep(Duration::from_millis(80));
+        if let Ok(Some(status)) = child.try_wait() {
+            failures.push(format!("{} exited immediately ({status})", binary.display()));
+            continue;
+        }
+        let error_slot = Arc::new(Mutex::new(None::<String>));
+        let error_writer = Arc::clone(&error_slot);
+        let paused_writer = Arc::clone(paused);
+        let played_writer = Arc::clone(played_frames);
+        let stop_flag = Arc::new(AtomicBool::new(false));
+        let stop_writer = Arc::clone(&stop_flag);
+        let label = binary.display().to_string();
+        let label_for_writer = label.clone();
+        let spawned = std::thread::Builder::new()
+            .name("raptor-audio-pipe".into())
+            .spawn(move || {
+                let mut scratch = vec![0.0f32; 4096 * CHANNELS];
+                let mut bytes = Vec::with_capacity(4096 * CHANNELS * 4);
+                let silence = vec![0u8; 512 * CHANNELS * 4];
+                // Pace writes to real time so the pipe holds at most one
+                // small chunk and played_frames stays close to the audio
+                // the listener has actually heard.
+                let mut next_deadline = Instant::now();
+                loop {
+                    if stop_writer.load(Ordering::Acquire) {
+                        break;
+                    }
+                    if paused_writer.load(Ordering::Acquire) {
+                        // Keep the player alive with silence without taking
+                        // frames from the ring, so pause back-pressures the
+                        // decoder like the CPAL callback does.
+                        if let Err(error) = stdin.write_all(&silence) {
+                            if !stop_writer.load(Ordering::Acquire) {
+                                set_output_error(
+                                    &error_writer,
+                                    format!("Audio output stopped while paused: {error}"),
+                                );
+                            }
+                            break;
+                        }
+                        std::thread::sleep(Duration::from_millis(20));
+                        next_deadline = Instant::now();
+                        continue;
+                    }
+                    let popped = pop_frames(&mut consumer, &mut scratch, CHANNELS);
+                    if popped == 0 {
+                        std::thread::sleep(Duration::from_millis(4));
+                        continue;
+                    }
+                    let now = Instant::now();
+                    if next_deadline > now {
+                        std::thread::sleep(next_deadline - now);
+                        if stop_writer.load(Ordering::Acquire) {
+                            break;
+                        }
+                    }
+                    bytes.clear();
+                    for sample in &scratch[..popped] {
+                        bytes.extend_from_slice(&sample.to_le_bytes());
+                    }
+                    if let Err(error) = stdin.write_all(&bytes) {
+                        if !stop_writer.load(Ordering::Acquire) {
+                            set_output_error(
+                                &error_writer,
+                                format!("{label_for_writer} stopped playing audio: {error}"),
+                            );
+                        }
+                        break;
+                    }
+                    let frames = (popped / CHANNELS) as u64;
+                    played_writer.fetch_add(frames, Ordering::Relaxed);
+                    next_deadline = Instant::now()
+                        + Duration::from_secs_f64(frames as f64 / RATE as f64);
+                }
+            });
+        if let Err(error) = spawned {
+            let _ = child.kill();
+            let _ = child.wait();
+            failures.push(format!("could not start the audio writer: {error}"));
+            continue;
+        }
+        // A player that is still running after 80 ms is accepted. If it dies
+        // later, its writer reports the error and the engine surfaces it.
+        eprintln!(
+            "Raptor Music [audio]: ALSA output failed; playing through {label} (48000 Hz / 2 channels, F32 raw)"
+        );
+        return Ok(OpenedOutput {
+            output: Box::new(RawPlayerOutput {
+                child: Some(child),
+                stop: stop_flag,
+                error_slot,
+            }),
+            format,
+            producer,
+        });
+    }
+    failures.push("no fallback audio player (pw-play or mpv) could be used".to_string());
+    Err("no fallback audio player is available".to_string())
 }
 
 fn build_stream_for_format(

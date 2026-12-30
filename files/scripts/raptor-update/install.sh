@@ -4164,11 +4164,18 @@ class RaptorUpdateWindow(Adw.ApplicationWindow):
                     self._apps_meta[app_id] = app
                     paths = ", ".join("~/" + path for path in (app.get("paths") or []))
                     description = app.get("description") or ""
-                    if exists:
+                    if exists and (app.get("file_count", 0) or app.get("bytes", 0)):
                         subtitle = (
                             f"{description} · {paths} · "
                             f"{_fmt_backup_bytes(app.get('bytes', 0))}"
                             f" ({app.get('file_count', 0)} files)")
+                        if app.get("truncated"):
+                            subtitle += " · large folder, size capped"
+                    elif exists and app.get("truncated"):
+                        subtitle = (f"{description} · {paths} · Large folder, "
+                                    "not measured yet — opens when selected")
+                    elif exists:
+                        subtitle = f"{description} · {paths} · No backup files found"
                     else:
                         subtitle = f"{description} · {paths} · No data found"
                     row = Adw.ActionRow(title=app.get("name") or app_id, subtitle=subtitle)

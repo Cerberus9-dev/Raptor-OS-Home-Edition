@@ -61,7 +61,7 @@ mkdir -p /usr/bin /usr/share/applications /usr/share/icons/hicolor/scalable/apps
 install -m 0755 "$SRC_BIN" "$BIN_DEST"
 
 # ── .desktop ──────────────────────────────────────────────────────────────────
-cat << 'EOF' > /usr/share/applications/raptor-music.desktop
+cat << 'EOF' > /usr/share/applications/io.github.cerberus9dev.RaptorMusic.desktop
 [Desktop Entry]
 Version=1.0
 Type=Application
@@ -74,6 +74,7 @@ Terminal=false
 Categories=X-RaptorOS;AudioVideo;Audio;Player;Music;
 Keywords=music;audio;player;library;raptor;
 StartupNotify=true
+StartupWMClass=io.github.cerberus9dev.RaptorMusic
 X-KDE-SubstituteUID=false
 EOF
 
@@ -99,7 +100,7 @@ gtk-update-icon-cache /usr/share/icons/hicolor 2>/dev/null || true
 # ── Self-check ────────────────────────────────────────────────────────────────
 RAPTOR_EXPECTED_PAYLOAD="
 $BIN_DEST
-/usr/share/applications/raptor-music.desktop
+/usr/share/applications/io.github.cerberus9dev.RaptorMusic.desktop
 /usr/share/icons/hicolor/scalable/apps/raptor-music.svg
 "
 raptor_missing=""

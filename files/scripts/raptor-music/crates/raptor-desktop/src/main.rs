@@ -937,6 +937,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let player = Arc::new(AudioPlayer::new());
 
     let ui = MainWindow::new()?;
+    // Match the desktop entry so the dock and task list show the Raptor Music
+    // icon instead of a generic placeholder. On Wayland this is the app ID;
+    // on X11 Slint passes it to winit as the WM_CLASS.
+    let _ = slint::set_xdg_app_id("io.github.cerberus9dev.RaptorMusic");
     // Preflight the external tools YouTube/SoundCloud playback depends on and
     // surface a clear warning up front instead of a generic failure mid-play.
     let dependencies = raptor_audio::providers::ytdlp::check_media_dependencies();

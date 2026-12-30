@@ -8,9 +8,9 @@ set -euo pipefail
 # wallpapers. It supports Fill/Fit/Stretch/Center/Tile modes, a Dolphin
 # right-click action for applying an image without opening the app, and a
 # small desktop widget (org.raptor.wallpaper) whose own right-click menu
-# offers Open / Next / Random. Plasma's own "Desktop and Wallpaper" action
-# and Xfce's "Desktop Settings" action both open this app; the widget
-# adds Next/Random without opening the window.
+# offers Open / Next / Random. Plasma's desktop right-click wallpaper action
+# (renamed Raptor Wallpaper) and Xfce's "Desktop Settings" action both open
+# this app; the widget adds Next/Random without opening the window.
 #
 # Clicking the large preview, or the Desktop / Lock screen card under it.
 # opens an in-app crop editor: drag to reposition, scroll or use the slider to
@@ -19,12 +19,12 @@ set -euo pipefail
 # and Reset returns to the centred default. The original file is never modified.
 #
 # "Whole artwork" scales every edge of the art up to the screen and carries the
-# rest of the frame with a soft, blurred copy of the same image, so a square or
-# portrait picture fills a 16:9 panel without black letterbox bars, without
-# stretching faces, and without losing the edges of the art. The blur is a
-# resample of the file's own pixels, never generated content. Everything is
-# rendered locally as a lossless, screen-sized PNG: there is no image
-# generation, no watermark and no network request.
+# rest of the frame with a smooth extension of the artwork's own edge colours,
+# so a square or portrait picture fills a 16:9 panel without black letterbox
+# bars, without stretching faces, without losing the edges of the art and
+# without a coarse blocky backdrop. Everything is rendered locally as a
+# lossless, screen-sized PNG: there is no image generation, no watermark and
+# no network request.
 # Gallery folders and the settings file are monitored, so new images and
 # wallpapers applied from Dolphin/the widget appear without reopening.
 
@@ -33,8 +33,7 @@ mkdir -p /usr/bin \
          /usr/share/icons/hicolor/scalable/apps \
          /usr/share/wallpapers/RaptorOS/contents/images \
          /usr/share/plasma/plasmoids/org.raptor.wallpaper/contents/ui \
-         /usr/share/kio/servicemenus \
-         /usr/share/khotmenu
+         /usr/share/kio/servicemenus
 
 # ── Bundled Raptor photographic wallpapers ───────────────────────────────────
 # Ten real 1920x1080 photographs ship as a real KPackage wallpaper bundle
@@ -251,17 +250,18 @@ APPLIED_DIR = Path(GLib.get_user_data_dir()) / "raptor-wallpaper"
 
 # How a source image is made to fit the screen. "smart" is the default: the
 # whole artwork is scaled up to the screen and what is left is filled with a
-# soft, blurred copy of the same image, so every edge stays visible, the screen
-# is full, and nothing is generated. "crop" uses the saved (or centred) crop at
-# full sharpness, and the editor lets the user decide exactly what stays
-# visible. "fill" is a plain centred crop. "original" leaves the file alone.
+# smooth extension of the artwork's own edge colours, so every edge stays
+# visible, the screen is full, the backdrop is not blocky, and nothing is
+# generated. "crop" uses the saved (or centred) crop at full sharpness, and
+# the editor lets the user decide exactly what stays visible. "fill" is a
+# plain centred crop. "original" leaves the file alone.
 CONVERT_MODES = [
     ("Crop & position, fill the screen", "crop"),
-    ("Whole artwork, scale to fit", "smart"),
+    ("Whole artwork, edge-extended to fit", "smart"),
     ("Fill screen, centre crop", "fill"),
     ("Original, no conversion", "original"),
 ]
-CONVERT_MODE_VERSION = 8
+CONVERT_MODE_VERSION = 10
 # The mode a fresh install and a new image start on: the whole artwork, no crop.
 DEFAULT_CONVERT_MODE = "smart"
 # Default fit mode for prepared frames: PreserveAspectFit shows the whole
@@ -927,46 +927,135 @@ def _crop_frame(pixbuf, width, height, crop):
     return _scale_pixbuf_high_quality(view, width, height)
 
 
-def _soft_backdrop(pixbuf, width, height):
-    """A soft, blurred cover of the same artwork for the space beside it.
+def _edge_column_pixbuf(pixbuf, side):
+    """One-pixel-wide column of averaged edge colours for the left or right.
 
-    The backdrop is a resample of the file's own pixels: scaled down to about
-    one fortieth of the frame and back up in one bilinear pass, which is a
-    deterministic blur and cheap enough for a 4K frame (a per-pixel
-    convolution in Python would stall the window). Nothing is generated and
-    no detail is invented. A scrim keeps desktop icons readable without
-    turning the sides into black letterbox bars.
+    Scaling a 1px column across the side gap makes a smooth vertical blend
+    that continues the artwork's own edge. Averaging a narrow strip removes
+    single-pixel noise, and the result has no huge low-resolution blocks.
     """
-    background = _cover_pixbuf(pixbuf, width, height)
-    # Roughly 1/40 of the frame is soft enough to read as a continuation of
-    # the art, not as a second picture, while the main shapes and colours
-    # still line up with the artwork above it. One downscale and one bilinear
-    # return is the whole blur; sampling at the same size would change nothing.
-    small_width = max(16, width // 40)
-    small_height = max(16, height // 40)
-    small = background.scale_simple(
-        small_width, small_height, GdkPixbuf.InterpType.BILINEAR
+    width = pixbuf.get_width()
+    height = pixbuf.get_height()
+    if width < 1 or height < 1:
+        return None
+    sample = min(max(1, width // 64), 16, width)
+    start = 0 if side == "left" else width - sample
+    channels = pixbuf.get_n_channels()
+    stride = pixbuf.get_rowstride()
+    pixels = pixbuf.get_pixels()
+    out = bytearray(height * 3)
+    for y in range(height):
+        base = y * stride
+        red = green = blue = 0
+        for x in range(start, start + sample):
+            index = base + x * channels
+            if channels >= 3:
+                red += pixels[index]
+                green += pixels[index + 1]
+                blue += pixels[index + 2]
+            else:
+                value = pixels[index]
+                red += value
+                green += value
+                blue += value
+        target = y * 3
+        out[target] = red // sample
+        out[target + 1] = green // sample
+        out[target + 2] = blue // sample
+    return GdkPixbuf.Pixbuf.new_from_bytes(
+        GLib.Bytes.new(bytes(out)), GdkPixbuf.Colorspace.RGB, False, 8,
+        1, height, 3,
     )
-    if small is not None:
-        smooth = small.scale_simple(
-            width, height, GdkPixbuf.InterpType.BILINEAR
-        )
-        if smooth is not None:
-            background = smooth
-    shade = GdkPixbuf.Pixbuf.new(
-        GdkPixbuf.Colorspace.RGB, True, 8, width, height
+
+
+def _edge_row_pixbuf(pixbuf, side):
+    """One-pixel-tall row of averaged edge colours for the top or bottom."""
+    width = pixbuf.get_width()
+    height = pixbuf.get_height()
+    if width < 1 or height < 1:
+        return None
+    sample = min(max(1, height // 64), 16, height)
+    start = 0 if side == "top" else height - sample
+    channels = pixbuf.get_n_channels()
+    stride = pixbuf.get_rowstride()
+    pixels = pixbuf.get_pixels()
+    out = bytearray(width * 3)
+    for x in range(width):
+        red = green = blue = 0
+        for y in range(start, start + sample):
+            index = y * stride + x * channels
+            if channels >= 3:
+                red += pixels[index]
+                green += pixels[index + 1]
+                blue += pixels[index + 2]
+            else:
+                value = pixels[index]
+                red += value
+                green += value
+                blue += value
+        target = x * 3
+        out[target] = red // sample
+        out[target + 1] = green // sample
+        out[target + 2] = blue // sample
+    return GdkPixbuf.Pixbuf.new_from_bytes(
+        GLib.Bytes.new(bytes(out)), GdkPixbuf.Colorspace.RGB, False, 8,
+        width, 1, width * 3,
     )
-    # 60% dark: enough contrast for white desktop labels, light enough that
-    # the artwork still reads as one picture across the whole panel.
-    shade.fill(0x080c1199)
-    # composite() draws the source (self) onto dest, so call it on the blurred
-    # copy with the dark shade as destination. The old reversed call drew the
-    # backdrop into the scratch shade and returned the unshaded picture.
-    background.composite(
-        shade, 0, 0, width, height, 0, 0, 1, 1,
-        GdkPixbuf.InterpType.BILINEAR, 255,
+
+
+def _edge_extension_canvas(pixbuf, width, height, x, y, fg_width, fg_height):
+    """Screen-sized canvas whose empty edges extend the artwork's own edges.
+
+    The artwork keeps its full pixels. Only the side or top/bottom gap is
+    filled, by stretching a smooth averaged edge gradient into the gap. This
+    avoids both a coarse pixelated blur and cropping the artwork, and it works
+    for the flat or gradient borders of illustrations as well as photos.
+    """
+    canvas = GdkPixbuf.Pixbuf.new(
+        GdkPixbuf.Colorspace.RGB, False, 8, width, height
     )
-    return shade
+    canvas.fill(0x000000ff)
+    left_gap = max(0, x)
+    right_gap = max(0, width - x - fg_width)
+    top_gap = max(0, y)
+    bottom_gap = max(0, height - y - fg_height)
+    if left_gap > 0:
+        column = _edge_column_pixbuf(pixbuf, "left")
+        if column is not None:
+            scaled = column.scale_simple(
+                left_gap, height, GdkPixbuf.InterpType.BILINEAR
+            )
+            if scaled is not None:
+                scaled.copy_area(0, 0, left_gap, height, canvas, 0, 0)
+    if right_gap > 0:
+        column = _edge_column_pixbuf(pixbuf, "right")
+        if column is not None:
+            scaled = column.scale_simple(
+                right_gap, height, GdkPixbuf.InterpType.BILINEAR
+            )
+            if scaled is not None:
+                scaled.copy_area(
+                    0, 0, right_gap, height, canvas, x + fg_width, 0
+                )
+    if top_gap > 0 and fg_width > 0:
+        row = _edge_row_pixbuf(pixbuf, "top")
+        if row is not None:
+            scaled = row.scale_simple(
+                fg_width, top_gap, GdkPixbuf.InterpType.BILINEAR
+            )
+            if scaled is not None:
+                scaled.copy_area(0, 0, fg_width, top_gap, canvas, x, 0)
+    if bottom_gap > 0 and fg_width > 0:
+        row = _edge_row_pixbuf(pixbuf, "bottom")
+        if row is not None:
+            scaled = row.scale_simple(
+                fg_width, bottom_gap, GdkPixbuf.InterpType.BILINEAR
+            )
+            if scaled is not None:
+                scaled.copy_area(
+                    0, 0, fg_width, bottom_gap, canvas, x, y + fg_height
+                )
+    return canvas
 
 
 def _smart_layout(source_width, source_height, width, height):
@@ -974,7 +1063,7 @@ def _smart_layout(source_width, source_height, width, height):
 
     The largest fit is used, and it may enlarge: a 1600x900 painting on a
     1920x1080 screen fills it exactly. A different aspect ratio fills one
-    edge, and the rest is carried by the soft copy of the same artwork. A
+    edge, and the rest is carried by a smooth extension of the artwork's edges. A
     pixel or two short is rounding, not shape, so it is filled: otherwise a
     one-pixel seam of backdrop shows along an edge the art already reaches.
     """
@@ -994,21 +1083,19 @@ def _smart_layout(source_width, source_height, width, height):
 
 
 def _smart_frame(pixbuf, width, height):
-    """Keep every pixel of the artwork, scaled up to the screen, over a soft
-    blurred continuation of itself. A 16:9 painting fills the screen exactly;
-    a square or portrait one keeps its whole shape and the frame is completed
-    by the artwork's own colours, without cropping the text at its edges,
-    stretching faces or inventing pixels."""
+    """Keep every pixel of the artwork, scaled to the screen, and fill the
+    rest of the desktop with a smooth extension of the artwork's own edges.
+    A 16:9 painting fills the screen exactly; a square or portrait one keeps
+    its whole shape and the frame is completed without cropping the art,
+    stretching faces, inventing pixels or drawing a blocky backdrop."""
     source_width = max(1, pixbuf.get_width())
     source_height = max(1, pixbuf.get_height())
-
-    background = _soft_backdrop(pixbuf, width, height)
 
     # Scale the whole artwork to the largest size that still fits. This is
     # deliberately allowed to enlarge: a 1600x900 painting on a 1920x1080
     # screen becomes 1920x1080 and fills it exactly, instead of staying at
     # 1600x900 in a dark frame. For a different aspect ratio one edge fills
-    # the screen and the soft same-image copy carries the rest.
+    # the screen and the edge-extension background carries the rest.
     foreground_width, foreground_height, x, y = _smart_layout(
         source_width, source_height, width, height
     )
@@ -1026,11 +1113,10 @@ def _smart_frame(pixbuf, width, height):
     y = min(max(0, y), max(0, height - 1))
     foreground_width = min(foreground_width, width - x)
     foreground_height = min(foreground_height, height - y)
+    background = _edge_extension_canvas(
+        pixbuf, width, height, x, y, foreground_width, foreground_height
+    )
     if foreground_width > 0 and foreground_height > 0:
-        # The previous call had the arguments reversed: it composited the
-        # background into the foreground and returned the untouched blurred
-        # picture, so Whole artwork never showed the sharp artwork on top.
-        # Draw the sharp foreground onto the matching background region.
         region = background.new_subpixbuf(
             x, y, foreground_width, foreground_height
         )
@@ -1047,14 +1133,14 @@ def _stretch_frame(pixbuf, width, height):
 
 
 def _center_frame(pixbuf, width, height):
-    """Show the artwork at its native pixels, centred on a soft backdrop.
+    """Show the artwork at its native pixels, centred on a smooth extension
+    of the artwork's own edges.
 
     Art larger than the screen is scaled down to fit; smaller art is never
     enlarged, so 1:1 pixel art stays razor sharp.
     """
     source_width = max(1, pixbuf.get_width())
     source_height = max(1, pixbuf.get_height())
-    background = _soft_backdrop(pixbuf, width, height)
     scale = min(1.0, width / source_width, height / source_height)
     target_width = max(1, min(width, round(source_width * scale)))
     target_height = max(1, min(height, round(source_height * scale)))
@@ -1064,6 +1150,9 @@ def _center_frame(pixbuf, width, height):
         foreground = pixbuf
     x = (width - target_width) // 2
     y = (height - target_height) // 2
+    background = _edge_extension_canvas(
+        pixbuf, width, height, x, y, target_width, target_height
+    )
     region = background.new_subpixbuf(x, y, target_width, target_height)
     foreground.composite(
         region, 0, 0, target_width, target_height,
@@ -1131,8 +1220,8 @@ def _render_frame(pixbuf, width, height, mode, crop, fill_mode):
     if mode == "crop":
         return _crop_frame(pixbuf, width, height, crop)
     if mode == "smart":
-        # Whole artwork always renders the whole artwork, over a soft copy of
-        # itself. It must never fall through to Fill (centre crop) just because
+        # Whole artwork always renders the whole artwork, over a smooth edge
+        # extension of itself. It must never fall through to Fill (centre crop) just because
         # the saved Fill row still says Fill.
         return _smart_frame(pixbuf, width, height)
     if mode == "fill":
@@ -1381,24 +1470,71 @@ def _plasma_points_at(image_path, source_path=None, attempts=30):
 
 def _persist_applied(image_path, name):
     """Copy a prepared image beside the app's data so cache pruning and source
-    deletions cannot break the desktop or lock screen that uses it."""
+    deletions cannot break the desktop or lock screen that uses it.
+
+    The saved name includes a hash of the image bytes. Plasma caches a
+    wallpaper texture by its file URL, so reusing a fixed desktop.png name
+    made Whole artwork keep showing the old cached crop even after the PNG
+    changed. A new name for new pixels forces Plasma to load the new frame.
+    """
     source = Path(image_path)
     APPLIED_DIR.mkdir(parents=True, exist_ok=True, mode=0o700)
     suffix = source.suffix.lower() or ".png"
-    destination = APPLIED_DIR / f"{name}{suffix}"
-    temporary = destination.with_name(
-        f".{destination.name}.{os.getpid()}.{threading.get_ident()}.tmp"
-    )
+    digest = hashlib.sha256()
     try:
+        with open(source, "rb") as handle:
+            for chunk in iter(lambda: handle.read(1024 * 1024), b""):
+                digest.update(chunk)
+        token = digest.hexdigest()[:16]
+        destination = APPLIED_DIR / f"{name}.{token}{suffix}"
+        if destination.is_file() and destination.stat().st_size > 0:
+            return destination
+        temporary = destination.with_name(
+            f".{destination.name}.{os.getpid()}.{threading.get_ident()}.tmp"
+        )
         shutil.copy2(source, temporary)
         temporary.replace(destination)
     except OSError as exc:
         try:
             temporary.unlink(missing_ok=True)
-        except OSError:
+        except (OSError, UnboundLocalError):
             pass
         raise ValueError(f"the wallpaper could not be kept for the session: {exc}") from exc
     return destination
+
+
+def _prune_applied(name, keep_path, keep_count=3):
+    """Remove old applied frames of one target after a successful apply.
+
+    The live frame is kept, plus a couple of recent ones so a quick re-apply
+    of the previous image still finds its file. Old hash-named frames from
+    earlier renders would otherwise pile up in the data folder.
+    """
+    try:
+        keep = Path(keep_path).resolve()
+        candidates = [
+            item for item in APPLIED_DIR.glob(f"{name}.*")
+            if item.is_file() and not item.name.startswith(".")
+        ]
+    except OSError:
+        return
+    candidates.sort(
+        key=lambda item: (item.resolve() == keep, _safe_mtime(item)), reverse=True
+    )
+    for stale in candidates[keep_count:]:
+        if stale.resolve() == keep:
+            continue
+        try:
+            stale.unlink()
+        except OSError:
+            pass
+
+
+def _safe_mtime(path):
+    try:
+        return path.stat().st_mtime
+    except OSError:
+        return 0.0
 
 
 def _prune_converted_cache(keep=16):
@@ -1938,6 +2074,7 @@ def apply_lockscreen_wallpaper(image_path, fill_mode=DEFAULT_FILL_MODE,
             return False, "Xfce's xfconf-query is unavailable, so the wallpaper could not be set"
         ok, _msg = apply_wallpaper(path, lock_fill, "original", target_size)
         if ok:
+            _prune_applied("lockscreen", path)
             return True, "On Xfce the lock screen shows the desktop wallpaper, so the wallpaper was set, lock the screen to see it."
         return False, "Could not set the wallpaper on Xfce"
 
@@ -2010,6 +2147,7 @@ def apply_lockscreen_wallpaper(image_path, fill_mode=DEFAULT_FILL_MODE,
     if saved_fill and saved_fill != str(lock_fill):
         return False, "The lock-screen fit mode could not be saved"
     _reload_lockscreen()
+    _prune_applied("lockscreen", path)
     return True, "Lock-screen wallpaper saved. Lock the screen to see it."
 
 
@@ -2066,6 +2204,7 @@ def apply_wallpaper(image_path, fill_mode, convert_mode=DEFAULT_CONVERT_MODE,
             return False, "Xfce's xfconf-query is unavailable, so the wallpaper could not be set"
         style = {2: 5, 1: 4, 0: 3, 6: 1, 3: 2}.get(plasma_fill, 4)
         if _set_xfce_backdrop(xfconf, image_path, style):
+            _prune_applied("desktop", image_path)
             return True, "Wallpaper applied"
         return False, "Xfce's desktop settings could not be updated"
     script = f"""
@@ -2094,6 +2233,7 @@ allDesktops.length;
 """
     ran, _count = _run_plasma_script(script)
     if ran and _plasma_points_at(image_path, source_image, attempts=12):
+        _prune_applied("desktop", image_path)
         return True, "Wallpaper applied"
 
     # plasma-apply-wallpaperimage gained --fill-mode in Plasma 6.2; older
@@ -2115,10 +2255,12 @@ allDesktops.length;
             if result.returncode != 0:
                 continue
             if _plasma_points_at(image_path, source_image, attempts=12):
+                _prune_applied("desktop", image_path)
                 return True, "Wallpaper applied"
             if not _plasma_live_images():
                 # No Plasma config to read (a very different layout); the
                 # command succeeded, so keep the success path.
+                _prune_applied("desktop", image_path)
                 if "--fill-mode" in fallback_argv:
                     return True, "Wallpaper applied"
                 return True, "Wallpaper applied (fit mode not changed, set manually if needed)"
@@ -2129,6 +2271,7 @@ allDesktops.length;
     if _plasma_write_direct(image_url, plasma_fill):
         _run_plasma_script(reload_script)
         if _plasma_points_at(image_path, source_image, attempts=20):
+            _prune_applied("desktop", image_path)
             return True, "Wallpaper applied"
 
     if _plasma_live_images():
@@ -2324,7 +2467,7 @@ class WallpaperCropWindow(Adw.Window):
         hint = Gtk.Label(
             label="Drag the artwork to move it. Scroll or use the slider to zoom. "
                   "\"Whole artwork\" scales every edge up to fit and fills the "
-                  "rest with a soft copy of the same image. The frame matches "
+                  "rest with a smooth extension of the artwork's edges. The frame matches "
                   f"your screen, so this is the framing the {target_name} will get.",
             xalign=0, wrap=True,
         )
@@ -2535,7 +2678,7 @@ class WallpaperCropWindow(Adw.Window):
         self.zoom.set_sensitive(not self._whole)
         self.whole_row.set_subtitle(
             "Every edge is shown, scaled up to fit, with the rest of the "
-            "screen carried by a soft copy of the artwork"
+            "screen carried by a smooth extension of the artwork's edges"
             if self._whole else
             "Fill the screen with the part of the artwork you choose; the "
             "rest is cropped away"
@@ -2878,7 +3021,7 @@ class RaptorWallpaperWindow(Adw.ApplicationWindow):
         self.convert_row.set_subtitle(
             "Crop fills the screen with the framing you choose and stays sharp. "
             "Whole artwork scales every edge up to fit and completes the frame "
-            "with a soft copy of the same image. Nothing is stretched or "
+            "with a smooth extension of the artwork's edges. Nothing is stretched or "
             "generated."
         )
         convert_model = Gtk.StringList.new([name for name, _ in CONVERT_MODES])
@@ -3380,7 +3523,7 @@ class RaptorWallpaperWindow(Adw.ApplicationWindow):
         elif mode == "smart":
             subtitle = (
                 f"Whole artwork on the {target_name} always shows every edge: "
-                "the image is fitted over a soft copy of itself, never cropped. "
+                "the image is edge-extended to fit, never cropped. "
                 "Choose Original or Cropped to use other Fit modes."
             )
         else:
@@ -3870,15 +4013,21 @@ text = path.read_text(encoding="utf-8")
 pattern = r"onTriggered:\s*Plasmoid\.containment\.configureRequested\(Plasmoid\)"
 if not re.search(pattern, text):
     sys.exit(1)
+# Insert the executable runner import after the complete plasmoid import
+# line. Matching the bare module name would split "import ...plasmoid 2.0"
+# and leave a dangling "2.0" on the new line, which is invalid QML.
 import_line = "import org.kde.plasma.plasma5support as Plasma5Support"
 if import_line not in text:
-    anchor = "import org.kde.plasma.plasmoid"
-    if anchor not in text:
+    match = re.search(
+        r"^import\s+org\.kde\.plasma\.plasmoid(?:\s+[0-9.]+)?\s*$",
+        text, re.MULTILINE,
+    )
+    if not match:
         sys.exit(1)
-    text = text.replace(anchor, anchor + "\n" + import_line, 1)
+    text = text[:match.end()] + "\n" + import_line + text[match.end():]
 runner = """
-    // Raptor: the desktop's Desktop and Wallpaper action opens the Raptor
-    // picker, which prepares the whole artwork for this screen first.
+    // Raptor: the desktop's wallpaper action opens the Raptor picker, which
+    // prepares the whole artwork for this screen first.
     Plasma5Support.DataSource {
         id: raptorWallpaperRunner
         engine: "executable"
@@ -3897,10 +4046,19 @@ runner = """
         raptorWallpaperRunner.exec("/usr/bin/raptor-wallpaper-launch")
     }
 """
-if "id: root\n" not in text:
+if "id: root\n" not in text or "raptorOpenWallpaper" in text:
     sys.exit(1)
 text = text.replace("id: root\n", "id: root\n" + runner, 1)
 text = re.sub(pattern, "onTriggered: root.raptorOpenWallpaper()", text, count=1)
+# Rename the stock action so the right-click menu shows Raptor Wallpaper.
+text = re.sub(
+    r'(id:\s*configAction\b[^}]*?\btext:\s*)(?:i18n|i18nc)\([^\n]*\)',
+    r'\1i18n("Raptor Wallpaper")', text, count=1, flags=re.S,
+)
+text = re.sub(
+    r'(id:\s*configAction\b[^}]*?\bicon\.name:\s*)"[^"]*"',
+    r'\1"raptor-wallpaper"', text, count=1, flags=re.S,
+)
 temporary = path.with_name(path.name + ".raptor-tmp")
 temporary.write_text(text, encoding="utf-8")
 temporary.replace(path)
@@ -3910,37 +4068,10 @@ PYEOF
     fi
 done < <(find /usr/share/plasma/plasmoids /usr/share/plasma/containments -path '*/contents/ui/main.qml' -type f 2>/dev/null)
 if [ -n "$raptor_plasma_menu" ]; then
-    echo "Raptor Wallpaper: Desktop and Wallpaper opens the Raptor picker"
+    echo "Raptor Wallpaper: desktop right-click Wallpaper action opens the Raptor picker"
 else
     echo "Raptor Wallpaper: Plasma desktop action not found; leaving the stock action" >&2
 fi
-
-# ── Desktop-background right-click (KHotMenu) ─────────────────────────────────
-# Right-click empty desktop background → Raptor Wallpaper opens the picker.
-# This is a KHotMenu (the context-menu mechanism Plasma uses for the desktop
-# background); it is separate from the patched "Desktop and Wallpaper" action
-# above and is non-destructive: a missing or changed file leaves the stock
-# desktop menu untouched.
-mkdir -p /usr/share/khotmenu
-cat << 'EOF' > /usr/share/khotmenu/raptor-wallpaper.desktop
-[Desktop Entry]
-Type=Service
-X-KDE-ServiceTypes=KonqPopupMenu/Plugin
-X-KDE-Priority=TopLevel
-Name=Raptor Wallpaper
-Comment=Open the Raptor Wallpaper picker, or set a chosen image as the wallpaper
-Exec=/usr/bin/raptor-wallpaper-launch
-Icon=raptor-wallpaper
-MimeType=image/png;image/jpeg;image/webp;image/bmp;image/svg+xml;
-
-[Desktop Action open]
-Name=Open Raptor Wallpaper
-Exec=/usr/bin/raptor-wallpaper-launch
-
-[Desktop Action set]
-Name=Set as Wallpaper
-Exec=/usr/bin/raptor-wallpaper-launch --apply %f
-EOF
 
 # Xfce's desktop menu runs xfdesktop-settings, found through PATH (with a
 # compiled-in fallback). Keep the real binary and put a wrapper in its place,
@@ -3983,7 +4114,6 @@ RAPTOR_EXPECTED_PAYLOAD="
 /usr/share/applications/raptor-wallpaper.desktop
 /usr/share/icons/hicolor/scalable/apps/raptor-wallpaper.svg
 /usr/share/kio/servicemenus/raptor-set-wallpaper.desktop
-/usr/share/khotmenu/raptor-wallpaper.desktop
 /usr/share/wallpapers/RaptorOS/metadata.desktop
 /usr/share/plasma/plasmoids/org.raptor.wallpaper/metadata.json
 /usr/share/plasma/plasmoids/org.raptor.wallpaper/contents/ui/main.qml

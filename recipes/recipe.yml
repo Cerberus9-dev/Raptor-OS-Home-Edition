@@ -221,8 +221,10 @@ modules:
         - mesa-libgbm
         - alsa-lib
         # PipeWire's ALSA bridge gives Raptor Music and other ALSA apps a working
-        # default output device on PipeWire desktops.
+        # default output device on PipeWire desktops. pipewire-utils provides
+        # pw-play, Raptor Music's fallback output when ALSA cannot be opened.
         - pipewire-alsa
+        - pipewire-utils
         # Cortex switches Wi-Fi power saving per power mode with iw.
         - iw
 
@@ -404,6 +406,18 @@ modules:
         # serves KDE Connect / UnifiedPush apps, which are off by default. The
         # hidden autostart file also covers sessions without systemd units.
         - kunifiedpush-distributor.service
+        # DrKonqi crash handler: off by default. Masking the system processor
+        # above stops new crash reports, and these user units stop the socket,
+        # pickup, cleanup and sentry helpers from starting in the session.
+        # Unmask them to enable KDE's crash reporter again.
+        - drkonqi-coredump-launcher.socket
+        - drkonqi-coredump-launcher@.service
+        - drkonqi-coredump-pickup.service
+        - drkonqi-coredump-cleanup.service
+        - drkonqi-coredump-cleanup.timer
+        - drkonqi-sentry-postman.timer
+        - drkonqi-sentry-postman.path
+        - drkonqi-sentry-postman.service
 
   # Configure signature verification for the signed OCI image and installer.
   - type: signing

@@ -200,7 +200,7 @@ PYEOF
 chmod +x /usr/bin/raptor-cheatsheet
 
 # ── .desktop entries ─────────────────────────────────────────────────────────
-cat << 'EOF' > /usr/share/applications/raptor-cheatsheet.desktop
+cat << 'EOF' > /usr/share/applications/io.github.cerberus9dev.RaptorCheatsheet.desktop
 [Desktop Entry]
 Version=1.1
 Type=Application
@@ -213,6 +213,7 @@ Terminal=false
 Categories=X-RaptorOS;Utility;Development;
 Keywords=cheatsheet;commands;reference;terminal;bazzite;atomic;
 StartupNotify=true
+StartupWMClass=io.github.cerberus9dev.RaptorCheatsheet
 X-KDE-SubstituteUID=false
 EOF
 
@@ -242,7 +243,7 @@ gtk-update-icon-cache /usr/share/icons/hicolor 2>/dev/null || true
 # ── Self-check ────────────────────────────────────────────────────────────────
 RAPTOR_EXPECTED_PAYLOAD="
 /usr/bin/raptor-cheatsheet
-/usr/share/applications/raptor-cheatsheet.desktop
+/usr/share/applications/io.github.cerberus9dev.RaptorCheatsheet.desktop
 "
 raptor_missing=""
 for raptor_f in $RAPTOR_EXPECTED_PAYLOAD; do
